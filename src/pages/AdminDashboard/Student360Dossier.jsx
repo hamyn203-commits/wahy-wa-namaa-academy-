@@ -114,6 +114,66 @@ export default function Student360Dossier({
   const [subActionState, setSubActionState] = useState(null);
   const [workingSubAction, setWorkingSubAction] = useState(false);
 
+  /* OPS-05 — student removal: impact preview + mandatory reason, safe by default. */
+  const [removalOpen, setRemovalOpen] = useState(false);
+  const [removalLoading, setRemovalLoading] = useState(false);
+  const [removalImpact, setRemovalImpact] = useState(null);
+  const [removalError, setRemovalError] = useState('');
+  const [removalReason, setRemovalReason] = useState('');
+  const [removalMode, setRemovalMode] = useState('deactivate');
+  const [removalConfirmText, setRemovalConfirmText] = useState('');
+  const [removing, setRemoving] = useState(false);
+
+  useEffect(() => {
+    if (!removalOpen || !student?._id) return undefined;
+    let cancelled = false;
+    setRemovalLoading(true);
+    setRemovalError('');
+    (async () => {
+      try {
+        const result = await api.get(`/api/admin/people/students/${student._id}/impact`, { auth: true });
+        if (!cancelled) setRemovalImpact(result.impact || null);
+      } catch (err) {
+        if (!cancelled) setRemovalError(err?.message || s360.editForm?.deleteBtn || 'تعذر حساب أثر الحذف');
+      } finally {
+        if (!cancelled) setRemovalLoading(false);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [removalOpen, student?._id, s360.editForm?.deleteBtn]);
+
+  const submitStudentRemoval = async () => {
+    if (removing || !student?._id) return;
+    if (String(removalReason).trim().length < 10) {
+      toast.error(isRTL ? 'سبب الإزالة إلزامي (10 أحرف على الأقل)' : 'Removal reason is required (min 10 characters)');
+      return;
+    }
+    if (removalMode === 'purge' && String(removalConfirmText).trim().toUpperCase() !== 'PURGE') {
+      toast.error(isRTL ? 'اكتب PURGE لتأكيد الحذف النهائي' : 'Type PURGE to confirm permanent deletion');
+      return;
+    }
+    setRemoving(true);
+    try {
+      await api.delete(`/api/admin/people/students/${student._id}`, {
+        auth: true,
+        body: {
+          reason: String(removalReason).trim(),
+          mode: removalMode,
+          ...(removalMode === 'purge' ? { confirmationText: String(removalConfirmText).trim() } : {}),
+        },
+      });
+      toast.success(removalMode === 'purge'
+        ? (isRTL ? 'تم حذف الحساب نهائياً وتنقيح بياناته المرتبطة' : 'Account purged and related child data anonymised')
+        : (isRTL ? 'تم تعطيل الحساب وفك ارتباطه بالحلقات' : 'Account deactivated and detached from circles'));
+      setRemovalOpen(false);
+      onDeleteStudent?.(student._id, student.name || s360.headerTitleFallback);
+    } catch (err) {
+      toast.error(err?.message || (isRTL ? 'تعذر تنفيذ الإزالة' : 'Removal failed'));
+    } finally {
+      setRemoving(false);
+    }
+  };
+
   // Inline homework audio/media preview state
   const [homeworkMedia, setHomeworkMedia] = useState(null);
   const [loadingTaskId, setLoadingTaskId] = useState('');
@@ -444,7 +504,7 @@ export default function Student360Dossier({
                       {onDeleteStudent ? (
                         <button
                           type="button"
-                          onClick={() => onDeleteStudent(student._id, student.name || s360.headerTitleFallback)}
+                          onClick={() => setRemovalOpen(true)}
                           className="min-h-[44px] inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-bold bg-[var(--wn-status-danger-bg)] text-[var(--wn-status-danger-text)] border border-[var(--wn-status-danger-border)]"
                         >
                           <Trash2 size={14} aria-hidden="true" /> {ef.deleteBtn}
@@ -1047,6 +1107,138 @@ export default function Student360Dossier({
             )}
           </div>
         )}
+      {/* OPS-05 — impact preview + mandatory reason before touching the account */}
+      {removalOpen ? (
+        <div
+          className="fixed inset-0 z-[110] flex items-center justify-center bg-black/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="student-removal-title"
+        >
+          <div className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-2xl border border-[var(--wn-border)] bg-[var(--wn-surface)] p-4 space-y-3">
+            <div className="flex items-start justify-between gap-2">
+              <h3 id="student-removal-title" className="font-bold text-[var(--wn-heading)]">
+                {isRTL ? 'إزالة حساب الطالب' : 'Remove student account'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => { if (!removing) setRemovalOpen(false); }}
+                aria-label={isRTL ? 'إغلاق' : 'Close'}
+                className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg border border-[var(--wn-border)]"
+              >
+                <X size={16} aria-hidden="true" />
+              </button>
+            </div>
+
+            {removalLoading ? (
+              <p className="text-sm text-[var(--wn-text-secondary)]" role="status">
+                <Loader2 size={16} className="animate-spin inline me-2" aria-hidden="true" />
+                {isRTL ? 'جارٍ حساب الأثر…' : 'Calculating impact…'}
+              </p>
+            ) : null}
+            {removalError ? (
+              <p role="alert" className="text-xs font-semibold text-[var(--wn-status-danger-text)]">{removalError}</p>
+            ) : null}
+
+            {removalImpact ? (
+              <div className="rounded-xl border border-[var(--wn-status-warn-border)] bg-[var(--wn-status-warn-bg)] text-[var(--wn-status-warn-text)] p-3 text-xs space-y-1">
+                <p className="font-bold">
+                  {isRTL ? 'سيؤثر هذا الإجراء على:' : 'This action will affect:'}
+                </p>
+                <p>{isRTL ? `• اشتراكات نشطة: ${removalImpact.activeSubscriptions}` : `• Active subscriptions: ${removalImpact.activeSubscriptions}`}</p>
+                <p>{isRTL ? `• حصص قادمة ستُلغى: ${removalImpact.upcomingSessions}` : `• Upcoming sessions to cancel: ${removalImpact.upcomingSessions}`}</p>
+                <p>{isRTL ? `• واجبات ومرفقات: ${removalImpact.homeworkSubmissions}` : `• Homework/attachments: ${removalImpact.homeworkSubmissions}`}</p>
+                <p>{isRTL ? `• رسائل في الحصص: ${removalImpact.chatMessages}` : `• In-session messages: ${removalImpact.chatMessages}`}</p>
+              </div>
+            ) : null}
+
+            <fieldset className="space-y-1.5 text-xs">
+              <legend className="font-bold text-[var(--wn-heading)] mb-1">
+                {isRTL ? 'نوع الإجراء' : 'Action type'}
+              </legend>
+              <label className="flex items-start gap-2 rounded-lg border border-[var(--wn-border)] p-2">
+                <input
+                  type="radio"
+                  name="removal-mode"
+                  checked={removalMode === 'deactivate'}
+                  onChange={() => setRemovalMode('deactivate')}
+                  className="mt-0.5"
+                />
+                <span>
+                  <strong className="block">{isRTL ? 'تعطيل الحساب (موصى به)' : 'Deactivate account (recommended)'}</strong>
+                  <span className="text-[var(--wn-text-secondary)]">
+                    {isRTL ? 'يوقف الدخول ويلغي الحصص القادمة مع الاحتفاظ بالسجل المالي.' : 'Blocks access and cancels upcoming sessions; keeps financial records.'}
+                  </span>
+                </span>
+              </label>
+              <label className="flex items-start gap-2 rounded-lg border border-[var(--wn-status-danger-border)] bg-[var(--wn-status-danger-bg)] p-2">
+                <input
+                  type="radio"
+                  name="removal-mode"
+                  checked={removalMode === 'purge'}
+                  onChange={() => setRemovalMode('purge')}
+                  className="mt-0.5"
+                />
+                <span>
+                  <strong className="block">{isRTL ? 'حذف نهائي وتنقيح بيانات القاصر' : 'Permanent purge of child data'}</strong>
+                  <span className="text-[var(--wn-text-secondary)]">
+                    {isRTL ? 'يحذف الحساب ورسائله وملفاته — لا يمكن التراجع.' : 'Deletes the account, messages and files — irreversible.'}
+                  </span>
+                </span>
+              </label>
+            </fieldset>
+
+            <label className="block text-xs space-y-1">
+              <span className="font-semibold text-[var(--wn-heading)]">
+                {isRTL ? 'سبب الإزالة (إلزامي، 10 أحرف على الأقل)' : 'Reason (required, min 10 characters)'}
+              </span>
+              <textarea
+                rows={3}
+                value={removalReason}
+                onChange={(e) => setRemovalReason(e.target.value)}
+                placeholder={isRTL ? 'مثال: طلب ولي الأمر إغلاق الحساب بعد انتهاء الاشتراك.' : 'e.g. Guardian asked to close the account after the subscription ended.'}
+                className="w-full rounded-lg border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] p-2 text-sm text-[var(--wn-text-primary)]"
+              />
+            </label>
+
+            {removalMode === 'purge' ? (
+              <label className="block text-xs space-y-1">
+                <span className="font-semibold text-[var(--wn-status-danger-text)]">
+                  {isRTL ? 'اكتب PURGE لتأكيد الحذف النهائي' : 'Type PURGE to confirm permanent deletion'}
+                </span>
+                <input
+                  type="text"
+                  value={removalConfirmText}
+                  onChange={(e) => setRemovalConfirmText(e.target.value)}
+                  className="w-full min-h-[40px] rounded-lg border border-[var(--wn-status-danger-border)] bg-[var(--wn-surface)] px-2 font-mono text-sm"
+                />
+              </label>
+            ) : null}
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-[var(--wn-border)]">
+              <button
+                type="button"
+                disabled={removing}
+                onClick={() => setRemovalOpen(false)}
+                className="min-h-[44px] px-4 rounded-lg border border-[var(--wn-border)] text-xs font-bold text-[var(--wn-text-secondary)] disabled:opacity-50"
+              >
+                {isRTL ? 'تراجع' : 'Cancel'}
+              </button>
+              <button
+                type="button"
+                disabled={removing || removalLoading}
+                onClick={submitStudentRemoval}
+                className="min-h-[44px] px-4 rounded-lg bg-[var(--wn-danger)] text-[var(--wn-text-inverse)] text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-50"
+              >
+                {removing ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : <Trash2 size={14} aria-hidden="true" />}
+                {removalMode === 'purge'
+                  ? (isRTL ? 'حذف نهائي' : 'Purge permanently')
+                  : (isRTL ? 'تعطيل الحساب' : 'Deactivate account')}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
       </div>
     </div>
   );

@@ -751,9 +751,43 @@ router.post('/admin/bonus', protect, authorize('admin'), async (req, res) => {
   }
 });
 
+/**
+ * F20 — the real available balance per currency for one teacher, used by the
+ * bonus/deduction dialog so the admin sees a shortfall BEFORE submitting.
+ */
+router.get('/admin/teachers/:id/balance', protect, authorize('admin'), async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ error: 'معرّف المعلم غير صالح' });
+    }
+    const balances = await calculateTeacherBalance(req.params.id);
+    return res.json({
+      teacherId: String(req.params.id),
+      balances: {
+        EGP: {
+          available: Number(balances?.EGP?.available || 0),
+          totalEarned: Number(balances?.EGP?.totalEarned || 0),
+          withdrawn: Number(balances?.EGP?.withdrawn || 0),
+          pending: Number(balances?.EGP?.pending || 0),
+        },
+        USD: {
+          available: Number(balances?.USD?.available || 0),
+          totalEarned: Number(balances?.USD?.totalEarned || 0),
+          withdrawn: Number(balances?.USD?.withdrawn || 0),
+          pending: Number(balances?.USD?.pending || 0),
+        },
+      },
+    });
+  } catch (error) {
+    return res.status(error?.status || 400).json({ error: error?.publicMessage || 'تعذر تحميل رصيد المعلم' });
+  }
+});
+
 router.post('/admin/deduction', protect, authorize('admin'), async (req, res) => {
   try {
     const { teacherId, amount, currency = 'EGP', reason, idempotencyKey } = req.body || {};
+    // F20: a negative wallet requires an explicit acknowledgement from the UI.
+    const allowNegativeBalance = req.body?.allowNegativeBalance === true;
     const { recordTeacherDeduction } = require('../services/teacherFinance');
     const headerKey = req.headers['idempotency-key'] || req.headers['x-idempotency-key'];
 
@@ -764,6 +798,7 @@ router.post('/admin/deduction', protect, authorize('admin'), async (req, res) =>
       reason,
       adminUserId: req.user.id,
       idempotencyKey: idempotencyKey || headerKey,
+      allowNegativeBalance,
     });
 
     const cleanReason = String(reason || '').trim().slice(0, 500);
@@ -773,7 +808,12 @@ router.post('/admin/deduction', protect, authorize('admin'), async (req, res) =>
       entityType: 'TeacherLedger',
       entityId: entry._id,
       reason: cleanReason,
-      metadata: { teacherId: String(entry.teacher), amount: entry.amount, currency: entry.currency },
+      metadata: {
+        teacherId: String(entry.teacher),
+        amount: entry.amount,
+        currency: entry.currency,
+        allowNegativeBalance,
+      },
     }).catch(() => {});
 
     return res.status(201).json({ success: true, transaction: entry });
@@ -782,6 +822,7 @@ router.post('/admin/deduction', protect, authorize('admin'), async (req, res) =>
     return res.status(status).json({
       error: error?.publicMessage || 'تعذر تسجيل القيد العكسي',
       ...(error?.code ? { code: error.code } : {}),
+      ...(error?.details ? { details: error.details } : {}),
     });
   }
 });

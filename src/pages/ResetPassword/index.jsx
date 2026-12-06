@@ -204,6 +204,15 @@ export default function ResetPassword() {
     }
     return searchParams.get('token') || '';
   });
+  const [nextPath] = useState(() => {
+    let rawNext = '';
+    if (typeof window !== 'undefined' && window.location.hash) {
+      const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+      rawNext = hashParams.get('next') || '';
+    }
+    if (!rawNext) rawNext = searchParams.get('next') || '';
+    return rawNext.startsWith('/') && !rawNext.startsWith('//') ? rawNext : '';
+  });
 
   useEffect(() => {
     if (typeof window !== 'undefined' && (window.location.search.includes('token=') || window.location.hash.includes('token='))) {
@@ -269,7 +278,10 @@ export default function ResetPassword() {
             <p className="mt-4 text-sm leading-7 text-[var(--wn-text-secondary)]">
               {copy.successText}
             </p>
-            <Link to={localizedPath('/login', locale)} className="wn-btn wn-btn--primary wn-btn--block mt-5 min-h-[44px]">
+            <Link
+              to={`${localizedPath('/login', locale)}${nextPath ? `?redirect=${encodeURIComponent(nextPath)}` : ''}`}
+              className="wn-btn wn-btn--primary wn-btn--block mt-5 min-h-[44px]"
+            >
               {copy.signIn}
               <ArrowIcon size={15} aria-hidden="true" />
             </Link>

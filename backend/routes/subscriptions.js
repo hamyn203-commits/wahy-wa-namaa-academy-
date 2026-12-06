@@ -1375,8 +1375,59 @@ router.post('/admin/circles', protect, authorize('admin'), async (req, res) => {
   }
 });
 
+/**
+ * F16 — what will actually be cancelled if this circle is deleted?
+ * Shown in the confirmation dialog before the destructive click.
+ */
+router.get('/admin/circles/:id/impact', protect, authorize('admin'), async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ error: 'معرّف الحلقة غير صالح' });
+    }
+    const circle = await GroupCircle.findById(req.params.id).select('name code students status').lean();
+    if (!circle) return res.status(404).json({ error: 'الحلقة غير موجودة' });
+
+    const now = new Date();
+    const [upcomingSessions, activeSubscriptions, renewalQueued] = await Promise.all([
+      Session.countDocuments({
+        circle: circle._id,
+        status: { $in: ['pending', 'accepted'] },
+        scheduledAt: { $gte: now },
+      }),
+      StudentSubscription.countDocuments({
+        circle: circle._id,
+        status: { $in: ['placed', 'active', 'paused'] },
+      }),
+      StudentSubscription.countDocuments({ circle: circle._id, status: 'renewal_queued' }),
+    ]);
+
+    return res.json({
+      circleId: String(circle._id),
+      circleName: circle.name || '',
+      circleCode: circle.code || '',
+      impact: {
+        students: Array.isArray(circle.students) ? circle.students.length : 0,
+        upcomingSessions: Number(upcomingSessions) || 0,
+        activeSubscriptions: Number(activeSubscriptions) || 0,
+        renewalQueued: Number(renewalQueued) || 0,
+      },
+    });
+  } catch (error) {
+    return res.status(400).json({ error: safeErrorMessage(error, 400) });
+  }
+});
+
 router.delete('/admin/circles/:id', protect, authorize('admin'), async (req, res) => {
   try {
+    // F16: deletion cancels future sessions — a written reason is mandatory.
+    const reason = String(req.body?.reason || '').trim();
+    if (reason.length < 10) {
+      return res.status(400).json({
+        error: 'سبب حذف الحلقة إلزامي (10 أحرف على الأقل)',
+        code: 'CIRCLE_DELETE_REASON_REQUIRED',
+      });
+    }
+
     if (isMockMode && !isDBConnected()) {
       const circle = findMockCircleById(req.params.id);
       if (!circle) return res.status(404).json({ error: 'الحلقة غير موجودة' });
@@ -1397,37 +1448,107 @@ router.delete('/admin/circles/:id', protect, authorize('admin'), async (req, res
 
     const circleId = circle._id;
     const circleName = circle.name;
+    const now = new Date();
 
-    await Promise.all([
-      User.updateMany({ circle: circleId }, { $unset: { circle: 1 } }),
-      StudentSubscription.updateMany(
-        { circle: circleId, status: { $in: ['placed', 'active', 'paused'] } },
-        { $set: { status: 'awaiting_placement', circle: null } }
-      ),
-      StudentSubscription.updateMany(
-        { circle: circleId, status: 'renewal_queued' },
-        { $set: { circle: null } }
-      ),
-      Session.updateMany(
-        { circle: circleId, status: { $in: ['pending', 'accepted'] } },
-        { $set: { status: 'cancelled', cancellationReason: 'تم حذف الحلقة من الإدارة' } }
-      ),
+    const [upcomingSessions, activeSubscriptions] = await Promise.all([
+      Session.countDocuments({
+        circle: circleId,
+        status: { $in: ['pending', 'accepted'] },
+        scheduledAt: { $gte: now },
+      }),
+      StudentSubscription.countDocuments({ circle: circleId, status: { $in: ['placed', 'active', 'paused'] } }),
     ]);
 
-    await GroupCircle.findByIdAndDelete(circleId);
+    const runDeleteCircle = async (session) => {
+      const opts = session ? { session } : undefined;
 
-    await logAdminAction({
-      req,
-      action: 'subscription-circle.deleted-by-admin',
-      entityType: 'group-circle',
-      entityId: String(circleId),
-      reason: 'حذف الحلقة من الإدارة وإعادة الطلاب لطابور التسكين',
-      metadata: { circleName },
-    }).catch(() => {});
+      // Fail-closed FIRST: no circle disappears without its audit row.
+      let auditEntry;
+      try {
+        auditEntry = await logAdminAction({
+          req,
+          action: 'subscription-circle.deleted-by-admin',
+          entityType: 'group-circle',
+          entityId: String(circleId),
+          reason,
+          metadata: {
+            circleName,
+            cancelledSessions: Number(upcomingSessions) || 0,
+            affectedSubscriptions: Number(activeSubscriptions) || 0,
+          },
+          before: {
+            name: circleName,
+            status: circle.status,
+            students: Array.isArray(circle.students) ? circle.students.length : 0,
+          },
+          after: null,
+          session,
+        });
+      } catch (auditError) {
+        if (auditError && typeof auditError === 'object' && !auditError.code) {
+          auditError.code = 'AUDIT_LOG_REQUIRED';
+        }
+        throw auditError;
+      }
+      if (!auditEntry && mongoose.connection.readyState === 1) {
+        const err = new Error('Circle deletion audit record could not be written');
+        err.code = 'AUDIT_LOG_REQUIRED';
+        throw err;
+      }
 
-    return res.json({ success: true, deletedId: String(circleId) });
+      await Promise.all([
+        User.updateMany({ circle: circleId }, { $unset: { circle: 1 } }, opts),
+        StudentSubscription.updateMany(
+          { circle: circleId, status: { $in: ['placed', 'active', 'paused'] } },
+          { $set: { status: 'awaiting_placement', circle: null } },
+          opts
+        ),
+        StudentSubscription.updateMany(
+          { circle: circleId, status: 'renewal_queued' },
+          { $set: { circle: null } },
+          opts
+        ),
+        Session.updateMany(
+          { circle: circleId, status: { $in: ['pending', 'accepted'] } },
+          {
+            $set: {
+              status: 'cancelled',
+              cancellationReason: `تم حذف الحلقة من الإدارة: ${reason}`.slice(0, 240),
+            },
+          },
+          opts
+        ),
+      ]);
+
+      await GroupCircle.findByIdAndDelete(circleId, opts);
+    };
+
+    const canTransact = mongoose.connection.readyState === 1 && typeof mongoose.startSession === 'function';
+    if (canTransact) {
+      const session = await mongoose.startSession();
+      try {
+        await session.withTransaction(() => runDeleteCircle(session));
+      } finally {
+        await session.endSession();
+      }
+    } else {
+      await runDeleteCircle(null);
+    }
+
+    return res.json({
+      success: true,
+      deletedId: String(circleId),
+      cancelledSessions: Number(upcomingSessions) || 0,
+      affectedSubscriptions: Number(activeSubscriptions) || 0,
+    });
   } catch (error) {
-    return res.status(400).json({ error: safeErrorMessage(error, 400) || 'فشل حذف الحلقة' });
+    const status = error?.code === 'AUDIT_LOG_REQUIRED' ? 500 : 400;
+    return res.status(status).json({
+      error: error?.code === 'AUDIT_LOG_REQUIRED'
+        ? 'تعذر تسجيل حذف الحلقة — أُلغيت العملية'
+        : (safeErrorMessage(error, status) || 'فشل حذف الحلقة'),
+      ...(error?.code ? { code: error.code } : {}),
+    });
   }
 });
 
@@ -1649,6 +1770,200 @@ router.post('/admin/:id/place', protect, authorize('admin'), async (req, res) =>
     return res.status(statusByCode[error.code] || 400).json({
       error: placeErrorText,
       code: error.code || 'SUBSCRIPTION_PLACEMENT_FAILED',
+    });
+  }
+});
+
+/**
+ * F15 — one admin lifecycle endpoint for a subscription: pause / resume /
+ * extend_sessions / cancel. Every action requires a written reason and writes an
+ * audit row with `before` and `after` snapshots (fail-closed inside a transaction).
+ */
+const LIFECYCLE_ACTIONS = new Set(['pause', 'resume', 'extend_sessions', 'cancel']);
+
+function serializeLifecycleSnapshot(sub) {
+  return {
+    status: sub.status,
+    circle: sub.circle ? String(sub.circle) : null,
+    sessionCount: Number(sub.sessionCount || 0),
+    sessionsUsed: Number(sub.sessionsUsed || 0),
+    sessionsRemaining: Number(sub.sessionsRemaining || 0),
+    totalAmountMinor: Number(sub.totalAmountMinor || 0),
+    isScholarship: Boolean(sub.isScholarship),
+  };
+}
+
+router.patch('/admin/:id/lifecycle', protect, authorize('admin'), async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ error: 'معرّف الاشتراك غير صالح', code: 'INVALID_SUBSCRIPTION_ID' });
+    }
+
+    const action = String(req.body?.action || '').trim();
+    if (!LIFECYCLE_ACTIONS.has(action)) {
+      return res.status(400).json({
+        error: 'الإجراء يجب أن يكون: pause أو resume أو extend_sessions أو cancel',
+        code: 'INVALID_LIFECYCLE_ACTION',
+      });
+    }
+
+    const reason = String(req.body?.reason || '').trim();
+    if (reason.length < 10) {
+      return res.status(400).json({
+        error: 'سبب تعديل الاشتراك إلزامي (10 أحرف على الأقل)',
+        code: 'SUBSCRIPTION_LIFECYCLE_REASON_REQUIRED',
+      });
+    }
+
+    const subscription = await StudentSubscription.findById(req.params.id);
+    if (!subscription) {
+      return res.status(404).json({ error: 'الاشتراك غير موجود', code: 'SUBSCRIPTION_NOT_FOUND' });
+    }
+
+    const before = serializeLifecycleSnapshot(subscription);
+    const now = new Date();
+    let forfeitedSessions = 0;
+    let addedSessions = 0;
+
+    let oldCircleId = null;
+    if (action === 'pause') {
+      if (subscription.status !== 'active' && subscription.status !== 'placed') {
+        return res.status(409).json({
+          error: 'لا يمكن تجميد اشتراك في حالته الحالية',
+          code: 'SUBSCRIPTION_NOT_PAUSABLE',
+        });
+      }
+      subscription.status = 'paused';
+    } else if (action === 'resume') {
+      if (subscription.status !== 'paused') {
+        return res.status(409).json({
+          error: 'لا يمكن استئناف اشتراك غير مجمّد',
+          code: 'SUBSCRIPTION_NOT_PAUSED',
+        });
+      }
+      subscription.status = subscription.circle ? 'active' : 'awaiting_placement';
+    } else if (action === 'extend_sessions') {
+      const requested = Number(req.body?.sessions);
+      if (!Number.isInteger(requested) || requested < 1 || requested > 24) {
+        return res.status(400).json({
+          error: 'عدد الحصص التعويضية يجب أن يكون رقماً بين 1 و24',
+          code: 'INVALID_EXTENSION_AMOUNT',
+        });
+      }
+      addedSessions = requested;
+      subscription.sessionCount = Number(subscription.sessionCount || 0) + requested;
+      subscription.sessionsRemaining = Number(subscription.sessionsRemaining || 0) + requested;
+      // Free compensation sessions: the price snapshot is intentionally untouched.
+      if (['completed', 'expired'].includes(subscription.status) && subscription.sessionsRemaining > 0) {
+        subscription.status = subscription.circle ? 'active' : 'awaiting_placement';
+        subscription.completedAt = undefined;
+      }
+    } else {
+      if (['cancelled', 'expired'].includes(subscription.status)) {
+        return res.status(409).json({
+          error: 'الاشتراك ملغى أو منتهٍ بالفعل',
+          code: 'SUBSCRIPTION_TERMINAL_STATE',
+        });
+      }
+      forfeitedSessions = Number(subscription.sessionsRemaining || 0);
+      oldCircleId = subscription.circle;
+      subscription.status = 'cancelled';
+      subscription.circle = null;
+      subscription.cancelledAt = now;
+    }
+
+    const after = serializeLifecycleSnapshot(subscription);
+
+    const runUpdate = async (session) => {
+      const opts = session ? { session } : undefined;
+
+      // Fail-closed FIRST: write the audit record before mutating subscription/circle state.
+      let auditEntry;
+      try {
+        auditEntry = await logAdminAction({
+          req,
+          action: `subscription.lifecycle.${action}`,
+          entityType: 'student-subscription',
+          entityId: String(subscription._id),
+          reason,
+          metadata: {
+            action,
+            studentId: String(subscription.student || ''),
+            forfeitedSessions,
+            addedSessions,
+            billed: action === 'extend_sessions' ? false : undefined,
+          },
+          before,
+          after,
+          session,
+        });
+      } catch (auditError) {
+        if (auditError && typeof auditError === 'object' && !auditError.code) {
+          auditError.code = 'AUDIT_LOG_REQUIRED';
+        }
+        throw auditError;
+      }
+      if (!auditEntry && mongoose.connection.readyState === 1) {
+        const err = new Error('Subscription lifecycle audit record could not be written');
+        err.code = 'AUDIT_LOG_REQUIRED';
+        throw err;
+      }
+
+      const setFields = {
+        status: subscription.status,
+        circle: subscription.circle ?? null,
+        sessionCount: subscription.sessionCount,
+        sessionsRemaining: subscription.sessionsRemaining,
+      };
+      if (action === 'cancel') setFields.cancelledAt = now;
+      const update = { $set: setFields };
+      if (subscription.completedAt === undefined) update.$unset = { completedAt: 1 };
+
+      await StudentSubscription.updateOne({ _id: subscription._id }, update, opts);
+
+      if (action === 'cancel' && oldCircleId) {
+        const studentId = subscription.student;
+        await Promise.all([
+          GroupCircle.updateOne({ _id: oldCircleId }, { $pull: { students: studentId } }, opts),
+          User.updateOne({ _id: studentId, circle: oldCircleId }, { $unset: { circle: 1 } }, opts),
+          Session.updateMany(
+            { circle: oldCircleId, status: { $in: ['pending', 'accepted'] }, scheduledAt: { $gt: now } },
+            { $pull: { attendance: { student: studentId } } },
+            opts
+          ),
+        ]);
+      }
+    };
+
+    const canTransact = mongoose.connection.readyState === 1 && typeof mongoose.startSession === 'function';
+    if (canTransact) {
+      const session = await mongoose.startSession();
+      try {
+        await session.withTransaction(() => runUpdate(session));
+      } finally {
+        await session.endSession();
+      }
+    } else {
+      await runUpdate(null);
+    }
+
+    return res.json({
+      success: true,
+      action,
+      subscriptionId: String(subscription._id),
+      before,
+      after,
+      forfeitedSessions,
+      addedSessions,
+      billed: action === 'extend_sessions' ? false : null,
+    });
+  } catch (error) {
+    const status = error?.code === 'AUDIT_LOG_REQUIRED' ? 500 : (error?.status || 400);
+    return res.status(status).json({
+      error: error?.code === 'AUDIT_LOG_REQUIRED'
+        ? 'تعذر تسجيل تعديل الاشتراك — لم يُطبَّق أي تغيير'
+        : safeErrorMessage(error, status),
+      ...(error?.code ? { code: error.code } : {}),
     });
   }
 });

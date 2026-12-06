@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle, ArrowLeft, ArrowRight, CheckCircle2, Clock3, CreditCard,
-  Download, GraduationCap, Loader2, MessageCircle, Plus, RefreshCw, Sparkles, UsersRound,
+  Download, GraduationCap, Loader2, MessageCircle, Plus, RefreshCw, Sparkles, UsersRound, X,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import AdminDashboardShell from '../AdminDashboard/AdminDashboardShell';
@@ -72,6 +72,9 @@ export default function AdminSubscriptions() {
   const [forms, setForms] = useState({});
   const [loading, setLoading] = useState(true);
   const [ledgerLoading, setLedgerLoading] = useState(false);
+  // F15 — subscription lifecycle (pause / resume / extend / cancel).
+  const [lifecycleModal, setLifecycleModal] = useState(null);
+  const [lifecycleWorking, setLifecycleWorking] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [working, setWorking] = useState('');
   const [search, setSearch] = useState('');
@@ -112,6 +115,53 @@ export default function AdminSubscriptions() {
       setLedgerLoading(false);
     }
   }, [ledgerFocus, sectionFilter]);
+
+  const submitLifecycle = async () => {
+    if (!lifecycleModal || lifecycleWorking) return;
+    const reason = String(lifecycleModal.reason || '').trim();
+    if (reason.length < 10) {
+      toast.error(isRTL ? 'سبب التعديل إلزامي (10 أحرف على الأقل)' : 'A reason of at least 10 characters is required');
+      return;
+    }
+
+    const payload = { action: lifecycleModal.action, reason };
+    if (lifecycleModal.action === 'extend_sessions') {
+      const sessions = Number(lifecycleModal.sessions);
+      if (!Number.isInteger(sessions) || sessions < 1 || sessions > 24) {
+        toast.error(isRTL ? 'أدخل عدداً من الحصص بين 1 و24' : 'Enter a session count between 1 and 24');
+        return;
+      }
+      payload.sessions = sessions;
+    }
+
+    setLifecycleWorking(true);
+    try {
+      const result = await api.patch(
+        `/api/subscriptions/admin/${lifecycleModal.sub._id}/lifecycle`,
+        payload,
+        { auth: true }
+      );
+
+      if (lifecycleModal.action === 'cancel') {
+        toast.success(isRTL
+          ? `أُلغي الاشتراك، وسقط ${result?.forfeitedSessions ?? 0} حصة متبقية`
+          : `Subscription cancelled; ${result?.forfeitedSessions ?? 0} remaining sessions forfeited`);
+      } else if (lifecycleModal.action === 'extend_sessions') {
+        toast.success(isRTL
+          ? `أُضيفت ${result?.addedSessions ?? 0} حصة تعويضية بدون تحصيل مالي`
+          : `${result?.addedSessions ?? 0} free compensation sessions added`);
+      } else {
+        toast.success(isRTL ? 'تم تحديث حالة الاشتراك' : 'Subscription status updated');
+      }
+
+      setLifecycleModal(null);
+      await Promise.all([loadLedger().catch(() => {}), load().catch(() => {})]);
+    } catch (error) {
+      toast.error(error?.message || (isRTL ? 'تعذر تعديل الاشتراك' : 'Failed to update subscription'));
+    } finally {
+      setLifecycleWorking(false);
+    }
+  };
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -900,6 +950,22 @@ export default function AdminSubscriptions() {
                           </a>
                         ) : null}
 
+                        <button
+                          type="button"
+                          onClick={() => setLifecycleModal({
+                            sub,
+                            action: sub.status === 'paused'
+                              ? 'resume'
+                              : (['active', 'placed'].includes(sub.status) ? 'pause' : 'extend_sessions'),
+                            sessions: 1,
+                            reason: '',
+                          })}
+                          className="min-h-[44px] px-3 rounded-lg border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] text-xs font-bold text-[var(--wn-text-primary)] hover:border-[var(--wn-emerald)]"
+                          title={isRTL ? 'تجميد / استئناف / تمديد / إلغاء' : 'Pause / resume / extend / cancel'}
+                        >
+                          {isRTL ? 'إجراءات الباقة' : 'Plan actions'}
+                        </button>
+
                         {sub.student?._id ? (
                           <button
                             type="button"
@@ -1130,6 +1196,112 @@ export default function AdminSubscriptions() {
             })}
           </div>
         )}
+        {/* F15 — unified subscription lifecycle dialog */}
+        {lifecycleModal ? (
+          <div className="fixed inset-0 z-[110] flex items-center justify-center bg-black/50 p-4" role="dialog" aria-modal="true" aria-labelledby="sub-lifecycle-title">
+            <div className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-2xl border border-[var(--wn-border)] bg-[var(--wn-surface)] p-4 space-y-3">
+              <div className="flex items-start justify-between gap-2">
+                <h3 id="sub-lifecycle-title" className="font-bold text-[var(--wn-heading)]">
+                  {isRTL ? 'إجراءات الاشتراك' : 'Subscription lifecycle'}
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => { if (!lifecycleWorking) setLifecycleModal(null); }}
+                  aria-label={isRTL ? 'إغلاق' : 'Close'}
+                  className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg border border-[var(--wn-border)]"
+                >
+                  <X size={16} aria-hidden="true" />
+                </button>
+              </div>
+
+              <p className="text-xs text-[var(--wn-text-secondary)]">
+                {lifecycleModal.sub.student?.name || ps.awaitingCard.studentFallback}
+                {' · '}
+                {planName(lifecycleModal.sub)}
+                {' · '}
+                {isRTL
+                  ? `${lifecycleModal.sub.sessionsRemaining ?? 0} حصة متبقية`
+                  : `${lifecycleModal.sub.sessionsRemaining ?? 0} sessions left`}
+              </p>
+
+              <label className="block text-xs space-y-1">
+                <span className="font-semibold text-[var(--wn-heading)]">{isRTL ? 'الإجراء' : 'Action'}</span>
+                <select
+                  value={lifecycleModal.action}
+                  disabled={lifecycleWorking}
+                  onChange={(e) => setLifecycleModal((prev) => ({ ...prev, action: e.target.value }))}
+                  className="w-full min-h-[40px] rounded-lg border border-[var(--wn-border)] bg-[var(--wn-surface)] px-2 text-sm text-[var(--wn-text-primary)]"
+                >
+                  <option value="pause">{isRTL ? 'تجميد مؤقت' : 'Pause'}</option>
+                  <option value="resume">{isRTL ? 'استئناف' : 'Resume'}</option>
+                  <option value="extend_sessions">{isRTL ? 'إضافة حصص تعويضية (مجاناً)' : 'Add free compensation sessions'}</option>
+                  <option value="cancel">{isRTL ? 'إلغاء الاشتراك' : 'Cancel subscription'}</option>
+                </select>
+              </label>
+
+              {lifecycleModal.action === 'extend_sessions' ? (
+                <label className="block text-xs space-y-1">
+                  <span className="font-semibold text-[var(--wn-heading)]">{isRTL ? 'عدد الحصص (1–24)' : 'Sessions (1–24)'}</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={24}
+                    value={lifecycleModal.sessions}
+                    disabled={lifecycleWorking}
+                    onChange={(e) => setLifecycleModal((prev) => ({ ...prev, sessions: e.target.value }))}
+                    className="w-full min-h-[40px] rounded-lg border border-[var(--wn-border)] bg-[var(--wn-surface)] px-2 text-sm tabular-nums"
+                  />
+                  <span className="block text-[var(--wn-status-warn-text)] font-semibold">
+                    {isRTL ? 'تنبيه: تُضاف بدون تحصيل مالي ولن تتغير قيمة الباقة.' : 'Note: added free of charge; the package price is unchanged.'}
+                  </span>
+                </label>
+              ) : null}
+
+              {lifecycleModal.action === 'cancel' ? (
+                <p className="rounded-lg border border-[var(--wn-status-danger-border)] bg-[var(--wn-status-danger-bg)] text-[var(--wn-status-danger-text)] p-2.5 text-xs font-semibold">
+                  {isRTL
+                    ? `سيُلغى الاشتراك وتُسقط ${lifecycleModal.sub.sessionsRemaining ?? 0} حصة متبقية، ويُفك ارتباط الطالب بالحلقة.`
+                    : `The subscription will be cancelled, ${lifecycleModal.sub.sessionsRemaining ?? 0} remaining sessions forfeited, and the student detached from the circle.`}
+                </p>
+              ) : null}
+
+              <label className="block text-xs space-y-1">
+                <span className="font-semibold text-[var(--wn-heading)]">
+                  {isRTL ? 'سبب التعديل (إلزامي، 10 أحرف على الأقل)' : 'Reason (required, min 10 characters)'}
+                </span>
+                <textarea
+                  rows={3}
+                  value={lifecycleModal.reason}
+                  disabled={lifecycleWorking}
+                  onChange={(e) => setLifecycleModal((prev) => ({ ...prev, reason: e.target.value }))}
+                  placeholder={isRTL ? 'مثال: تجميد بطلب ولي الأمر لظرف صحي لمدة شهر.' : 'e.g. Paused at the guardian request for a month.'}
+                  className="w-full rounded-lg border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] p-2 text-sm text-[var(--wn-text-primary)]"
+                />
+              </label>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-[var(--wn-border)]">
+                <button
+                  type="button"
+                  disabled={lifecycleWorking}
+                  onClick={() => setLifecycleModal(null)}
+                  className="min-h-[44px] px-4 rounded-lg border border-[var(--wn-border)] text-xs font-bold text-[var(--wn-text-secondary)] disabled:opacity-50"
+                >
+                  {isRTL ? 'تراجع' : 'Cancel'}
+                </button>
+                <button
+                  type="button"
+                  disabled={lifecycleWorking}
+                  onClick={submitLifecycle}
+                  className="min-h-[44px] px-4 rounded-lg bg-[var(--wn-emerald)] text-[var(--wn-text-inverse)] text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  {lifecycleWorking ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : null}
+                  {isRTL ? 'تأكيد الإجراء' : 'Confirm'}
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : null}
+
         <p className="text-xs text-[var(--wn-text-tertiary)]">{ps.footerNote}</p>
       </div>
     </AdminDashboardShell>

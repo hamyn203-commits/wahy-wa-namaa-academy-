@@ -294,6 +294,13 @@ export default function AdminTrials() {
   const [pagination, setPagination] = useState({ page: 1, pages: 1, total: 0 });
   const [summary, setSummary] = useState(null);
   const [trials, setTrials] = useState([]);
+
+  /* OPS-11 — convert a trial request into a real student account + subscription. */
+  const [convertModal, setConvertModal] = useState(null);
+  const [converting, setConverting] = useState(false);
+  const [convertResult, setConvertResult] = useState(null);
+  const [convertPlan, setConvertPlan] = useState('focused');
+  const [convertPack, setConvertPack] = useState(8);
   const [teachers, setTeachers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
@@ -344,6 +351,78 @@ export default function AdminTrials() {
   useEffect(() => {
     if (ready) load();
   }, [ready, load]);
+
+  const openConvert = (trial) => {
+    setConvertResult(null);
+    setConvertPlan('focused');
+    setConvertPack(8);
+    setConvertModal({ trial });
+  };
+
+  const submitConvert = async () => {
+    if (!convertModal || converting) return;
+    const trial = convertModal.trial;
+    setConverting(true);
+    try {
+      const result = await api.post(
+        `/api/trials/admin/${trial._id}/convert-to-student`,
+        {
+          planKey: convertPlan,
+          sessionCount: Number(convertPack),
+          createSubscription: true,
+        },
+        { auth: true }
+      );
+      setConvertResult(result);
+      toast.success(result?.createdAccount
+        ? (isRTL ? 'تم إنشاء حساب الطالب وربطه بالطلب التجريبي' : 'Student account created and linked')
+        : (isRTL ? 'تم ربط الطلب بحساب الطالب الموجود' : 'Trial linked to the existing student account'));
+      await load();
+    } catch (error) {
+      if (error?.code === 'TRIAL_ALREADY_CONVERTED') {
+        toast.error(isRTL ? 'هذا الطلب مرتبط بحساب بالفعل' : 'This trial is already linked to an account');
+        await load();
+      } else {
+        toast.error(error?.message || (isRTL ? 'تعذر تحويل الطلب إلى طالب' : 'Conversion failed'));
+      }
+    } finally {
+      setConverting(false);
+    }
+  };
+
+  const buildPaymentWhatsAppHref = () => {
+    const result = convertResult;
+    if (!result?.paymentPath && !result?.passwordSetupPath) return '';
+    const rawPhone = String(result?.student?.phone || convertModal?.trial?.whatsappPhone || '').replace(/\D/g, '');
+    if (rawPhone.length < 8) return '';
+    const digits = rawPhone.startsWith('0') && rawPhone.length === 11 ? `2${rawPhone}` : rawPhone;
+    // The backend returns plain paths; localize them and keep query/hash intact.
+    const [pathPart, queryPart] = String(result.paymentPath || '').split('?');
+    const localizedPaymentPath = pathPart ? localizedPath(pathPart, locale) : '';
+    const paymentUrl = localizedPaymentPath
+      ? `${window.location.origin}${localizedPaymentPath}${queryPart ? `?${queryPart}` : ''}`
+      : '';
+
+    if (result.createdAccount && result.passwordSetupPath) {
+      const [setupPathPart, setupHashPart] = String(result.passwordSetupPath).split('#');
+      let finalHash = setupHashPart || '';
+      if (finalHash && localizedPaymentPath) {
+        const hashParams = new URLSearchParams(finalHash);
+        hashParams.set('next', `${localizedPaymentPath}${queryPart ? `?${queryPart}` : ''}`);
+        finalHash = hashParams.toString();
+      }
+      const setupUrl = `${window.location.origin}${localizedPath(setupPathPart || '/reset-password', locale)}${finalHash ? `#${finalHash}` : ''}`;
+      const text = isRTL
+        ? `السلام عليكم ${result.student?.name || ''}، تم تجهيز حسابك في أكاديمية وَحْيٌ وَنَمَاء بعد الحصة التجريبية.\n١) اضغط الرابط التالي لتعيين كلمة مرور حسابك وتفعيله مباشرة:\n${setupUrl}${paymentUrl ? `\n٢) ثم إتمام الاشتراك ورفع إيصال التحويل من هنا:\n${paymentUrl}` : ''}`
+        : `Hello ${result.student?.name || ''}, your Wahy Wa Namaa Academy account is ready.\n1) Set your password here:\n${setupUrl}${paymentUrl ? `\n2) Complete your subscription here:\n${paymentUrl}` : ''}`;
+      return `https://wa.me/${digits}?text=${encodeURIComponent(text)}`;
+    }
+
+    const text = isRTL
+      ? `السلام عليكم ${result.student?.name || ''}، تم ربط طلبك في أكاديمية وَحْيٌ وَنَمَاء. لإتمام اشتراكك يرجى فتح الرابط التالي ورفع إيصال التحويل:\n${paymentUrl}`
+      : `Hello ${result.student?.name || ''}, your Wahy Wa Namaa Academy subscription is ready. Open this link and upload the transfer receipt:\n${paymentUrl}`;
+    return `https://wa.me/${digits}?text=${encodeURIComponent(text)}`;
+  };
 
   const exportTrialsCsv = () => {
     if (!trials.length) {
@@ -661,12 +740,29 @@ export default function AdminTrials() {
                         <button
                           type="button"
                           onClick={() => dossierRef.current?.openStudent(trial.studentUser._id || trial.studentUser)}
-                          className="inline-flex items-center gap-1 text-[var(--wn-emerald)] font-semibold hover:underline"
+                          className="inline-flex items-center gap-1 rounded-full border border-[var(--wn-status-success-border)] bg-[var(--wn-status-success-bg)] text-[var(--wn-status-success-text)] px-2 py-0.5 font-semibold hover:underline"
                         >
                           <UserCheck size={12} aria-hidden="true" />
-                          {formatMsg(pt.card.linkedAccount, { name: trial.studentUser.name || trial.studentUser.email || pt.card.studentFallback })}
+                          {isRTL
+                            ? `مرتبط بحساب طالب ✓ (${trial.studentUser.name || trial.studentUser.email || pt.card.studentFallback})`
+                            : `Linked to student ✓ (${trial.studentUser.name || trial.studentUser.email || pt.card.studentFallback})`}
                         </button>
-                      ) : pt.card.noAccount}
+                      ) : (
+                        <span className="inline-flex flex-wrap items-center gap-2">
+                          <span className="inline-flex items-center gap-1 rounded-full border border-[var(--wn-status-warn-border)] bg-[var(--wn-status-warn-bg)] text-[var(--wn-status-warn-text)] px-2 py-0.5 font-bold">
+                            <AlertTriangle size={12} aria-hidden="true" />
+                            {isRTL ? 'غير مرتبط بحساب ⚠' : 'No student account ⚠'}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => openConvert(trial)}
+                            className="min-h-[34px] px-2.5 rounded-lg bg-[var(--wn-emerald)] text-[var(--wn-text-inverse)] text-xs font-bold inline-flex items-center gap-1"
+                          >
+                            <Sparkles size={12} aria-hidden="true" />
+                            {isRTL ? 'تحويل إلى طالب وبدء الاشتراك' : 'Convert to student & start'}
+                          </button>
+                        </span>
+                      )}
                       {trial.referenceNumber ? <> · {pt.card.refPrefix} <span dir="ltr">{trial.referenceNumber}</span></> : null}
                       {' · '}{formatDate(trial.createdAt, intlLocale, dash, true)}
                     </p>
@@ -877,6 +973,126 @@ export default function AdminTrials() {
                 {isCancelling ? pt.cancelModal.confirming : pt.cancelModal.confirm}
               </button>
             </div>
+          </div>
+        ) : null}
+      </Modal>
+
+      {/* OPS-11 — convert a trial request into a student account + pending subscription */}
+      <Modal
+        isOpen={Boolean(convertModal)}
+        onClose={() => { if (!converting) { setConvertModal(null); setConvertResult(null); } }}
+        title={isRTL ? 'تحويل طلب تجريبي إلى طالب' : 'Convert trial to student'}
+        disableClose={converting}
+      >
+        {convertModal ? (
+          <div className="space-y-4 text-sm text-[var(--wn-text-secondary)]">
+            {convertResult ? (
+              <>
+                <div className="rounded-xl border border-[var(--wn-status-success-border)] bg-[var(--wn-status-success-bg)] text-[var(--wn-status-success-text)] p-3 text-xs space-y-1">
+                  <p className="font-bold">
+                    {convertResult.createdAccount
+                      ? (isRTL ? 'تم إنشاء حساب الطالب بنجاح' : 'Student account created')
+                      : (isRTL ? 'تم ربط الطلب بحساب موجود' : 'Linked to an existing account')}
+                  </p>
+                  <p>{isRTL ? 'الاسم: ' : 'Name: '}{convertResult.student?.name}</p>
+                  <p>{isRTL ? 'البريد: ' : 'Email: '}<span dir="ltr">{convertResult.student?.email}</span></p>
+                  {convertResult.subscriptionId ? (
+                    <p>{isRTL ? 'اشتراك مبدئي بانتظار الدفع: ' : 'Pending subscription: '}<span className="font-mono" dir="ltr">{convertResult.subscriptionId}</span></p>
+                  ) : null}
+                  <p className="font-semibold">
+                    {convertResult.createdAccount
+                      ? (isRTL
+                        ? 'ملاحظة: رابط واتساب يتضمن رابطاً لمرة واحدة لتعيين كلمة المرور ثم التوجيه لإتمام الاشتراك.'
+                        : 'Note: the WhatsApp message includes a single-use password setup link followed by checkout.')
+                      : (isRTL
+                        ? 'ملاحظة: الطالب يملك حساباً مسبقاً ويمكنه الدخول بكلمة مروره الحالية.'
+                        : 'Note: the student already has an account and can sign in with their existing password.')}
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-[var(--wn-border)]">
+                  {buildPaymentWhatsAppHref() ? (
+                    <a
+                      href={buildPaymentWhatsAppHref()}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="min-h-[44px] px-4 rounded-lg bg-[var(--wn-emerald)] text-[var(--wn-text-inverse)] text-xs font-bold inline-flex items-center gap-1.5"
+                    >
+                      <MessageCircle size={14} aria-hidden="true" />
+                      {isRTL ? 'إرسال رابط إتمام الاشتراك عبر واتساب' : 'Send payment link via WhatsApp'}
+                    </a>
+                  ) : null}
+                  <button
+                    type="button"
+                    onClick={() => { setConvertModal(null); setConvertResult(null); }}
+                    className="min-h-[44px] px-4 rounded-lg border border-[var(--wn-border)] text-xs font-bold"
+                  >
+                    {isRTL ? 'إغلاق' : 'Close'}
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <p>
+                  {isRTL
+                    ? `سيتم تحويل طلب «${convertModal.trial.studentName}» إلى حساب طالب، مع اشتراك مبدئي بانتظار الدفع.`
+                    : `This will convert "${convertModal.trial.studentName}" into a student account with a pending subscription.`}
+                </p>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <label className="block text-xs font-bold text-[var(--wn-heading)] space-y-1">
+                    <span>{isRTL ? 'الباقة' : 'Plan'}</span>
+                    <select
+                      value={convertPlan}
+                      disabled={converting}
+                      onChange={(e) => {
+                        setConvertPlan(e.target.value);
+                        setConvertPack(e.target.value.startsWith('private') ? 4 : 8);
+                      }}
+                      className="w-full min-h-[44px] rounded-lg border border-[var(--wn-border-strong)] bg-[var(--wn-surface)] px-3 py-2 text-sm"
+                    >
+                      <option value="focused">{isRTL ? 'الحلقة الجماعية المركّزة' : 'Focused group'}</option>
+                      <option value="mini">{isRTL ? 'حلقة الإخوة والثنائية' : 'Siblings & dual'}</option>
+                      <option value="private">{isRTL ? 'الفردية (1-on-1)' : 'Private 1-on-1'}</option>
+                      <option value="private_intensive">{isRTL ? 'الفردية المكثّفة / الإجازة' : 'Intensive / Ijazah'}</option>
+                    </select>
+                  </label>
+                  <label className="block text-xs font-bold text-[var(--wn-heading)] space-y-1">
+                    <span>{isRTL ? 'عدد الحصص' : 'Sessions'}</span>
+                    <select
+                      value={convertPack}
+                      disabled={converting}
+                      onChange={(e) => setConvertPack(Number(e.target.value))}
+                      className="w-full min-h-[44px] rounded-lg border border-[var(--wn-border-strong)] bg-[var(--wn-surface)] px-3 py-2 text-sm"
+                    >
+                      {(convertPlan.startsWith('private') ? [4, 8, 12, 24] : [8, 12, 24]).map((pack) => (
+                        <option key={pack} value={pack}>{pack}</option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+
+                <div className="flex justify-end gap-2 pt-2 border-t border-[var(--wn-border)]">
+                  <button
+                    type="button"
+                    disabled={converting}
+                    onClick={() => setConvertModal(null)}
+                    className="min-h-[44px] px-4 rounded-lg border border-[var(--wn-border)] text-xs font-bold disabled:opacity-50"
+                  >
+                    {isRTL ? 'تراجع' : 'Cancel'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={converting}
+                    onClick={submitConvert}
+                    className="min-h-[44px] px-4 rounded-lg bg-[var(--wn-emerald)] text-[var(--wn-text-inverse)] text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-50"
+                  >
+                    {converting ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : <Sparkles size={14} aria-hidden="true" />}
+                    {isRTL ? 'تحويل الآن' : 'Convert now'}
+                  </button>
+                </div>
+              </>
+            )}
           </div>
         ) : null}
       </Modal>

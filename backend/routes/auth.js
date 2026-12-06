@@ -1566,6 +1566,7 @@ router.post('/reset-password', async (req, res) => {
     }
 
     user.password = newPassword;
+    user.mustChangePassword = false;
     user.passwordResetToken = undefined;
     user.passwordResetExpires = undefined;
     user.failedLoginAttempts = 0;

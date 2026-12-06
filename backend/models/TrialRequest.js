@@ -122,6 +122,13 @@ const TrialRequestSchema = new mongoose.Schema({
   notes: {
     type: String,
     default: ''
+  },
+  convertedAt: {
+    type: Date
+  },
+  convertedBy: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'User'
   }
 }, { timestamps: true });
 

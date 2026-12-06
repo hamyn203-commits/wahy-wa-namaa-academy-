@@ -69,6 +69,10 @@ export default function AdminWithdrawalsTab({
   const [copiedKey, setCopiedKey] = useState('');
   const [ledgerModal, setLedgerModal] = useState(null);
   const [submittingLedger, setSubmittingLedger] = useState(false);
+  // F20 — the real available balance, so a deduction can never silently go negative.
+  const [teacherBalance, setTeacherBalance] = useState(null);
+  const [balanceLoading, setBalanceLoading] = useState(false);
+  const [allowNegativeBalance, setAllowNegativeBalance] = useState(false);
 
   const loadOverview = useCallback(async () => {
     setLoadingOverview(true);
@@ -112,6 +116,8 @@ export default function AdminWithdrawalsTab({
   };
 
   const openLedgerModal = (kind = 'bonus') => {
+    setAllowNegativeBalance(false);
+    setTeacherBalance(null);
     setLedgerModal({
       kind,
       teacherId: approvedTeachers[0]?._id || '',
@@ -121,6 +127,34 @@ export default function AdminWithdrawalsTab({
       idempotencyKey: makeIdempotencyKey(),
     });
   };
+
+  // Load the selected teacher's available balance whenever the dialog changes.
+  useEffect(() => {
+    const teacherId = ledgerModal?.teacherId;
+    if (!teacherId || ledgerModal?.kind !== 'deduction') {
+      setTeacherBalance(null);
+      return undefined;
+    }
+    let cancelled = false;
+    setBalanceLoading(true);
+    (async () => {
+      try {
+        const result = await api.get(`/api/finance/admin/teachers/${teacherId}/balance`, { auth: true });
+        if (!cancelled) setTeacherBalance(result?.balances || null);
+      } catch {
+        if (!cancelled) setTeacherBalance(null);
+      } finally {
+        if (!cancelled) setBalanceLoading(false);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [ledgerModal?.teacherId, ledgerModal?.kind]);
+
+  const availableBalance = Number(teacherBalance?.[ledgerModal?.currency || 'EGP']?.available || 0);
+  const deductionShortfall = ledgerModal?.kind === 'deduction'
+    ? Math.round((Number(ledgerModal?.amount || 0) - availableBalance) * 100) / 100
+    : 0;
+  const exceedsBalance = deductionShortfall > 0;
 
   const submitLedgerAdjustment = async (e) => {
     e.preventDefault();
@@ -150,6 +184,8 @@ export default function AdminWithdrawalsTab({
         currency: ledgerModal.currency,
         reason: ledgerModal.reason.trim(),
         idempotencyKey: ledgerModal.idempotencyKey,
+        // F20: only sent when the admin explicitly acknowledged a negative wallet.
+        ...(ledgerModal.kind === 'deduction' && allowNegativeBalance ? { allowNegativeBalance: true } : {}),
       }, { auth: true });
       toast.success(
         ledgerModal.kind === 'bonus'
@@ -159,7 +195,14 @@ export default function AdminWithdrawalsTab({
       setLedgerModal(null);
       await handleRefreshAll();
     } catch (err) {
-      toast.error(err.message || (isRTL ? 'تعذر تسجيل القيد المالي' : 'Failed to record ledger entry'));
+      if (err?.code === 'DEDUCTION_EXCEEDS_AVAILABLE_BALANCE') {
+        setAllowNegativeBalance(false);
+        toast.error(isRTL
+          ? `الخصم يتجاوز الرصيد المتاح (${err?.details?.available ?? availableBalance} ${ledgerModal.currency}). الزيادة: ${err?.details?.excess ?? deductionShortfall}`
+          : `Deduction exceeds the available balance. Excess: ${err?.details?.excess ?? deductionShortfall}`);
+      } else {
+        toast.error(err.message || (isRTL ? 'تعذر تسجيل القيد المالي' : 'Failed to record ledger entry'));
+      }
     } finally {
       setSubmittingLedger(false);
     }
@@ -709,6 +752,41 @@ export default function AdminWithdrawalsTab({
                 </select>
               </label>
             </div>
+
+            {/* F20 — real available balance, and an explicit acknowledgement before an overdraft */}
+            {ledgerModal.kind === 'deduction' ? (
+              <div className="rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] p-3 text-xs space-y-2">
+                <p className="flex items-center justify-between gap-2 font-semibold text-[var(--wn-heading)]">
+                  <span>{isRTL ? 'الرصيد المتاح للسحب' : 'Available balance'}</span>
+                  <span className="tabular-nums">
+                    {balanceLoading ? '…' : `${availableBalance.toFixed(2)} ${ledgerModal.currency}`}
+                  </span>
+                </p>
+
+                {exceedsBalance ? (
+                  <div role="alert" className="rounded-lg border border-[var(--wn-status-danger-border)] bg-[var(--wn-status-danger-bg)] text-[var(--wn-status-danger-text)] p-2.5 space-y-2 font-semibold">
+                    <p>
+                      {isRTL
+                        ? `مبلغ الخصم يتجاوز الرصيد المتاح بمقدار ${deductionShortfall.toFixed(2)} ${ledgerModal.currency}.`
+                        : `The deduction exceeds the available balance by ${deductionShortfall.toFixed(2)} ${ledgerModal.currency}.`}
+                    </p>
+                    <label className="flex items-start gap-2 font-normal">
+                      <input
+                        type="checkbox"
+                        checked={allowNegativeBalance}
+                        onChange={(e) => setAllowNegativeBalance(e.target.checked)}
+                        className="mt-0.5"
+                      />
+                      <span>
+                        {isRTL
+                          ? 'أقرّ بأن رصيد المعلم سيصبح سالباً وأتحمّل مسؤولية هذا القيد.'
+                          : 'I acknowledge the teacher wallet will go negative and accept responsibility for this entry.'}
+                      </span>
+                    </label>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
 
             <label className="block text-xs font-bold text-[var(--wn-heading)] space-y-1">
               <span>{isRTL ? 'سبب القيد في سجل التدقيق (إلزامي)' : 'Mandatory Audit Reason'}</span>

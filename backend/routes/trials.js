@@ -11,6 +11,11 @@ const meetingService = require('../services/meetingService');
 const { notifyUser, notifyAdmins, notifyTeacherForSessionRequest } = require('../utils/notify');
 const { logAdminAction } = require('../services/adminAudit');
 const { linkVisitToLead } = require('../services/analyticsIntel');
+const StudentSubscription = require('../models/StudentSubscription');
+const IdentityLink = require('../models/IdentityLink');
+const { normalizePhone: normalizeStoredPhone, syntheticPhoneEmail } = require('../utils/phone');
+const { getPlan: getSubscriptionTier, isActivePlan, quoteSubscription } = require('../config/subscriptionPlans');
+const crypto = require('crypto');
 const {
   parseRequestedDateTime,
   teacherAvailabilityDecision,
@@ -89,12 +94,30 @@ function resolvePreferredSchedule(body = {}) {
 
 const isObjectIdLike = (value) => mongoose.Types.ObjectId.isValid(String(value || ''));
 
-// Resolve the platform student account for a trial request strictly via explicit authenticated link.
+// Resolve the platform student account for a trial request.
+// OPS-11: previously this only looked at `trial.studentUser`, so a trial whose
+// student already had an account (same email/phone) could create a duplicate.
 async function findStudentUserForTrial(trial) {
   if (trial?.studentUser) {
     const linked = await User.findById(trial.studentUser);
     if (linked && linked.role === 'student') return linked;
   }
+
+  const email = String(trial?.email || '').trim().toLowerCase();
+  if (email) {
+    const byEmail = await User.findOne({ email, role: 'student' });
+    if (byEmail) return byEmail;
+  }
+
+  const rawPhone = String(trial?.whatsappPhone || trial?.phone || '').trim();
+  if (rawPhone) {
+    const normalized = normalizeStoredPhone(rawPhone);
+    const phoneFilter = [{ phone: rawPhone }];
+    if (normalized) phoneFilter.push({ phoneNormalized: normalized });
+    const byPhone = await User.findOne({ role: 'student', $or: phoneFilter });
+    if (byPhone) return byPhone;
+  }
+
   return null;
 }
 
@@ -761,6 +784,241 @@ router.get('/by-session/:sessionId', protect, authorize('admin', 'teacher'), asy
 // @route   GET /api/trials/:id
 // @desc    Get trial request details
 // @access  Protected (admin, teacher)
+/**
+ * OPS-11 — turn a trial request into a real student account (and optionally an
+ * initial `pending_payment` subscription), in one admin action.
+ */
+router.post('/admin/:id/convert-to-student', protect, authorize('admin'), async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ error: 'معرّف الطلب غير صالح', code: 'INVALID_TRIAL_ID' });
+    }
+
+    const trial = await TrialRequest.findById(req.params.id);
+    if (!trial) return res.status(404).json({ error: 'طلب الحصة التجريبية غير موجود', code: 'TRIAL_NOT_FOUND' });
+
+    if (['cancelled'].includes(trial.status)) {
+      return res.status(409).json({
+        error: 'لا يمكن تحويل طلب تجريبي ملغى إلى طالب',
+        code: 'TRIAL_CANCELLED',
+      });
+    }
+
+    // Idempotency: an already-converted trial must not create a second account.
+    if (trial.studentUser) {
+      const already = await User.findById(trial.studentUser).select('_id name email').lean();
+      if (already) {
+        return res.status(409).json({
+          error: 'هذا الطلب التجريبي مرتبط بحساب طالب بالفعل',
+          code: 'TRIAL_ALREADY_CONVERTED',
+          studentId: String(already._id),
+        });
+      }
+    }
+
+    const shouldCreateSubscription = req.body?.createSubscription !== false;
+    let selectedQuote = null;
+    if (shouldCreateSubscription) {
+      const planKey = String(req.body?.planKey || 'focused').trim();
+      const plan = isActivePlan(planKey) ? getSubscriptionTier(planKey) : null;
+      if (!plan) {
+        return res.status(400).json({ error: 'باقة الاشتراك غير معروفة', code: 'INVALID_PLAN_KEY' });
+      }
+      const requestedPack = Number(req.body?.sessionCount);
+      const sessionCount = plan.allowedSessionPacks.includes(requestedPack)
+        ? requestedPack
+        : plan.allowedSessionPacks[0];
+      const rawCountry = String(trial.country || '').trim().toUpperCase();
+      const countryCode = (!rawCountry || rawCountry === 'EG' || trial.country === 'مصر') ? 'EG' : rawCountry;
+      selectedQuote = quoteSubscription({ planKey: plan.key, sessionCount, countryCode });
+    }
+
+    const rawPhone = String(trial.whatsappPhone || trial.phone || '').trim();
+    const storedPhone = normalizeStoredPhone(rawPhone);
+    const email = String(trial.email || '').trim().toLowerCase();
+    const enrollmentSection = trial.gender === 'female' ? 'ladies' : 'men_children';
+
+    let student = await findStudentUserForTrial(trial);
+    let createdAccount = false;
+    let rawSetupToken = '';
+
+    if (!student) {
+      const accountEmail = email || (storedPhone ? syntheticPhoneEmail(storedPhone, 'student') : '');
+      if (!accountEmail) {
+        return res.status(400).json({
+          error: 'لا يوجد بريد أو رقم هاتف صالح لإنشاء حساب الطالب',
+          code: 'TRIAL_CONTACT_MISSING',
+        });
+      }
+
+      const emailOwner = await User.findOne({ email: accountEmail }).select('role');
+      if (emailOwner && emailOwner.role !== 'student') {
+        return res.status(409).json({
+          error: 'البريد مستخدم بحساب آخر غير الطلاب — استخدم بريداً مختلفاً',
+          code: 'EMAIL_IN_USE_BY_OTHER_ROLE',
+        });
+      }
+
+      const isMinor = Number(trial.age) > 0 && Number(trial.age) < 18;
+      // Random placeholder password; a 72h single-use setup token lets the learner/parent
+      // set their own password directly from WhatsApp (works even for phone-only trials).
+      const generatedPassword = crypto.randomBytes(24).toString('base64url');
+      rawSetupToken = crypto.randomBytes(32).toString('hex');
+      const hashedSetupToken = crypto.createHash('sha256').update(rawSetupToken).digest('hex');
+
+      student = await User.create({
+        name: String(trial.studentName || 'طالب').trim().slice(0, 100),
+        email: accountEmail,
+        password: generatedPassword,
+        role: 'student',
+        enrollmentSection,
+        phone: rawPhone || undefined,
+        phoneNormalized: storedPhone || undefined,
+        whatsappPhone: rawPhone || undefined,
+        phoneVerified: false,
+        mustChangePassword: true,
+        passwordResetToken: hashedSetupToken,
+        passwordResetExpires: new Date(Date.now() + 72 * 60 * 60 * 1000),
+        isActive: true,
+        ...(Number(trial.age) > 0 ? { age: Number(trial.age) } : {}),
+        ...(trial.gender ? { gender: trial.gender } : {}),
+        ...(trial.preferredTrack ? { preferredTrack: trial.preferredTrack } : {}),
+        ...(trial.currentLevel ? { currentLevel: trial.currentLevel } : {}),
+        ...(isMinor && trial.guardianName ? {
+          guardianContact: {
+            name: String(trial.guardianName).slice(0, 100),
+            phone: rawPhone.slice(0, 32),
+            relationship: 'guardian',
+          },
+        } : {}),
+        onboarding: { required: false, completed: true },
+      });
+      createdAccount = true;
+    }
+
+    const previousStudentUser = trial.studentUser ? String(trial.studentUser) : null;
+
+    trial.studentUser = student._id;
+    trial.convertedAt = new Date();
+    trial.convertedBy = req.user.id;
+    await trial.save();
+
+    // Attach the (already scheduled) trial session to the new account.
+    if (trial.scheduledSession) {
+      await Session.updateOne(
+        { _id: trial.scheduledSession, $or: [{ student: { $exists: false } }, { student: null }] },
+        { $set: { student: student._id } }
+      ).catch(() => {});
+    }
+
+    // Bridge the analytics identity: visit → trial lead → student account.
+    try {
+      const trialLink = await IdentityLink.findOne({ leadType: 'trial', leadId: trial._id }).lean();
+      if (trialLink?.visitorId) {
+        await linkVisitToLead({
+          visitorId: trialLink.visitorId,
+          sessionId: trialLink.sessionId,
+          leadType: 'student',
+          leadId: student._id,
+          userId: student._id,
+          phone: student.phone,
+          email: student.email,
+          name: student.name,
+          req,
+        });
+      }
+    } catch (linkError) {
+      console.warn('[analytics] trial→student identity link failed:', linkError?.message || linkError);
+    }
+
+    let subscription = null;
+    if (shouldCreateSubscription && selectedQuote) {
+      const existingPending = await StudentSubscription.findOne({
+        student: student._id,
+        status: 'pending_payment',
+      });
+
+      if (existingPending) {
+        subscription = existingPending;
+      } else {
+        const { plan } = selectedQuote;
+        subscription = await StudentSubscription.create({
+          student: student._id,
+          planKey: plan.key,
+          section: enrollmentSection,
+          sessionCount: selectedQuote.sessionCount,
+          sessionsUsed: 0,
+          sessionsRemaining: selectedQuote.sessionCount,
+          currency: selectedQuote.currency,
+          pricingRegion: selectedQuote.region,
+          countryCode: selectedQuote.countryCode,
+          pricePerSessionMinor: selectedQuote.pricePerSessionMinor,
+          totalAmountMinor: selectedQuote.totalAmountMinor,
+          status: 'pending_payment',
+          preferredTeacher: trial.assignedTeacher || undefined,
+          pricingSnapshot: {
+            minStudents: plan.minStudents,
+            maxStudents: plan.maxStudents,
+            durationMinMinutes: plan.durationMinMinutes,
+            durationMaxMinutes: plan.durationMaxMinutes,
+            nameAr: plan.name.ar,
+            nameEn: plan.name.en,
+            durationLabelAr: plan.durationLabel.ar,
+            durationLabelEn: plan.durationLabel.en,
+          },
+          selectedAt: new Date(),
+        });
+      }
+    }
+
+    const paymentPath = subscription
+      ? `/payment/manual?subscription=${subscription._id}&student=${student._id}`
+      : '';
+    const passwordSetupPath = createdAccount && rawSetupToken
+      ? `/reset-password#token=${encodeURIComponent(rawSetupToken)}${paymentPath ? `&next=${encodeURIComponent(paymentPath)}` : ''}`
+      : '';
+
+    await logAdminAction({
+      req,
+      action: 'trial.converted_to_student',
+      entityType: 'trial',
+      entityId: String(trial._id),
+      reason: 'تحويل طلب حصة تجريبية إلى حساب طالب',
+      metadata: {
+        studentId: String(student._id),
+        createdAccount,
+        subscriptionId: subscription ? String(subscription._id) : null,
+        planKey: subscription ? subscription.planKey : null,
+      },
+      before: { studentUser: previousStudentUser, status: trial.status },
+      after: { studentId: String(student._id), subscriptionStatus: subscription ? subscription.status : null },
+    });
+
+    return res.json({
+      success: true,
+      trialId: String(trial._id),
+      studentId: String(student._id),
+      createdAccount,
+      linkedExistingAccount: !createdAccount,
+      subscriptionId: subscription ? String(subscription._id) : null,
+      paymentPath,
+      ...(passwordSetupPath ? { passwordSetupPath } : {}),
+      student: {
+        _id: student._id,
+        name: student.name,
+        email: student.email,
+        phone: student.phone || '',
+      },
+    });
+  } catch (error) {
+    const status = error?.status || 400;
+    return res.status(status).json({
+      error: safeErrorMessage(error, status),
+      ...(error?.code ? { code: error.code } : {}),
+    });
+  }
+});
+
 router.get('/:id', protect, authorize('admin', 'teacher'), async (req, res) => {
   try {
     if (!isObjectIdLike(req.params.id)) {

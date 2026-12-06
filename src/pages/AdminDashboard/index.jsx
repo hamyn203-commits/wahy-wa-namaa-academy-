@@ -2011,7 +2011,12 @@ export default function AdminDashboard() {
             onOpenHomeworkAudio={openStudentHomeworkAudio}
             onMessageStudent={(studentId) => { closeStudentDossier(); setSupportStudent(studentId); setTab('messages'); }}
             onUpdateStudent={updateStudentAdminProfile}
-            onDeleteStudent={(id, label) => deleteItem('student', id, label)}
+            // OPS-05: the dossier owns the impact preview + mandatory-reason flow;
+            // this callback only closes the drawer and refreshes the directory.
+            onDeleteStudent={async (id) => {
+              if (String(studentDossier?.student?._id) === String(id)) closeStudentDossier();
+              await load();
+            }}
             onRefreshStudent={openStudentDossier}
             onNavigateSubscriptions={() => {
               closeStudentDossier();

@@ -18,6 +18,10 @@ const TeacherUpdate = require('../models/TeacherUpdate');
 const AdminAuditLog = require('../models/AdminAuditLog');
 const StudentSubscription = require('../models/StudentSubscription');
 const GroupCircle = require('../models/GroupCircle');
+const ChatMessage = require('../models/ChatMessage');
+const HomeworkSubmission = require('../models/HomeworkSubmission');
+const SupportMessage = require('../models/SupportMessage');
+const { deleteStoredReference } = require('../utils/storageLifecycle');
 const { getPlan: getSubscriptionPlan } = require('../config/subscriptionPlans');
 const { protect, authorize } = require('../middleware/auth');
 const { maskPhone } = require('../utils/phone');
@@ -1202,59 +1206,243 @@ router.put('/students/:id', async (req, res) => {
   }
 });
 
+/**
+ * OPS-05: what exactly will be affected if this student is removed?
+ * Shown to the admin in the confirmation dialog BEFORE the destructive click.
+ */
+async function buildStudentImpact(studentId) {
+  const now = new Date();
+  const [
+    activeSubscriptions,
+    upcomingSessions,
+    homeworkSubmissions,
+    chatMessages,
+    supportMessages,
+    enrollments,
+  ] = await Promise.all([
+    StudentSubscription.countDocuments({
+      student: studentId,
+      status: { $in: ['placed', 'active', 'paused', 'awaiting_placement', 'pending_payment'] },
+    }),
+    Session.countDocuments({
+      student: studentId,
+      status: { $in: ['pending', 'accepted', 'scheduled'] },
+      scheduledAt: { $gte: now },
+    }),
+    HomeworkSubmission.countDocuments({ student: studentId }),
+    ChatMessage.countDocuments({ author: studentId }),
+    SupportMessage.countDocuments({ student: studentId }),
+    Enrollment.countDocuments({ student: studentId, status: { $ne: 'cancelled' } }),
+  ]);
+
+  return {
+    activeSubscriptions: Number(activeSubscriptions) || 0,
+    upcomingSessions: Number(upcomingSessions) || 0,
+    homeworkSubmissions: Number(homeworkSubmissions) || 0,
+    chatMessages: Number(chatMessages) || 0,
+    supportMessages: Number(supportMessages) || 0,
+    enrollments: Number(enrollments) || 0,
+  };
+}
+
+router.get('/students/:id/impact', async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ error: 'معرّف الطالب غير صالح' });
+    }
+    const student = await User.findOne({ _id: req.params.id, role: 'student' }).select('name email').lean();
+    if (!student) return res.status(404).json({ error: 'الطالب غير موجود' });
+
+    const impact = await buildStudentImpact(student._id);
+    return res.json({
+      studentId: String(student._id),
+      studentName: student.name || '',
+      studentEmail: student.email || '',
+      impact,
+    });
+  } catch (error) {
+    return res.status(400).json({ error: safeErrorMessage(error, 400) });
+  }
+});
+
 router.delete('/students/:id', async (req, res) => {
   try {
-    if (isMockMode && !isDBConnected()) {
-      const mockStudent = findMockUserById(req.params.id);
-      if (!mockStudent || mockStudent.role !== 'student') {
-        return res.status(404).json({ error: 'الطالب غير موجود' });
-      }
-      deleteMockUser(req.params.id);
-      return res.json({ success: true, deletedId: String(req.params.id) });
+    // OPS-05: a written reason is mandatory, and only from the JSON body.
+    const reason = String(req.body?.reason || '').trim();
+    if (reason.length < 10) {
+      return res.status(400).json({
+        error: 'سبب إزالة حساب الطالب إلزامي (10 أحرف على الأقل)',
+        code: 'STUDENT_DELETE_REASON_REQUIRED',
+      });
     }
+
+    // Safe by default: deactivate. Permanent removal must be explicitly requested
+    // AND confirmed by typing the confirmation word in the UI.
+    const mode = req.body?.mode === 'purge' ? 'purge' : 'deactivate';
+    if (mode === 'purge' && String(req.body?.confirmationText || '').trim().toUpperCase() !== 'PURGE') {
+      return res.status(400).json({
+        error: 'الحذف النهائي يتطلب تأكيداً صريحاً بكتابة PURGE',
+        code: 'STUDENT_PURGE_CONFIRMATION_REQUIRED',
+      });
+    }
+
     if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
       return res.status(400).json({ error: 'Invalid student id' });
     }
+
     const student = await User.findOne({ _id: req.params.id, role: 'student' });
     if (!student) return res.status(404).json({ error: 'الطالب غير موجود' });
 
     const studentId = student._id;
-    const studentName = student.name;
-    const studentEmail = student.email;
+    const snapshot = {
+      name: student.name || '',
+      email: student.email || '',
+      isMinor: Number(student.age) > 0 && Number(student.age) < 18,
+    };
 
-    await Promise.all([
-      GroupCircle.updateMany({ students: studentId }, { $pull: { students: studentId } }),
-      Guardian.updateMany({ 'children.student': studentId }, { $pull: { children: { student: studentId } } }),
-      GuardianInvitation.updateMany({ student: studentId, status: 'pending' }, { $set: { status: 'cancelled' } }),
-      User.updateMany({ children: studentId }, { $pull: { children: studentId } }),
-      StudentSubscription.updateMany(
-        { student: studentId, status: { $nin: ['completed', 'cancelled'] } },
-        { $set: { status: 'cancelled', circle: null } }
-      ),
-      Session.updateMany(
-        { student: studentId, type: { $ne: 'group_circle' }, status: { $in: ['pending', 'accepted', 'scheduled'] } },
-        { $set: { status: 'cancelled' } }
-      ),
-      Session.updateMany(
-        { type: 'group_circle', status: { $in: ['pending', 'accepted', 'scheduled'] }, 'attendance.student': studentId },
-        { $pull: { attendance: { student: studentId } } }
-      ),
-    ]);
+    if (mode === 'deactivate') {
+      const deactivateNow = new Date();
+      await User.updateOne(
+        { _id: studentId },
+        { $set: { isActive: false, sessionsRevokedAt: deactivateNow } }
+      );
+      await Promise.all([
+        GroupCircle.updateMany({ students: studentId }, { $pull: { students: studentId } }),
+        User.updateOne({ _id: studentId }, { $unset: { circle: 1 } }),
+        StudentSubscription.updateMany(
+          { student: studentId, status: { $in: ['placed', 'active'] } },
+          { $set: { status: 'paused', circle: null } }
+        ),
+        Session.updateMany(
+          {
+            student: studentId,
+            type: { $ne: 'group_circle' },
+            status: { $in: ['pending', 'accepted', 'scheduled'] },
+            scheduledAt: { $gte: deactivateNow },
+          },
+          { $set: { status: 'cancelled', cancellationReason: 'تم تعطيل حساب الطالب من الإدارة' } }
+        ),
+        Session.updateMany(
+          {
+            type: 'group_circle',
+            status: { $in: ['pending', 'accepted', 'scheduled'] },
+            scheduledAt: { $gte: deactivateNow },
+            'attendance.student': studentId,
+          },
+          { $pull: { attendance: { student: studentId } } }
+        ),
+      ]);
 
-    await User.findByIdAndDelete(studentId);
+      await logAdminAction({
+        req,
+        action: 'student.deactivated-by-admin',
+        entityType: 'student',
+        entityId: String(studentId),
+        reason,
+        metadata: { mode, ...snapshot },
+      });
 
-    await logAdminAction({
-      req,
-      action: 'student.deleted-by-admin',
-      entityType: 'student',
-      entityId: String(studentId),
-      reason: String(req.body?.reason || req.query?.reason || 'حذف حساب الطالب من الإدارة').trim().slice(0, 200),
-      metadata: { studentName, studentEmail },
-    }).catch(() => {});
+      return res.json({ success: true, mode, studentId: String(studentId) });
+    }
 
-    return res.json({ success: true, deletedId: String(studentId) });
+    // ---------------- purge: transactional delete + fail-closed audit ----------
+    const filePaths = (await HomeworkSubmission.find({ student: studentId }).select('filePath').lean())
+      .map((row) => row.filePath)
+      .filter(Boolean);
+
+    const runPurge = async (session) => {
+      const opts = session ? { session } : undefined;
+
+      // Fail-closed FIRST: a permanent deletion must never happen without its audit
+      // row. Writing it before the destructive writes also keeps the no-transaction
+      // path safe (nothing is removed if the audit insert fails).
+      let auditEntry;
+      try {
+        auditEntry = await logAdminAction({
+          req,
+          action: 'student.purged-by-admin',
+          entityType: 'student',
+          entityId: String(studentId),
+          reason,
+          metadata: { mode, ...snapshot, filesRemoved: filePaths.length },
+          before: { isActive: student.isActive !== false, ...snapshot },
+          after: null,
+          session,
+        });
+      } catch (auditError) {
+        if (auditError && typeof auditError === 'object' && !auditError.code) {
+          auditError.code = 'AUDIT_LOG_REQUIRED';
+        }
+        throw auditError;
+      }
+      if (!auditEntry && mongoose.connection.readyState === 1) {
+        const err = new Error('Student purge audit record could not be written');
+        err.code = 'AUDIT_LOG_REQUIRED';
+        throw err;
+      }
+
+      await Promise.all([
+        GroupCircle.updateMany({ students: studentId }, { $pull: { students: studentId } }, opts),
+        Guardian.updateMany({ 'children.student': studentId }, { $pull: { children: { student: studentId } } }, opts),
+        GuardianInvitation.updateMany({ student: studentId, status: 'pending' }, { $set: { status: 'cancelled' } }, opts),
+        User.updateMany({ children: studentId }, { $pull: { children: studentId } }, opts),
+        StudentSubscription.updateMany(
+          { student: studentId, status: { $nin: ['completed', 'cancelled'] } },
+          { $set: { status: 'cancelled', circle: null } },
+          opts
+        ),
+        Session.updateMany(
+          { student: studentId, type: { $ne: 'group_circle' }, status: { $in: ['pending', 'accepted', 'scheduled'] } },
+          { $set: { status: 'cancelled' } },
+          opts
+        ),
+        Session.updateMany(
+          { type: 'group_circle', status: { $in: ['pending', 'accepted', 'scheduled'] }, 'attendance.student': studentId },
+          { $pull: { attendance: { student: studentId } } },
+          opts
+        ),
+        ChatMessage.updateMany({ author: studentId }, { $set: { authorName: '', text: '[تم حذف الرسالة]' } }, opts),
+        HomeworkSubmission.deleteMany({ student: studentId }, opts),
+        SupportMessage.updateMany(
+          { student: studentId },
+          { $set: { text: '[تم حذف الرسالة]', hasAudio: false, hasAttachment: false } },
+          opts
+        ),
+      ]);
+
+      await User.findByIdAndDelete(studentId, opts);
+    };
+
+    const canTransact = mongoose.connection.readyState === 1 && typeof mongoose.startSession === 'function';
+    if (canTransact) {
+      const session = await mongoose.startSession();
+      try {
+        await session.withTransaction(() => runPurge(session));
+      } finally {
+        await session.endSession();
+      }
+    } else {
+      await runPurge(null);
+    }
+
+    // Post-commit cleanup: external object-storage files.
+    for (const filePath of filePaths) {
+      try {
+        await deleteStoredReference(filePath);
+      } catch (storageError) {
+        console.warn('[student-purge] file cleanup failed:', storageError?.message || storageError);
+      }
+    }
+
+    return res.json({ success: true, mode, studentId: String(studentId), filesRemoved: filePaths.length });
   } catch (error) {
-    return res.status(400).json({ error: safeErrorMessage(error, 400) });
+    const status = error?.status || (error?.code === 'AUDIT_LOG_REQUIRED' ? 500 : 400);
+    return res.status(status).json({
+      error: error?.code === 'AUDIT_LOG_REQUIRED'
+        ? 'تعذر تسجيل عملية الحذف النهائي — أُلغيت العملية بالكامل'
+        : safeErrorMessage(error, status),
+      ...(error?.code ? { code: error.code } : {}),
+    });
   }
 });
 

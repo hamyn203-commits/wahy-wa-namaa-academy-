@@ -48,6 +48,24 @@ export default function SubscriptionCircleCard({
   const [addStudentId, setAddStudentId] = useState('');
   const [grantScholarship, setGrantScholarship] = useState(false);
   const [confirmDeleteCircle, setConfirmDeleteCircle] = useState(false);
+  // F16 — show what will be cancelled before the admin confirms.
+  const [deleteImpact, setDeleteImpact] = useState(null);
+  const [deleteImpactLoading, setDeleteImpactLoading] = useState(false);
+  const [deleteReason, setDeleteReason] = useState('');
+
+  const openDeleteCircle = async () => {
+    setConfirmDeleteCircle(true);
+    setDeleteImpact(null);
+    setDeleteImpactLoading(true);
+    try {
+      const result = await api.get(`/api/subscriptions/admin/circles/${circle._id}/impact`, { auth: true });
+      setDeleteImpact(result.impact || null);
+    } catch {
+      setDeleteImpact(null);
+    } finally {
+      setDeleteImpactLoading(false);
+    }
+  };
   const [confirmRemoveStudent, setConfirmRemoveStudent] = useState(null);
 
   useEffect(() => {
@@ -159,11 +177,24 @@ export default function SubscriptionCircleCard({
 
   const handleDeleteCircle = async () => {
     if (working) return;
+    const reason = String(deleteReason || '').trim();
+    if (reason.length < 10) {
+      toast.error(ps.toasts.circleDeleteReasonRequired
+        || (isRTL ? 'سبب حذف الحلقة إلزامي (10 أحرف على الأقل)' : 'A deletion reason of at least 10 characters is required'));
+      return;
+    }
     setWorking(true);
     try {
-      await api.delete(`/api/subscriptions/admin/circles/${circle._id}`, { auth: true });
-      toast.success(ps.toasts.circleDeleted);
+      const result = await api.delete(
+        `/api/subscriptions/admin/circles/${circle._id}`,
+        { auth: true, body: { reason } }
+      );
+      toast.success(formatMsg(ps.toasts.circleDeletedWithImpact || ps.toasts.circleDeleted, {
+        sessions: result?.cancelledSessions ?? 0,
+        subscriptions: result?.affectedSubscriptions ?? 0,
+      }));
       setConfirmDeleteCircle(false);
+      setDeleteReason('');
       await onChanged();
     } catch (error) {
       toast.error(error.message || ps.toasts.circleDeleteFailed);
@@ -223,7 +254,7 @@ export default function SubscriptionCircleCard({
             <button
               type="button"
               disabled={working}
-              onClick={() => setConfirmDeleteCircle(true)}
+              onClick={openDeleteCircle}
               className="inline-flex items-center gap-1.5 min-h-[44px] px-3 py-2 rounded-lg text-xs font-bold border border-[var(--wn-status-danger-border)] bg-[var(--wn-status-danger-bg)] text-[var(--wn-status-danger-text)] disabled:opacity-50"
               title={psc.deleteTitle}
             >
@@ -603,6 +634,35 @@ export default function SubscriptionCircleCard({
       >
         <div className="space-y-4 text-sm text-[var(--wn-text-secondary)]">
           <p>{formatMsg(psc.deleteConfirmBody, { name: circle.name })}</p>
+
+          {deleteImpactLoading ? (
+            <p role="status"><Loader2 size={15} className="animate-spin inline me-2" aria-hidden="true" />
+              {isRTL ? 'جارٍ حساب الأثر…' : 'Calculating impact…'}</p>
+          ) : null}
+
+          {deleteImpact ? (
+            <div className="rounded-xl border border-[var(--wn-status-danger-border)] bg-[var(--wn-status-danger-bg)] text-[var(--wn-status-danger-text)] p-3 text-xs space-y-1">
+              <p className="font-bold">{isRTL ? 'سيُلغى فعلياً عند الحذف:' : 'Will actually be cancelled:'}</p>
+              <p>{isRTL ? `• ${deleteImpact.students} طالباً مرتبطاً بالحلقة` : `• ${deleteImpact.students} linked students`}</p>
+              <p>{isRTL ? `• ${deleteImpact.upcomingSessions} حصة قادمة ستُلغى` : `• ${deleteImpact.upcomingSessions} upcoming sessions cancelled`}</p>
+              <p>{isRTL ? `• ${deleteImpact.activeSubscriptions} اشتراكاً سيعود لطابور التسكين` : `• ${deleteImpact.activeSubscriptions} subscriptions returned to placement queue`}</p>
+            </div>
+          ) : null}
+
+          <label className="block text-xs space-y-1">
+            <span className="font-semibold text-[var(--wn-heading)]">
+              {isRTL ? 'سبب حذف الحلقة (إلزامي، 10 أحرف على الأقل)' : 'Deletion reason (required, min 10 characters)'}
+            </span>
+            <textarea
+              rows={3}
+              value={deleteReason}
+              onChange={(e) => setDeleteReason(e.target.value)}
+              disabled={working}
+              placeholder={isRTL ? 'مثال: إغلاق الحلقة لعدم اكتمال العدد وتحويل الطلاب لحلقة أخرى.' : 'e.g. Closing the circle for low enrollment and moving students.'}
+              className="w-full rounded-lg border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] p-2 text-sm text-[var(--wn-text-primary)]"
+            />
+          </label>
+
           <div className="flex justify-end gap-2 pt-2 border-t border-[var(--wn-border)]">
             <button
               type="button"

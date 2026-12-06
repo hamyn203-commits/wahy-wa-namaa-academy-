@@ -795,6 +795,7 @@ async function recordTeacherDeduction({
   reason,
   adminUserId,
   idempotencyKey,
+  allowNegativeBalance = false,
 }) {
   const numAmount = Number(amount);
   const curr = String(currency || 'EGP').trim().toUpperCase();
@@ -840,6 +841,26 @@ async function recordTeacherDeduction({
         if (existing) return existing;
       }
 
+      // F20: a deduction may never silently push the wallet below zero.
+      // The admin must see the shortfall and explicitly accept a negative balance.
+      const balances = await calculateTeacherBalance(teacherId, { session: dbSession });
+      const available = Number(balances?.[curr]?.available || 0);
+      if (toMinor(normalizedAmount) > toMinor(available) && !allowNegativeBalance) {
+        const shortfall = fromMinor(toMinor(normalizedAmount) - toMinor(available));
+        const shortfallError = createFinanceError(
+          409,
+          `مبلغ الخصم يتجاوز الرصيد المتاح (${available} ${curr}). الزيادة: ${shortfall} ${curr}`,
+          'DEDUCTION_EXCEEDS_AVAILABLE_BALANCE'
+        );
+        shortfallError.details = {
+          currency: curr,
+          available,
+          requested: normalizedAmount,
+          excess: shortfall,
+        };
+        throw shortfallError;
+      }
+
       const deductionDoc = {
         teacher: teacher._id,
         type: 'deduction',
@@ -849,7 +870,7 @@ async function recordTeacherDeduction({
         processedBy: adminUserId,
         processedAt: new Date(),
         notes: cleanReason,
-        description: `خصم إداري: ${cleanReason.slice(0, 120)}`,
+        description: `خصم إداري: ${cleanReason.slice(0, 120)}${allowNegativeBalance && toMinor(normalizedAmount) > toMinor(available) ? ' (بإقرار رصيد سالب)' : ''}`,
         ...(cleanKey ? { idempotencyKey: cleanKey } : {}),
       };
 
