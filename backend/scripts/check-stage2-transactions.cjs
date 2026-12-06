@@ -49,15 +49,23 @@ async function createStudent(label) {
   });
 }
 
-async function createPayment({ student, amountMinor = 20000, status = 'succeeded' }) {
+async function createPayment({ student, subscription, amountMinor = 20000, status = 'succeeded' }) {
+  // `Payment.pre('validate')` rejects a subscription payment without a
+  // subscription id, so it must be present at create time (not patched after).
   return Payment.create({
     kind: 'subscription',
     provider: 'manual',
     student: student._id,
+    subscription: subscription._id,
     amountMinor,
     currency: 'EGP',
     status,
-    manual: { method: 'instapay', transferReference: `TRX-${Date.now()}` },
+    manual: {
+      method: 'instapay',
+      // The provider-reference index is unique: a millisecond-only suffix can
+      // collide between two documents created in the same tick.
+      transferReference: `TRX-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    },
   });
 }
 
@@ -75,9 +83,7 @@ async function scenarioAuditRollback(adminUser) {
     currency: 'EGP',
     status: 'active',
   });
-  const payment = await createPayment({ student });
-  payment.subscription = subscription._id;
-  await payment.save();
+  const payment = await createPayment({ student, subscription });
 
   const originalUpdateOne = StudentSubscription.updateOne;
   let injected = false;
@@ -128,7 +134,19 @@ async function scenarioAuditRollback(adminUser) {
 
 async function scenarioConcurrentRefunds(adminUser) {
   const student = await createStudent('concurrent');
-  const payment = await createPayment({ student });
+  const subscription = await StudentSubscription.create({
+    student: student._id,
+    planKey: 'focused',
+    section: 'men_children',
+    sessionCount: 8,
+    sessionsUsed: 0,
+    sessionsRemaining: 8,
+    pricePerSessionMinor: 1900,
+    totalAmountMinor: 15200,
+    currency: 'EGP',
+    status: 'active',
+  });
+  const payment = await createPayment({ student, subscription });
 
   const attempt = () => processPaymentRefund({
     paymentId: payment._id,
@@ -145,8 +163,11 @@ async function scenarioConcurrentRefunds(adminUser) {
   assert.equal(fulfilled.length, 1, 'exactly one concurrent refund may succeed');
   assert.equal(rejected.length, 1);
   const reason = rejected[0].reason;
+  // MongoDB retries a transaction that hit a transient write conflict, so the
+  // losing attempt re-reads the payment as already `refunded` and fails with
+  // PAYMENT_NOT_REFUNDABLE instead of REFUND_EXCEEDS_REMAINING_AMOUNT.
   assert.ok(
-    reason?.code === 'REFUND_EXCEEDS_REMAINING_AMOUNT'
+    ['REFUND_EXCEEDS_REMAINING_AMOUNT', 'PAYMENT_NOT_REFUNDABLE'].includes(reason?.code)
     || /WriteConflict|TransientTransactionError|conflict/i.test(String(reason?.message || '')),
     `the losing refund must fail cleanly, got: ${reason?.code || reason?.message}`
   );
@@ -277,6 +298,11 @@ async function main() {
 
   await mongoose.connect(uri);
   await Promise.all([
+    User.init(),
+    Teacher.init(),
+    GroupCircle.init(),
+    StudentSubscription.init(),
+    Session.init(),
     Payment.init(),
     AdminAuditLog.init(),
     SubscriptionUsage.init(),
