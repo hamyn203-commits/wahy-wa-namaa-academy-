@@ -150,6 +150,7 @@ SessionSchema.index(
 SessionSchema.index(
   { student: 1, teacher: 1, type: 1 },
   {
+    name: 'student_teacher_regular_active_unique',
     unique: true,
     partialFilterExpression: {
       type: 'regular',

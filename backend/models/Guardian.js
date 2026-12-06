@@ -135,7 +135,6 @@ const GuardianSchema = new mongoose.Schema({
   timestamps: true
 });
 
-GuardianSchema.index({ user: 1 });
 GuardianSchema.index({ 'children.student': 1 });
 GuardianSchema.index({ isActive: 1 });
 

@@ -120,7 +120,7 @@ const StudentSubscriptionSchema = new mongoose.Schema({
 StudentSubscriptionSchema.index({ student: 1, status: 1, createdAt: -1 });
 StudentSubscriptionSchema.index(
   { student: 1 },
-  { unique: true, partialFilterExpression: { status: 'pending_payment' } }
+  { name: 'student_pending_payment_unique', unique: true, partialFilterExpression: { status: 'pending_payment' } }
 );
 StudentSubscriptionSchema.index({ circle: 1, status: 1 });
 StudentSubscriptionSchema.index({ status: 1, createdAt: -1 });
@@ -128,6 +128,7 @@ StudentSubscriptionSchema.index({ preferredTeacher: 1, status: 1 });
 StudentSubscriptionSchema.index(
   { renewalOf: 1 },
   {
+    name: 'renewalOf_active_unique',
     unique: true,
     partialFilterExpression: {
       renewalOf: { $type: 'objectId' },

@@ -114,7 +114,6 @@ const EnrollmentSchema = new mongoose.Schema({
 EnrollmentSchema.index({ student: 1, course: 1 }, { unique: true });
 EnrollmentSchema.index({ status: 1 });
 EnrollmentSchema.index({ expiresAt: 1 });
-EnrollmentSchema.index({ 'certificate.certificateId': 1 });
 
 // Virtual for completion percentage
 EnrollmentSchema.virtual('completionPercentage').get(function() {

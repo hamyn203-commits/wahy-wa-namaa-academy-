@@ -203,7 +203,6 @@ const CourseSchema = new mongoose.Schema({
 });
 
 // Indexes for better query performance
-CourseSchema.index({ slug: 1 });
 CourseSchema.index({ category: 1, level: 1 });
 CourseSchema.index({ instructor: 1 });
 CourseSchema.index({ status: 1, publishedAt: -1 });

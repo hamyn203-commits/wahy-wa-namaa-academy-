@@ -118,7 +118,6 @@ const TeacherSchema = new mongoose.Schema({
   assetsPurgedAt: { type: Date }
 }, { timestamps: true });
 
-TeacherSchema.index({ user: 1 });
 TeacherSchema.index({ status: 1 });
 TeacherSchema.index({ 'personalInfo.country': 1 });
 TeacherSchema.index({ 'quranInfo.specializations': 1 });

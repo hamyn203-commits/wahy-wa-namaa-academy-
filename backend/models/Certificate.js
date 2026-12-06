@@ -67,7 +67,6 @@ const CertificateSchema = new mongoose.Schema({
   timestamps: true
 });
 
-CertificateSchema.index({ certificateId: 1 });
 CertificateSchema.index(
   { student: 1, course: 1 },
   { unique: true, partialFilterExpression: { status: 'active' } }
