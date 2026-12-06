@@ -181,20 +181,41 @@ async function scenarioConcurrentRefunds(adminUser) {
 }
 
 async function scenarioSessionLifecycle(adminUser, baseUrl, token) {
-  const teacherUser = await User.create({
-    name: 'Stage2 Teacher',
-    email: `stage2.teacher.${Date.now()}@example.test`,
-    password: ADMIN_PASSWORD,
-    role: 'teacher',
-    isActive: true,
-  });
-  const teacher = await Teacher.create({
-    user: teacherUser._id,
-    status: 'approved',
-    isVerified: true,
-    hourlyRate: 100,
-    personalInfo: { fullName: 'Stage2 Teacher' },
-  });
+  let teacher = await Teacher.findOne({ status: 'approved', isVerified: true });
+  if (!teacher) {
+    const teacherUser = await User.create({
+      name: 'Stage2 Teacher',
+      email: `stage2.teacher.${Date.now()}@example.test`,
+      password: ADMIN_PASSWORD,
+      role: 'teacher',
+      isActive: true,
+    });
+    teacher = await Teacher.create({
+      user: teacherUser._id,
+      status: 'approved',
+      isVerified: true,
+      hourlyRate: 100,
+      personalInfo: {
+        fullName: 'Stage2 Teacher',
+        age: 30,
+        gender: 'male',
+        country: 'EG',
+        city: 'Cairo',
+        phone: '+201000009999',
+      },
+      academicInfo: {
+        university: 'Al-Azhar',
+        faculty: 'Sharia',
+        graduationYear: 2018,
+        specialization: 'Tajweed',
+        qualification: 'BA',
+      },
+      media: {
+        profilePhoto: 'https://example.test/p.jpg',
+        recitationVideo: 'https://example.test/v.mp4',
+      },
+    });
+  }
   const student = await createStudent('lifecycle');
   const circle = await GroupCircle.create({
     name: 'Stage2 lifecycle circle',
