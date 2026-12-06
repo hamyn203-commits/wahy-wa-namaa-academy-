@@ -9,14 +9,24 @@ const Session = require('../models/Session');
 const Teacher = require('../models/Teacher');
 const Guardian = require('../models/Guardian');
 const GroupCircle = require('../models/GroupCircle');
+const AdminAuditLog = require('../models/AdminAuditLog');
 const { verifyAccessToken, requireRole } = require('../middleware/auth');
 const { sessionParticipantWindow } = require('../services/sessionAccess');
 const {
+  buildInitialClassroomState,
+  ensureClassroomStarted,
+  normalizeClassroomState,
+  computeParticipantCapabilities,
+  registerAdmittedStudent,
+  applyParticipantModeration,
+  diffClassroomAuditEvents,
   applyHostStatePatch,
   recordStudentGameAnswer,
   recordActiveListenerBell,
   recordStudentWhiteboardAction,
   recordStudentMushafPointer,
+  recordStudentHandRaise,
+  recordClassroomChatMessage,
   presentClassroomState,
 } = require('../services/classroomStateService');
 
@@ -24,37 +34,135 @@ const LIVEKIT_API_KEY = process.env.LIVEKIT_API_KEY || '';
 const LIVEKIT_API_SECRET = process.env.LIVEKIT_API_SECRET || '';
 const LIVEKIT_URL = process.env.LIVEKIT_URL || '';
 
+let customRoomServiceFactory = null;
+
 function isLiveKitConfigured() {
   return Boolean(LIVEKIT_API_KEY && LIVEKIT_API_SECRET && LIVEKIT_URL);
 }
 
-async function closeLiveKitRoomIfActive(roomName) {
-  if (!roomName || !isLiveKitConfigured() || typeof RoomServiceClient !== 'function') return;
-  if (LIVEKIT_URL.includes('.example.')) return;
-  try {
-    const httpUrl = LIVEKIT_URL.replace(/^wss:\/\//i, 'https://').replace(/^ws:\/\//i, 'http://');
-    const roomService = new RoomServiceClient(httpUrl, LIVEKIT_API_KEY, LIVEKIT_API_SECRET);
-    await Promise.race([
-      roomService.deleteRoom(String(roomName)),
-      new Promise((resolve) => setTimeout(resolve, 1200)),
-    ]);
-  } catch {
-    // Non-blocking if room is already closed or SFU is unreachable
+function getLiveKitRoomService() {
+  if (typeof customRoomServiceFactory === 'function') {
+    return customRoomServiceFactory();
   }
+  if (!isLiveKitConfigured() || typeof RoomServiceClient !== 'function') return null;
+  if (LIVEKIT_URL.includes('.example.')) return null;
+  const httpUrl = LIVEKIT_URL.replace(/^wss:\/\//i, 'https://').replace(/^ws:\/\//i, 'http://');
+  return new RoomServiceClient(httpUrl, LIVEKIT_API_KEY, LIVEKIT_API_SECRET);
 }
 
-async function createToken({ roomName, identity, participantName, canPublish, isHost = false, isObserver = false }) {
+function withSfuTimeout(promise, ms = 1400) {
+  return Promise.race([
+    Promise.resolve(promise),
+    new Promise((resolve) => setTimeout(resolve, ms)),
+  ]).catch(() => null);
+}
+
+async function closeLiveKitRoomIfActive(roomName) {
+  if (!roomName) return;
+  const roomService = getLiveKitRoomService();
+  if (!roomService) return;
+  await withSfuTimeout(roomService.deleteRoom(String(roomName)), 1200);
+}
+
+function collectStudentIdsForPolicy(bookedSession, normState, sfuParticipants = []) {
+  const set = new Set();
+  if (bookedSession?.student) set.add(String(bookedSession.student));
+  if (Array.isArray(bookedSession?.attendance)) {
+    for (const entry of bookedSession.attendance) {
+      if (entry?.student) set.add(String(entry.student));
+    }
+  }
+  for (const sid of normState?.moderation?.admittedStudentIds || []) {
+    if (sid) set.add(String(sid));
+  }
+  for (const sid of normState?.moderation?.mutedStudentIds || []) {
+    if (sid) set.add(String(sid));
+  }
+  if (Array.isArray(sfuParticipants)) {
+    for (const participant of sfuParticipants) {
+      const rawIdentity = String(participant?.identity || '').trim();
+      if (rawIdentity.startsWith('student:')) {
+        const sid = rawIdentity.slice('student:'.length).trim();
+        if (sid) set.add(sid);
+      }
+    }
+  }
+  return Array.from(set);
+}
+
+function buildPublishSourcesFromCapabilities(capabilities = {}) {
+  const sources = [];
+  if (capabilities.canPublishMic) sources.push(TrackSource.MICROPHONE);
+  if (capabilities.canPublishCamera) sources.push(TrackSource.CAMERA);
+  if (capabilities.canScreenShare) {
+    sources.push(TrackSource.SCREEN_SHARE, TrackSource.SCREEN_SHARE_AUDIO);
+  }
+  return sources;
+}
+
+async function enforceRoomMediaPolicy(liveSession, rawState, bookedSession) {
+  const roomName = liveSession?.roomId ? String(liveSession.roomId) : '';
+  if (!roomName) return;
+  const roomService = getLiveKitRoomService();
+  if (!roomService || typeof roomService.updateParticipant !== 'function') return;
+
+  const sessionType = bookedSession?.type || '';
+  const normState = normalizeClassroomState(rawState, { sessionType });
+  const sessionEnded = Boolean(liveSession.endedAt || normState.controls.sessionEnded);
+  const sfuParticipants = typeof roomService.listParticipants === 'function'
+    ? await withSfuTimeout(roomService.listParticipants(roomName), 1200)
+    : null;
+  const studentIds = collectStudentIdsForPolicy(
+    bookedSession,
+    normState,
+    Array.isArray(sfuParticipants) ? sfuParticipants : []
+  );
+  if (studentIds.length === 0) return;
+
+  await Promise.all(
+    studentIds.map((sid) => {
+      const caps = computeParticipantCapabilities(normState, {
+        role: 'student',
+        userId: sid,
+        isHost: false,
+        isObserver: false,
+        sessionEnded,
+        sessionType,
+      });
+      const publishSources = buildPublishSourcesFromCapabilities(caps);
+      const canPublish = publishSources.length > 0;
+      return withSfuTimeout(
+        roomService.updateParticipant(roomName, `student:${sid}`, {
+          permission: {
+            canSubscribe: true,
+            canPublish,
+            canPublishSources: publishSources,
+            canPublishData: Boolean(caps.canPublishData),
+          },
+        }),
+        1400
+      );
+    })
+  );
+}
+
+async function createToken({
+  roomName,
+  identity,
+  participantName,
+  capabilities = {},
+  isObserver = false,
+  ttlMinutes = 60,
+}) {
+  const safeMinutes = Math.min(90, Math.max(45, Number.parseInt(ttlMinutes, 10) || 60));
   const at = new AccessToken(LIVEKIT_API_KEY, LIVEKIT_API_SECRET, {
     identity,
     name: isObserver ? 'مراقب ولي الأمر' : participantName,
-    ttl: '2h',
+    ttl: `${safeMinutes}m`,
   });
 
-  const publishSources = canPublish
-    ? (isHost
-        ? [TrackSource.MICROPHONE, TrackSource.CAMERA, TrackSource.SCREEN_SHARE, TrackSource.SCREEN_SHARE_AUDIO]
-        : [TrackSource.MICROPHONE, TrackSource.CAMERA])
-    : [];
+  const publishSources = buildPublishSourcesFromCapabilities(capabilities);
+  const canPublish = !isObserver && publishSources.length > 0;
 
   at.addGrant({
     room: roomName,
@@ -62,7 +170,7 @@ async function createToken({ roomName, identity, participantName, canPublish, is
     canPublish,
     ...(canPublish ? { canPublishSources: publishSources } : {}),
     canSubscribe: true,
-    canPublishData: canPublish,
+    canPublishData: !isObserver && Boolean(capabilities.canPublishData),
     ...(isObserver ? { hidden: true } : {}),
   });
 
@@ -146,20 +254,19 @@ async function getRoomAccess(liveSession, user, { allowEndedStateRead = false, a
   if (user.role === 'guardian') {
     const guardian = await Guardian.findOne({ user: user.id, isActive: true }).select('children.student children.permissions');
     if (!guardian) {
-      return { allowed: false, isHost: false, isObserver: true, bookedSession, sessionEnded };
+      return { allowed: false, isHost: false, isObserver: true, observedChildIds: [], bookedSession, sessionEnded };
     }
 
-    let assigned = false;
+    const observedChildIds = [];
     for (const child of guardian.children || []) {
       const canObserve = child?.permissions?.viewAttendance !== false;
       if (canObserve && (await sessionIncludesStudent(bookedSession, child.student))) {
-        assigned = true;
-        break;
+        observedChildIds.push(String(child.student));
       }
     }
 
-    const allowed = assigned && withinWindow;
-    return { allowed, isHost: false, isObserver: true, bookedSession, sessionEnded };
+    const allowed = observedChildIds.length > 0 && withinWindow;
+    return { allowed, isHost: false, isObserver: true, observedChildIds, bookedSession, sessionEnded };
   }
 
   // Supervisors need an explicit future assignment model; fail closed until then.
@@ -243,6 +350,7 @@ async function buildSessionContext(liveSession, bookedSession) {
 
 async function syncBookedSessionLiveLink(bookedSession, roomId) {
   if (!bookedSession?._id || !roomId) return;
+  if (!mongoose.connection?.db && Session.updateOne === mongoose.Model.updateOne) return;
   await Session.updateOne(
     { _id: bookedSession._id, status: 'accepted' },
     {
@@ -343,6 +451,7 @@ router.post('/token', verifyAccessToken, async (req, res) => {
             subject: 'quran',
             isLive: false,
             participants: 0,
+            classroomState: buildInitialClassroomState({ sessionType: bookedSession.type || '' }),
           });
         } catch (createError) {
           // Teacher and student may join at the same instant: the unique
@@ -364,17 +473,64 @@ router.post('/token', verifyAccessToken, async (req, res) => {
       });
     }
 
+    const sessionType = access.bookedSession?.type || '';
+
     if (access.isHost && access.sessionEnded && access.bookedSession?.status === 'accepted') {
-      const reopenedState = applyHostStatePatch(liveSession.classroomState, {
-        controls: { sessionEnded: false, endedAtMs: 0 },
-      });
+      const reopenedState = applyHostStatePatch(
+        liveSession.classroomState,
+        { controls: { sessionEnded: false, endedAtMs: 0 } },
+        { sessionType }
+      );
       liveSession.endedAt = null;
       liveSession.endedBy = null;
       await persistClassroomState(liveSession, reopenedState);
     }
 
+    const moderationGate = evaluateClassroomModerationGate(
+      liveSession.classroomState,
+      access,
+      req.user,
+      { sessionType, allowEndedRead: false }
+    );
+    if (moderationGate.blocked) {
+      return res.status(moderationGate.status).json({
+        message: moderationGate.message,
+        code: moderationGate.code,
+      });
+    }
+
     const role = req.user.role;
-    const canPublish = !access.isObserver && (role === 'student' || role === 'teacher' || role === 'admin');
+    if (access.isHost) {
+      const started = ensureClassroomStarted(liveSession.classroomState, { sessionType });
+      if (started.changed) {
+        await persistClassroomState(liveSession, started.state);
+      }
+    }
+    if (role === 'student' && !access.isObserver) {
+      const admission = registerAdmittedStudent(liveSession.classroomState, req.user.id, { sessionType });
+      if (admission.changed) {
+        await persistClassroomState(liveSession, admission.state);
+      }
+    }
+
+    if (access.isObserver) {
+      const becamePresent = markObserverPresence(liveSession.roomId, req.user.id);
+      if (becamePresent) {
+        broadcastClassroomSseState(liveSession, liveSession.classroomState);
+      }
+    }
+
+    const capabilities = computeParticipantCapabilities(liveSession.classroomState, {
+      role,
+      userId: req.user.id,
+      isHost: Boolean(access.isHost),
+      isObserver: Boolean(access.isObserver),
+      sessionEnded: false,
+      sessionType,
+    });
+    const publishSources = buildPublishSourcesFromCapabilities(capabilities);
+    const canPublish = !access.isObserver && publishSources.length > 0;
+
     // Never expose the account email to other participants; use the display name.
     const participantUser = await User.findById(req.user.id).select('name').lean().catch(() => null);
     const participantName = String(participantUser?.name || req.body?.participantName || role).trim().slice(0, 80) || role;
@@ -384,9 +540,9 @@ router.post('/token', verifyAccessToken, async (req, res) => {
       roomName: liveSession.roomId,
       identity,
       participantName,
-      canPublish,
-      isHost: Boolean(access.isHost),
+      capabilities,
       isObserver: Boolean(access.isObserver),
+      ttlMinutes: 60,
     });
     const sessionContext = await buildSessionContext(liveSession, access.bookedSession);
     return res.json({
@@ -396,13 +552,22 @@ router.post('/token', verifyAccessToken, async (req, res) => {
       sessionContext,
       classroomState: presentClassroomState(liveSession.classroomState, {
         isHost: access.isHost,
+        isObserver: access.isObserver,
         viewerUserId: req.user.id,
+        viewerRole: role,
+        observedChildIds: access.observedChildIds || [],
+        observerPresent: isObserverPresentInRoom(liveSession.roomId),
+        sessionEnded: false,
+        sessionType,
       }),
       permissions: {
         role,
         isHost: access.isHost,
         isObserver: access.isObserver,
         canPublish,
+        canPublishMic: Boolean(capabilities.canPublishMic),
+        canPublishCamera: Boolean(capabilities.canPublishCamera),
+        canScreenShare: Boolean(capabilities.canScreenShare),
       },
     });
   } catch (error) {
@@ -592,7 +757,7 @@ router.post('/sessions', verifyAccessToken, requireRole('teacher', 'admin'), asy
         _id: sessionId,
         teacher: teacher._id,
         status: 'accepted',
-      }).select('_id student circle teacher scheduledAt duration status');
+      }).select('_id student circle teacher scheduledAt duration status type');
 
       if (!bookedSession) {
         return res.status(403).json({ message: 'This booked session is not assigned to you or is not accepted' });
@@ -607,7 +772,7 @@ router.post('/sessions', verifyAccessToken, requireRole('teacher', 'admin'), asy
         });
       }
     } else if (sessionId) {
-      bookedSession = await Session.findById(sessionId).select('_id student circle teacher scheduledAt status');
+      bookedSession = await Session.findById(sessionId).select('_id student circle teacher scheduledAt status type');
       if (!bookedSession) return res.status(404).json({ message: 'Booked session not found' });
     }
 
@@ -630,6 +795,7 @@ router.post('/sessions', verifyAccessToken, requireRole('teacher', 'admin'), asy
       subject: String(subject || 'general').slice(0, 80),
       isLive: false,
       participants: 0,
+      classroomState: buildInitialClassroomState({ sessionType: bookedSession?.type || '' }),
     });
 
     if (bookedSession) {
@@ -686,16 +852,22 @@ router.delete('/sessions/:roomId', verifyAccessToken, requireRole('teacher', 'ad
   }
 });
 
-async function endLiveSessionRoom(liveSession, endedByUserId = null) {
+async function endLiveSessionRoom(liveSession, actorUser = null, req = null, sessionType = '') {
   const now = Date.now();
-  const nextState = applyHostStatePatch(liveSession.classroomState, {
-    controls: { sessionEnded: true, endedAtMs: now },
-  });
+  const prevState = liveSession.classroomState;
+  const endedByUserId = typeof actorUser === 'object' && actorUser ? actorUser.id : actorUser;
+  const nextState = applyHostStatePatch(
+    prevState,
+    { controls: { sessionEnded: true, endedAtMs: now } },
+    { sessionType }
+  );
   liveSession.isLive = false;
   liveSession.endedAt = new Date(now);
   if (endedByUserId && mongoose.Types.ObjectId.isValid(String(endedByUserId))) {
     liveSession.endedBy = endedByUserId;
   }
+  const auditEvents = diffClassroomAuditEvents(prevState, nextState, { sessionType });
+  await appendClassroomAuditEntries(liveSession, actorUser, auditEvents, req);
   await persistClassroomState(liveSession, nextState);
   await closeLiveKitRoomIfActive(liveSession.roomId);
   return nextState;
@@ -712,10 +884,21 @@ router.patch('/sessions/:roomId/live', verifyAccessToken, requireRole('teacher',
     if (notFound || !liveSession) return res.status(404).json({ message: 'Session not found' });
     if (!access?.allowed || !access?.isHost) return res.status(403).json({ message: 'Not authorized' });
 
+    const sessionType = access.bookedSession?.type || '';
     if (!wantsLive && req.body.endSession !== false) {
-      await endLiveSessionRoom(liveSession, req.user.id);
+      await endLiveSessionRoom(liveSession, req.user, req, sessionType);
     } else {
       liveSession.isLive = wantsLive;
+      if (wantsLive) {
+        const started = ensureClassroomStarted(liveSession.classroomState, { sessionType });
+        if (started.changed) {
+          liveSession.classroomState = started.state;
+          if (typeof liveSession.markModified === 'function') {
+            liveSession.markModified('classroomState');
+          }
+          broadcastClassroomSseState(liveSession, started.state);
+        }
+      }
       if (typeof liveSession.save === 'function') {
         await liveSession.save();
       }
@@ -744,7 +927,8 @@ router.post('/sessions/:roomId/end', verifyAccessToken, requireRole('teacher', '
       return res.status(403).json({ message: 'Not authorized to end this live session' });
     }
 
-    const nextState = await endLiveSessionRoom(liveSession, req.user.id);
+    const sessionType = access.bookedSession?.type || '';
+    const nextState = await endLiveSessionRoom(liveSession, req.user, req, sessionType);
     const sessionContext = await buildSessionContext(liveSession, access.bookedSession);
 
     return res.json({
@@ -755,6 +939,10 @@ router.post('/sessions/:roomId/end', verifyAccessToken, requireRole('teacher', '
       classroomState: presentClassroomState(nextState, {
         isHost: true,
         viewerUserId: req.user.id,
+        viewerRole: req.user.role,
+        observerPresent: isObserverPresentInRoom(liveSession.roomId),
+        sessionEnded: true,
+        sessionType,
       }),
     });
   } catch {
@@ -776,17 +964,17 @@ async function resolveAuthorizedRoomForState(roomName, user, accessOptions = {})
       }
       const roomId = `session_${crypto.randomBytes(16).toString('hex')}`;
       try {
-        liveSession = await LiveSession.create({
-          roomId,
-          session: bookedSession._id,
-          createdBy: user.id,
-          title: bookedSession.type === 'trial' ? 'حصة تجريبية' : 'حلقة تعليمية',
-          description: 'غرفة الأكاديمية المباشرة الموحدة',
-          subject: 'quran',
-          isLive: false,
-          participants: 0,
-          classroomState: {},
-        });
+          liveSession = await LiveSession.create({
+            roomId,
+            session: bookedSession._id,
+            createdBy: user.id,
+            title: bookedSession.type === 'trial' ? 'حصة تجريبية' : 'حلقة تعليمية',
+            description: 'غرفة الأكاديمية المباشرة الموحدة',
+            subject: 'quran',
+            isLive: false,
+            participants: 0,
+            classroomState: buildInitialClassroomState({ sessionType: bookedSession.type || '' }),
+          });
       } catch (createError) {
         if (createError?.code !== 11000) throw createError;
         liveSession = await LiveSession.findOne({ session: bookedSession._id });
@@ -803,6 +991,252 @@ async function resolveAuthorizedRoomForState(roomName, user, accessOptions = {})
   return { liveSession, access, notFound: false };
 }
 
+// Process-local realtime coordination structures.
+// IMPORTANT: Single-instance Node runtime constraint applies until migrated to Redis
+// (Pub/Sub for SSE fan-out, SET NX PX for per-room write lock, TTL keys for observer presence).
+// See docs/CLASSROOM_REALTIME_ARCHITECTURE.md before enabling horizontal scale-out (>1 replica).
+const roomSseSubscribers = new Map();
+const roomWriteQueues = new Map();
+const observerHeartbeats = new Map();
+
+function isObserverPresentInRoom(roomId) {
+  const key = String(roomId || '').trim();
+  if (!key) return false;
+
+  const subs = roomSseSubscribers.get(key);
+  if (subs) {
+    for (const client of subs) {
+      if (client.isObserver) return true;
+    }
+  }
+
+  const roomHeartbeats = observerHeartbeats.get(key);
+  if (!roomHeartbeats || roomHeartbeats.size === 0) return false;
+  const now = Date.now();
+  for (const [uid, expiresAt] of roomHeartbeats.entries()) {
+    if (expiresAt <= now) {
+      roomHeartbeats.delete(uid);
+    }
+  }
+  if (roomHeartbeats.size === 0) {
+    observerHeartbeats.delete(key);
+    return false;
+  }
+  return true;
+}
+
+function markObserverPresence(roomId, userId, ttlMs = 90000) {
+  const key = String(roomId || '').trim();
+  const uid = String(userId || '').trim();
+  if (!key || !uid) return false;
+  const wasPresent = isObserverPresentInRoom(key);
+  let roomHeartbeats = observerHeartbeats.get(key);
+  if (!roomHeartbeats) {
+    roomHeartbeats = new Map();
+    observerHeartbeats.set(key, roomHeartbeats);
+  }
+  roomHeartbeats.set(uid, Date.now() + ttlMs);
+  return !wasPresent;
+}
+
+function clearObserverPresence(roomId, userId) {
+  const key = String(roomId || '').trim();
+  const uid = String(userId || '').trim();
+  if (!key || !uid) return false;
+  const roomHeartbeats = observerHeartbeats.get(key);
+  if (roomHeartbeats) {
+    roomHeartbeats.delete(uid);
+    if (roomHeartbeats.size === 0) observerHeartbeats.delete(key);
+  }
+  return !isObserverPresentInRoom(key);
+}
+
+function evaluateClassroomModerationGate(
+  rawState,
+  access,
+  user,
+  { sessionType = '', allowEndedRead = false } = {}
+) {
+  if (!user || access?.isHost || user.role !== 'student') {
+    return { blocked: false };
+  }
+  const norm = normalizeClassroomState(rawState, { sessionType });
+  const uid = String(user.id || '').replace(/^student:/, '').trim();
+  if (!uid) return { blocked: false };
+
+  if (norm.moderation.removedStudentIds.includes(uid)) {
+    return {
+      blocked: true,
+      status: 403,
+      code: 'STUDENT_REMOVED_FROM_ROOM',
+      message: 'تم إخراجك من هذه الحلقة بواسطة المعلم',
+    };
+  }
+
+  const sessionEnded = Boolean(access?.sessionEnded || norm.controls.sessionEnded);
+  if (
+    !sessionEnded &&
+    !allowEndedRead &&
+    norm.moderation.roomLocked &&
+    !norm.moderation.admittedStudentIds.includes(uid)
+  ) {
+    return {
+      blocked: true,
+      status: 403,
+      code: 'ROOM_LOCKED',
+      message: 'الغرفة مقفلة حالياً بعد بدء التسميع — استأذن المعلم لفتحها',
+    };
+  }
+
+  return { blocked: false };
+}
+
+async function appendClassroomAuditEntries(liveSession, actorUser, events = [], req = null) {
+  if (!liveSession || !Array.isArray(events) || events.length === 0) return [];
+  const actorId = typeof actorUser === 'object' && actorUser ? String(actorUser.id || '') : String(actorUser || '');
+  const actorRole = typeof actorUser === 'object' && actorUser ? String(actorUser.role || 'teacher') : 'teacher';
+  const nowIso = new Date().toISOString();
+
+  const builtEntries = events.map((ev) => ({
+    id: `aud_${crypto.randomBytes(6).toString('hex')}`,
+    roomId: String(liveSession.roomId || ''),
+    actorId,
+    actorRole,
+    action: String(ev.action || ''),
+    targetId: String(ev.targetId || ''),
+    before: ev.before !== undefined ? ev.before : null,
+    after: ev.after !== undefined ? ev.after : null,
+    at: nowIso,
+  }));
+
+  const existingLog = Array.isArray(liveSession.classroomAuditLog)
+    ? liveSession.classroomAuditLog
+    : [];
+  liveSession.classroomAuditLog = [...existingLog, ...builtEntries].slice(-500);
+  if (typeof liveSession.markModified === 'function') {
+    liveSession.markModified('classroomAuditLog');
+  }
+
+  const canWriteAuditCollection =
+    (Boolean(mongoose.connection?.db) || AdminAuditLog.create !== mongoose.Model.create) &&
+    mongoose.Types.ObjectId.isValid(actorId);
+
+  if (canWriteAuditCollection) {
+    await Promise.all(
+      builtEntries.map((entry) =>
+        AdminAuditLog.create({
+          actor: actorId,
+          action: `classroom.${entry.action}`,
+          entityType: 'live_session',
+          entityId: entry.roomId || String(liveSession._id || ''),
+          reason: entry.targetId ? `target:${entry.targetId}` : '',
+          metadata: entry,
+          request: req
+            ? {
+                method: req.method,
+                path: req.originalUrl,
+                ip: req.ip,
+                userAgent: typeof req.get === 'function' ? req.get('user-agent') : '',
+              }
+            : undefined,
+        }).catch(() => null)
+      )
+    );
+  }
+
+  return builtEntries;
+}
+
+function didMediaOrTurnPolicyChange(prevRaw, nextRaw, sessionType = '') {
+  const prev = normalizeClassroomState(prevRaw, { sessionType });
+  const next = normalizeClassroomState(nextRaw, { sessionType });
+  const prevReciter = prev.circleQueue.activeReciterId || prev.controls.activeReciterUserId || '';
+  const nextReciter = next.circleQueue.activeReciterId || next.controls.activeReciterUserId || '';
+  return (
+    prev.controls.micPolicy !== next.controls.micPolicy ||
+    prev.controls.cameraPolicy !== next.controls.cameraPolicy ||
+    prev.controls.chatMode !== next.controls.chatMode ||
+    prev.controls.sessionEnded !== next.controls.sessionEnded ||
+    prevReciter !== nextReciter
+  );
+}
+
+async function withRoomStateLock(roomKey, task) {
+  const key = String(roomKey || '').trim();
+  if (!key) return task();
+  const prev = roomWriteQueues.get(key) || Promise.resolve();
+  let release;
+  const current = new Promise((resolve) => {
+    release = resolve;
+  });
+  const chained = prev.then(() => current);
+  roomWriteQueues.set(key, chained);
+  try {
+    await prev;
+    return await task();
+  } finally {
+    release();
+    if (roomWriteQueues.get(key) === chained) {
+      roomWriteQueues.delete(key);
+    }
+  }
+}
+
+function broadcastClassroomSseState(liveSession, nextState) {
+  if (!liveSession?.roomId) return;
+  const subs = roomSseSubscribers.get(String(liveSession.roomId));
+  if (!subs || subs.size === 0) return;
+
+  const sessionEnded = Boolean(
+    liveSession.endedAt || nextState?.controls?.sessionEnded
+  );
+  const observerPresent = isObserverPresentInRoom(liveSession.roomId);
+
+  for (const client of subs) {
+    try {
+      const presented = presentClassroomState(nextState, {
+        isHost: client.isHost,
+        isObserver: client.isObserver,
+        viewerUserId: client.userId,
+        viewerRole: client.role || '',
+        observedChildIds: client.observedChildIds || [],
+        observerPresent,
+        sessionEnded,
+        sessionType: client.sessionType || '',
+      });
+      if (sessionEnded) {
+        presented.controls = {
+          ...(presented.controls || {}),
+          sessionEnded: true,
+          endedAtMs:
+            presented.controls?.endedAtMs ||
+            (liveSession.endedAt ? new Date(liveSession.endedAt).getTime() : Date.now()),
+        };
+      }
+      client.res.write(
+        `event: classroom_state\ndata: ${JSON.stringify({
+          roomId: liveSession.roomId,
+          sessionEnded,
+          classroomState: presented,
+        })}\n\n`
+      );
+      if (!client.isHost && presented.capabilities?.isRemoved) {
+        subs.delete(client);
+        try {
+          client.res.end();
+        } catch {
+          // ignore stream close error
+        }
+      }
+    } catch {
+      subs.delete(client);
+    }
+  }
+  if (subs.size === 0) {
+    roomSseSubscribers.delete(String(liveSession.roomId));
+  }
+}
+
 async function persistClassroomState(liveSession, nextState) {
   liveSession.classroomState = nextState;
   if (typeof liveSession.markModified === 'function') {
@@ -810,19 +1244,152 @@ async function persistClassroomState(liveSession, nextState) {
   }
   if (typeof liveSession.save === 'function') {
     await liveSession.save();
-  } else if (liveSession._id && typeof LiveSession.updateOne === 'function') {
+  } else if (
+    liveSession._id &&
+    typeof LiveSession.updateOne === 'function' &&
+    (Boolean(mongoose.connection?.db) || LiveSession.updateOne !== mongoose.Model.updateOne)
+  ) {
     await LiveSession.updateOne(
       { _id: liveSession._id },
       {
         $set: {
           classroomState: nextState,
+          ...(Array.isArray(liveSession.classroomAuditLog)
+            ? { classroomAuditLog: liveSession.classroomAuditLog }
+            : {}),
           isLive: Boolean(liveSession.isLive),
           ...(liveSession.endedAt !== undefined ? { endedAt: liveSession.endedAt } : {}),
         },
       }
     ).catch(() => {});
   }
+  broadcastClassroomSseState(liveSession, nextState);
 }
+
+router.get('/sessions/:roomId/stream', verifyAccessToken, async (req, res) => {
+  try {
+    const { liveSession, access, notFound } = await resolveAuthorizedRoomForState(
+      req.params.roomId,
+      req.user,
+      { allowEndedStateRead: true }
+    );
+    if (notFound) return res.status(404).json({ message: 'Session not found' });
+    if (!access?.allowed) {
+      return res.status(403).json({ message: 'You are not assigned to this live session' });
+    }
+
+    const sessionEnded = Boolean(
+      access.sessionEnded ||
+        liveSession.endedAt ||
+        liveSession.classroomState?.controls?.sessionEnded ||
+        access.bookedSession?.status === 'completed'
+    );
+    const sessionType = access.bookedSession?.type || '';
+    const moderationGate = evaluateClassroomModerationGate(
+      liveSession.classroomState,
+      { ...access, sessionEnded },
+      req.user,
+      { sessionType, allowEndedRead: sessionEnded }
+    );
+    if (moderationGate.blocked) {
+      return res.status(moderationGate.status).json({
+        message: moderationGate.message,
+        code: moderationGate.code,
+      });
+    }
+
+    const roomKey = String(liveSession.roomId);
+    res.status(200);
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    if (typeof res.flushHeaders === 'function') {
+      res.flushHeaders();
+    }
+
+    if (!roomSseSubscribers.has(roomKey)) {
+      roomSseSubscribers.set(roomKey, new Set());
+    }
+    const subs = roomSseSubscribers.get(roomKey);
+    if (subs.size >= 80) {
+      const oldest = subs.values().next().value;
+      if (oldest) subs.delete(oldest);
+    }
+    const subEntry = {
+      res,
+      userId: String(req.user.id),
+      role: req.user.role,
+      isHost: Boolean(access.isHost),
+      isObserver: Boolean(access.isObserver),
+      observedChildIds: access.observedChildIds || [],
+      sessionType,
+    };
+    subs.add(subEntry);
+
+    if (access.isObserver) {
+      markObserverPresence(roomKey, req.user.id);
+      broadcastClassroomSseState(liveSession, liveSession.classroomState);
+    }
+
+    const initialPresented = presentClassroomState(liveSession.classroomState, {
+      isHost: Boolean(access.isHost),
+      isObserver: Boolean(access.isObserver),
+      viewerUserId: req.user.id,
+      viewerRole: req.user.role,
+      observedChildIds: access.observedChildIds || [],
+      observerPresent: isObserverPresentInRoom(roomKey),
+      sessionEnded,
+      sessionType,
+    });
+    if (sessionEnded) {
+      initialPresented.controls = {
+        ...(initialPresented.controls || {}),
+        sessionEnded: true,
+        endedAtMs:
+          initialPresented.controls?.endedAtMs ||
+          (liveSession.endedAt ? new Date(liveSession.endedAt).getTime() : Date.now()),
+      };
+    }
+    const sessionContext = await buildSessionContext(liveSession, access.bookedSession);
+    res.write(
+      `event: classroom_state\ndata: ${JSON.stringify({
+        roomId: liveSession.roomId,
+        sessionEnded,
+        sessionContext,
+        classroomState: initialPresented,
+      })}\n\n`
+    );
+
+    const heartbeat = setInterval(() => {
+      try {
+        res.write(': keepalive\n\n');
+      } catch {
+        clearInterval(heartbeat);
+        subs.delete(subEntry);
+      }
+    }, 20000);
+
+    req.on('close', () => {
+      clearInterval(heartbeat);
+      subs.delete(subEntry);
+      if (subs.size === 0) {
+        roomSseSubscribers.delete(roomKey);
+      }
+      if (subEntry.isObserver) {
+        const allObserversGone = clearObserverPresence(roomKey, subEntry.userId);
+        if (allObserversGone) {
+          broadcastClassroomSseState(liveSession, liveSession.classroomState);
+        }
+      }
+    });
+  } catch {
+    if (!res.headersSent) {
+      return res.status(500).json({ message: 'Failed to open classroom stream' });
+    }
+    res.end();
+  }
+});
 
 router.get('/sessions/:roomId/state', verifyAccessToken, async (req, res) => {
   try {
@@ -842,9 +1409,36 @@ router.get('/sessions/:roomId/state', verifyAccessToken, async (req, res) => {
       liveSession.classroomState?.controls?.sessionEnded ||
       access.bookedSession?.status === 'completed'
     );
+    const sessionType = access.bookedSession?.type || '';
+    const moderationGate = evaluateClassroomModerationGate(
+      liveSession.classroomState,
+      { ...access, sessionEnded },
+      req.user,
+      { sessionType, allowEndedRead: sessionEnded }
+    );
+    if (moderationGate.blocked) {
+      return res.status(moderationGate.status).json({
+        message: moderationGate.message,
+        code: moderationGate.code,
+      });
+    }
+
+    if (access.isObserver && !sessionEnded) {
+      const becamePresent = markObserverPresence(liveSession.roomId, req.user.id);
+      if (becamePresent) {
+        broadcastClassroomSseState(liveSession, liveSession.classroomState);
+      }
+    }
+
     const presentedState = presentClassroomState(liveSession.classroomState, {
       isHost: Boolean(access.isHost),
+      isObserver: Boolean(access.isObserver),
       viewerUserId: req.user.id,
+      viewerRole: req.user.role,
+      observedChildIds: access.observedChildIds || [],
+      observerPresent: isObserverPresentInRoom(liveSession.roomId),
+      sessionEnded,
+      sessionType,
     });
     if (sessionEnded) {
       presentedState.controls = {
@@ -853,6 +1447,12 @@ router.get('/sessions/:roomId/state', verifyAccessToken, async (req, res) => {
         endedAtMs: presentedState.controls?.endedAtMs || (liveSession.endedAt ? new Date(liveSession.endedAt).getTime() : Date.now()),
       };
     }
+
+    const caps = presentedState.capabilities || {};
+    const canPublish =
+      !access.isObserver &&
+      !sessionEnded &&
+      Boolean(caps.canPublishMic || caps.canPublishCamera || caps.canScreenShare);
 
     const sessionContext = await buildSessionContext(liveSession, access.bookedSession);
     return res.json({
@@ -864,7 +1464,10 @@ router.get('/sessions/:roomId/state', verifyAccessToken, async (req, res) => {
         role: req.user.role,
         isHost: Boolean(access.isHost),
         isObserver: Boolean(access.isObserver),
-        canPublish: !access.isObserver && !sessionEnded && ['student', 'teacher', 'admin'].includes(req.user.role),
+        canPublish,
+        canPublishMic: Boolean(caps.canPublishMic),
+        canPublishCamera: Boolean(caps.canPublishCamera),
+        canScreenShare: Boolean(caps.canScreenShare),
       },
       sessionContext,
       classroomState: presentedState,
@@ -875,165 +1478,585 @@ router.get('/sessions/:roomId/state', verifyAccessToken, async (req, res) => {
 });
 
 router.patch('/sessions/:roomId/state', verifyAccessToken, requireRole('teacher', 'admin'), async (req, res) => {
-  try {
-    const { liveSession, access, notFound } = await resolveAuthorizedRoomForState(req.params.roomId, req.user);
-    if (notFound) return res.status(404).json({ message: 'Session not found' });
-    if (!access?.allowed || !access?.isHost) {
-      return res.status(403).json({ message: 'Not authorized to manage classroom state' });
+  return withRoomStateLock(req.params.roomId, async () => {
+    try {
+      const { liveSession, access, notFound } = await resolveAuthorizedRoomForState(req.params.roomId, req.user);
+      if (notFound) return res.status(404).json({ message: 'Session not found' });
+      if (!access?.allowed || !access?.isHost) {
+        return res.status(403).json({ message: 'Not authorized to manage classroom state' });
+      }
+
+      const sessionType = access.bookedSession?.type || '';
+      const prevState = liveSession.classroomState;
+      const nextState = applyHostStatePatch(prevState, req.body || {}, { sessionType });
+      const auditEvents = diffClassroomAuditEvents(prevState, nextState, { sessionType });
+      const shouldEnforceSfu = didMediaOrTurnPolicyChange(prevState, nextState, sessionType);
+
+      await appendClassroomAuditEntries(liveSession, req.user, auditEvents, req);
+      await persistClassroomState(liveSession, nextState);
+      if (shouldEnforceSfu) {
+        await enforceRoomMediaPolicy(liveSession, nextState, access.bookedSession);
+      }
+
+      return res.json({
+        roomId: liveSession.roomId,
+        classroomState: presentClassroomState(nextState, {
+          isHost: true,
+          viewerUserId: req.user.id,
+          viewerRole: req.user.role,
+          observerPresent: isObserverPresentInRoom(liveSession.roomId),
+          sessionEnded: Boolean(nextState.controls?.sessionEnded),
+          sessionType,
+        }),
+      });
+    } catch {
+      return res.status(500).json({ message: 'Failed to update classroom state' });
     }
+  });
+});
 
-    const nextState = applyHostStatePatch(liveSession.classroomState, req.body || {});
-    await persistClassroomState(liveSession, nextState);
+router.post(
+  ['/sessions/:roomId/participants/:studentId/mute', '/sessions/:roomId/participant/:studentId/mute'],
+  verifyAccessToken,
+  requireRole('teacher', 'admin'),
+  async (req, res) => {
+    return withRoomStateLock(req.params.roomId, async () => {
+      try {
+        const { liveSession, access, notFound } = await resolveAuthorizedRoomForState(req.params.roomId, req.user);
+        if (notFound || !liveSession) return res.status(404).json({ message: 'Session not found' });
+        if (!access?.allowed || !access?.isHost) {
+          return res.status(403).json({ message: 'Not authorized to moderate classroom participants' });
+        }
 
+        const cleanStudentId = String(req.params.studentId || '').replace(/^student:/, '').trim();
+        if (!cleanStudentId) {
+          return res.status(400).json({ message: 'معرّف الطالب مطلوب' });
+        }
+        if (access.bookedSession && !(await sessionIncludesStudent(access.bookedSession, cleanStudentId))) {
+          return res.status(404).json({ message: 'الطالب غير مسجل في هذه الحلقة' });
+        }
+
+        const sessionType = access.bookedSession?.type || '';
+        const muted = req.body?.muted !== undefined ? Boolean(req.body.muted) : true;
+        const prevNorm = normalizeClassroomState(liveSession.classroomState, { sessionType });
+        const wasMuted = prevNorm.moderation.mutedStudentIds.includes(cleanStudentId);
+
+        const outcome = applyParticipantModeration(liveSession.classroomState, {
+          action: muted ? 'mute' : 'unmute',
+          studentId: cleanStudentId,
+          sessionType,
+        });
+        if (!outcome.ok) {
+          return res.status(outcome.status || 400).json({ message: outcome.message });
+        }
+
+        await appendClassroomAuditEntries(
+          liveSession,
+          req.user,
+          [
+            {
+              action: muted ? 'student_muted' : 'student_unmuted',
+              targetId: cleanStudentId,
+              before: wasMuted,
+              after: muted,
+            },
+          ],
+          req
+        );
+        await persistClassroomState(liveSession, outcome.state);
+
+        const roomService = getLiveKitRoomService();
+        if (muted && roomService && typeof roomService.mutePublishedTrack === 'function') {
+          let tracks = [];
+          if (typeof roomService.getParticipant === 'function') {
+            const pInfo = await withSfuTimeout(
+              roomService.getParticipant(String(liveSession.roomId), `student:${cleanStudentId}`),
+              1200
+            );
+            tracks = Array.isArray(pInfo?.tracks) ? pInfo.tracks : [];
+          }
+          const audioTracks = tracks.filter(
+            (t) =>
+              t?.sid &&
+              (t.source === TrackSource.MICROPHONE ||
+                t.source === 'MICROPHONE' ||
+                t.type === 0 ||
+                t.type === 'AUDIO')
+          );
+          await Promise.all(
+            audioTracks.map((t) =>
+              withSfuTimeout(
+                roomService.mutePublishedTrack(
+                  String(liveSession.roomId),
+                  `student:${cleanStudentId}`,
+                  t.sid,
+                  true
+                ),
+                1200
+              )
+            )
+          );
+        }
+        await enforceRoomMediaPolicy(liveSession, outcome.state, access.bookedSession);
+
+        return res.json({
+          ok: true,
+          roomId: liveSession.roomId,
+          studentId: cleanStudentId,
+          muted,
+          classroomState: presentClassroomState(outcome.state, {
+            isHost: true,
+            viewerUserId: req.user.id,
+            viewerRole: req.user.role,
+            observerPresent: isObserverPresentInRoom(liveSession.roomId),
+            sessionType,
+          }),
+        });
+      } catch {
+        return res.status(500).json({ message: 'Failed to update student mute state' });
+      }
+    });
+  }
+);
+
+router.post(
+  ['/sessions/:roomId/participants/:studentId/remove', '/sessions/:roomId/participant/:studentId/remove'],
+  verifyAccessToken,
+  requireRole('teacher', 'admin'),
+  async (req, res) => {
+    return withRoomStateLock(req.params.roomId, async () => {
+      try {
+        const { liveSession, access, notFound } = await resolveAuthorizedRoomForState(req.params.roomId, req.user);
+        if (notFound || !liveSession) return res.status(404).json({ message: 'Session not found' });
+        if (!access?.allowed || !access?.isHost) {
+          return res.status(403).json({ message: 'Not authorized to remove classroom participants' });
+        }
+
+        const cleanStudentId = String(req.params.studentId || '').replace(/^student:/, '').trim();
+        if (!cleanStudentId) {
+          return res.status(400).json({ message: 'معرّف الطالب مطلوب' });
+        }
+        if (access.bookedSession && !(await sessionIncludesStudent(access.bookedSession, cleanStudentId))) {
+          return res.status(404).json({ message: 'الطالب غير مسجل في هذه الحلقة' });
+        }
+
+        const sessionType = access.bookedSession?.type || '';
+        const restore = Boolean(req.body?.restore);
+        const prevNorm = normalizeClassroomState(liveSession.classroomState, { sessionType });
+        const wasRemoved = prevNorm.moderation.removedStudentIds.includes(cleanStudentId);
+
+        const outcome = applyParticipantModeration(liveSession.classroomState, {
+          action: restore ? 'restore' : 'remove',
+          studentId: cleanStudentId,
+          sessionType,
+        });
+        if (!outcome.ok) {
+          return res.status(outcome.status || 400).json({ message: outcome.message });
+        }
+
+        let nextState = outcome.state;
+        if (restore) {
+          nextState = registerAdmittedStudent(nextState, cleanStudentId, { sessionType }).state;
+        }
+
+        await appendClassroomAuditEntries(
+          liveSession,
+          req.user,
+          [
+            {
+              action: restore ? 'student_restored' : 'student_removed',
+              targetId: cleanStudentId,
+              before: wasRemoved,
+              after: !restore,
+            },
+          ],
+          req
+        );
+        await persistClassroomState(liveSession, nextState);
+
+        const roomService = getLiveKitRoomService();
+        if (!restore && roomService && typeof roomService.removeParticipant === 'function') {
+          await withSfuTimeout(
+            roomService.removeParticipant(String(liveSession.roomId), `student:${cleanStudentId}`),
+            1400
+          );
+        } else if (restore) {
+          await enforceRoomMediaPolicy(liveSession, nextState, access.bookedSession);
+        }
+
+        return res.json({
+          ok: true,
+          roomId: liveSession.roomId,
+          studentId: cleanStudentId,
+          removed: !restore,
+          classroomState: presentClassroomState(nextState, {
+            isHost: true,
+            viewerUserId: req.user.id,
+            viewerRole: req.user.role,
+            observerPresent: isObserverPresentInRoom(liveSession.roomId),
+            sessionType,
+          }),
+        });
+      } catch {
+        return res.status(500).json({ message: 'Failed to update student room membership' });
+      }
+    });
+  }
+);
+
+router.get('/sessions/:roomId/audit', verifyAccessToken, requireRole('admin'), async (req, res) => {
+  try {
+    const liveSession = await findLiveSessionByRoomOrSession(req.params.roomId);
+    if (!liveSession) return res.status(404).json({ message: 'Session not found' });
+    const entries = Array.isArray(liveSession.classroomAuditLog)
+      ? liveSession.classroomAuditLog
+      : [];
     return res.json({
       roomId: liveSession.roomId,
-      classroomState: presentClassroomState(nextState, {
-        isHost: true,
-        viewerUserId: req.user.id,
-      }),
+      count: entries.length,
+      entries,
     });
   } catch {
-    return res.status(500).json({ message: 'Failed to update classroom state' });
+    return res.status(500).json({ message: 'Failed to read classroom audit log' });
   }
 });
 
 router.post('/sessions/:roomId/game-answer', verifyAccessToken, requireRole('student'), async (req, res) => {
-  try {
-    const { liveSession, access, notFound } = await resolveAuthorizedRoomForState(req.params.roomId, req.user);
-    if (notFound) return res.status(404).json({ message: 'Session not found' });
-    if (!access?.allowed || access?.isObserver) {
-      return res.status(403).json({ message: 'You are not assigned as an active learner in this session' });
+  return withRoomStateLock(req.params.roomId, async () => {
+    try {
+      const { liveSession, access, notFound } = await resolveAuthorizedRoomForState(req.params.roomId, req.user);
+      if (notFound) return res.status(404).json({ message: 'Session not found' });
+      if (!access?.allowed || access?.isObserver) {
+        return res.status(403).json({ message: 'You are not assigned as an active learner in this session' });
+      }
+
+      const sessionType = access.bookedSession?.type || '';
+      const moderationGate = evaluateClassroomModerationGate(liveSession.classroomState, access, req.user, {
+        sessionType,
+      });
+      if (moderationGate.blocked) {
+        return res.status(moderationGate.status).json({
+          message: moderationGate.message,
+          code: moderationGate.code,
+        });
+      }
+
+      const participantUser = await User.findById(req.user.id).select('name').lean().catch(() => null);
+      const studentName = String(participantUser?.name || req.user.name || 'طالب').trim().slice(0, 80);
+
+      const outcome = recordStudentGameAnswer(liveSession.classroomState, {
+        studentId: req.user.id,
+        studentName,
+        answer: req.body?.answer,
+      });
+
+      if (!outcome.ok) {
+        return res.status(outcome.status || 400).json({
+          message: outcome.message,
+          ...(outcome.code ? { code: outcome.code } : {}),
+        });
+      }
+
+      await persistClassroomState(liveSession, outcome.state);
+
+      return res.status(201).json({
+        submission: outcome.submission,
+        classroomState: presentClassroomState(outcome.state, {
+          isHost: false,
+          viewerUserId: req.user.id,
+          viewerRole: 'student',
+          sessionType,
+        }),
+      });
+    } catch {
+      return res.status(500).json({ message: 'Failed to submit game answer' });
     }
-
-    const participantUser = await User.findById(req.user.id).select('name').lean().catch(() => null);
-    const studentName = String(participantUser?.name || req.user.name || 'طالب').trim().slice(0, 80);
-
-    const outcome = recordStudentGameAnswer(liveSession.classroomState, {
-      studentId: req.user.id,
-      studentName,
-      answer: req.body?.answer,
-    });
-
-    if (!outcome.ok) {
-      return res.status(outcome.status || 400).json({ message: outcome.message });
-    }
-
-    await persistClassroomState(liveSession, outcome.state);
-
-    return res.status(201).json({
-      submission: outcome.submission,
-      classroomState: presentClassroomState(outcome.state, {
-        isHost: false,
-        viewerUserId: req.user.id,
-      }),
-    });
-  } catch {
-    return res.status(500).json({ message: 'Failed to submit game answer' });
-  }
+  });
 });
 
 router.post('/sessions/:roomId/listener-bell', verifyAccessToken, requireRole('student'), async (req, res) => {
-  try {
-    const { liveSession, access, notFound } = await resolveAuthorizedRoomForState(req.params.roomId, req.user);
-    if (notFound) return res.status(404).json({ message: 'Session not found' });
-    if (!access?.allowed || access?.isObserver) {
-      return res.status(403).json({ message: 'You are not assigned as an active learner in this session' });
+  return withRoomStateLock(req.params.roomId, async () => {
+    try {
+      const { liveSession, access, notFound } = await resolveAuthorizedRoomForState(req.params.roomId, req.user);
+      if (notFound) return res.status(404).json({ message: 'Session not found' });
+      if (!access?.allowed || access?.isObserver) {
+        return res.status(403).json({ message: 'You are not assigned as an active learner in this session' });
+      }
+
+      const sessionType = access.bookedSession?.type || '';
+      const moderationGate = evaluateClassroomModerationGate(liveSession.classroomState, access, req.user, {
+        sessionType,
+      });
+      if (moderationGate.blocked) {
+        return res.status(moderationGate.status).json({
+          message: moderationGate.message,
+          code: moderationGate.code,
+        });
+      }
+
+      const participantUser = await User.findById(req.user.id).select('name').lean().catch(() => null);
+      const studentName = String(participantUser?.name || req.user.name || 'طالب').trim().slice(0, 80);
+
+      const outcome = recordActiveListenerBell(liveSession.classroomState, {
+        studentId: req.user.id,
+        studentName,
+        page: req.body?.page,
+        ayahKey: req.body?.ayahKey,
+      });
+
+      if (!outcome.ok) {
+        return res.status(outcome.status || 400).json({
+          message: outcome.message,
+          ...(outcome.code ? { code: outcome.code } : {}),
+        });
+      }
+
+      await persistClassroomState(liveSession, outcome.state);
+
+      return res.status(201).json({
+        alert: outcome.alert,
+        classroomState: presentClassroomState(outcome.state, {
+          isHost: false,
+          viewerUserId: req.user.id,
+          viewerRole: 'student',
+          sessionType,
+        }),
+      });
+    } catch {
+      return res.status(500).json({ message: 'Failed to send active listener alert' });
     }
-
-    const participantUser = await User.findById(req.user.id).select('name').lean().catch(() => null);
-    const studentName = String(participantUser?.name || req.user.name || 'طالب').trim().slice(0, 80);
-
-    const outcome = recordActiveListenerBell(liveSession.classroomState, {
-      studentId: req.user.id,
-      studentName,
-      page: req.body?.page,
-      ayahKey: req.body?.ayahKey,
-    });
-
-    if (!outcome.ok) {
-      return res.status(outcome.status || 400).json({ message: outcome.message });
-    }
-
-    await persistClassroomState(liveSession, outcome.state);
-
-    return res.status(201).json({
-      alert: outcome.alert,
-      classroomState: presentClassroomState(outcome.state, {
-        isHost: false,
-        viewerUserId: req.user.id,
-      }),
-    });
-  } catch {
-    return res.status(500).json({ message: 'Failed to send active listener alert' });
-  }
+  });
 });
 
 router.post('/sessions/:roomId/whiteboard-action', verifyAccessToken, requireRole('student'), async (req, res) => {
-  try {
-    const { liveSession, access, notFound } = await resolveAuthorizedRoomForState(req.params.roomId, req.user);
-    if (notFound) return res.status(404).json({ message: 'Session not found' });
-    if (!access?.allowed || access?.isObserver) {
-      return res.status(403).json({ message: 'You are not assigned as an active learner in this session' });
+  return withRoomStateLock(req.params.roomId, async () => {
+    try {
+      const { liveSession, access, notFound } = await resolveAuthorizedRoomForState(req.params.roomId, req.user);
+      if (notFound) return res.status(404).json({ message: 'Session not found' });
+      if (!access?.allowed || access?.isObserver) {
+        return res.status(403).json({ message: 'You are not assigned as an active learner in this session' });
+      }
+
+      const sessionType = access.bookedSession?.type || '';
+      const moderationGate = evaluateClassroomModerationGate(liveSession.classroomState, access, req.user, {
+        sessionType,
+      });
+      if (moderationGate.blocked) {
+        return res.status(moderationGate.status).json({
+          message: moderationGate.message,
+          code: moderationGate.code,
+        });
+      }
+
+      const participantUser = await User.findById(req.user.id).select('name').lean().catch(() => null);
+      const studentName = String(participantUser?.name || req.user.name || 'طالب').trim().slice(0, 80);
+
+      const outcome = recordStudentWhiteboardAction(liveSession.classroomState, {
+        studentId: req.user.id,
+        studentName,
+        actionPayload: req.body || {},
+      });
+
+      if (!outcome.ok) {
+        return res.status(outcome.status || 400).json({
+          message: outcome.message,
+          ...(outcome.code ? { code: outcome.code } : {}),
+        });
+      }
+
+      await persistClassroomState(liveSession, outcome.state);
+
+      return res.status(201).json({
+        classroomState: presentClassroomState(outcome.state, {
+          isHost: false,
+          viewerUserId: req.user.id,
+          viewerRole: 'student',
+          sessionType,
+        }),
+      });
+    } catch {
+      return res.status(500).json({ message: 'Failed to update whiteboard' });
     }
-
-    const participantUser = await User.findById(req.user.id).select('name').lean().catch(() => null);
-    const studentName = String(participantUser?.name || req.user.name || 'طالب').trim().slice(0, 80);
-
-    const outcome = recordStudentWhiteboardAction(liveSession.classroomState, {
-      studentId: req.user.id,
-      studentName,
-      actionPayload: req.body || {},
-    });
-
-    if (!outcome.ok) {
-      return res.status(outcome.status || 400).json({ message: outcome.message });
-    }
-
-    await persistClassroomState(liveSession, outcome.state);
-
-    return res.status(201).json({
-      classroomState: presentClassroomState(outcome.state, {
-        isHost: false,
-        viewerUserId: req.user.id,
-      }),
-    });
-  } catch {
-    return res.status(500).json({ message: 'Failed to update whiteboard' });
-  }
+  });
 });
 
 router.post('/sessions/:roomId/student-pointer', verifyAccessToken, requireRole('student'), async (req, res) => {
-  try {
-    const { liveSession, access, notFound } = await resolveAuthorizedRoomForState(req.params.roomId, req.user);
-    if (notFound) return res.status(404).json({ message: 'Session not found' });
-    if (!access?.allowed || access?.isObserver) {
-      return res.status(403).json({ message: 'You are not assigned as an active learner in this session' });
+  return withRoomStateLock(req.params.roomId, async () => {
+    try {
+      const { liveSession, access, notFound } = await resolveAuthorizedRoomForState(req.params.roomId, req.user);
+      if (notFound) return res.status(404).json({ message: 'Session not found' });
+      if (!access?.allowed || access?.isObserver) {
+        return res.status(403).json({ message: 'You are not assigned as an active learner in this session' });
+      }
+
+      const sessionType = access.bookedSession?.type || '';
+      const moderationGate = evaluateClassroomModerationGate(liveSession.classroomState, access, req.user, {
+        sessionType,
+      });
+      if (moderationGate.blocked) {
+        return res.status(moderationGate.status).json({
+          message: moderationGate.message,
+          code: moderationGate.code,
+        });
+      }
+
+      const participantUser = await User.findById(req.user.id).select('name').lean().catch(() => null);
+      const studentName = String(participantUser?.name || req.user.name || 'طالب').trim().slice(0, 80);
+
+      const outcome = recordStudentMushafPointer(liveSession.classroomState, {
+        studentId: req.user.id,
+        studentName,
+        pointerPayload: req.body || {},
+      });
+
+      if (!outcome.ok) {
+        return res.status(outcome.status || 400).json({
+          message: outcome.message,
+          ...(outcome.code ? { code: outcome.code } : {}),
+        });
+      }
+
+      await persistClassroomState(liveSession, outcome.state);
+
+      return res.status(201).json({
+        classroomState: presentClassroomState(outcome.state, {
+          isHost: false,
+          viewerUserId: req.user.id,
+          viewerRole: 'student',
+          sessionType,
+        }),
+      });
+    } catch {
+      return res.status(500).json({ message: 'Failed to update student pointer' });
     }
-
-    const participantUser = await User.findById(req.user.id).select('name').lean().catch(() => null);
-    const studentName = String(participantUser?.name || req.user.name || 'طالب').trim().slice(0, 80);
-
-    const outcome = recordStudentMushafPointer(liveSession.classroomState, {
-      studentId: req.user.id,
-      studentName,
-      pointerPayload: req.body || {},
-    });
-
-    if (!outcome.ok) {
-      return res.status(outcome.status || 400).json({ message: outcome.message });
-    }
-
-    await persistClassroomState(liveSession, outcome.state);
-
-    return res.status(201).json({
-      classroomState: presentClassroomState(outcome.state, {
-        isHost: false,
-        viewerUserId: req.user.id,
-      }),
-    });
-  } catch {
-    return res.status(500).json({ message: 'Failed to update student pointer' });
-  }
+  });
 });
+
+router.post('/sessions/:roomId/hand-raise', verifyAccessToken, requireRole('student'), async (req, res) => {
+  return withRoomStateLock(req.params.roomId, async () => {
+    try {
+      const { liveSession, access, notFound } = await resolveAuthorizedRoomForState(req.params.roomId, req.user);
+      if (notFound) return res.status(404).json({ message: 'Session not found' });
+      if (!access?.allowed || access?.isObserver) {
+        return res.status(403).json({ message: 'You are not assigned as an active learner in this session' });
+      }
+
+      const sessionType = access.bookedSession?.type || '';
+      const moderationGate = evaluateClassroomModerationGate(liveSession.classroomState, access, req.user, {
+        sessionType,
+      });
+      if (moderationGate.blocked) {
+        return res.status(moderationGate.status).json({
+          message: moderationGate.message,
+          code: moderationGate.code,
+        });
+      }
+
+      const participantUser = await User.findById(req.user.id).select('name').lean().catch(() => null);
+      const studentName = String(participantUser?.name || req.user.name || 'طالب').trim().slice(0, 80);
+      const raised = req.body?.raised !== undefined ? Boolean(req.body.raised) : true;
+
+      const outcome = recordStudentHandRaise(liveSession.classroomState, {
+        studentId: req.user.id,
+        studentName,
+        raised,
+        sessionType,
+      });
+
+      if (!outcome.ok) {
+        return res.status(outcome.status || 400).json({
+          message: outcome.message,
+          ...(outcome.code ? { code: outcome.code } : {}),
+        });
+      }
+
+      await persistClassroomState(liveSession, outcome.state);
+
+      return res.status(200).json({
+        inQueue: outcome.inQueue,
+        queuePosition: outcome.queuePosition,
+        alreadyReciting: Boolean(outcome.alreadyReciting),
+        classroomState: presentClassroomState(outcome.state, {
+          isHost: false,
+          viewerUserId: req.user.id,
+          viewerRole: 'student',
+          sessionType,
+        }),
+      });
+    } catch {
+      return res.status(500).json({ message: 'Failed to update hand-raise queue' });
+    }
+  });
+});
+
+router.post('/sessions/:roomId/chat', verifyAccessToken, requireRole('student', 'teacher', 'admin'), async (req, res) => {
+  return withRoomStateLock(req.params.roomId, async () => {
+    try {
+      const { liveSession, access, notFound } = await resolveAuthorizedRoomForState(req.params.roomId, req.user);
+      if (notFound) return res.status(404).json({ message: 'Session not found' });
+      if (!access?.allowed || access?.isObserver) {
+        return res.status(403).json({ message: 'You are not authorized to send chat messages in this session' });
+      }
+
+      const sessionType = access.bookedSession?.type || '';
+      const moderationGate = evaluateClassroomModerationGate(liveSession.classroomState, access, req.user, {
+        sessionType,
+      });
+      if (moderationGate.blocked) {
+        return res.status(moderationGate.status).json({
+          message: moderationGate.message,
+          code: moderationGate.code,
+        });
+      }
+
+      const participantUser = await User.findById(req.user.id).select('name').lean().catch(() => null);
+      const senderName = String(
+        participantUser?.name || req.user.name || (access.isHost ? 'المعلم' : 'طالب')
+      ).trim().slice(0, 80);
+
+      const outcome = recordClassroomChatMessage(liveSession.classroomState, {
+        senderId: req.user.id,
+        senderName,
+        senderRole: req.user.role,
+        isHost: Boolean(access.isHost),
+        text: String(req.body?.text || ''),
+        replyToStudentId: req.body?.replyToStudentId ? String(req.body.replyToStudentId) : '',
+        sessionType,
+      });
+
+      if (!outcome.ok) {
+        return res.status(outcome.status || 400).json({
+          message: outcome.message,
+          ...(outcome.code ? { code: outcome.code, reason: outcome.reason } : {}),
+        });
+      }
+
+      await persistClassroomState(liveSession, outcome.state);
+
+      return res.status(201).json({
+        messageItem: outcome.messageItem,
+        classroomState: presentClassroomState(outcome.state, {
+          isHost: Boolean(access.isHost),
+          viewerUserId: req.user.id,
+          viewerRole: req.user.role,
+          observerPresent: isObserverPresentInRoom(liveSession.roomId),
+          sessionType,
+        }),
+      });
+    } catch {
+      return res.status(500).json({ message: 'Failed to send classroom chat message' });
+    }
+  });
+});
+
+router.__setRoomServiceFactoryForTests = (factoryFn) => {
+  customRoomServiceFactory = typeof factoryFn === 'function' ? factoryFn : null;
+};
+
+router.__resetClassroomRuntimeStateForTests = () => {
+  customRoomServiceFactory = null;
+  observerHeartbeats.clear();
+  roomSseSubscribers.clear();
+};
 
 module.exports = router;

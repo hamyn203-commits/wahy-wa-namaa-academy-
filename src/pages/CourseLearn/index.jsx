@@ -159,7 +159,7 @@ export default function CourseLearn() {
             <Skeleton className="h-5 w-56" />
             <Skeleton className="h-11 w-24 rounded-xl" />
           </header>
-          <main className="wn-learn-content space-y-4" aria-hidden="true">
+          <main id="main-content" tabIndex={-1} className="wn-learn-content space-y-4" aria-hidden="true">
             <div className="wn-learn-stage space-y-4">
               <Skeleton className="h-72 w-full rounded-2xl" />
               <Skeleton className="h-4 w-3/4" />
@@ -286,7 +286,7 @@ export default function CourseLearn() {
           </div>
         </header>
 
-        <main className="flex-1 overflow-y-auto">
+        <main id="main-content" tabIndex={-1} className="flex-1 overflow-y-auto">
           <div className="wn-learn-content">
             <section className="wn-learn-stage">
               {currentLesson?.type === 'video' ? <VideoLesson lesson={currentLesson} locale={locale} courseSlug={slug} /> : null}

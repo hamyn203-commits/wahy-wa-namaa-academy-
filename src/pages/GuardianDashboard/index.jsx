@@ -14,6 +14,8 @@ import { useI18n } from '../../i18n';
 import { localizedPath, resolveIntlLocale } from '../../lib/locale';
 import api from '../../lib/api';
 import GuardianOverviewCenter from './GuardianOverviewCenter';
+import AcademyMessenger from '../../components/messenger/AcademyMessenger';
+import { useUnreadChatCount } from '../../components/messenger/MessengerHeaderPill';
 import { LinkChildModal, RsvpExcuseModal } from './GuardianModals';
 import Skeleton from '../../components/shared/Skeleton';
 import EmptyState from '../../components/shared/EmptyState';
@@ -96,6 +98,7 @@ export default function GuardianDashboard() {
   const [reportsError, setReportsError] = useState(false);
   const [homeworkError, setHomeworkError] = useState(false);
   const [tab, setTab] = useState('overview');
+  const { unreadCount: unreadChatCount } = useUnreadChatCount(Boolean(user));
 
   // Link Child Modal State
   const [showLinkModal, setShowLinkModal] = useState(false);
@@ -1058,10 +1061,30 @@ export default function GuardianDashboard() {
                     tabId: 'guardian-tab-attendance',
                     panelId: 'guardian-panel-attendance',
                   },
+                  {
+                    id: 'messages',
+                    label: `${gp.tabs?.messages || (locale === 'ar' ? 'المحادثات ومتابعة الشيخ' : 'Tutor Chat')}${unreadChatCount > 0 ? ` (${unreadChatCount})` : ''}`,
+                    tabId: 'guardian-tab-messages',
+                    panelId: 'guardian-panel-messages',
+                  },
                 ]}
                 active={tab}
                 onChange={setTab}
               />
+
+              {tab === 'messages' && (
+                <div
+                  role="tabpanel"
+                  id="guardian-panel-messages"
+                  aria-labelledby="guardian-tab-messages"
+                  className="mt-4"
+                >
+                  <AcademyMessenger
+                    user={user}
+                    filterStudentId={selectedChildId && selectedChildId !== 'family' ? String(selectedChildId) : ''}
+                  />
+                </div>
+              )}
 
               {/* TAB 1: OVERVIEW & UPCOMING SESSIONS */}
               {tab === 'overview' && (

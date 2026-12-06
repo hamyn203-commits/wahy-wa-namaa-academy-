@@ -1,11 +1,11 @@
 {
   "generatedBy": "scripts/design-token-scan.mjs",
   "totals": {
-    "important": 111,
-    "hex": 1004,
-    "rgba": 956,
-    "fontSize": 774,
-    "radiusPx": 447
+    "important": 87,
+    "hex": 896,
+    "rgba": 927,
+    "fontSize": 386,
+    "radiusPx": 7
   },
   "files": {
     "src/App.css": {
@@ -14,8 +14,8 @@
     "src/components/classroom/classroom.css": {
       "hex": 30,
       "rgba": 58,
-      "fontSize": 21,
-      "radiusPx": 18
+      "fontSize": 19,
+      "radiusPx": 1
     },
     "src/components/WahyNamaaEmblem.jsx": {
       "hex": 17
@@ -24,10 +24,8 @@
       "important": 3
     },
     "src/pages/AdminDashboard/TeacherReviewDossier.css": {
-      "hex": 46,
       "rgba": 2,
-      "fontSize": 28,
-      "radiusPx": 11
+      "fontSize": 28
     },
     "src/pages/FreeTrial/FreeTrial.jsx": {
       "hex": 1
@@ -35,41 +33,22 @@
     "src/pages/Library/index.jsx": {
       "hex": 12
     },
-    "src/pages/LiveRoom/LiveRoom.css": {
-      "hex": 20,
-      "rgba": 25,
-      "fontSize": 23,
-      "radiusPx": 4,
-      "important": 24
-    },
     "src/pages/NewLandingPage/approved-homepage.css": {
       "hex": 48,
-      "rgba": 216,
-      "fontSize": 99,
-      "radiusPx": 73,
+      "rgba": 214,
+      "fontSize": 78,
       "important": 10
     },
-    "src/pages/NewLandingPage/sections/FeaturesSection.jsx": {
-      "hex": 1
-    },
-    "src/pages/NewLandingPage/sections/PhilosophySection.jsx": {
-      "hex": 7
-    },
-    "src/pages/NewLandingPage/sections/TestimonialsSection.jsx": {
-      "hex": 4
-    },
     "src/pages/Plans/plans.css": {
-      "hex": 99,
+      "hex": 69,
       "rgba": 22,
-      "fontSize": 39,
-      "radiusPx": 20,
+      "fontSize": 20,
       "important": 4
     },
     "src/pages/Start/start.css": {
       "hex": 48,
       "rgba": 7,
-      "fontSize": 10,
-      "radiusPx": 7
+      "fontSize": 10
     },
     "src/styles/components.css": {
       "fontSize": 13,
@@ -78,8 +57,8 @@
     "src/styles/dashboard-experience.css": {
       "hex": 524,
       "rgba": 372,
-      "fontSize": 456,
-      "radiusPx": 236,
+      "fontSize": 156,
+      "radiusPx": 1,
       "important": 17
     },
     "src/styles/learning-experience.css": {
@@ -88,16 +67,16 @@
     },
     "src/styles/public-experience.css": {
       "hex": 110,
-      "rgba": 206,
-      "fontSize": 74,
-      "radiusPx": 69,
+      "rgba": 204,
+      "fontSize": 54,
+      "radiusPx": 2,
       "important": 18
     },
     "src/styles/session-experience.css": {
       "hex": 33,
       "rgba": 37,
-      "fontSize": 11,
-      "radiusPx": 8,
+      "fontSize": 8,
+      "radiusPx": 2,
       "important": 32
     }
   }

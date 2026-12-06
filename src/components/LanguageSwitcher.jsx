@@ -106,7 +106,7 @@ export default function LanguageSwitcher() {
         <span className="inline-flex items-center justify-center rounded-md bg-[var(--wn-emerald-soft)] px-1.5 py-0.5 text-xs font-bold tracking-wide text-[var(--wn-heading)]">
           {currentLanguage.iso}
         </span>
-        <span className="text-sm font-medium">{currentLanguage.name}</span>
+        <span className="wn-lang-switcher__name text-sm font-medium">{currentLanguage.name}</span>
         <ChevronDown
           size={16}
           aria-hidden="true"

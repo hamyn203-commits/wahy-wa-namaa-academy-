@@ -25,14 +25,14 @@ export default function TrustSignalsSection() {
   }));
 
   return (
-    <section className="wn-home-section wn-home-section--ivory" id="trust-signals">
+    <section aria-labelledby="wn-heading-trust" className="wn-home-section wn-home-section--ivory" id="trust-signals">
       <div className="page-container">
         <div className="wn-approved-section-heading">
           <span className="wn-approved-eyebrow">
             <ShieldCheck size={14} aria-hidden="true" />
             {copy.eyebrow}
           </span>
-          <h2>{copy.title}</h2>
+          <h2 id="wn-heading-trust">{copy.title}</h2>
           <p>{copy.lead}</p>
         </div>
 

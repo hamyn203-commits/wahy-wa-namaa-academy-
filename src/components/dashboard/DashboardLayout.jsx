@@ -3,6 +3,7 @@ import { Home, LogOut } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import BrandLogo from '../BrandLogo';
 import NotificationBell from '../NotificationBell';
+import MessengerHeaderPill from '../messenger/MessengerHeaderPill';
 import ThemeToggle from '../shared/ThemeToggle';
 import { useI18n } from '../../i18n';
 import { dashboardPathForRole } from '../../lib/navigation';
@@ -166,6 +167,7 @@ export default function DashboardLayout({ title, user, onLogout, children }) {
 
           <div className="wn-dashboard-actions shrink-0 max-w-full flex-wrap justify-end">
             <ThemeToggle />
+            <MessengerHeaderPill user={user} />
             <NotificationBell />
             <Link
               to={roleHomeHref}
@@ -193,16 +195,37 @@ export default function DashboardLayout({ title, user, onLogout, children }) {
   );
 }
 
-export function StatCard({ label, value, icon: Icon }) {
+// CMD-10: `sub` and `color` were accepted by callers but ignored here, so every
+// ratio the analytics tab passed (completion, bounce, drop-off) was silently dropped.
+const STAT_CARD_ACCENTS = {
+  emerald: 'var(--wn-emerald)',
+  'emerald-deep': 'var(--wn-emerald-dark)',
+  teal: 'var(--wn-emerald-dark)',
+  gold: 'var(--wn-status-warn-text)',
+  orange: 'var(--wn-status-warn-text)',
+  blue: 'var(--wn-link)',
+  purple: 'var(--wn-text-secondary)',
+  red: 'var(--wn-status-danger-text)',
+};
+
+export function StatCard({ label, value, icon: Icon, sub = null, color = null }) {
+  const accent = color ? (STAT_CARD_ACCENTS[color] || 'var(--wn-emerald)') : null;
   return (
     <div className="wn-stat-card">
       <div className="flex items-center justify-between gap-3">
-        <div>
+        <div className="min-w-0">
           <p className="wn-stat-card__label">{label}</p>
           <p className="wn-stat-card__value">{value}</p>
+          {sub ? (
+            <p className="wn-stat-card__sub text-xs text-[var(--wn-text-secondary)] mt-1">{sub}</p>
+          ) : null}
         </div>
         {Icon ? (
-          <div className="wn-stat-card__icon" aria-hidden="true">
+          <div
+            className="wn-stat-card__icon"
+            aria-hidden="true"
+            style={accent ? { color: accent } : undefined}
+          >
             <Icon size={22} aria-hidden="true" />
           </div>
         ) : null}

@@ -1,46 +1,83 @@
 import { useState, useEffect, useCallback, useRef, useMemo, lazy, Suspense } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   LiveKitRoom,
-  VideoConference,
   RoomAudioRenderer,
   useLocalParticipant,
   useRoomContext,
   useParticipants,
-  TrackToggle,
-  DisconnectButton
 } from '@livekit/components-react';
 import '@livekit/components-styles';
 import './LiveRoom.css';
 import '../../styles/session-experience.css';
 import '../../components/classroom/classroom.css';
 import {
-  Mic, MicOff, Video, VideoOff, Monitor, MonitorOff,
-  PhoneOff, Users, MessageSquare, Send, X, ArrowRight, ArrowLeft,
-  BookOpen, Shield, Sparkles, AlertTriangle, Eye, Clock, CheckCircle2,
-  RotateCcw, Trophy, Wifi, Maximize2, Minimize2, Gamepad2, PenTool
+  PhoneOff,
+  MessageSquare,
+  ArrowRight,
+  ArrowLeft,
+  BookOpen,
+  Shield,
+  Sparkles,
+  Eye,
+  Lock,
+  RotateCcw,
+  FileText,
+  CheckCircle2,
 } from 'lucide-react';
-import { motion, AnimatePresence } from 'framer-motion';
 import BrandLogo from '../../components/BrandLogo';
 import api from '../../lib/api';
 import { useAuth } from '../../hooks/useAuth.jsx';
-import { localizedPath, resolveIntlLocale } from '../../lib/locale';
+import { localizedPath } from '../../lib/locale';
 import { dashboardPathForRole } from '../../lib/navigation';
 import { useI18n } from '../../i18n';
 import { useToast } from '../../context/ToastProvider';
-import SyncedMushaf from '../../components/classroom/SyncedMushaf';
+import SyncedMushaf, { getSurahForPage } from '../../components/classroom/SyncedMushaf';
 import CircleTurnManager from '../../components/classroom/CircleTurnManager';
 import LiveQuranGameArena from '../../components/classroom/LiveQuranGameArena';
 import TajweedMakharijModal from '../../components/classroom/TajweedMakharijModal';
 import LiveEncouragementOverlay from '../../components/classroom/LiveEncouragementOverlay';
 import TeacherPermissionsModal from '../../components/classroom/TeacherPermissionsModal';
 import PostSessionRatingModal from '../../components/classroom/PostSessionRatingModal';
+import HalaqahVideoStage from '../../components/classroom/HalaqahVideoStage';
+import ClassroomChatDrawer from '../../components/classroom/ClassroomChatDrawer';
+import ClassroomCompassModal from '../../components/classroom/ClassroomCompassModal';
+import CrescentHalaqahDock from '../../components/classroom/CrescentHalaqahDock';
 import useClassroomSync from '../../components/classroom/useClassroomSync';
 import { inspectMessage } from '../../components/classroom/ChatSafetyFilter';
+import { resolveTajweedVisibility, nextTajweedDismissed } from '../../components/classroom/tajweedDismiss.js';
 
 const SmartQuranWhiteboard = lazy(() => import('../../components/classroom/SmartQuranWhiteboard'));
 
-function ClassroomStageCore({
+const inflightRoomTokenRequests = new Map();
+
+function fetchRoomBootstrapDeduped(roomId, participantName, retryNonce) {
+  const key = `${roomId}::${retryNonce}`;
+  if (inflightRoomTokenRequests.has(key)) {
+    return inflightRoomTokenRequests.get(key);
+  }
+  const promise = api
+    .post('/api/live/token', { roomName: roomId, participantName }, { auth: true })
+    .then((data) => ({ ok: true, data }))
+    .catch(async (err) => {
+      try {
+        const fallbackState = await api.get(
+          '/api/live/sessions/' + encodeURIComponent(roomId) + '/state',
+          { auth: true }
+        );
+        return { ok: false, err, fallbackState };
+      } catch {
+        return { ok: false, err, fallbackState: null };
+      }
+    })
+    .finally(() => {
+      setTimeout(() => inflightRoomTokenRequests.delete(key), 800);
+    });
+  inflightRoomTokenRequests.set(key, promise);
+  return promise;
+}
+
+export function ClassroomStageCore({
   room = null,
   localParticipant = null,
   participants = [],
@@ -56,49 +93,103 @@ function ClassroomStageCore({
   onRemoteSessionEnded = null,
   onBackToDashboard = null,
   hasLiveKitMedia = false,
+  isEmbeddedMobile = false,
 }) {
   const { locale, dir, isRTL, t } = useI18n();
   const toast = useToast();
 
-  const [activeTab, setActiveTab] = useState('mushaf'); // 'mushaf' | 'whiteboard' | 'games' | 'circle' | 'video'
-  const [focusMode, setFocusMode] = useState(false);
+  const [activeTab, setActiveTab] = useState('mushaf');
+  const [localDisplayMode, setLocalDisplayMode] = useState(
+    () => initialServerState?.mushaf?.displayMode || 'stream'
+  );
   const [lowDataMode, setLowDataMode] = useState(false);
   const [showPermissionsModal, setShowPermissionsModal] = useState(false);
+  const [showCompassModal, setShowCompassModal] = useState(false);
   const [currentPageData, setCurrentPageData] = useState(null);
+  const [openIndexNonce, setOpenIndexNonce] = useState(0);
+  const [selectedReciter, setSelectedReciter] = useState('Husary_Muallim_128kbps');
+  const [isQariPlaying, setIsQariPlaying] = useState(false);
+  const [pauseForStudentRepeat, setPauseForStudentRepeat] = useState(false);
+  const [bellSentNotice, setBellSentNotice] = useState(false);
+  const [mushafFontScale, setMushafFontScale] = useState(() => {
+    try {
+      return localStorage.getItem('wn_classroom_font_scale') || 'normal';
+    } catch {
+      return 'normal';
+    }
+  });
+  const [learnerSurfaceTone, setLearnerSurfaceTone] = useState(() => {
+    try {
+      return localStorage.getItem('wn_classroom_surface_tone') || 'auto';
+    } catch {
+      return 'auto';
+    }
+  });
+  const [qariVolume, setQariVolume] = useState(() => {
+    try {
+      const saved = Number.parseFloat(localStorage.getItem('wn_classroom_qari_volume') || '1');
+      return Number.isFinite(saved) ? Math.max(0.1, Math.min(1, saved)) : 1;
+    } catch {
+      return 1;
+    }
+  });
 
-  const [showChat, setShowChat] = useState(false);
-  const [chatMessages, setChatMessages] = useState([]);
-  const [newMessage, setNewMessage] = useState('');
-  const [safetyWarning, setSafetyWarning] = useState(null);
-  const [chatError, setChatError] = useState('');
-  const [unreadCount, setUnreadCount] = useState(0);
-  const [elapsedSeconds, setElapsedSeconds] = useState(0);
-  const chatEndRef = useRef(null);
+  useEffect(() => {
+    try {
+      localStorage.setItem('wn_classroom_font_scale', mushafFontScale);
+      localStorage.setItem('wn_classroom_surface_tone', learnerSurfaceTone);
+      localStorage.setItem('wn_classroom_qari_volume', String(qariVolume));
+    } catch {
+      // ignore storage quota/privacy mode
+    }
+  }, [mushafFontScale, learnerSurfaceTone, qariVolume]);
+
+  const [showChatSheet, setShowChatSheet] = useState(false);
+  const [liveDataChat, setLiveDataChat] = useState([]);
+  const [seenMessageCount, setSeenMessageCount] = useState(0);
+  const [mountedSeconds, setMountedSeconds] = useState(0);
+  const [clockNowMs, setClockNowMs] = useState(() => Date.now());
+  const [endingRoom, setEndingRoom] = useState(false);
+
   const lastAutoSwitchedRoundRef = useRef('');
   const lastTeleportNonceRef = useRef(initialServerState?.whiteboard?.teleportNonce || 0);
   const lastBoardPermRef = useRef(initialServerState?.whiteboard?.permission || 'teacher_only');
 
+  const cleanUserId = useMemo(
+    () => String(currentUserId || '').replace(/^student:/, ''),
+    [currentUserId]
+  );
+
+  const initialReciterId = initialServerState?.circleQueue?.activeReciterId;
   const primaryStudentUserId = useMemo(() => {
-    if (!isHost && !isObserver && currentUserId) return String(currentUserId);
+    if (!isHost && !isObserver && cleanUserId) return cleanUserId;
+    if (initialReciterId) return String(initialReciterId).replace(/^student:/, '');
     const firstRoster = sessionContext?.roster?.[0];
     if (firstRoster?.userId) return String(firstRoster.userId);
     if (firstRoster?.id && String(firstRoster.id).startsWith('student:')) {
       return String(firstRoster.id).slice('student:'.length);
     }
     return '';
-  }, [isHost, isObserver, currentUserId, sessionContext]);
+  }, [isHost, isObserver, cleanUserId, initialReciterId, sessionContext]);
 
   const {
     classroomState,
     sessionEnded,
+    removedFromRoom,
     syncedSessionContext,
+    syncConnected,
+    sseConnected,
     studentOpenMistakes,
     updateClassroomState,
+    muteClassroomStudent,
+    removeClassroomStudent,
     endClassroomForAll,
     submitGameAnswer,
     ringListenerBell,
     submitWhiteboardStudentAction,
     submitStudentPointer,
+    toggleStudentHandRaise,
+    sendClassroomChatMessage,
     pinStudentMistake,
     undoOrResolveMistake,
   } = useClassroomSync({
@@ -112,7 +203,90 @@ function ClassroomStageCore({
   });
 
   const effectiveSessionContext = syncedSessionContext || sessionContext;
-  const [endingRoom, setEndingRoom] = useState(false);
+  const controls = classroomState?.controls || {};
+  const moderation = classroomState?.moderation || {};
+  const capabilities = classroomState?.capabilities || null;
+  const circleQueue = classroomState?.circleQueue || {};
+  const followTeacherTab = controls.followTeacherTab !== false;
+  const micPolicy = controls.micPolicy || 'open';
+  const cameraPolicy = controls.cameraPolicy || 'open';
+  const chatMode = controls.chatMode || 'teacher_only';
+  const allowHandRaise = controls.allowHandRaise !== false;
+  const studentPointerAllowed = Boolean(controls.studentPointerAllowed);
+  const roomLocked = Boolean(moderation.roomLocked);
+  const observerPresent = Boolean(isHost && classroomState?.hostSignals?.observerPresent);
+  const startedAtMs = Number(controls.startedAtMs) || 0;
+  const endedAtMs = Number(controls.endedAtMs) || 0;
+  const effectiveEndMs = (sessionEnded || controls.sessionEnded) && endedAtMs > 0 ? endedAtMs : clockNowMs;
+  const elapsedSeconds = startedAtMs > 0
+    ? Math.max(0, Math.floor((effectiveEndMs - startedAtMs) / 1000))
+    : mountedSeconds;
+
+  // Sync displayMode ('stream' | 'manuscript') from teacher unless learner has independent navigation
+  const serverDisplayMode = classroomState?.mushaf?.displayMode || 'stream';
+  const effectiveDisplayMode =
+    !isHost && followTeacherTab && !classroomState?.mushaf?.allowIndependent
+      ? serverDisplayMode
+      : localDisplayMode;
+
+  useEffect(() => {
+    if (serverDisplayMode) {
+      setLocalDisplayMode(serverDisplayMode);
+    }
+  }, [serverDisplayMode]);
+
+  const handleChangeDisplayMode = useCallback(
+    (nextMode) => {
+      setLocalDisplayMode(nextMode);
+      if (isHost) {
+        updateClassroomState({
+          mushaf: { displayMode: nextMode },
+          controls: { activeStageTab: 'mushaf' },
+        });
+      }
+      setActiveTab('mushaf');
+    },
+    [isHost, updateClassroomState]
+  );
+
+  // اختصار لوحة المفاتيح العالمي لبوصلة الحلقة (Ctrl+K / Cmd+K)
+  useEffect(() => {
+    const onKey = (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setShowCompassModal((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  const activeReciterId = String(
+    circleQueue.activeReciterId || controls.activeReciterUserId || ''
+  ).replace(/^student:/, '');
+  const isActiveReciter = Boolean(cleanUserId && activeReciterId && cleanUserId === activeReciterId);
+
+  const waitingQueue = useMemo(
+    () => (Array.isArray(circleQueue.queue) ? circleQueue.queue : []),
+    [circleQueue.queue]
+  );
+
+  const isMutedByHost = Boolean(capabilities?.isMutedByHost);
+  const isRemovedByHost = Boolean(!isHost && (removedFromRoom || capabilities?.isRemoved));
+
+  const canUseMic =
+    isHost ||
+    (!isObserver &&
+      (capabilities?.canPublishMic !== undefined
+        ? Boolean(capabilities.canPublishMic)
+        : !isMutedByHost && (micPolicy === 'open' || (micPolicy === 'reciter_only' && isActiveReciter))));
+
+  const canUseCamera =
+    isHost ||
+    (!isObserver &&
+      (capabilities?.canPublishCamera !== undefined
+        ? Boolean(capabilities.canPublishCamera)
+        : cameraPolicy === 'open' || (cameraPolicy === 'reciter_only' && isActiveReciter)));
 
   const handleHostEndRoom = useCallback(async () => {
     if (!isHost || endingRoom) return;
@@ -128,6 +302,16 @@ function ClassroomStageCore({
     }
   }, [isHost, endingRoom, endClassroomForAll, room, onEndAndEvaluate]);
 
+  const handleLearnerLeave = useCallback(() => {
+    onStudentVoluntaryLeave?.();
+    try {
+      room?.disconnect();
+    } catch {
+      // ignore
+    }
+    onBackToDashboard?.();
+  }, [onStudentVoluntaryLeave, room, onBackToDashboard]);
+
   useEffect(() => {
     if (!sessionEnded || isHost) return;
     try {
@@ -135,26 +319,22 @@ function ClassroomStageCore({
     } catch {
       // ignore
     }
-    onRemoteSessionEnded?.(effectiveSessionContext);
-  }, [sessionEnded, isHost, room, onRemoteSessionEnded, effectiveSessionContext]);
+    onRemoteSessionEnded?.({
+      ...(effectiveSessionContext || {}),
+      classroomStateSnapshot: classroomState,
+    });
+  }, [sessionEnded, isHost, room, onRemoteSessionEnded, effectiveSessionContext, classroomState]);
 
-  const controls = classroomState?.controls || {};
-  const followTeacherTab = controls.followTeacherTab !== false;
-  const micPolicy = controls.micPolicy || 'open';
-  const cameraAllowed = Boolean(controls.cameraAllowed);
-  const chatMode = controls.chatMode || 'teacher_only';
-  const allowHandRaise = controls.allowHandRaise !== false;
-  const studentPointerAllowed = Boolean(controls.studentPointerAllowed);
-
-  const canUseMic =
-    isHost ||
-    (!isObserver &&
-      (micPolicy === 'open' ||
-        (micPolicy === 'reciter_only' &&
-          Boolean(controls.activeReciterUserId) &&
-          String(currentUserId) === String(controls.activeReciterUserId))));
-
-  const canUseCamera = isHost || (!isObserver && cameraAllowed);
+  useEffect(() => {
+    if (!isRemovedByHost || isHost) return;
+    try {
+      room?.disconnect();
+    } catch {
+      // ignore
+    }
+    toast.error(t.live.room.removedFromCircleToast || 'You were removed from this circle by the tutor.');
+    onBackToDashboard?.();
+  }, [isRemovedByHost, isHost, room, toast, onBackToDashboard, t]);
 
   // Enforce Follow-Teacher-Screen lock on learners
   useEffect(() => {
@@ -164,7 +344,6 @@ function ClassroomStageCore({
     setActiveTab(resolvedTab);
   }, [isHost, followTeacherTab, controls.activeStageTab, hasLiveKitMedia]);
 
-  // Enforce Hard Microphone Lock & Camera Privacy Gate on learners
   useEffect(() => {
     if (isHost || !localParticipant?.localParticipant) return;
     if (!canUseMic) {
@@ -187,26 +366,38 @@ function ClassroomStageCore({
     }
   }, [isHost, canUseCamera, localParticipant]);
 
-  const selectStageTab = useCallback((nextTab) => {
-    if (!isHost && followTeacherTab) return;
-    setActiveTab(nextTab);
-    if (isHost) {
-      updateClassroomState({ controls: { activeStageTab: nextTab } });
-    }
-  }, [isHost, followTeacherTab, updateClassroomState]);
+  const selectStageTab = useCallback(
+    (nextTab, optionalStyle) => {
+      if (optionalStyle) {
+        setLocalDisplayMode(optionalStyle);
+      }
+      if (!isHost && followTeacherTab) {
+        if (nextTab === 'mushaf') {
+          setActiveTab('mushaf');
+        }
+        return;
+      }
+      setActiveTab(nextTab);
+      if (isHost) {
+        updateClassroomState({
+          controls: { activeStageTab: nextTab },
+          ...(optionalStyle ? { mushaf: { displayMode: optionalStyle } } : {}),
+        });
+      }
+    },
+    [isHost, followTeacherTab, updateClassroomState]
+  );
 
-  // Auto-focus learners onto the Live Challenges tab whenever the teacher launches a new game round
+  // Auto-focus learners onto Live Challenges when teacher launches a round
   useEffect(() => {
     const g = classroomState?.activeGame;
     if (g?.status === 'active' && g?.roundId && g.roundId !== lastAutoSwitchedRoundRef.current) {
       lastAutoSwitchedRoundRef.current = g.roundId;
-      if (!isHost) {
-        setActiveTab('games');
-      }
+      if (!isHost) setActiveTab('games');
     }
   }, [classroomState?.activeGame, isHost]);
 
-  // Auto-focus learners onto the Smart Whiteboard when the teacher teleports a verse or opens mini-boards
+  // Auto-focus learners onto Smart Whiteboard when teacher teleports a verse or opens mini-boards
   useEffect(() => {
     const wb = classroomState?.whiteboard;
     if (!wb) return;
@@ -224,34 +415,11 @@ function ClassroomStageCore({
     }
   }, [classroomState?.whiteboard, isHost]);
 
-  const addMessage = useCallback((text, sender, isMe) => {
-    const cleanText = String(text || '').trim().slice(0, 1000);
-    if (!cleanText) return;
-    if (!isMe) {
-      const incomingCheck = inspectMessage(cleanText);
-      if (!incomingCheck.isSafe) return;
-    }
-    setChatMessages((prev) => [...prev, {
-      id: `${Date.now()}-${Math.random()}`,
-      sender,
-      text: cleanText,
-      timestamp: new Date().toLocaleTimeString(resolveIntlLocale(locale), { hour: '2-digit', minute: '2-digit' }),
-      isMe,
-    }]);
-    if (!showChat && !isMe) {
-      setUnreadCount((c) => c + 1);
-    }
-  }, [showChat, locale]);
-
   useEffect(() => {
-    if (showChat) {
-      setUnreadCount(0);
-      chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-    }
-  }, [showChat, chatMessages.length]);
-
-  useEffect(() => {
-    const timer = setInterval(() => setElapsedSeconds((s) => s + 1), 1000);
+    const timer = setInterval(() => {
+      setMountedSeconds((s) => s + 1);
+      setClockNowMs(Date.now());
+    }, 1000);
     return () => clearInterval(timer);
   }, []);
 
@@ -263,12 +431,9 @@ function ClassroomStageCore({
 
   useEffect(() => {
     if (!room) return undefined;
-
     const handleDataReceived = (payload, participant) => {
       try {
-        const raw = new TextDecoder().decode(payload);
-        const message = JSON.parse(raw);
-
+        const message = JSON.parse(new TextDecoder().decode(payload));
         if (
           message.type === 'MUSHAF_ACTION' ||
           message.type === 'CIRCLE_ACTION' ||
@@ -276,80 +441,188 @@ function ClassroomStageCore({
         ) {
           return;
         }
-
         if (message.text) {
-          addMessage(
-            message.text,
-            participant?.name || t.live.room.unknownSender,
-            false
-          );
+          const check = inspectMessage(message.text);
+          if (!check.isSafe) return;
+          const senderIdentity = String(participant?.identity || '');
+          const fromTeacher = senderIdentity.startsWith('teacher:') || senderIdentity.startsWith('admin:');
+          setLiveDataChat((prev) => [
+            ...prev.slice(-30),
+            {
+              id: message.id || `dc_${message.timestamp || Date.now()}`,
+              senderId: senderIdentity.replace(/^(student|teacher|admin):/, ''),
+              senderName: participant?.name || t.live.room.unknownSender,
+              senderRole: fromTeacher ? 'teacher' : 'student',
+              text: String(message.text).trim().slice(0, 600),
+              createdAt: message.timestamp || Date.now(),
+            },
+          ]);
         }
       } catch {
-        // ignore non-chat payloads
+        // ignore non-JSON payloads
       }
     };
-
     room.on('dataReceived', handleDataReceived);
     return () => room.off('dataReceived', handleDataReceived);
-  }, [room, addMessage, t]);
+  }, [room, t]);
 
-  const formatElapsed = (sec) => {
-    const m = Math.floor(sec / 60);
-    const s = sec % 60;
-    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-  };
+  const persistedChatMessages = classroomState?.chat?.messages;
+  const mergedMessages = useMemo(() => {
+    const persisted = Array.isArray(persistedChatMessages) ? persistedChatMessages : [];
+    const seenKeys = new Set(
+      persisted.map((m) => `${m.senderId}:${m.text}:${Math.floor((m.createdAt || 0) / 5000)}`)
+    );
+    const extras = liveDataChat.filter((dc) => {
+      const k = `${dc.senderId}:${dc.text}:${Math.floor((dc.createdAt || 0) / 5000)}`;
+      return !seenKeys.has(k);
+    });
+    return [...persisted, ...extras].sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+  }, [persistedChatMessages, liveDataChat]);
 
-  const sendMessage = async (e) => {
-    e.preventDefault();
-    if (isObserver || !newMessage.trim() || !localParticipant?.localParticipant) return;
-    if (!isHost && chatMode === 'locked') return;
+  const unreadCount = Math.max(0, mergedMessages.length - seenMessageCount);
 
-    const inspection = inspectMessage(newMessage);
-    if (!inspection.isSafe) {
-      const reasonText = inspection.reasonKey ? t.live.chatSafety?.[inspection.reasonKey] : '';
-      const warningText = t.live.chatSafety?.[inspection.warningKey] || inspection.warning;
-      setSafetyWarning(reasonText ? `${reasonText} — ${warningText}` : warningText);
-      return;
+  useEffect(() => {
+    if (showChatSheet) {
+      setSeenMessageCount(mergedMessages.length);
     }
+  }, [showChatSheet, mergedMessages.length]);
 
-    setSafetyWarning(null);
-    setChatError('');
-
-    const messageData = {
-      type: 'chat',
-      text: newMessage,
-      timestamp: Date.now(),
-    };
-
-    const hostIdentities =
-      !isHost && chatMode === 'teacher_only'
-        ? participants
-            .map((p) => p.identity)
-            .filter((id) => id && (String(id).startsWith('teacher:') || String(id).startsWith('admin:')))
-        : [];
-
-    try {
-      await localParticipant.localParticipant.publishData(
-        new TextEncoder().encode(JSON.stringify(messageData)),
-        {
-          reliable: true,
-          ...(hostIdentities.length > 0 ? { destinationIdentities: hostIdentities } : {}),
+  const handleSendChat = useCallback(
+    async (text) => {
+      const saved = await sendClassroomChatMessage({ text });
+      const sid = effectiveSessionContext?.sessionId || effectiveSessionContext?._id;
+      if (sid && !isObserver) {
+        api
+          .get(`/api/chat/conversations/by-session/${encodeURIComponent(String(sid))}`, { auth: true })
+          .then((convRes) => {
+            if (convRes?.conversationId) {
+              return api.post(
+                `/api/chat/conversations/${encodeURIComponent(convRes.conversationId)}/messages`,
+                { kind: 'text', text, lang: locale },
+                { auth: true }
+              );
+            }
+            return null;
+          })
+          .catch(() => {});
+      }
+      if (room && localParticipant?.localParticipant && saved) {
+        const hostIdentities =
+          !isHost && chatMode === 'teacher_only'
+            ? participants
+                .map((p) => p.identity)
+                .filter((id) => id && (String(id).startsWith('teacher:') || String(id).startsWith('admin:')))
+            : [];
+        try {
+          await localParticipant.localParticipant.publishData(
+            new TextEncoder().encode(
+              JSON.stringify({
+                type: 'chat',
+                id: saved.id,
+                text: saved.text,
+                timestamp: saved.createdAt,
+              })
+            ),
+            {
+              reliable: true,
+              ...(hostIdentities.length > 0 ? { destinationIdentities: hostIdentities } : {}),
+            }
+          );
+        } catch {
+          // persisted via REST already
         }
-      );
+      }
+    },
+    [sendClassroomChatMessage, effectiveSessionContext, isObserver, locale, room, localParticipant, isHost, chatMode, participants]
+  );
 
-      setChatMessages((prev) => [...prev, {
-        id: Date.now(),
-        sender: t.live.room.meSender,
-        text: newMessage,
-        timestamp: new Date().toLocaleTimeString(resolveIntlLocale(locale), { hour: '2-digit', minute: '2-digit' }),
-        isMe: true,
-      }]);
-      setNewMessage('');
+  const handleHostQueueAction = useCallback(
+    (queuePatch) => {
+      if (!isHost) return;
+      updateClassroomState({ circleQueue: queuePatch });
+    },
+    [isHost, updateClassroomState]
+  );
+
+  const handleToggleRoomLock = useCallback(
+    async (nextLocked) => {
+      if (!isHost) return;
+      const updated = await updateClassroomState({ moderation: { roomLocked: Boolean(nextLocked) } });
+      if (updated) {
+        toast.info(
+          nextLocked
+            ? (t.live.room.roomLockedToast || 'Room locked against late entry 🔒')
+            : (t.live.room.roomUnlockedToast || 'Room unlocked for joining 🔓')
+        );
+      }
+    },
+    [isHost, updateClassroomState, toast, t]
+  );
+
+  const handleMuteStudent = useCallback(
+    async (studentId, nextMuted = true) => {
+      if (!isHost || !studentId) return;
+      try {
+        await muteClassroomStudent(studentId, nextMuted);
+        toast.info(
+          nextMuted
+            ? (t.live.room.studentMutedToast || 'Student microphone muted on server 🔇')
+            : (t.live.room.studentUnmutedToast || 'Student microphone unmuted 🎙️')
+        );
+      } catch (err) {
+        toast.error(err?.message || t.live.room.studentAudioUpdateError || 'Could not update student audio state');
+      }
+    },
+    [isHost, muteClassroomStudent, toast, t]
+  );
+
+  const handleRemoveStudent = useCallback(
+    async (studentId, restore = false) => {
+      if (!isHost || !studentId) return;
+      try {
+        await removeClassroomStudent(studentId, restore);
+        toast.info(
+          restore
+            ? (t.live.room.studentRestoredToast || 'Student readmitted to circle ✅')
+            : (t.live.room.studentRemovedToast || 'Student removed from circle 🚫')
+        );
+      } catch (err) {
+        toast.error(err?.message || t.live.room.studentMembershipUpdateError || 'Could not update circle membership');
+      }
+    },
+    [isHost, removeClassroomStudent, toast, t]
+  );
+
+  const handleStudentHandToggle = useCallback(
+    async (nextRaised) => {
+      if (isObserver || isHost) return;
+      try {
+        await toggleStudentHandRaise(nextRaised);
+        toast.success(
+          nextRaised
+            ? (t.live.room.handRaisedToast || 'Turn request registered ✋')
+            : (t.live.room.handLoweredToast || 'Turn request cancelled')
+        );
+      } catch (err) {
+        toast.error(err?.message || t.live.room.handUpdateError || 'Could not update turn request');
+      }
+    },
+    [isObserver, isHost, toggleStudentHandRaise, toast, t]
+  );
+
+  const mushafPageForBell = classroomState?.mushaf?.page || 1;
+  const mushafAyahForBell = classroomState?.mushaf?.ayahKey || '';
+
+  const handleRingBell = useCallback(async () => {
+    try {
+      await ringListenerBell(mushafPageForBell, mushafAyahForBell);
+      setBellSentNotice(true);
+      setTimeout(() => setBellSentNotice(false), 4000);
+      toast.success(t.live.room.bellNotifiedToast || 'Tutor silently notified ✅');
     } catch {
-      setChatError(t.live.room.chatSendError);
-      toast.error(t.live.room.chatSendError);
+      // cooldown
     }
-  };
+  }, [ringListenerBell, mushafPageForBell, mushafAyahForBell, toast, t]);
 
   const toggleLowDataMode = () => {
     const next = !lowDataMode;
@@ -363,18 +636,96 @@ function ClassroomStageCore({
     }
   };
 
+  const formatElapsed = (sec) => {
+    const m = Math.floor(sec / 60);
+    const s = sec % 60;
+    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  };
+
   const activeLabModal = classroomState?.tajweedLab?.activeModal || 'none';
   const isTajweedModalOpen = ['metronome', 'makharij', 'qaida'].includes(activeLabModal);
+  const [learnerTajweedDismissed, setLearnerTajweedDismissed] = useState(false);
+  const prevLabModalRef = useRef(activeLabModal);
+  useEffect(() => {
+    setLearnerTajweedDismissed((d) => nextTajweedDismissed(d, prevLabModalRef.current, activeLabModal));
+    prevLabModalRef.current = activeLabModal;
+  }, [activeLabModal]);
   const totalStars = classroomState?.engagement?.totalStars || 0;
   const isGameActive = classroomState?.activeGame?.status === 'active';
+  const currentPageNum = classroomState?.mushaf?.page || 1;
+  const currentSurahObj = useMemo(() => getSurahForPage(currentPageNum), [currentPageNum]);
+  const targetMistakeStudentId = activeReciterId || primaryStudentUserId;
+
+  const explainLockedMic = () => {
+    toast.info(
+      isMutedByHost
+        ? (t.live.room.micMutedByHostToast || 'Your microphone was muted temporarily by the tutor 🔇')
+        : micPolicy === 'reciter_only'
+          ? (t.live.room.micReciterOnlyToast || 'Your microphone opens automatically when your turn begins 🎙️')
+          : (t.live.room.micLockedAllToast || 'Microphones are temporarily locked by the tutor for listening 🔇')
+    );
+  };
+
+  const explainLockedCamera = () => {
+    toast.info(
+      cameraPolicy === 'reciter_only'
+        ? (t.live.room.cameraReciterOnlyToast || 'Camera is enabled for the active reciter only 🎯')
+        : (t.live.room.cameraLockedAllToast || 'Cameras are currently locked by the tutor for privacy 🔒')
+    );
+  };
+
+  const handlePlayQariFromCompass = useCallback(
+    (repeatCount = 1) => {
+      if (!isHost) return;
+      const ayahKey = String(mushafAyahForBell || '');
+      const parsedAyah = ayahKey.includes(':') ? Number.parseInt(ayahKey.split(':')[1], 10) || 1 : 1;
+      updateClassroomState({
+        mushaf: {
+          qariAudio: {
+            reciter: selectedReciter,
+            surah: currentSurahObj.id,
+            ayah: parsedAyah,
+            repeat: repeatCount,
+            pauseAfterEach: Boolean(pauseForStudentRepeat),
+            playing: true,
+          },
+        },
+      });
+    },
+    [isHost, mushafAyahForBell, updateClassroomState, selectedReciter, currentSurahObj.id, pauseForStudentRepeat]
+  );
+
+  const handleStopQariFromCompass = useCallback(() => {
+    if (!isHost) return;
+    updateClassroomState({
+      mushaf: {
+        qariAudio: {
+          reciter: selectedReciter,
+          surah: currentSurahObj.id,
+          ayah: 1,
+          repeat: 1,
+          playing: false,
+        },
+      },
+    });
+  }, [isHost, updateClassroomState, selectedReciter, currentSurahObj.id]);
+
+  const isInStreamSanctuary = activeTab === 'mushaf' && effectiveDisplayMode === 'stream';
+  const isInManuscript = activeTab === 'mushaf' && effectiveDisplayMode === 'manuscript';
 
   return (
-    <div className="live-room-container" dir={dir}>
+    <div
+      className={`live-room-container ${isEmbeddedMobile ? 'is-embedded-mobile' : ''} ${
+        isInManuscript ? 'is-manuscript-world' : ''
+      }`}
+      dir={dir}
+    >
+      {/* شريط المراقب الصامت لولي الأمر فقط */}
       {isObserver && (
-        <div className="observer-banner flex-wrap">
+        <div className="observer-banner">
           <div className="flex items-center gap-2 min-w-0">
-            <Shield size={16} className="text-amber-300 shrink-0" aria-hidden="true" />
-            <span>{t.live.room.observerBanner}</span>
+            <Shield size={15} className="shrink-0" aria-hidden="true" />
+            <span className="truncate">{t.live.room.observerBanner}</span>
           </div>
           <span className="observer-badge shrink-0">
             <Eye size={12} aria-hidden="true" />
@@ -383,304 +734,386 @@ function ClassroomStageCore({
         </div>
       )}
 
-      <div className="live-room-header">
-        <div className="live-room-header-right">
-          <BrandLogo size={38} variant="light" />
-          <div className="live-room-info">
-            <div className="flex flex-wrap items-center gap-2">
-              <h2>{sessionContext?.title || t.live.title}</h2>
-              {isObserver ? (
-                <span className="observer-badge">
-                  <Shield size={12} aria-hidden="true" />
-                  {t.live.room.roleObserver}
-                </span>
-              ) : isHost ? (
-                <span className="teacher-badge">
-                  <Sparkles size={12} aria-hidden="true" />
-                  {t.live.room.roleTeacher}
-                </span>
-              ) : (
-                <span className="px-2 py-0.5 rounded-full text-xs font-bold bg-[var(--wn-emerald-soft)] text-[var(--wn-badge-emerald-text)]">
-                  {t.live.room.roleStudent}
-                </span>
-              )}
-              <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-400/20 text-amber-200 inline-flex items-center gap-1">
-                <Trophy size={12} aria-hidden="true" />
-                <span>{totalStars} ⭐</span>
-              </span>
-            </div>
-            <div className="live-room-stats">
-              <span className="live-badge">
-                <span className="live-dot"></span>
-                {hasLiveKitMedia ? t.live.live : t.live.room.smartClassroomBadge}
-              </span>
-              <span className="participants-count">
-                <Users size={15} aria-hidden="true" />
-                {hasLiveKitMedia ? `${participants.length} ${t.live.participants} • ` : ''}
-                <Clock size={13} className="inline ms-1" aria-hidden="true" />
-                {formatElapsed(elapsedSeconds)}
-              </span>
-            </div>
-          </div>
+      {/* شارة تنبيه هادئة عند انقطاع المزامنة اللحظية مؤقتاً */}
+      {!syncConnected && !sseConnected && mountedSeconds > 4 && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed top-3 left-1/2 -translate-x-1/2 z-40 px-3.5 py-1.5 rounded-full bg-[var(--wn-status-warn-bg)] border border-[var(--wn-status-warn-border)] text-[var(--wn-status-warn-text)] text-xs font-bold shadow-md flex items-center gap-2"
+        >
+          <RotateCcw size={13} className="animate-spin shrink-0" aria-hidden="true" />
+          <span>{t.live.room.reconnectingSync || 'Automatically restoring circle sync…'}</span>
         </div>
+      )}
 
-        <div className="live-room-tabs" role="tablist" aria-label={t.live.title}>
-          <button
-            type="button"
-            role="tab"
-            disabled={!isHost && followTeacherTab}
-            aria-selected={activeTab === 'mushaf'}
-            aria-label={t.live.room.mushafTab}
-            className={`room-tab-btn ${activeTab === 'mushaf' ? 'active' : ''}`}
-            onClick={() => selectStageTab('mushaf')}
-          >
-            <BookOpen size={16} aria-hidden="true" />
-            <span>{t.live.room.mushafTab}</span>
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            disabled={!isHost && followTeacherTab}
-            aria-selected={activeTab === 'whiteboard'}
-            aria-label={t.live.room.whiteboardTab}
-            className={`room-tab-btn relative ${activeTab === 'whiteboard' ? 'active' : ''}`}
-            onClick={() => selectStageTab('whiteboard')}
-          >
-            <PenTool size={16} aria-hidden="true" />
-            <span>{t.live.room.whiteboardTab}</span>
-            {classroomState?.whiteboard?.permission === 'all_miniboards' && (
-              <span className="w-2 h-2 rounded-full bg-emerald-400" aria-hidden="true" />
-            )}
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            disabled={!isHost && followTeacherTab}
-            aria-selected={activeTab === 'games'}
-            aria-label={t.live.room.gamesTab}
-            className={`room-tab-btn relative ${activeTab === 'games' ? 'active' : ''}`}
-            onClick={() => selectStageTab('games')}
-          >
-            <Gamepad2 size={16} aria-hidden="true" />
-            <span>{t.live.room.gamesTab}</span>
-            {isGameActive && (
-              <span className="w-2.5 h-2.5 rounded-full bg-amber-400 animate-ping" aria-hidden="true" />
-            )}
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            disabled={!isHost && followTeacherTab}
-            aria-selected={activeTab === 'circle'}
-            aria-label={t.live.room.circleTab}
-            className={`room-tab-btn ${activeTab === 'circle' ? 'active' : ''}`}
-            onClick={() => selectStageTab('circle')}
-          >
-            <Users size={16} aria-hidden="true" />
-            <span>{t.live.room.circleTab}</span>
-          </button>
-
-          {hasLiveKitMedia && (isHost || !followTeacherTab) && (
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'video'}
-              aria-label={t.live.room.videoTab}
-              className={`room-tab-btn ${activeTab === 'video' ? 'active' : ''}`}
-              onClick={() => selectStageTab('video')}
-            >
-              <Video size={16} aria-hidden="true" />
-              <span>{t.live.room.videoTab}</span>
-            </button>
-          )}
-        </div>
-
-        <div className="live-room-header-left flex items-center gap-1.5">
-          {isHost && (
-            <button
-              type="button"
-              onClick={() => setShowPermissionsModal(true)}
-              className="min-h-[42px] px-2.5 py-1.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/30 text-emerald-100 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-              title="ضبط صلاحيات الطلاب (الميكروفون، الكاميرا، المحادثة، وتثبيت الشاشة)"
-            >
-              <Shield size={15} aria-hidden="true" />
-              <span className="hidden xl:inline">صلاحيات الطلاب</span>
-            </button>
-          )}
-          {isHost && (
-            <button
-              type="button"
-              onClick={() =>
-                updateClassroomState({
-                  tajweedLab: { activeModal: isTajweedModalOpen ? 'none' : 'metronome' },
-                })
-              }
-              className="min-h-[42px] px-2.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-amber-200 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-              title="فتح مختبر التجويد ومخارج الحروف واللوح النوراني"
-            >
-              <Sparkles size={15} aria-hidden="true" />
-              <span className="hidden xl:inline">{t.live.room.tajweedLabBtn}</span>
-            </button>
-          )}
-
-          {hasLiveKitMedia && (
-            <>
-              <button
-                type="button"
-                onClick={toggleLowDataMode}
-                aria-pressed={lowDataMode}
-                className={`min-h-[42px] px-2.5 py-1.5 rounded-xl text-xs font-bold inline-flex items-center gap-1 cursor-pointer ${
-                  lowDataMode ? 'bg-emerald-500 text-white' : 'bg-white/10 hover:bg-white/20 text-white/85'
-                }`}
-                title="وضع توفير الباقة والاتصال الضعيف (صوت نقي + مصحف متزامن باستهلاك أقل 99%)"
-              >
-                <Wifi size={15} aria-hidden="true" />
-                <span className="hidden xl:inline">{t.live.room.lowDataBtn}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setFocusMode((f) => !f)}
-                aria-pressed={focusMode}
-                className={`min-h-[42px] px-2.5 py-1.5 rounded-xl text-xs font-bold inline-flex items-center gap-1 cursor-pointer ${
-                  focusMode ? 'bg-amber-500 text-slate-950' : 'bg-white/10 hover:bg-white/20 text-white/85'
-                }`}
-                title={t.live.room.focusModeBtn}
-              >
-                {focusMode ? <Minimize2 size={15} aria-hidden="true" /> : <Maximize2 size={15} aria-hidden="true" />}
-              </button>
-            </>
-          )}
-
-          {isHost && onEndAndEvaluate && (
-            <button
-              type="button"
-              disabled={endingRoom}
-              onClick={handleHostEndRoom}
-              className="min-h-[42px] px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold inline-flex items-center gap-1.5 shadow-sm transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wn-focus)] disabled:opacity-60"
-              title={t.live.room.endAndEvaluateTitle}
-            >
-              <CheckCircle2 size={15} aria-hidden="true" />
-              <span className="hidden sm:inline">{t.live.room.endAndEvaluate}</span>
-            </button>
-          )}
-
-          {onBackToDashboard && (
-            <button
-              type="button"
-              onClick={onBackToDashboard}
-              className="min-h-[42px] px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              {isRTL ? <ArrowRight size={15} aria-hidden="true" /> : <ArrowLeft size={15} aria-hidden="true" />}
-              <span className="hidden sm:inline">{t.live.room.backToDashboard}</span>
-            </button>
-          )}
-
-          {hasLiveKitMedia && (
-            <button
-              type="button"
-              className={`chat-toggle-btn ${showChat ? 'active' : ''}`}
-              onClick={() => { setShowChat((v) => !v); setUnreadCount(0); }}
-              aria-label={t.live.room.chatToggleTitle}
-              aria-expanded={showChat}
-              title={t.live.room.chatToggleTitle}
-            >
-              <MessageSquare size={20} aria-hidden="true" />
-              {unreadCount > 0 && (
-                <span className="chat-badge">{unreadCount}</span>
-              )}
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* شريط أوسمة التشجيع الروحانية + تنبيهات المستمع اليقظ + آداب المجلس */}
+      {/* طبقة الشارات الروحانية العائمة + نافذة الأدعية + تنبيهات المستمع اليقظ (بدون شريط علوي دائم!) */}
       <LiveEncouragementOverlay
         isTeacher={isHost}
+        hideTeacherToolbar
         engagement={classroomState?.engagement}
         tajweedLabState={classroomState?.tajweedLab}
         pinnedMistakes={classroomState?.mushaf?.pinnedMistakes || []}
         onSendReaction={(reaction) =>
           updateClassroomState({
-            reaction: { ...reaction, targetStudentId: primaryStudentUserId },
+            reaction: { ...reaction, targetStudentId: targetMistakeStudentId },
           })
         }
         onRewardListener={(alertId) => updateClassroomState({ rewardListenerAlertId: alertId })}
         onClearListeners={() => updateClassroomState({ clearListenerAlerts: true })}
-        onTriggerRitual={(ritualType) => updateClassroomState({ tajweedLab: { ritualType } })}
+        onTriggerRitual={(nextRitual) => updateClassroomState({ tajweedLab: { ritualType: nextRitual } })}
         dir={dir}
       />
 
-      <div className="live-room-main">
-        <div className="flex-1 flex flex-col relative overflow-hidden bg-slate-900">
-          {activeTab === 'mushaf' && (
-            <div className="w-full h-full p-1.5 md:p-2 flex flex-col">
-              <SyncedMushaf
-                room={room}
-                localParticipant={localParticipant}
-                isTeacher={isHost}
-                isObserver={isObserver}
-                mushafState={classroomState?.mushaf}
-                studentOpenMistakes={studentOpenMistakes}
-                onSyncMushaf={(mushafPatch) => updateClassroomState({ mushaf: mushafPatch })}
-                onPinMistake={pinStudentMistake}
-                onUndoOrResolveMistake={undoOrResolveMistake}
-                onRingListenerBell={ringListenerBell}
-                onOpenTajweedLab={() => updateClassroomState({ tajweedLab: { activeModal: 'metronome' } })}
-                onTeleportToWhiteboard={(textToBoard) => {
-                  updateClassroomState({
-                    whiteboard: {
-                      mode: 'ayah',
-                      ayahText: textToBoard,
-                      stripTashkeel: false,
-                      syllableMode: false,
-                      clearMainBoard: true,
-                      teleport: true,
-                    },
-                    controls: { activeStageTab: 'whiteboard' },
-                  });
-                  setActiveTab('whiteboard');
-                }}
-                onStudentPointWord={submitStudentPointer}
-                allowHandRaise={allowHandRaise}
-                studentPointerAllowed={studentPointerAllowed}
-                onPageDataReady={setCurrentPageData}
+      {/* ═══ العالم ١: تيار الوحي الحي وقوس الحلقة الهلالي (Zero-Chrome Sanctuary) ═══ */}
+      {isInStreamSanctuary && (
+        <div className="wn-sanctuary-world">
+          {/* قوس المحراب الهندسي في الخلفية */}
+          <svg className="wn-mihrab-arch-svg" viewBox="0 0 1440 900" fill="none" aria-hidden="true">
+            <path
+              d="M 240 900 L 240 355 Q 240 62 720 36 Q 1200 62 1200 355 L 1200 900"
+              stroke="var(--wn-gold)"
+              strokeWidth="1.2"
+              strokeDasharray="6 8"
+              opacity="0.22"
+            />
+            <path
+              d="M 294 900 L 294 378 Q 294 108 720 82 Q 1146 108 1146 378 L 1146 900"
+              stroke="var(--wn-teal)"
+              strokeWidth="0.8"
+              opacity="0.16"
+            />
+          </svg>
+
+          {/* همستان رقيقتان في الزاويتين فقط — بلا أي شريط علوي يقطع الشاشة! */}
+          <header className="wn-whisper-header">
+            <div className="wn-whisper-identity">
+              {!isEmbeddedMobile && (
+                <span className="wn-whisper-emblem" aria-hidden="true">و</span>
+              )}
+              <button
+                type="button"
+                disabled={!isHost && !classroomState?.mushaf?.allowIndependent}
+                onClick={() => setOpenIndexNonce((n) => n + 1)}
+                className="wn-whisper-surah-btn"
+                title={isHost ? t.live.mushaf.surahIndexTitle : undefined}
+              >
+                <span>
+                  {t.live.mushaf.surahPrefix} {currentSurahObj.name} • {t.live.mushaf.pageAbbr} {currentPageNum}
+                </span>
+                {(isHost || classroomState?.mushaf?.allowIndependent) && <span className="opacity-60">▾</span>}
+              </button>
+              <span className="wn-whisper-dot" aria-hidden="true" />
+              <span className="wn-whisper-timer">{formatElapsed(elapsedSeconds)}</span>
+              <span className="wn-whisper-stars">★ {totalStars}</span>
+              {isHost && observerPresent && (
+                <span
+                  className="wn-whisper-pill"
+                  role="status"
+                  title={t.live.dock?.guardianWatchingTitle || 'A parent/guardian is silently observing the circle'}
+                >
+                  <Eye size={13} aria-hidden="true" />
+                  <span>{t.live.dock?.guardianWatchingBadge || 'Guardian watching'}</span>
+                </span>
+              )}
+              {isHost && roomLocked && (
+                <span className="wn-whisper-pill" title={t.live.dock?.roomLockedTitle || 'Room is locked against late entry'}>
+                  <Lock size={13} aria-hidden="true" />
+                  <span>{t.live.dock?.lockedCameraLabel || 'Locked'}</span>
+                </span>
+              )}
+              {!isHost && studentPointerAllowed && (
+                <span className="wn-whisper-pill">{t.live.room.pointerAvailablePill || '👆 Pointer enabled'}</span>
+              )}
+              {!isHost && classroomState?.mushaf?.allowIndependent && (
+                <span className="wn-whisper-pill">{t.live.room.freeBrowsingPill || '🔓 Free browsing'}</span>
+              )}
+            </div>
+
+            <div className="wn-whisper-actions">
+              {(isHost || classroomState?.mushaf?.allowIndependent) && (
+                <button
+                  type="button"
+                  onClick={() => handleChangeDisplayMode('manuscript')}
+                  className="wn-whisper-pill"
+                  title={t.live.room.switchToManuscriptTitle || 'Switch to full Samarkand manuscript & marginalia'}
+                >
+                  <FileText size={14} aria-hidden="true" />
+                  <span>{t.live.room.fullManuscriptBtn || 'Full Manuscript'}</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setShowCompassModal(true)}
+                className="wn-whisper-pill is-compass"
+                title={t.live.mushaf?.openCompassShortcutTitle || 'Open Circle Compass (Ctrl+K)'}
+              >
+                <Sparkles size={14} aria-hidden="true" />
+                <span>{t.live.room.circleCompassBtn || 'Circle Compass'}</span>
+                {isGameActive && <span className="wn-compass-ping" aria-hidden="true" />}
+                <kbd className="wn-kbd-badge hidden sm:inline" dir="ltr">⌘K</kbd>
+              </button>
+            </div>
+          </header>
+
+          {/* نافذة فيديو عائمة رشيقة عند تفعيل LiveKit */}
+          {hasLiveKitMedia && !lowDataMode && (
+            <div className="wn-floating-video-island">
+              <HalaqahVideoStage
+                participants={participants}
+                activeReciterId={activeReciterId}
+                variant="sidebar"
+                dir={dir}
               />
             </div>
           )}
 
-          {activeTab === 'whiteboard' && (
-            <div className="w-full h-full bg-[var(--wn-bg)] overflow-hidden flex flex-col">
+          {/* تيار الآية المتنفس في قلب المحراب */}
+          <div className="wn-sanctuary-center">
+            <SyncedMushaf
+              room={room}
+              localParticipant={localParticipant}
+              isTeacher={isHost}
+              isObserver={isObserver}
+              displayMode="stream"
+              onChangeDisplayMode={handleChangeDisplayMode}
+              mushafState={classroomState?.mushaf}
+              studentOpenMistakes={studentOpenMistakes}
+              onSyncMushaf={(mushafPatch) => updateClassroomState({ mushaf: mushafPatch })}
+              onPinMistake={pinStudentMistake}
+              onUndoOrResolveMistake={undoOrResolveMistake}
+              onRingListenerBell={ringListenerBell}
+              onOpenTajweedLab={() => updateClassroomState({ tajweedLab: { activeModal: 'makharij' } })}
+              onTeleportToWhiteboard={(textToBoard) => {
+                updateClassroomState({
+                  whiteboard: {
+                    mode: 'ayah',
+                    ayahText: textToBoard,
+                    stripTashkeel: false,
+                    syllableMode: true,
+                    clearMainBoard: true,
+                    teleport: true,
+                  },
+                  controls: { activeStageTab: 'whiteboard' },
+                });
+                setActiveTab('whiteboard');
+              }}
+              onStudentPointWord={submitStudentPointer}
+              allowHandRaise={allowHandRaise}
+              studentPointerAllowed={studentPointerAllowed}
+              onPageDataReady={setCurrentPageData}
+              compactChrome={isEmbeddedMobile}
+              hasLiveKitMedia={hasLiveKitMedia}
+              openIndexNonce={openIndexNonce}
+              selectedReciter={selectedReciter}
+              onSelectedReciterChange={setSelectedReciter}
+              onAudioStateChange={setIsQariPlaying}
+              mushafFontScale={mushafFontScale}
+              learnerSurfaceTone={learnerSurfaceTone}
+              qariVolume={qariVolume}
+              pauseForStudentRepeat={pauseForStudentRepeat}
+            />
+          </div>
+
+          {/* قوس الحلقة الهلالي في أسفل المحراب */}
+          <CrescentHalaqahDock
+            isHost={isHost}
+            isObserver={isObserver}
+            hasLiveKitMedia={hasLiveKitMedia}
+            currentUserId={cleanUserId}
+            participantName={participantName}
+            teacherName={effectiveSessionContext?.teacherName || t.live.room.roleTeacher}
+            rosterStudents={effectiveSessionContext?.roster || []}
+            participants={participants}
+            circleQueue={circleQueue}
+            canUseMic={canUseMic}
+            canUseCamera={canUseCamera}
+            micPolicy={micPolicy}
+            cameraPolicy={cameraPolicy}
+            allowHandRaise={allowHandRaise}
+            observerPresent={observerPresent}
+            roomLocked={roomLocked}
+            mutedStudentIds={moderation.mutedStudentIds || []}
+            unreadCount={unreadCount}
+            bellSentNotice={bellSentNotice}
+            isEmbeddedMobile={isEmbeddedMobile}
+            onHostQueueAction={handleHostQueueAction}
+            onMuteStudent={handleMuteStudent}
+            onToggleHandRaise={handleStudentHandToggle}
+            onRingListenerBell={handleRingBell}
+            onOpenChat={() => setShowChatSheet(true)}
+            onOpenPermissions={() => setShowPermissionsModal(true)}
+            onExplainLockedMic={explainLockedMic}
+            onExplainLockedCamera={explainLockedCamera}
+            onEndOrLeave={!isEmbeddedMobile ? (isHost ? handleHostEndRoom : handleLearnerLeave) : null}
+            dir={dir}
+          />
+        </div>
+      )}
+
+      {/* ═══ العالم ٢: مخطوط سمرقند الحي والحاشية المذهّبة (Full-Bleed Manuscript) ═══ */}
+      {isInManuscript && (
+        <div className="wn-manuscript-world">
+          <SyncedMushaf
+            room={room}
+            localParticipant={localParticipant}
+            isTeacher={isHost}
+            isObserver={isObserver}
+            displayMode="manuscript"
+            onChangeDisplayMode={
+              isHost || classroomState?.mushaf?.allowIndependent ? handleChangeDisplayMode : null
+            }
+            mushafState={classroomState?.mushaf}
+            studentOpenMistakes={studentOpenMistakes}
+            onSyncMushaf={(mushafPatch) => updateClassroomState({ mushaf: mushafPatch })}
+            onPinMistake={pinStudentMistake}
+            onUndoOrResolveMistake={undoOrResolveMistake}
+            onRingListenerBell={ringListenerBell}
+            onOpenTajweedLab={() => updateClassroomState({ tajweedLab: { activeModal: 'makharij' } })}
+            onTeleportToWhiteboard={(textToBoard) => {
+              updateClassroomState({
+                whiteboard: {
+                  mode: 'ayah',
+                  ayahText: textToBoard,
+                  stripTashkeel: false,
+                  syllableMode: true,
+                  clearMainBoard: true,
+                  teleport: true,
+                },
+                controls: { activeStageTab: 'whiteboard' },
+              });
+              setActiveTab('whiteboard');
+            }}
+            onStudentPointWord={submitStudentPointer}
+            allowHandRaise={allowHandRaise}
+            studentPointerAllowed={studentPointerAllowed}
+            onPageDataReady={setCurrentPageData}
+            compactChrome={isEmbeddedMobile}
+            currentUserId={cleanUserId}
+            participantName={participantName}
+            teacherName={effectiveSessionContext?.teacherName || t.live.room.roleTeacher}
+            rosterStudents={effectiveSessionContext?.roster || []}
+            circleQueue={circleQueue}
+            totalStars={totalStars}
+            unreadCount={unreadCount}
+            hasLiveKitMedia={hasLiveKitMedia}
+            canUseMic={canUseMic}
+            onExplainLockedMic={explainLockedMic}
+            onHostQueueAction={handleHostQueueAction}
+            onToggleHandRaise={handleStudentHandToggle}
+            onSelectStageTab={(tab) => selectStageTab(tab)}
+            onOpenChat={() => setShowChatSheet(true)}
+            onOpenCompass={() => setShowCompassModal(true)}
+            onEndOrLeave={!isEmbeddedMobile ? (isHost ? handleHostEndRoom : handleLearnerLeave) : null}
+            openIndexNonce={openIndexNonce}
+            selectedReciter={selectedReciter}
+            onSelectedReciterChange={setSelectedReciter}
+            onAudioStateChange={setIsQariPlaying}
+            mushafFontScale={mushafFontScale}
+            learnerSurfaceTone={learnerSurfaceTone}
+            qariVolume={qariVolume}
+            pauseForStudentRepeat={pauseForStudentRepeat}
+          />
+        </div>
+      )}
+
+      {/* ═══ المراحل التفاعلية المساندة (السبورة الذكية / ساحة التحديات / الأدوار / الفيديو) ═══ */}
+      {activeTab !== 'mushaf' && (
+        <div className="wn-substage-shell">
+          <header className="wn-substage-bar">
+            <div className="flex items-center gap-2 min-w-0">
+              <button
+                type="button"
+                onClick={() => selectStageTab('mushaf')}
+                className="wn-whisper-pill is-compass"
+              >
+                {isRTL ? <ArrowRight size={14} aria-hidden="true" /> : <ArrowLeft size={14} aria-hidden="true" />}
+                <span>{t.live.room.backToSanctuaryBtn || 'Return to Mushaf Sanctuary'}</span>
+              </button>
+              <span className="text-xs sm:text-sm font-bold text-[var(--wn-text-inverse)] truncate">
+                {activeTab === 'whiteboard'
+                  ? t.live.room.whiteboardTab
+                  : activeTab === 'games'
+                    ? t.live.room.gamesTab
+                    : activeTab === 'circle'
+                      ? t.live.room.circleTab
+                      : t.live.room.videoTab}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              {isHost && observerPresent && (
+                <span
+                  className="wn-whisper-pill"
+                  role="status"
+                  title={t.live.dock?.guardianWatchingTitle || 'A parent/guardian is silently observing the circle'}
+                >
+                  <Eye size={13} aria-hidden="true" />
+                  <span className="hidden sm:inline">{t.live.dock?.guardianWatchingBadge || 'Guardian watching'}</span>
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowChatSheet(true)}
+                className="wn-whisper-pill relative"
+              >
+                <MessageSquare size={14} aria-hidden="true" />
+                <span className="hidden sm:inline">{t.live.dock?.circleChatLabel || t.live.chat}</span>
+                {unreadCount > 0 && <span className="header-unread-badge">{unreadCount}</span>}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowCompassModal(true)}
+                className="wn-whisper-pill is-compass"
+              >
+                <Sparkles size={14} aria-hidden="true" />
+                <span>{t.live.mushaf?.compassShortBtn || 'Compass'}</span>
+              </button>
+
+              {!isEmbeddedMobile && !isObserver && (
+                <button
+                  type="button"
+                  disabled={endingRoom}
+                  onClick={isHost ? handleHostEndRoom : handleLearnerLeave}
+                  className="wn-whisper-pill is-leave"
+                >
+                  {isHost ? <CheckCircle2 size={14} aria-hidden="true" /> : <PhoneOff size={14} aria-hidden="true" />}
+                  <span className="hidden sm:inline">
+                    {isHost ? (t.live.dock?.endSessionBtn || t.live.endAndEvaluate) : t.live.leave}
+                  </span>
+                </button>
+              )}
+            </div>
+          </header>
+
+          <div className="wn-substage-body">
+            {activeTab === 'whiteboard' && (
               <Suspense
                 fallback={
                   <div className="flex-1 flex items-center justify-center text-sm font-bold text-[var(--wn-text-secondary)]">
-                    جاري فتح السبورة الذكية…
+                    {t.live.room.openingWhiteboard || 'Opening Smart Whiteboard…'}
                   </div>
                 }
               >
                 <SmartQuranWhiteboard
                   isTeacher={isHost}
                   isObserver={isObserver}
-                  currentUserId={currentUserId}
-                  rosterStudents={sessionContext?.roster || []}
+                  currentUserId={cleanUserId}
+                  rosterStudents={effectiveSessionContext?.roster || []}
                   whiteboardState={classroomState?.whiteboard}
                   onHostUpdateWhiteboard={(wbPatch) => updateClassroomState({ whiteboard: wbPatch })}
                   onStudentWhiteboardAction={submitWhiteboardStudentAction}
                   dir={dir}
                 />
               </Suspense>
-            </div>
-          )}
+            )}
 
-          {activeTab === 'games' && (
-            <div className="w-full h-full bg-[var(--wn-bg)] overflow-hidden flex flex-col">
+            {activeTab === 'games' && (
               <LiveQuranGameArena
                 isTeacher={isHost}
                 isObserver={isObserver}
-                currentUserId={currentUserId}
+                currentUserId={cleanUserId}
                 activeGame={classroomState?.activeGame}
                 engagement={classroomState?.engagement}
                 currentPageData={currentPageData}
@@ -690,222 +1123,136 @@ function ClassroomStageCore({
                 onSubmitAnswer={submitGameAnswer}
                 dir={dir}
               />
-            </div>
-          )}
+            )}
 
-          {activeTab === 'circle' && (
-            <div className="w-full h-full p-3 flex flex-col overflow-y-auto">
-              <CircleTurnManager
-                room={room}
-                localParticipant={localParticipant}
-                participants={participants}
-                isTeacher={isHost}
-                isObserver={isObserver}
-                currentUserName={participantName}
-                rosterStudents={sessionContext?.roster || []}
-                allowHandRaise={allowHandRaise}
-                onActiveReciterChange={(reciterId) =>
-                  updateClassroomState({ controls: { activeReciterUserId: reciterId } })
-                }
-                onMuteLocalMic={() => localParticipant?.localParticipant?.setMicrophoneEnabled(false)}
-              />
-            </div>
-          )}
-
-          {hasLiveKitMedia && activeTab === 'video' && (
-            <div className="video-area">
-              <VideoConference />
-            </div>
-          )}
-
-          {/* شريط الفيديو العائم (PiP) بجانب المصحف والألعاب ليتفوق على زووم وميت */}
-          {hasLiveKitMedia && activeTab !== 'video' && !focusMode && !lowDataMode && (
-            <div className="hidden md:block absolute bottom-4 end-4 w-64 h-44 rounded-2xl overflow-hidden border-2 border-[var(--wn-gold)] shadow-2xl z-30 bg-slate-950">
-              <VideoConference />
-            </div>
-          )}
-
-          {hasLiveKitMedia && <RoomAudioRenderer />}
-        </div>
-
-        <AnimatePresence>
-          {hasLiveKitMedia && showChat && (
-            <motion.div
-              className="chat-panel"
-              initial={{ x: isRTL ? -300 : 300, opacity: 0 }}
-              animate={{ x: 0, opacity: 1 }}
-              exit={{ x: isRTL ? -300 : 300, opacity: 0 }}
-              transition={{ type: 'spring', damping: 25 }}
-            >
-              <div className="chat-header">
-                <div>
-                  <h3>{t.live.chat}</h3>
-                  <p className="text-[11px] text-[var(--wn-text-secondary)]">
-                    {chatMode === 'locked'
-                      ? '🔒 المحادثة مغلقة حالياً'
-                      : chatMode === 'teacher_only'
-                        ? '🛡️ رسائل الطلاب تصل للمعلم فقط'
-                        : 'متاحة لجميع المشاركين'}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setShowChat(false)}
-                  className="chat-close-btn"
-                  aria-label={t.common.close}
-                >
-                  <X size={20} aria-hidden="true" />
-                </button>
-              </div>
-
-              <div className="chat-messages">
-                {chatMessages.length === 0 ? (
-                  <div className="chat-empty">
-                    <MessageSquare size={48} aria-hidden="true" />
-                    <p>{t.live.noMessages}</p>
-                  </div>
-                ) : (
-                  chatMessages.map((msg) => (
-                    <div key={msg.id} className={`chat-message ${msg.isMe ? 'mine' : ''}`}>
-                      <div className="message-header">
-                        <span className="sender-name">{msg.sender}</span>
-                        <span className="message-time">{msg.timestamp}</span>
-                      </div>
-                      <p className="message-text">{msg.text}</p>
-                      <span ref={chatEndRef} />
-                    </div>
-                  ))
-                )}
-              </div>
-
-              {safetyWarning && (
-                <div role="alert" className="p-3 bg-[var(--wn-danger-soft)] border-t border-[var(--wn-border)] text-[var(--wn-text-danger)] text-xs flex items-start gap-2">
-                  <AlertTriangle size={16} className="shrink-0 mt-0.5" aria-hidden="true" />
-                  <div className="flex-1 min-w-0">
-                    <p className="font-bold mb-0.5">{t.live.room.safetyAlertTitle}</p>
-                    <p>{safetyWarning}</p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setSafetyWarning(null)}
-                    aria-label={t.live.chatSafetyDismiss}
-                    className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg font-bold cursor-pointer"
-                  >
-                    <X size={16} aria-hidden="true" />
-                  </button>
-                </div>
-              )}
-
-              {chatError && (
-                <div role="alert" className="px-3 py-2 text-xs bg-[var(--wn-danger-soft)] text-[var(--wn-text-danger)] border-t border-[var(--wn-border)]">
-                  {chatError}
-                </div>
-              )}
-
-              <form className="chat-input-form" onSubmit={sendMessage}>
-                <input
-                  type="text"
-                  value={newMessage}
-                  onChange={(e) => {
-                    setNewMessage(e.target.value);
-                    if (safetyWarning) setSafetyWarning(null);
-                    if (chatError) setChatError('');
-                  }}
-                  aria-label={t.live.room.chatPlaceholder}
-                  placeholder={!isHost && chatMode === 'locked' ? '🔒 المحادثة مغلقة من المعلم حالياً' : t.live.room.chatPlaceholder}
-                  className="chat-input"
-                  disabled={isObserver || (!isHost && chatMode === 'locked')}
+            {activeTab === 'circle' && (
+              <div className="w-full h-full p-3 flex flex-col overflow-y-auto min-h-0 bg-[var(--wn-bg)]">
+                <CircleTurnManager
+                  participants={participants}
+                  isTeacher={isHost}
+                  isObserver={isObserver}
+                  currentUserId={cleanUserId}
+                  currentUserName={participantName}
+                  rosterStudents={effectiveSessionContext?.roster || []}
+                  circleQueue={circleQueue}
+                  micPolicy={micPolicy}
+                  allowHandRaise={allowHandRaise}
+                  roomLocked={roomLocked}
+                  mutedStudentIds={moderation.mutedStudentIds || []}
+                  removedStudentIds={moderation.removedStudentIds || []}
+                  onHostQueueAction={handleHostQueueAction}
+                  onToggleHandRaise={handleStudentHandToggle}
+                  onToggleRoomLock={handleToggleRoomLock}
+                  onMuteStudent={handleMuteStudent}
+                  onRemoveStudent={handleRemoveStudent}
+                  onLockMicsToReciter={() =>
+                    updateClassroomState({
+                      controls: {
+                        micPolicy: micPolicy === 'reciter_only' ? 'open' : 'reciter_only',
+                        cameraPolicy: micPolicy === 'reciter_only' ? cameraPolicy : 'reciter_only',
+                      },
+                    })
+                  }
                 />
-                <button
-                  type="submit"
-                  className="chat-send-btn"
-                  disabled={isObserver || (!isHost && chatMode === 'locked') || !newMessage.trim()}
-                  aria-label={t.live.chatSend}
-                >
-                  <Send size={18} aria-hidden="true" />
-                </button>
-              </form>
-            </motion.div>
-          )}
-        </AnimatePresence>
-      </div>
-
-      {hasLiveKitMedia && (
-        <div className="live-room-controls">
-          <div className="controls-group">
-            {isObserver ? (
-              <div className="observer-media-locked" title={t.live.room.observerMediaLocked}>
-                <div className="observer-lock-pill">
-                  <MicOff size={18} className="text-red-400" aria-hidden="true" />
-                  <VideoOff size={18} className="text-red-400" aria-hidden="true" />
-                  <span>{t.live.room.observerMediaLocked}</span>
-                </div>
               </div>
-            ) : (
-              <>
-                {canUseMic ? (
-                  <TrackToggle source="microphone">
-                    {(isEnabled) => (isEnabled ? <Mic size={24} /> : <MicOff size={24} />)}
-                  </TrackToggle>
-                ) : (
-                  <div className="observer-lock-pill" title="الميكروفون مقفل من المعلم حتى يبدأ دورك">
-                    <MicOff size={18} className="text-red-400" aria-hidden="true" />
-                    <span className="text-xs">المايك بإذن المعلم</span>
-                  </div>
-                )}
+            )}
 
-                {canUseCamera ? (
-                  <TrackToggle source="camera">
-                    {(isEnabled) => (isEnabled ? <Video size={24} /> : <VideoOff size={24} />)}
-                  </TrackToggle>
-                ) : (
-                  <div className="observer-lock-pill" title="الكاميرا مغلقة افتراضياً ولا تفتح إلا بإذن المعلم">
-                    <VideoOff size={18} className="text-red-400" aria-hidden="true" />
-                    <span className="text-xs">الكاميرا مقفلة</span>
-                  </div>
-                )}
-
-                {isHost && (
-                  <TrackToggle source="screen_share">
-                    {(isEnabled) => (isEnabled ? <Monitor size={24} /> : <MonitorOff size={24} />)}
-                  </TrackToggle>
-                )}
-              </>
+            {hasLiveKitMedia && activeTab === 'video' && (
+              <HalaqahVideoStage
+                participants={participants}
+                activeReciterId={activeReciterId}
+                variant="full"
+                dir={dir}
+              />
             )}
           </div>
-
-          {isHost ? (
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                disabled={endingRoom}
-                onClick={handleHostEndRoom}
-                className="min-h-[44px] px-4 py-2 rounded-xl bg-[var(--wn-danger)] text-[var(--wn-text-inverse)] text-sm font-bold inline-flex items-center gap-2 shadow-sm cursor-pointer disabled:opacity-60"
-              >
-                <PhoneOff size={20} aria-hidden="true" />
-                <span>{t.live.room.endSessionForAll || t.live.room.endAndEvaluate}</span>
-              </button>
-              <DisconnectButton>
-                <span className="text-xs">{t.live.room.leaveTemporarily || t.live.leave}</span>
-              </DisconnectButton>
-            </div>
-          ) : (
-            <div onClickCapture={() => onStudentVoluntaryLeave?.()}>
-              <DisconnectButton>
-                <PhoneOff size={24} aria-hidden="true" />
-                <span>{t.live.leave}</span>
-              </DisconnectButton>
-            </div>
-          )}
         </div>
       )}
 
-      {/* مختبر التجويد ومخارج الحروف واللوح النوراني الحي المتزامن */}
+      {hasLiveKitMedia && <RoomAudioRenderer />}
+
+      {/* درج همس ومحادثة الحلقة */}
+      <ClassroomChatDrawer
+        isOpen={showChatSheet}
+        onClose={() => setShowChatSheet(false)}
+        mode="sheet"
+        isHost={isHost}
+        isObserver={isObserver}
+        currentUserId={cleanUserId}
+        chatMode={chatMode}
+        pinnedNotice={classroomState?.chat?.pinnedNotice || ''}
+        messages={mergedMessages}
+        onSendMessage={handleSendChat}
+        onUpdatePinnedNotice={(txt) => updateClassroomState({ chat: { pinnedNotice: txt } })}
+        locale={locale}
+        dir={dir}
+        t={t}
+      />
+
+      {/* بوصلة الحلقة الذكية (⌘K) */}
+      <ClassroomCompassModal
+        isOpen={showCompassModal}
+        onClose={() => setShowCompassModal(false)}
+        isHost={isHost}
+        isObserver={isObserver}
+        hasLiveKitMedia={hasLiveKitMedia}
+        activeTab={activeTab}
+        displayMode={effectiveDisplayMode}
+        hifzVeilMode={classroomState?.mushaf?.hifzVeilMode || 'none'}
+        allowIndependent={Boolean(classroomState?.mushaf?.allowIndependent)}
+        lowDataMode={lowDataMode}
+        selectedReciter={selectedReciter}
+        isAudioPlaying={isQariPlaying}
+        pauseForStudentRepeat={pauseForStudentRepeat}
+        currentAyahLabel={`${t.live.mushaf.surahPrefix} ${currentSurahObj.name}`}
+        waitingCount={waitingQueue.length}
+        isGameActive={isGameActive}
+        onSelectStageAndStyle={(nextTab, nextStyle) => selectStageTab(nextTab, nextStyle)}
+        onChangeVeilMode={(mode) => updateClassroomState({ mushaf: { hifzVeilMode: mode, peekWordKey: '' } })}
+        onToggleIndependent={() =>
+          updateClassroomState({
+            mushaf: {
+              allowIndependent: !classroomState?.mushaf?.allowIndependent,
+              page: currentPageNum,
+            },
+          })
+        }
+        onChangeReciter={setSelectedReciter}
+        onPlayQari={handlePlayQariFromCompass}
+        onStopQari={handleStopQariFromCompass}
+        onToggleRepeatPause={() => setPauseForStudentRepeat((v) => !v)}
+        onOpenSurahIndex={() => setOpenIndexNonce((n) => n + 1)}
+        onOpenTajweedLab={() => updateClassroomState({ tajweedLab: { activeModal: 'makharij' } })}
+        onOpenPermissions={() => setShowPermissionsModal(true)}
+        onSendReaction={(reaction) =>
+          updateClassroomState({
+            reaction: { ...reaction, targetStudentId: targetMistakeStudentId },
+          })
+        }
+        onTriggerRitual={(nextRitual) => updateClassroomState({ tajweedLab: { ritualType: nextRitual } })}
+        onToggleLowData={toggleLowDataMode}
+        mushafFontScale={mushafFontScale}
+        learnerSurfaceTone={learnerSurfaceTone}
+        qariVolume={qariVolume}
+        onChangeFontScale={setMushafFontScale}
+        onChangeSurfaceTone={setLearnerSurfaceTone}
+        onChangeQariVolume={setQariVolume}
+        onEndOrLeave={!isEmbeddedMobile ? (isHost ? handleHostEndRoom : handleLearnerLeave) : null}
+        dir={dir}
+      />
+
+      {/* مختبر التجويد ومخارج الحروف */}
       <TajweedMakharijModal
-        isOpen={isTajweedModalOpen}
+        isOpen={resolveTajweedVisibility({
+          isHost,
+          serverOpen: isTajweedModalOpen,
+          dismissed: learnerTajweedDismissed,
+        })}
         onClose={() => {
           if (isHost) {
             updateClassroomState({ tajweedLab: { activeModal: 'none' } });
+          } else {
+            setLearnerTajweedDismissed(true);
           }
         }}
         isTeacher={isHost}
@@ -919,7 +1266,13 @@ function ClassroomStageCore({
           isOpen={showPermissionsModal}
           onClose={() => setShowPermissionsModal(false)}
           controls={controls}
+          moderation={moderation}
+          rosterStudents={effectiveSessionContext?.roster || []}
+          participants={participants}
           onUpdateControls={(ctrlPatch) => updateClassroomState({ controls: ctrlPatch })}
+          onToggleRoomLock={handleToggleRoomLock}
+          onMuteStudent={handleMuteStudent}
+          onRemoveStudent={handleRemoveStudent}
           dir={dir}
         />
       )}
@@ -944,9 +1297,14 @@ function LiveKitConnectedStage(props) {
 
 export default function LiveRoom() {
   const { roomId } = useParams();
+  const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const { locale, dir, isRTL, t } = useI18n();
   const { user, isAuthenticated, isLoading: authLoading } = useAuth();
+
+  const isEmbeddedMobile =
+    searchParams.get('embed') === 'mobile' ||
+    (typeof window !== 'undefined' && Boolean(window.ReactNativeWebView));
 
   const [token, setToken] = useState(null);
   const [resolvedRoomId, setResolvedRoomId] = useState(roomId);
@@ -966,7 +1324,10 @@ export default function LiveRoom() {
   const role = serverPermissions?.role || user?.role || '';
   const isHost = serverPermissions?.isHost ?? (role === 'teacher' || role === 'admin');
   const isObserver = serverPermissions?.isObserver ?? (role === 'guardian' || role === 'supervisor');
-  const participantName = user?.name || user?.email || (isObserver ? t.live.room.roleObserver : isHost ? t.live.room.roleTeacher : t.live.room.roleStudent);
+  const participantName =
+    user?.name ||
+    user?.email ||
+    (isObserver ? t.live.room.roleObserver : isHost ? t.live.room.roleTeacher : t.live.room.roleStudent);
 
   const navigateAfterLearnerExit = useCallback(
     (ctx) => {
@@ -994,7 +1355,7 @@ export default function LiveRoom() {
     (ctx) => {
       const mergedCtx = ctx || sessionContext || {};
       if (isObserver) {
-        toast.success(t.live.room.sessionEndedBanner || 'انتهت الحصة بحمد الله');
+        toast.success(t.live.room.sessionEndedBanner);
         navigate(dashboardPathForRole(role, locale), { replace: true });
         return;
       }
@@ -1009,7 +1370,6 @@ export default function LiveRoom() {
               })
             );
           } catch {
-            // fallback to web modal if postMessage throws
             setEndedForLearnerContext(mergedCtx);
           }
         }
@@ -1034,64 +1394,61 @@ export default function LiveRoom() {
         setLoading(true);
         setError(null);
 
-        const data = await api.post('/api/live/token', {
-          roomName: roomId,
-          participantName,
-        }, { auth: true });
+        const result = await fetchRoomBootstrapDeduped(roomId, participantName, retryNonce);
+        if (cancelled) return;
 
-        if (cancelled) return;
-        setToken(data.token);
-        if (data.roomId) setResolvedRoomId(data.roomId);
-        if (data.permissions) setServerPermissions(data.permissions);
-        if (data.sessionContext) setSessionContext(data.sessionContext);
-        if (data.classroomState) setInitialClassroomState(data.classroomState);
-        if (data.serverUrl) setResolvedServerUrl(data.serverUrl);
-      } catch (err) {
-        if (cancelled) return;
-        // Attempt to hydrate synced Smart Classroom state even if LiveKit media server is unavailable
-        try {
-          const fallbackState = await api.get('/api/live/sessions/' + encodeURIComponent(roomId) + '/state', { auth: true });
-          if (!cancelled && fallbackState) {
-            if (fallbackState.roomId) setResolvedRoomId(fallbackState.roomId);
-            if (fallbackState.permissions) setServerPermissions(fallbackState.permissions);
-            if (fallbackState.sessionContext) setSessionContext(fallbackState.sessionContext);
-            if (fallbackState.classroomState) setInitialClassroomState(fallbackState.classroomState);
-            if (fallbackState.sessionEnded || fallbackState.classroomState?.controls?.sessionEnded) {
-              if (fallbackState.permissions?.role === 'student') {
-                const endedCtx = fallbackState.sessionContext || {};
-                if (typeof window !== 'undefined' && window.ReactNativeWebView?.postMessage) {
-                  try {
-                    window.ReactNativeWebView.postMessage(
-                      JSON.stringify({ type: 'WWN_SESSION_ENDED', sessionContext: endedCtx })
-                    );
-                  } catch {
-                    setEndedForLearnerContext(endedCtx);
-                  }
-                } else {
+        if (result.ok) {
+          const data = result.data;
+          setToken(data.token);
+          if (data.roomId) setResolvedRoomId(data.roomId);
+          if (data.permissions) setServerPermissions(data.permissions);
+          if (data.sessionContext) setSessionContext(data.sessionContext);
+          if (data.classroomState) setInitialClassroomState(data.classroomState);
+          if (data.serverUrl) setResolvedServerUrl(data.serverUrl);
+          return;
+        }
+
+        const { err, fallbackState } = result;
+        if (fallbackState) {
+          if (fallbackState.roomId) setResolvedRoomId(fallbackState.roomId);
+          if (fallbackState.permissions) setServerPermissions(fallbackState.permissions);
+          if (fallbackState.sessionContext) setSessionContext(fallbackState.sessionContext);
+          if (fallbackState.classroomState) setInitialClassroomState(fallbackState.classroomState);
+          if (fallbackState.sessionEnded || fallbackState.classroomState?.controls?.sessionEnded) {
+            if (fallbackState.permissions?.role === 'student') {
+              const endedCtx = {
+                ...(fallbackState.sessionContext || {}),
+                classroomStateSnapshot: fallbackState.classroomState || null,
+              };
+              if (typeof window !== 'undefined' && window.ReactNativeWebView?.postMessage) {
+                try {
+                  window.ReactNativeWebView.postMessage(
+                    JSON.stringify({ type: 'WWN_SESSION_ENDED', sessionContext: endedCtx })
+                  );
+                } catch {
                   setEndedForLearnerContext(endedCtx);
                 }
-                return;
+              } else {
+                setEndedForLearnerContext(endedCtx);
               }
-            }
-            // If LiveKit is simply not configured yet (503), launch directly into the Synced Smart Classroom!
-            if (err?.status === 503) {
-              setStandalonePreview(true);
               return;
             }
           }
-        } catch {
-          // keep primary error if unauthorized or session missing
+          if (err?.status === 503) {
+            setStandalonePreview(true);
+            return;
+          }
         }
-        if (!cancelled) {
-          setError(err.message || t.live.room.tokenError);
-        }
+        setError(err?.message || t.live.room.tokenError);
       } finally {
         if (!cancelled) setLoading(false);
       }
     };
 
     if (roomId) fetchToken();
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+    };
   }, [roomId, participantName, authLoading, isAuthenticated, navigate, locale, retryNonce, t]);
 
   if (endedForLearnerContext) {
@@ -1109,8 +1466,8 @@ export default function LiveRoom() {
   if (loading) {
     return (
       <div className="live-room-loading" dir={dir} role="status" aria-live="polite">
-        <BrandLogo size={72} variant="light" />
-        <div className="spinner spinner-lg"></div>
+        <BrandLogo size={64} variant="light" />
+        <div className="spinner spinner-lg" />
         <p>{t.live.room.connectingRoom}</p>
       </div>
     );
@@ -1122,11 +1479,22 @@ export default function LiveRoom() {
       await api
         .post('/api/live/sessions/' + encodeURIComponent(activeRoom) + '/end', {}, { auth: true })
         .catch(() =>
-          api.patch('/api/live/sessions/' + encodeURIComponent(activeRoom) + '/live', { isLive: false, endSession: true }, { auth: true }).catch(() => {})
+          api
+            .patch(
+              '/api/live/sessions/' + encodeURIComponent(activeRoom) + '/live',
+              { isLive: false, endSession: true },
+              { auth: true }
+            )
+            .catch(() => {})
         );
     }
     if (role === 'teacher' && sessionContext?.sessionId) {
-      navigate(localizedPath(`/teacher/dashboard?tab=sessions&evaluate=${encodeURIComponent(sessionContext.sessionId)}`, locale));
+      navigate(
+        localizedPath(
+          `/teacher/dashboard?tab=sessions&evaluate=${encodeURIComponent(sessionContext.sessionId)}`,
+          locale
+        )
+      );
       return;
     }
     navigate(dashboardPathForRole(role, locale));
@@ -1146,6 +1514,7 @@ export default function LiveRoom() {
         onRemoteSessionEnded={handleRemoteSessionEnded}
         onBackToDashboard={() => navigate(dashboardPathForRole(role, locale))}
         hasLiveKitMedia={false}
+        isEmbeddedMobile={isEmbeddedMobile}
       />
     );
   }
@@ -1153,34 +1522,32 @@ export default function LiveRoom() {
   if (error) {
     return (
       <div className="live-room-error" dir={dir}>
-        <BrandLogo size={72} variant="light" />
+        <BrandLogo size={64} variant="light" />
         <h2>{t.live.error}</h2>
         <p>{error}</p>
         <div className="flex flex-wrap items-center justify-center gap-3 mt-4">
           <button
             type="button"
             onClick={() => setRetryNonce((n) => n + 1)}
-            className="min-h-[44px] px-4 py-2.5 rounded-xl bg-[var(--wn-emerald)] hover:bg-[var(--wn-emerald-hover)] text-[var(--wn-white)] font-semibold inline-flex items-center gap-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wn-focus)]"
+            className="min-h-[44px] px-4 py-2.5 rounded-xl bg-[var(--wn-emerald)] hover:bg-[var(--wn-emerald-hover)] text-[var(--wn-white)] font-semibold inline-flex items-center gap-2 cursor-pointer"
           >
             <RotateCcw size={18} aria-hidden="true" />
             <span>{t.live.room.retry}</span>
           </button>
-          <button
-            type="button"
-            onClick={() => setStandalonePreview(true)}
-            className="btn-premium min-h-[44px]"
-          >
+          <button type="button" onClick={() => setStandalonePreview(true)} className="btn-premium min-h-[44px]">
             <BookOpen size={18} aria-hidden="true" />
             <span>{t.live.room.openSmartClassroom}</span>
           </button>
-          <button
-            type="button"
-            onClick={() => navigate(dashboardPathForRole(role, locale))}
-            className="min-h-[44px] px-4 py-2.5 rounded-xl border border-white/20 text-white font-semibold hover:bg-white/10 inline-flex items-center gap-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wn-focus)]"
-          >
-            {isRTL ? <ArrowRight size={18} aria-hidden="true" /> : <ArrowLeft size={18} aria-hidden="true" />}
-            <span>{t.live.room.backToDashboard}</span>
-          </button>
+          {!isEmbeddedMobile && (
+            <button
+              type="button"
+              onClick={() => navigate(dashboardPathForRole(role, locale))}
+              className="min-h-[44px] px-4 py-2.5 rounded-xl border border-white/20 text-white font-semibold hover:bg-white/10 inline-flex items-center gap-2 cursor-pointer"
+            >
+              {isRTL ? <ArrowRight size={18} aria-hidden="true" /> : <ArrowLeft size={18} aria-hidden="true" />}
+              <span>{t.live.room.backToDashboard}</span>
+            </button>
+          )}
         </div>
       </div>
     );
@@ -1190,7 +1557,8 @@ export default function LiveRoom() {
     return null;
   }
 
-  const serverUrl = resolvedServerUrl || import.meta.env.VITE_LIVEKIT_URL || 'wss://your-livekit-server.livekit.cloud';
+  const serverUrl =
+    resolvedServerUrl || import.meta.env.VITE_LIVEKIT_URL || 'wss://your-livekit-server.livekit.cloud';
 
   const handleLiveKitDisconnected = async () => {
     if (isHost) {
@@ -1201,7 +1569,6 @@ export default function LiveRoom() {
       navigateAfterLearnerExit(sessionContext);
       return;
     }
-    // Check if disconnect happened because the teacher ended the room on SFU
     try {
       const activeRoom = resolvedRoomId || roomId;
       const st = await api.get('/api/live/sessions/' + encodeURIComponent(activeRoom) + '/state', { auth: true });
@@ -1222,6 +1589,7 @@ export default function LiveRoom() {
       token={token}
       serverUrl={serverUrl}
       data-lk-theme="default"
+      className="wn-lk-room-root"
       onDisconnected={handleLiveKitDisconnected}
     >
       <LiveKitConnectedStage
@@ -1236,7 +1604,9 @@ export default function LiveRoom() {
         onStudentVoluntaryLeave={() => {
           studentVoluntaryLeaveRef.current = true;
         }}
+        onBackToDashboard={() => navigateAfterLearnerExit(sessionContext)}
         onRemoteSessionEnded={handleRemoteSessionEnded}
+        isEmbeddedMobile={isEmbeddedMobile}
       />
     </LiveKitRoom>
   );

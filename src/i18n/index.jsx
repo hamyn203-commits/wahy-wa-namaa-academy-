@@ -82,7 +82,7 @@ export function I18nProvider({ children }) {
   useEffect(() => {
     localStorage.setItem('locale', locale);
     document.documentElement.dir = RTL_LOCALES.includes(locale) ? 'rtl' : 'ltr';
-    document.documentElement.lang = locale;
+    document.documentElement.lang = locale === 'ku' ? 'ckb' : locale;
   }, [locale]);
 
   useEffect(() => {

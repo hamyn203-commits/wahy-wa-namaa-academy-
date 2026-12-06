@@ -9,6 +9,7 @@ import { SOCIAL_LINKS, CONTACT } from '../config/social';
 import BrandLogo from './BrandLogo';
 import MobileStickyBar from './MobileStickyBar';
 import { prefetchRoute } from '../lib/routePrefetch';
+import { trackIntent } from '../lib/analytics';
 import { usePublicChromeHidden } from '../lib/publicChrome';
 
 const FOOTER_COPY = {
@@ -27,7 +28,7 @@ const FOOTER_COPY = {
     library: 'Library',
     kids: 'Kids',
     women: 'Women',
-    aboutText: 'Learn the Quran, memorize it, and grow through it — authentic learning with a calm modern experience.',
+    aboutText: 'Learn the Quran, memorize it, and grow through it: Sanad-rooted teaching paired with clear modern tools.',
     contactFallback: 'Contact us through the support form',
     academyName: 'Wahy Wa Namaa Academy',
     tagline: 'Revelation at the root. Growth as the outcome.',
@@ -218,7 +219,13 @@ function PublicGlobalFooter() {
                   {CONTACT.phone ? (
                     <li className="wn-approved-footer__contact">
                       <Phone size={17} aria-hidden="true" />
-                      <a href={'tel:' + CONTACT.phone.replace(/\s/g, '')} dir="ltr">{CONTACT.phone}</a>
+                      <a
+                        href={'tel:' + CONTACT.phone.replace(/\s/g, '')}
+                        onClick={() => trackIntent('call_click', { targetId: 'footer_phone' })}
+                        dir="ltr"
+                      >
+                        {CONTACT.phone}
+                      </a>
                     </li>
                   ) : null}
                   {CONTACT.address ? (

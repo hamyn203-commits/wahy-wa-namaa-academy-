@@ -38,37 +38,42 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks(id) {
-          if (id.includes('node_modules')) {
+          const normalizedId = String(id || '').replace(/\\/g, '/');
+          if (normalizedId.includes('node_modules')) {
             // React core — أساس التطبيق
-            if (id.includes('/react/') || id.includes('/react-dom/') || id.includes('/react-router') || id.includes('/scheduler/')) {
+            if (
+              normalizedId.includes('/react/')
+              || normalizedId.includes('/react-dom/')
+              || normalizedId.includes('/react-router')
+              || normalizedId.includes('/scheduler/')
+            ) {
               return 'vendor';
             }
-            // رسوم بيانية
-            if (id.includes('recharts') || id.includes('d3-') || id.includes('victory-')) {
-              return 'charts';
-            }
+            // Note: recharts / d3-* are intentionally NOT forced into a manualChunk
+            // because AdminAnalyticsTab and AdminGrowthTab are React.lazy() routes;
+            // natural async chunk splitting prevents Rolldown from preloading charts on index.html.
             // حركات
-            if (id.includes('framer-motion') || id.includes('popmotion') || id.includes('hey-listen')) {
+            if (normalizedId.includes('framer-motion') || normalizedId.includes('popmotion') || normalizedId.includes('hey-listen')) {
               return 'animations';
             }
             // أيقونات
-            if (id.includes('lucide-react')) {
+            if (normalizedId.includes('lucide-react')) {
               return 'icons';
             }
             // فيديو مباشر
-            if (id.includes('@livekit') || id.includes('livekit-client')) {
+            if (normalizedId.includes('@livekit') || normalizedId.includes('livekit-client')) {
               return 'livekit';
             }
             // PDF وتصدير
-            if (id.includes('jspdf') || id.includes('html2canvas') || id.includes('qrcode')) {
+            if (normalizedId.includes('jspdf') || normalizedId.includes('html2canvas') || normalizedId.includes('qrcode')) {
               return 'pdf-export';
             }
             // تحقق بيانات
-            if (id.includes('zod')) {
+            if (normalizedId.includes('zod')) {
               return 'validation';
             }
             // DOMPurify (أمان HTML)
-            if (id.includes('dompurify') || id.includes('purify')) {
+            if (normalizedId.includes('dompurify') || normalizedId.includes('purify')) {
               return 'security';
             }
           }

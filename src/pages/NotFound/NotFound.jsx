@@ -86,7 +86,7 @@ export default function NotFoundPage() {
   return (
     <>
       <SEOHead page={{ title: copy.title, url: location.pathname, noindex: true, canonical: false }} />
-      <main className="wn-notfound" dir={dir}>
+      <main id="main-content" tabIndex={-1} className="wn-notfound" dir={dir}>
         <motion.section initial={{ opacity: 0, y: 18 }} animate={{ opacity: 1, y: 0 }} className="wn-notfound__card">
           <div className="flex justify-center mb-4">
             <BrandLogo size={58} to={localizedPath('/', locale)} />

@@ -3,7 +3,10 @@ const CLARITY_PROJECT_ID = import.meta.env.VITE_CLARITY_PROJECT_ID;
 const IS_PRODUCTION = import.meta.env.PROD;
 
 const SENSITIVE_PARAMS = ['token', 'code', 'ticket', 'state', 'credential'];
-const PRIVATE_NON_MARKETING_ROUTE_RE = /^\/(?:(?:ar|en|fr|de|tr|ur|id|ms|ku)\/)?(?:admin|student|teacher|guardian|live|meeting|payment|checkout|login|register|onboarding|forgot-password|reset-password|verify|profile|settings|notifications|ai|journey|book-trial|courses\/[^/]+\/learn)(?:\/|$)/i;
+// V4-HIGH-17 / G14: lead-entry routes were missing from this guard, so session
+// replay could record parents typing their child's details. `/free-trial`, `/trial`
+// and `/start` are included now, and the internal tracker keeps its own (narrower) list.
+const PRIVATE_NON_MARKETING_ROUTE_RE = /^\/(?:(?:ar|en|fr|de|tr|ur|id|ms|ku)\/)?(?:admin|student|teacher|guardian|live|meeting|payment|payment-return|checkout|manual-payment|login|register|onboarding|forgot-password|reset-password|verify|profile|settings|notifications|ai|journey|free-trial|trial|book-trial|start|certificate|support|messages|session|courses\/[^/]+\/learn)(?:\/|$)/i;
 
 export function isPublicMarketingPath(rawPath) {
   const cleanPath = String(rawPath || '').split('?')[0].split('#')[0] || '/';

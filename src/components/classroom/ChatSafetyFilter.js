@@ -98,8 +98,9 @@ export function containsExternalLink(text = '') {
   if (!text) return false;
   const lower = normalizeSafetyText(text).toLowerCase();
 
-  // 1. بروتوكولات صريحة
+  // 1. بروتوكولات صريحة وعناوين IPv4 المباشرة (بما فيها القصيرة مثل 1.1.1.1)
   if (/https?:\/\/|ftp:\/\/|file:\/\//i.test(lower)) return true;
+  if (/\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b/.test(lower)) return true;
 
   // 2. بادئة www
   if (/www\.[a-z0-9-]+(\.[a-z0-9-]+)+/i.test(lower)) return true;

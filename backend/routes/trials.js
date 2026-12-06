@@ -10,6 +10,7 @@ const { protect, authorize, readAccessTokenIfValid } = require('../middleware/au
 const meetingService = require('../services/meetingService');
 const { notifyUser, notifyAdmins, notifyTeacherForSessionRequest } = require('../utils/notify');
 const { logAdminAction } = require('../services/adminAudit');
+const { linkVisitToLead } = require('../services/analyticsIntel');
 const {
   parseRequestedDateTime,
   teacherAvailabilityDecision,
@@ -115,7 +116,9 @@ router.post('/', publicTrialLimiter, readAccessTokenIfValid, async (req, res) =>
       preferredTeacherGender,
       country,
       city,
-      notes
+      notes,
+      visitorId,
+      sessionId,
     } = req.body;
 
     // Strict validation
@@ -381,6 +384,23 @@ router.post('/', publicTrialLimiter, readAccessTokenIfValid, async (req, res) =>
 
       await directTrial.save();
 
+      try {
+        await linkVisitToLead({
+          visitorId,
+          sessionId,
+          leadType: 'trial',
+          leadId: directTrial._id,
+          userId: signedInId,
+          phone: cleanWhatsApp,
+          whatsapp: cleanWhatsApp,
+          email: email ? String(email).toLowerCase().trim() : '',
+          name: guardianName || studentName,
+          req,
+        });
+      } catch (linkError) {
+        console.warn('[analytics] trial identity link failed:', linkError?.message || linkError);
+      }
+
       const teacherUserId = chosenTeacher.user?._id || chosenTeacher.user;
       const teacherName = chosenTeacher.personalInfo?.fullName || chosenTeacher.user?.name || 'المعلم';
       const localWhen = sessionDate.toLocaleString('ar-EG', { timeZone: resolvedTimezone });
@@ -439,6 +459,23 @@ router.post('/', publicTrialLimiter, readAccessTokenIfValid, async (req, res) =>
     });
 
     await trial.save();
+
+    try {
+      await linkVisitToLead({
+        visitorId,
+        sessionId,
+        leadType: 'trial',
+        leadId: trial._id,
+        userId: signedInId,
+        phone: cleanWhatsApp,
+        whatsapp: cleanWhatsApp,
+        email: email ? String(email).toLowerCase().trim() : '',
+        name: guardianName || studentName,
+        req,
+      });
+    } catch (linkError) {
+      console.warn('[analytics] trial identity link failed:', linkError?.message || linkError);
+    }
 
     notifyAdmins({
       type: 'system',

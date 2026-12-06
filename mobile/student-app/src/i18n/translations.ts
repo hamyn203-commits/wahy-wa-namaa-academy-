@@ -53,6 +53,7 @@ export const translations = {
     tabs: {
       home: 'الرئيسية',
       sessions: 'حصصي',
+      messages: 'المحادثات',
       homework: 'الواجبات',
       notifications: 'الإشعارات',
       profile: 'حسابي',
@@ -242,6 +243,7 @@ export const translations = {
     tabs: {
       home: 'Home',
       sessions: 'Sessions',
+      messages: 'Chats',
       homework: 'Homework',
       notifications: 'Alerts',
       profile: 'Profile',

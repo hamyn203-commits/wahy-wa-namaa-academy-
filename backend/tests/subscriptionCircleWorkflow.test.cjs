@@ -65,7 +65,7 @@ function harness(count = 14) {
 
 test('15th and 20th learners form a ready circle without activation or credit debit; 21st is rejected', async () => {
   const h = harness(14);
-  h.circle.capacity = 15; // Upgrade an existing unstarted economic circle.
+  h.circle.capacity = 15;
   const service = h.service('subscriptionPlacement');
   for (let i = 14; i <= 20; i++) {
     const sub = { _id: 'sub' + i, student: 's' + i, planKey: 'community', section: 'men_children', preferredTeacher: 'teacher',

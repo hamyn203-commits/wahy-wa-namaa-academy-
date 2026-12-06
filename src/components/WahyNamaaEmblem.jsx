@@ -1,9 +1,11 @@
 import React from 'react';
 
 /**
- * Approved Wahy Wa Namaa mark:
- * mihrab/arch + open Quran + growing leaves + light/star.
- * Pure SVG so it stays sharp at any size.
+ * Evolved Wahy Wa Namaa Academy emblem ("الشجرة الطيبة والمحراب"):
+ *  - Layered open Quran (نتعلّم القرآن)
+ *  - Double pointed Andalusian mihrab arch (نحفظه)
+ *  - Twin lower emerald leaves + rising golden crown shoots & 8-point revelation star (وننمو به)
+ * Pure vector SVG so it stays razor-sharp from 16px favicon to billboard scale.
  */
 export default function WahyNamaaEmblem({
   size = 44,
@@ -14,84 +16,116 @@ export default function WahyNamaaEmblem({
   label = 'Wahy Wa Namaa Academy emblem',
 }) {
   const id = React.useId().replace(/:/g, '');
-  const green = 'wnGreen' + id;
-  const teal = 'wnTeal' + id;
-  const gold = 'wnGold' + id;
+  const archGrad = `wnArch${id}`;
+  const leafGrad = `wnLeaf${id}`;
+  const starGrad = `wnStar${id}`;
+  const bookGrad = `wnBook${id}`;
 
   const light = variant === 'light';
   const mono = variant === 'monochrome' || variant === 'watermark';
 
-  const archStroke = light ? '#ffffff' : mono ? 'currentColor' : 'url(#' + green + ')';
-  const bookFill = light ? '#ffffff' : mono ? 'currentColor' : 'url(#' + green + ')';
-  const leafFill = light ? '#f8f3e7' : mono ? 'currentColor' : 'url(#' + teal + ')';
-  const starFill = light ? '#e8d5a8' : mono ? 'currentColor' : 'url(#' + gold + ')';
+  const trim = mono ? 'currentColor' : '#D4AF6B';
+  const archStroke = mono ? 'currentColor' : `url(#${archGrad})`;
+  const leafFill = mono ? 'currentColor' : `url(#${leafGrad})`;
+  const starFill = mono ? 'currentColor' : `url(#${starGrad})`;
+  const bookFill = mono ? 'currentColor' : `url(#${bookGrad})`;
+  const spineStroke = mono ? 'currentColor' : light ? '#073528' : '#FAF9F4';
 
   return (
     <svg
       width={size}
-      height={Math.round(size * 1.08)}
-      viewBox="0 0 120 130"
+      height={size}
+      viewBox="0 0 160 160"
       fill="none"
       xmlns="http://www.w3.org/2000/svg"
-      className={'shrink-0 select-none ' + className}
+      className={`shrink-0 select-none ${className}`}
       style={{ filter: glow ? 'drop-shadow(0 8px 18px rgba(15,107,79,.18))' : undefined }}
       aria-hidden={decorative ? 'true' : undefined}
       role={decorative ? undefined : 'img'}
       aria-label={decorative ? undefined : label}
     >
       <defs>
-        <linearGradient id={green} x1="18" y1="12" x2="102" y2="118" gradientUnits="userSpaceOnUse">
-          <stop stopColor="#0F6B4F" />
-          <stop offset="1" stopColor="#073528" />
+        <linearGradient id={archGrad} x1="25" y1="12" x2="135" y2="136" gradientUnits="userSpaceOnUse">
+          <stop stopColor={light ? '#F5DB8F' : '#127D5C'} />
+          <stop offset="1" stopColor={light ? '#B8862E' : '#063124'} />
         </linearGradient>
-        <linearGradient id={teal} x1="40" y1="40" x2="82" y2="96" gradientUnits="userSpaceOnUse">
-          <stop stopColor="#56B3A6" />
-          <stop offset="1" stopColor="#0F6B4F" />
+        <linearGradient id={leafGrad} x1="48" y1="48" x2="112" y2="110" gradientUnits="userSpaceOnUse">
+          <stop stopColor={light ? '#79F0D8' : '#53C2B2'} />
+          <stop offset="1" stopColor={light ? '#26967E' : '#0E6B50'} />
         </linearGradient>
-        <linearGradient id={gold} x1="49" y1="18" x2="72" y2="42" gradientUnits="userSpaceOnUse">
-          <stop stopColor="#E6C985" />
-          <stop offset="1" stopColor="#B88A39" />
+        <linearGradient id={starGrad} x1="66" y1="22" x2="94" y2="54" gradientUnits="userSpaceOnUse">
+          <stop stopColor="#FFF4C8" />
+          <stop offset="1" stopColor="#B8862E" />
+        </linearGradient>
+        <linearGradient id={bookGrad} x1="16" y1="98" x2="144" y2="146" gradientUnits="userSpaceOnUse">
+          <stop stopColor={light ? '#FFFFFF' : '#0E6B50'} />
+          <stop offset="1" stopColor={light ? '#E8DFC8' : '#063124'} />
         </linearGradient>
       </defs>
 
-      {/* mihrab / scholarly arch */}
+      {/* Pointed Andalusian mihrab arch — sanctuary & memorization (نحفظه) */}
       <path
-        d="M22 74V54C22 38 31 27 43 18L60 5l17 13c12 9 21 20 21 36v20"
+        d="M30 98V70C30 47 45 31 80 12C115 31 130 47 130 70V98"
         stroke={archStroke}
-        strokeWidth="8"
+        strokeWidth="8.5"
         strokeLinecap="round"
         strokeLinejoin="round"
       />
-      {!light && !mono && (
+      {!mono && (
         <path
-          d="M28 73V56c0-13 7-22 17-30L60 14l15 12c10 8 17 17 17 30v17"
-          stroke="#D4AF6B"
-          strokeOpacity=".72"
+          d="M39 95V72C39 53 51 40 80 23C109 40 121 53 121 72V95"
+          stroke={trim}
+          strokeOpacity="0.74"
           strokeWidth="2.2"
           strokeLinecap="round"
         />
       )}
 
-      {/* light / revelation */}
-      <path d="M60 20l4.6 9.4L74 34l-9.4 4.6L60 48l-4.6-9.4L46 34l9.4-4.6L60 20Z" fill={starFill} />
+      {/* 8-point star of revelation & light rays (وَحْيٌ) */}
+      <g fill={starFill}>
+        <path d="M80 28L83.4 36.2L91.6 39.6L83.4 43L80 51.2L76.6 43L68.4 39.6L76.6 36.2L80 28Z" />
+        <path
+          d="M80 32.5L82.2 37.4L87.1 39.6L82.2 41.8L80 46.7L77.8 41.8L72.9 39.6L77.8 37.4L80 32.5Z"
+          transform="rotate(45 80 39.6)"
+          opacity="0.8"
+        />
+      </g>
+      {!mono && (
+        <path
+          d="M80 55V61M67 48L62 52M93 48L98 52"
+          stroke={trim}
+          strokeWidth="2"
+          strokeLinecap="round"
+          opacity="0.65"
+        />
+      )}
 
-      {/* growing stem */}
-      <path d="M60 88V51" stroke={light ? '#ffffff' : mono ? 'currentColor' : '#0F6B4F'} strokeWidth="4.5" strokeLinecap="round" />
-      <path d="M58 66c-13-1-21-8-24-20 13 1 21 7 24 20Z" fill={leafFill} />
-      <path d="M62 77c15-2 24-10 28-24-15 1-25 9-28 24Z" fill={leafFill} />
+      {/* Living stem & layered upward leaves — growth (وننمو به) */}
+      <path d="M80 116V62" stroke={archStroke} strokeWidth="4.8" strokeLinecap="round" />
+      <path d="M78 96C58 94 46 82 44 65C63 66 75 77 78 96Z" fill={leafFill} />
+      <path d="M82 101C102 99 114 87 116 70C97 71 85 82 82 101Z" fill={leafFill} />
+      <path d="M79 79C69 75 64 66 66 55C75 59 80 68 79 79Z" fill={starFill} opacity="0.92" />
+      <path d="M81 79C91 75 96 66 94 55C85 59 80 68 81 79Z" fill={starFill} opacity="0.92" />
 
-      {/* open Quran */}
+      {/* Layered open Quran — learning & recitation (نتعلّم القرآن) */}
+      {!mono && (
+        <path
+          d="M22 102C43 99 61 105 80 119C99 105 117 99 138 102V114C117 112 99 118 80 132C61 118 43 112 22 114V102Z"
+          fill={trim}
+          opacity="0.88"
+        />
+      )}
       <path
-        d="M8 82c18-2 34 3 52 17 18-14 34-19 52-17v16c-18-1-35 5-52 20C43 103 26 97 8 98V82Z"
+        d="M16 109C39 106 59 113 80 128C101 113 121 106 144 109V127C121 125 101 132 80 148C59 132 39 125 16 127V109Z"
         fill={bookFill}
       />
-      {!light && !mono && (
+      <path d="M80 128V146" stroke={spineStroke} strokeWidth="3.2" strokeLinecap="round" />
+      {!mono && (
         <>
-          <path d="M60 99c-16-11-30-15-45-14" stroke="#D4AF6B" strokeWidth="2.2" strokeLinecap="round" />
-          <path d="M60 99c16-11 30-15 45-14" stroke="#D4AF6B" strokeWidth="2.2" strokeLinecap="round" />
+          <path d="M27 117C44 116 59 121 74 131" stroke={trim} strokeWidth="2" strokeLinecap="round" opacity="0.85" />
+          <path d="M133 117C116 116 101 121 86 131" stroke={trim} strokeWidth="2" strokeLinecap="round" opacity="0.85" />
         </>
       )}
-      <path d="M60 99v18" stroke={light ? '#F8F3E7' : mono ? 'currentColor' : '#073528'} strokeWidth="3" strokeLinecap="round" />
     </svg>
   );
 }

@@ -3,6 +3,7 @@ import { API_BASE_URL } from '../config';
 import api from '../lib/api';
 import { clearTranslateCache } from '../lib/translateApi';
 import { clearStudentTeacherLockCache } from './useStudentTeacherLock';
+import { getVisitorIdentity } from '../lib/analytics';
 import {
   getAccessToken,
   setAccessToken,
@@ -201,7 +202,8 @@ export function AuthProvider({ children }) {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(userData),
+        // Visitor identity lets analytics link the new account to its ad campaign.
+        body: JSON.stringify({ ...userData, ...getVisitorIdentity() }),
       });
     } catch (error) {
       // fetch only rejects on network failure (offline, DNS, server unreachable).

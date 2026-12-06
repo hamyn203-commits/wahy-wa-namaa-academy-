@@ -4,11 +4,26 @@ const mongoose = require('mongoose');
 const router = express.Router();
 const SiteVisit = require('../models/SiteVisit');
 const TeacherFunnelSession = require('../models/TeacherFunnelSession');
+const VisitorProfile = require('../models/VisitorProfile');
+const IdentityLink = require('../models/IdentityLink');
+const GuardianDraft = require('../models/GuardianDraft');
 const TrialRequest = require('../models/TrialRequest');
 const StudentSubscription = require('../models/StudentSubscription');
-const { protect, authorize } = require('../middleware/auth');
+const { protect, authorize, readAccessTokenIfValid } = require('../middleware/auth');
 const { resolveClientIp } = require('../middleware/userRateLimit');
 const { safeErrorMessage } = require('../utils/safeError');
+const { detectCountryFromRequest } = require('../config/geoPricing');
+const {
+  isIntelEnabled,
+  maskIp,
+  resolveClickId,
+  campaignKeyFrom,
+  sanitizeIntent,
+  stageName,
+  applyVisitToProfile,
+  uaFamily,
+  scoreProfile,
+} = require('../services/analyticsIntel');
 
 const SUPPORTED_LOCALES = new Set(['ar', 'en', 'fr', 'de', 'tr', 'ur', 'id', 'ms', 'ku']);
 const VALID_PLATFORMS = new Set(['web', 'pwa', 'android', 'ios']);
@@ -96,6 +111,17 @@ function normalizeSource(sourceRaw, referrerRaw) {
   }
 }
 
+/** Host only — never persist a full referrer URL (it may carry tokens in the query). */
+function extractHostname(referrerRaw) {
+  const value = cleanString(referrerRaw, 300);
+  if (!value) return '';
+  try {
+    return new URL(value).hostname.replace(/^www\./i, '').toLowerCase().slice(0, 120);
+  } catch {
+    return '';
+  }
+}
+
 function getLocalTimeParts(date = new Date()) {
   try {
     const formatter = new Intl.DateTimeFormat('en-GB', {
@@ -141,13 +167,15 @@ function escapeRegex(value) {
 // Public ingestion endpoints (Web, PWA, Android & iOS mobile app compatible)
 // ---------------------------------------------------------------------------
 
-router.post('/visit', async (req, res) => {
+router.post('/visit', readAccessTokenIfValid, async (req, res) => {
   try {
     const body = req.body && typeof req.body === 'object' ? req.body : {};
     const { path, rawPath, detectedLocale } = normalizeRoutePath(body.path || body.screen || '/');
 
-    // Never record internal admin console views in public academy traffic metrics.
-    if (path === '/admin' || path.startsWith('/admin/')) {
+    // Internal tracking is valuable on lead forms (/free-trial, /start, /register,
+    // /payment, /manual-payment): that is exactly where intent is decided.
+    // Only operational surfaces with live children or staff tooling are excluded.
+    if (/^\/(admin|live|meeting)(\/|$)/i.test(path)) {
       return res.status(202).json({ ok: true, ignored: true });
     }
 
@@ -162,11 +190,22 @@ router.post('/visit', async (req, res) => {
     const source = normalizeSource(body.source, body.referrer);
     const medium = cleanString(body.medium, 60).toLowerCase();
     const campaign = cleanString(body.campaign, 80);
+    const utmContent = cleanString(body.utmContent || body.utm_content, 80);
+    const utmTerm = cleanString(body.utmTerm || body.utm_term, 80);
+    const clickId = resolveClickId(body);
+    const country = cleanString(detectCountryFromRequest(req), 2).toUpperCase();
+    const ipMasked = maskIp(resolveClientIp(req));
+    const referrerHost = extractHostname(body.referrer);
+    const eventType = ['pageview', 'intent', 'heartbeat'].includes(body.eventType) ? body.eventType : 'pageview';
+    const intent = sanitizeIntent(body.intent);
+    const targetId = cleanString(body.targetId, 64);
+    const dwellMs = Math.max(0, Math.min(3600000, Number(body.dwellMs) || 0));
+    const userId = req.user?.id && mongoose.Types.ObjectId.isValid(String(req.user.id)) ? req.user.id : null;
 
     const now = new Date();
     const { dateKey, hourLocal, dayOfWeek } = getLocalTimeParts(now);
 
-    await SiteVisit.create({
+    const doc = {
       visitorId,
       sessionId,
       path,
@@ -178,16 +217,186 @@ router.post('/visit', async (req, res) => {
       source,
       medium,
       campaign,
+      utmContent,
+      utmTerm,
+      clickIdType: clickId.clickIdType,
+      clickIdHash: clickId.clickIdHash,
+      referrerHost,
+      eventType,
+      intent,
+      targetId,
+      dwellMs,
+      country,
+      ipMasked,
+      userId,
+      userAgentFamily: uaFamily(req.get('user-agent')),
       hourLocal,
       dayOfWeek,
       dateKey,
       ipHash,
       createdAt: now,
-    });
+    };
+
+    await SiteVisit.create(doc);
+
+    // The read model must never break ingestion: a profile failure is surfaced in
+    // logs but the raw event is already durable.
+    if (isIntelEnabled()) {
+      try {
+        await applyVisitToProfile(doc);
+      } catch (profileError) {
+        console.warn('[analytics] visitor profile update failed:', profileError?.message || profileError);
+      }
+    }
 
     return res.status(202).json({ ok: true });
   } catch (error) {
     return res.status(500).json({ error: safeErrorMessage(error, 'Failed to record visit') });
+  }
+});
+
+/**
+ * Batched behavioural events (intent + heartbeat). One request carries up to 20
+ * events, which is what keeps the per-IP ingest budget healthy behind NAT.
+ */
+router.post('/event', readAccessTokenIfValid, async (req, res) => {
+  try {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const incoming = Array.isArray(body.events) ? body.events : [];
+    if (incoming.length === 0) {
+      return res.status(400).json({ error: 'events[] is required', code: 'NO_EVENTS' });
+    }
+    if (incoming.length > 20) {
+      return res.status(400).json({ error: 'A batch may contain at most 20 events', code: 'BATCH_TOO_LARGE' });
+    }
+
+    const platform = resolvePlatform(body, req);
+    const deviceType = resolveDevice(body, req, platform);
+    const ipHash = hashClientIp(req);
+    const ipMasked = maskIp(resolveClientIp(req));
+    const country = cleanString(detectCountryFromRequest(req), 2).toUpperCase();
+    const rawLocale = cleanString(body.locale || 'ar', 12).toLowerCase();
+    const locale = SUPPORTED_LOCALES.has(rawLocale) ? rawLocale : 'ar';
+    const userId = req.user?.id && mongoose.Types.ObjectId.isValid(String(req.user.id)) ? req.user.id : null;
+    const now = new Date();
+    const { dateKey, hourLocal, dayOfWeek } = getLocalTimeParts(now);
+    const batchClickId = resolveClickId(body);
+
+    const docs = [];
+    for (const raw of incoming) {
+      if (!raw || typeof raw !== 'object') continue;
+      const type = ['intent', 'heartbeat'].includes(raw.type) ? raw.type : '';
+      if (!type) continue;
+      const { path } = normalizeRoutePath(raw.path || '/');
+      if (/^\/(admin|live|meeting)(\/|$)/i.test(path)) continue;
+
+      const visitorId = cleanString(body.visitorId || raw.visitorId, 80);
+      if (!visitorId) continue;
+
+      docs.push({
+        visitorId,
+        sessionId: cleanString(body.sessionId || raw.sessionId, 80) || visitorId,
+        path,
+        rawPath: path,
+        locale,
+        platform,
+        deviceType,
+        source: normalizeSource(body.source, body.referrer),
+        medium: cleanString(body.medium, 60).toLowerCase(),
+        campaign: cleanString(body.campaign, 80),
+        utmContent: cleanString(body.utmContent, 80),
+        utmTerm: cleanString(body.utmTerm, 80),
+        clickIdType: batchClickId.clickIdType,
+        clickIdHash: batchClickId.clickIdHash,
+        referrerHost: extractHostname(body.referrer),
+        eventType: type,
+        intent: type === 'intent' ? sanitizeIntent(raw.intent) : '',
+        targetId: cleanString(raw.targetId, 64),
+        dwellMs: Math.max(0, Math.min(3600000, Number(raw.dwellMs) || 0)),
+        country,
+        ipMasked,
+        userId,
+        userAgentFamily: uaFamily(req.get('user-agent')),
+        hourLocal,
+        dayOfWeek,
+        dateKey,
+        ipHash,
+        createdAt: now,
+      });
+    }
+
+    if (docs.length === 0) return res.status(202).json({ ok: true, accepted: 0 });
+
+    await SiteVisit.insertMany(docs, { ordered: false });
+
+    if (isIntelEnabled()) {
+      for (const doc of docs) {
+        try {
+          await applyVisitToProfile(doc);
+        } catch (profileError) {
+          console.warn('[analytics] visitor profile update failed:', profileError?.message || profileError);
+        }
+      }
+    }
+
+    const dropped = Math.max(0, Math.min(100000, Number(body.dropped) || 0));
+    if (dropped > 0) {
+      console.warn(`[analytics] client reported ${dropped} dropped events before this batch`);
+    }
+
+    return res.status(202).json({ ok: true, accepted: docs.length });
+  } catch (error) {
+    return res.status(500).json({ error: safeErrorMessage(error, 'Failed to record events') });
+  }
+});
+
+/**
+ * Guardian draft capture for /free-trial and /start.
+ * Adult contact only — child name/age/free text are never accepted here.
+ */
+router.post('/draft', async (req, res) => {
+  try {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const visitorId = cleanString(body.visitorId, 80);
+    const form = body.form === 'start' ? 'start' : 'free-trial';
+    if (!visitorId) return res.status(400).json({ error: 'visitorId is required' });
+
+    const phone = cleanString(body.phone, 40).replace(/[^\d+]/g, '');
+    const whatsapp = cleanString(body.whatsapp, 40).replace(/[^\d+]/g, '');
+    const email = cleanString(body.email, 160).toLowerCase();
+    // A draft without a reachable adult identifier is noise.
+    if (phone.replace(/\D/g, '').length < 8 && whatsapp.replace(/\D/g, '').length < 8 && !email) {
+      return res.status(202).json({ ok: true, ignored: true });
+    }
+
+    const setFields = {
+      visitorId,
+      sessionId: cleanString(body.sessionId, 80),
+      form,
+      path: cleanString(body.path, 60) || (form === 'start' ? '/start' : '/free-trial'),
+      locale: SUPPORTED_LOCALES.has(cleanString(body.locale, 12).toLowerCase())
+        ? cleanString(body.locale, 12).toLowerCase()
+        : 'ar',
+      step: Math.min(10, Math.max(1, Number(body.step) || 1)),
+      hasChildAge: Boolean(body.hasChildAge),
+      hasName: Boolean(body.hasName),
+      status: 'typing',
+      updatedAt: new Date(),
+    };
+    if (phone) setFields.phone = phone.slice(0, 40);
+    if (whatsapp) setFields.whatsapp = whatsapp.slice(0, 40);
+    if (email) setFields.email = email.slice(0, 160);
+    if (body.countryCode) setFields.countryCode = cleanString(body.countryCode, 8);
+
+    await GuardianDraft.findOneAndUpdate(
+      { visitorId, form },
+      { $set: setFields, $setOnInsert: { createdAt: new Date() } },
+      { upsert: true, new: true, setDefaultsOnInsert: true }
+    );
+
+    return res.status(202).json({ ok: true });
+  } catch (error) {
+    return res.status(500).json({ error: safeErrorMessage(error, 'Failed to save draft') });
   }
 });
 
@@ -794,6 +1003,458 @@ router.get('/admin/teacher-funnel', protect, authorize('admin'), async (req, res
     });
   } catch (error) {
     return res.status(500).json({ error: safeErrorMessage(error, 'Failed to load teacher funnel analytics') });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Visitor & campaign intelligence (visits center) — admin only
+// ---------------------------------------------------------------------------
+
+/**
+ * Emergency kill switch: `ANALYTICS_INTEL_DISABLED=true` stops the intelligence
+ * surface immediately (the feature is ON by default otherwise). It answers with an
+ * explicit code instead of silently empty panels.
+ */
+function requireIntelEnabled(req, res, next) {
+  if (!isIntelEnabled()) {
+    return res.status(503).json({
+      error: 'مركز ذكاء الزيارات معطّل مؤقتاً بواسطة مفتاح الإيقاف',
+      code: 'ANALYTICS_INTEL_DISABLED',
+    });
+  }
+  return next();
+}
+
+function serializeProfile(profile, { includeContact = true } = {}) {  const identity = profile?.identity || {};
+  const flags = profile?.flags || {};
+  const stage = stageName(profile?.stageRank);
+  return {
+    visitorId: profile?.visitorId || '',
+    firstSeenAt: profile?.firstSeenAt || null,
+    lastSeenAt: profile?.lastSeenAt || null,
+    lastPath: profile?.lastPath || '/',
+    pageviews: Number(profile?.pageviews || 0),
+    sessions: Number(profile?.sessions || 0),
+    intentCount: Number(profile?.intentCount || 0),
+    totalDwellMs: Number(profile?.totalDwellMs || 0),
+    country: profile?.country || '',
+    deviceType: profile?.deviceType || 'unknown',
+    platform: profile?.platform || 'web',
+    campaignKey: profile?.campaignKey || 'direct|||',
+    firstTouch: profile?.firstTouch || null,
+    lastTouch: profile?.lastTouch || null,
+    stage,
+    stageRank: Number(profile?.stageRank || 0),
+    reach: {
+      pricing: Number(profile?.reach?.pricing || 0) === 1,
+      trialCta: Number(profile?.reach?.trialCta || 0) === 1,
+      whatsapp: Number(profile?.reach?.whatsapp || 0) === 1,
+      formStart: Number(profile?.reach?.formStart || 0) === 1,
+    },
+    flags: {
+      isBot: Boolean(flags.isBot),
+      botScore: Number(flags.botScore || 0),
+      isReturning: Boolean(flags.isReturning) || Number(profile?.sessions || 0) >= 2,
+      reasons: Array.isArray(flags.reasons) ? flags.reasons : [],
+    },
+    identity: {
+      hasLead: Boolean(identity.leadType && identity.leadId),
+      leadType: identity.leadType || '',
+      confidence: Number(identity.confidence || 0),
+      displayName: identity.name || '',
+      // Approved amendment #4: a verified admin sees the adult contact directly;
+      // the minor's name is never stored here in the first place.
+      phone: includeContact ? (identity.phone || '') : '',
+      whatsapp: includeContact ? (identity.whatsapp || '') : '',
+      email: includeContact ? (identity.email || '') : '',
+    },
+  };
+}
+
+function buildVisitorFilter(query = {}) {
+  const days = parseDaysWindow(query.days, 30);
+  const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+  const filter = { lastSeenAt: { $gte: since } };
+
+  const country = cleanString(String(query.country || ''), 2).toUpperCase();
+  if (country) filter.country = country;
+
+  const device = cleanString(String(query.device || ''), 20).toLowerCase();
+  if (VALID_DEVICES.has(device)) filter.deviceType = device;
+
+  const campaign = cleanString(String(query.campaign || ''), 240);
+  if (campaign && campaign !== 'all') filter.campaignKey = campaign;
+
+  const stageNameFilter = cleanString(String(query.stage || ''), 20).toLowerCase();
+  if (stageNameFilter) {
+    const index = require('../services/analyticsIntel').STAGES.indexOf(stageNameFilter);
+    if (index >= 0) filter.stageRank = index;
+  }
+
+  if (String(query.returning || '') === 'true') filter.sessions = { $gte: 2 };
+
+  const klass = cleanString(String(query.class || ''), 20).toLowerCase();
+  if (klass === 'bot') filter.$or = [{ 'flags.isBot': true }, { 'flags.botScore': { $gte: 60 } }];
+  else if (klass === 'suspicious') {
+    filter['flags.isBot'] = { $ne: true };
+    filter['flags.botScore'] = { $gte: 35, $lt: 60 };
+  } else if (klass === 'human') {
+    // Default display: bots are excluded but never deleted (approved decision #4).
+    filter['flags.isBot'] = { $ne: true };
+    filter['flags.botScore'] = { $lt: 35 };
+  }
+
+  const search = cleanString(String(query.q || ''), 80);
+  if (search) {
+    const rx = new RegExp(escapeRegex(search), 'i');
+    filter.$and = [{
+      $or: [
+        { visitorId: rx },
+        { 'identity.name': rx },
+        { 'identity.phone': rx },
+        { 'identity.whatsapp': rx },
+        { 'identity.email': rx },
+      ],
+    }];
+  }
+
+  return { filter, days, since };
+}
+
+router.get('/admin/live', protect, authorize('admin'), requireIntelEnabled, async (req, res) => {
+  try {
+    const windowSec = Math.max(60, Math.min(900, Number(req.query.windowSec) || 300));
+    const since = new Date(Date.now() - windowSec * 1000);
+
+    // Read the aggregated read model directly: no .limit() truncation of the
+    // raw event log, so identities and stages are complete (approved amendment #5).
+    const [profiles, pageviewsLastWindow, botCount] = await Promise.all([
+      VisitorProfile.find({ lastSeenAt: { $gte: since }, mergedInto: '' })
+        .sort({ lastSeenAt: -1 })
+        .limit(200)
+        .lean(),
+      SiteVisit.countDocuments({ createdAt: { $gte: since }, eventType: 'pageview' }),
+      VisitorProfile.countDocuments({ lastSeenAt: { $gte: since }, 'flags.isBot': true }),
+    ]);
+
+    const human = profiles.filter((p) => !p?.flags?.isBot);
+    const byCountryMap = new Map();
+    const byCampaignMap = new Map();
+    for (const profile of human) {
+      const country = profile.country || '—';
+      byCountryMap.set(country, (byCountryMap.get(country) || 0) + 1);
+      const key = profile.campaignKey || 'direct|||';
+      byCampaignMap.set(key, (byCampaignMap.get(key) || 0) + 1);
+    }
+
+    return res.json({
+      asOf: new Date().toISOString(),
+      windowSec,
+      summary: {
+        activeVisitors: human.length,
+        activeSessions: new Set(human.map((p) => p.lastSessionId).filter(Boolean)).size,
+        pageviewsLastWindow: Number(pageviewsLastWindow) || 0,
+        botShare: profiles.length > 0 ? Math.round((Number(botCount) / profiles.length) * 1000) / 1000 : 0,
+      },
+      byCountry: [...byCountryMap.entries()]
+        .map(([country, visitors]) => ({ country, visitors }))
+        .sort((a, b) => b.visitors - a.visitors)
+        .slice(0, 10),
+      byCampaign: [...byCampaignMap.entries()]
+        .map(([campaignKey, visitors]) => ({ campaignKey, visitors }))
+        .sort((a, b) => b.visitors - a.visitors)
+        .slice(0, 10),
+      visitors: human.slice(0, 100).map((profile) => ({
+        ...serializeProfile(profile),
+        secondsAgo: Math.max(0, Math.round((Date.now() - new Date(profile.lastSeenAt).getTime()) / 1000)),
+      })),
+      degraded: false,
+      partialErrors: [],
+    });
+  } catch (error) {
+    return res.status(500).json({ error: safeErrorMessage(error, 'Failed to load live visitors') });
+  }
+});
+
+router.get('/admin/visitors', protect, authorize('admin'), requireIntelEnabled, async (req, res) => {
+  try {
+    const { filter } = buildVisitorFilter(req.query);
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const limit = Math.min(50, Math.max(5, Number(req.query.limit) || 25));
+    const sortKey = String(req.query.sort || 'lastSeenAt');
+    const sort = sortKey === 'totalDwellMs' ? { totalDwellMs: -1 }
+      : sortKey === 'sessions' ? { sessions: -1 }
+        : { lastSeenAt: -1 };
+
+    const [items, total, humanCount, botCount, suspiciousCount] = await Promise.all([
+      VisitorProfile.find(filter).sort(sort).skip((page - 1) * limit).limit(limit).lean(),
+      VisitorProfile.countDocuments(filter),
+      VisitorProfile.countDocuments({ ...filter, 'flags.isBot': { $ne: true }, 'flags.botScore': { $lt: 35 } }),
+      VisitorProfile.countDocuments({ ...filter, $or: [{ 'flags.isBot': true }, { 'flags.botScore': { $gte: 60 } }] }),
+      VisitorProfile.countDocuments({
+        ...filter,
+        'flags.isBot': { $ne: true },
+        'flags.botScore': { $gte: 35, $lt: 60 },
+      }),
+    ]);
+
+    return res.json({
+      items: items.map((profile) => serializeProfile(profile)),
+      total,
+      page,
+      limit,
+      hasMore: page * limit < total,
+      // Both numbers are always shown; nothing is deleted (approved decision #4).
+      counts: { human: humanCount, suspicious: suspiciousCount, bot: botCount, total: humanCount + suspiciousCount + botCount },
+      degraded: false,
+    });
+  } catch (error) {
+    return res.status(500).json({ error: safeErrorMessage(error, 'Failed to load visitors') });
+  }
+});
+
+router.get('/admin/visitors/:visitorId', protect, authorize('admin'), requireIntelEnabled, async (req, res) => {
+  try {
+    const visitorId = cleanString(req.params.visitorId, 80);
+    if (!visitorId) return res.status(400).json({ error: 'visitorId is required' });
+
+    const profile = await VisitorProfile.findOne({ visitorId }).lean();
+    if (!profile) return res.status(404).json({ error: 'Visitor not found' });
+
+    const [timeline, links] = await Promise.all([
+      SiteVisit.find({ visitorId })
+        .sort({ createdAt: -1 })
+        .limit(200)
+        .select('createdAt eventType path intent targetId dwellMs source medium campaign utmContent utmTerm country deviceType ipMasked')
+        .lean(),
+      IdentityLink.find({ visitorId }).sort({ createdAt: -1 }).limit(20).lean(),
+    ]);
+
+    return res.json({
+      profile: serializeProfile(profile),
+      // Chronological (oldest → newest) is what a journey drawer reads naturally.
+      timeline: timeline.reverse().map((row) => ({
+        at: row.createdAt,
+        eventType: row.eventType || 'pageview',
+        path: row.path,
+        intent: row.intent || '',
+        targetId: row.targetId || '',
+        dwellMs: Number(row.dwellMs || 0),
+        source: row.source || 'direct',
+        medium: row.medium || '',
+        campaign: row.campaign || '',
+        content: row.utmContent || '',
+        country: row.country || '',
+        deviceType: row.deviceType || 'unknown',
+        ipMasked: row.ipMasked || '',
+      })),
+      links: links.map((link) => ({
+        leadType: link.leadType,
+        leadId: String(link.leadId || ''),
+        matchedBy: link.matchedBy,
+        confidence: Number(link.confidence || 0),
+        createdAt: link.createdAt,
+      })),
+    });
+  } catch (error) {
+    return res.status(500).json({ error: safeErrorMessage(error, 'Failed to load visitor journey') });
+  }
+});
+
+router.get('/admin/ips', protect, authorize('admin'), requireIntelEnabled, async (req, res) => {
+  try {
+    const days = parseDaysWindow(req.query.days, 30);
+    const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+
+    const rows = await SiteVisit.aggregate([
+      { $match: { createdAt: { $gte: since }, ipHash: { $ne: '' } } },
+      {
+        $group: {
+          _id: '$ipHash',
+          ipMasked: { $last: '$ipMasked' },
+          sessions: { $addToSet: '$sessionId' },
+          visitors: { $addToSet: '$visitorId' },
+          pageviews: { $sum: 1 },
+          firstSeenAt: { $min: '$createdAt' },
+          lastSeenAt: { $max: '$createdAt' },
+        },
+      },
+      { $project: {
+        ipMasked: 1,
+        sessionCount: { $size: '$sessions' },
+        visitorCount: { $size: '$visitors' },
+        pageviews: 1,
+        firstSeenAt: 1,
+        lastSeenAt: 1,
+      } },
+      { $sort: { pageviews: -1 } },
+      { $limit: 200 },
+    ]);
+
+    return res.json({
+      days,
+      items: rows.map((row) => ({
+        ipHash8: String(row._id || '').slice(0, 8),
+        ipMasked: row.ipMasked || '',
+        sessions: Number(row.sessionCount || 0),
+        visitors: Number(row.visitorCount || 0),
+        pageviews: Number(row.pageviews || 0),
+        firstSeenAt: row.firstSeenAt,
+        lastSeenAt: row.lastSeenAt,
+        suspicious: Number(row.sessionCount || 0) >= 6,
+      })),
+      total: rows.length,
+      hasMore: rows.length >= 200,
+    });
+  } catch (error) {
+    return res.status(500).json({ error: safeErrorMessage(error, 'Failed to load ip explorer') });
+  }
+});
+
+async function buildCampaignRows(days) {
+  const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+  const rows = await VisitorProfile.aggregate([
+    { $match: { firstSeenAt: { $gte: since }, mergedInto: '' } },
+    {
+      $group: {
+        _id: '$campaignKey',
+        visitors: { $sum: 1 },
+        returning: { $sum: { $cond: [{ $gte: [{ $ifNull: ['$sessions', 0] }, 2] }, 1, 0] } },
+        pricing: { $sum: { $cond: [{ $gte: [{ $ifNull: ['$reach.pricing', 0] }, 1] }, 1, 0] } },
+        leadStarted: { $sum: { $cond: [{ $gte: [{ $ifNull: ['$stageRank', 0] }, 3] }, 1, 0] } },
+        leads: { $sum: { $cond: [{ $gt: [{ $ifNull: ['$identity.confidence', 0] }, 0] }, 1, 0] } },
+        trials: { $sum: { $cond: [{ $gte: [{ $ifNull: ['$stageRank', 0] }, 5] }, 1, 0] } },
+        paid: { $sum: { $cond: [{ $gte: [{ $ifNull: ['$stageRank', 0] }, 6] }, 1, 0] } },
+        bots: { $sum: { $cond: [{ $eq: ['$flags.isBot', true] }, 1, 0] } },
+      },
+    },
+    { $sort: { visitors: -1 } },
+    { $limit: 200 },
+  ]);
+
+  return rows.map((row) => {
+    const key = String(row._id || 'direct|||');
+    const [source = 'direct', medium = '', campaign = '', content = ''] = key.split('|');
+    const visitors = Number(row.visitors || 0);
+    const leads = Number(row.leads || 0);
+    const trials = Number(row.trials || 0);
+    const paid = Number(row.paid || 0);
+    const rate = (num) => (visitors > 0 ? Math.round((num / visitors) * 1000) / 10 : 0);
+    return {
+      campaignKey: key,
+      source,
+      medium,
+      campaign,
+      content,
+      visitors,
+      returning: Number(row.returning || 0),
+      pricing: Number(row.pricing || 0),
+      leadStarted: Number(row.leadStarted || 0),
+      leads,
+      trials,
+      paid,
+      rates: {
+        leadRate: rate(leads),
+        trialRate: rate(trials),
+        paidRate: rate(paid),
+        pricingRate: rate(Number(row.pricing || 0)),
+      },
+      quality: { botShare: visitors > 0 ? Math.round((Number(row.bots || 0) / visitors) * 1000) / 10 : 0 },
+    };
+  });
+}
+
+router.get('/admin/campaigns', protect, authorize('admin'), requireIntelEnabled, async (req, res) => {
+  try {
+    const days = parseDaysWindow(req.query.days, 30);
+    const rows = await buildCampaignRows(days);
+    const totals = rows.reduce((acc, row) => ({
+      visitors: acc.visitors + row.visitors,
+      leads: acc.leads + row.leads,
+      trials: acc.trials + row.trials,
+      paid: acc.paid + row.paid,
+    }), { visitors: 0, leads: 0, trials: 0, paid: 0 });
+
+    return res.json({ days, rows, totals, degraded: false });
+  } catch (error) {
+    return res.status(500).json({ error: safeErrorMessage(error, 'Failed to load campaigns') });
+  }
+});
+
+router.get('/admin/campaigns/export.csv', protect, authorize('admin'), requireIntelEnabled, async (req, res) => {
+  try {
+    // Bulk export is the ONE place where a written reason + audit trail is mandatory
+    // (approved amendment #4).
+    const reason = cleanString(String(req.query.reason || ''), 200);
+    if (reason.length < 10) {
+      return res.status(400).json({
+        error: 'سبب التصدير إلزامي (10 أحرف على الأقل)',
+        code: 'EXPORT_REASON_REQUIRED',
+      });
+    }
+
+    const days = parseDaysWindow(req.query.days, 30);
+    const rows = await buildCampaignRows(days);
+
+    const csvEscape = (value) => `"${String(value ?? '').replace(/"/g, '""')}"`;
+    const headers = ['campaignKey', 'source', 'medium', 'campaign', 'content', 'visitors', 'returning', 'pricing', 'leads', 'trials', 'paid', 'leadRate', 'trialRate', 'paidRate', 'botShare'];
+    const lines = rows.map((row) => [
+      row.campaignKey, row.source, row.medium, row.campaign, row.content,
+      row.visitors, row.returning, row.pricing, row.leads, row.trials, row.paid,
+      row.rates.leadRate, row.rates.trialRate, row.rates.paidRate, row.quality.botShare,
+    ].map(csvEscape).join(','));
+
+    const { logAdminAction } = require('../services/adminAudit');
+    await logAdminAction({
+      req,
+      action: 'analytics.campaigns.exported',
+      entityType: 'analytics',
+      entityId: `campaigns:${days}d`,
+      reason,
+      metadata: { days, rows: rows.length, format: 'csv' },
+    });
+
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="campaigns-${days}d-${new Date().toISOString().slice(0, 10)}.csv"`);
+    return res.send(`\uFEFF${headers.map(csvEscape).join(',')}\n${lines.join('\n')}`);
+  } catch (error) {
+    return res.status(500).json({ error: safeErrorMessage(error, 'Failed to export campaigns') });
+  }
+});
+
+router.get('/admin/drafts', protect, authorize('admin'), requireIntelEnabled, async (req, res) => {
+  try {
+    const days = parseDaysWindow(req.query.days, 7);
+    const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+    const limit = Math.min(200, Math.max(5, Number(req.query.limit) || 50));
+
+    const [items, total] = await Promise.all([
+      GuardianDraft.find({ updatedAt: { $gte: since }, status: { $in: ['typing', 'submitted'] } })
+        .sort({ updatedAt: -1 })
+        .limit(limit)
+        .lean(),
+      GuardianDraft.countDocuments({ updatedAt: { $gte: since }, status: { $in: ['typing', 'submitted'] } }),
+    ]);
+
+    return res.json({
+      days,
+      items: items.map((draft) => ({
+        id: String(draft._id),
+        form: draft.form,
+        phone: draft.phone || '',
+        whatsapp: draft.whatsapp || '',
+        email: draft.email || '',
+        countryCode: draft.countryCode || '',
+        step: Number(draft.step || 1),
+        hasChildAge: Boolean(draft.hasChildAge),
+        hasName: Boolean(draft.hasName),
+        updatedAt: draft.updatedAt,
+      })),
+      total,
+      hasMore: items.length >= limit,
+    });
+  } catch (error) {
+    return res.status(500).json({ error: safeErrorMessage(error, 'Failed to load guardian drafts') });
   }
 });
 

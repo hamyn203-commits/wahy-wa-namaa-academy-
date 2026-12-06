@@ -256,7 +256,7 @@ export default function WomenPortal() {
         description: copy.seoDesc,
       }} />
       <GlobalHeader />
-      <main className="wn-program-shell" dir={dir}>
+      <main id="main-content" tabIndex={-1} className="wn-program-shell" dir={dir}>
         <section className="wn-program-hero page-container">
           <div className="wn-program-hero__icon"><ShieldCheck size={40} aria-hidden="true" /></div>
           <h1 className="text-4xl font-bold mb-3 text-[var(--wn-heading)]">{copy.title}</h1>

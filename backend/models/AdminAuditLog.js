@@ -35,6 +35,16 @@ const AdminAuditLogSchema = new mongoose.Schema({
     type: mongoose.Schema.Types.Mixed,
     default: {},
   },
+  /** Snapshot of the relevant fields before the change (AUD-02). */
+  before: {
+    type: mongoose.Schema.Types.Mixed,
+    default: null,
+  },
+  /** Snapshot of the relevant fields after the change (AUD-02). */
+  after: {
+    type: mongoose.Schema.Types.Mixed,
+    default: null,
+  },
   request: {
     method: String,
     path: String,

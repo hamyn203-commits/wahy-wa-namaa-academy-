@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import LocalizedLink from '../../../components/LocalizedLink';
 import { prefetchRoute } from '../../../lib/routePrefetch';
+import { trackIntent } from '../../../lib/analytics';
 import { HERO_COPY, pickLocale } from '../landingI18n';
 
 const TRUST_ICONS = [GraduationCap, BookOpen, MonitorSmartphone, Users];
@@ -58,7 +59,7 @@ export default function HeroSection() {
   ];
 
   return (
-    <section className="wn-approved-hero">
+    <section aria-labelledby="wn-heading-hero" className="wn-approved-hero">
       <div className="wn-approved-hero__pattern" aria-hidden="true" />
 
       <div className="page-container wn-approved-hero__layout">
@@ -68,7 +69,7 @@ export default function HeroSection() {
             {copy.eyebrow}
           </span>
 
-          <h1 className="wn-approved-hero__title">
+          <h1 id="wn-heading-hero" className="wn-approved-hero__title">
             <span>{copy.titleTop}</span>
             <strong>{copy.titleBottom}</strong>
           </h1>
@@ -79,6 +80,7 @@ export default function HeroSection() {
             <LocalizedLink
               to="/start"
               locale={locale}
+              onClick={() => trackIntent('trial_cta', { targetId: 'hero_primary_start' })}
               onMouseEnter={() => prefetchRoute('/start')}
               className="wn-btn wn-btn--primary wn-btn--lg"
             >
@@ -129,14 +131,21 @@ export default function HeroSection() {
         </div>
 
         <div className="wn-approved-hero__visual">
-          <img
-            src="/images/hero-wahy-namaa.jpg?v=2"
-            alt={copy.imageAlt}
-            width="640"
-            height="560"
-            loading="eager"
-            fetchPriority="high"
-          />
+          <picture>
+            <source
+              type="image/webp"
+              srcSet="/images/hero-wahy-namaa-800.webp 800w, /images/hero-wahy-namaa.webp 1200w"
+              sizes="(max-width: 767px) 92vw, 1200px"
+            />
+            <img
+              src="/images/hero-wahy-namaa.jpg?v=2"
+              alt={copy.imageAlt}
+              width="1200"
+              height="896"
+              loading="eager"
+              fetchPriority="high"
+            />
+          </picture>
           <div className="wn-approved-hero__shade" aria-hidden="true" />
           <div className="wn-hero-orbit wn-hero-orbit--one" aria-hidden="true" />
           <div className="wn-hero-orbit wn-hero-orbit--two" aria-hidden="true" />

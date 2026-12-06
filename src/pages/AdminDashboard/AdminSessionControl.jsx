@@ -152,14 +152,14 @@ export default function AdminSessionControl({
     }
   };
 
-  const openConfirmModal = (session, nextStatus) => {
+  const openConfirmModal = (session, nextStatus, extra = {}) => {
     setOpenMenuId('');
     setConfirmAction({
       session,
       sessionId: session._id,
       nextStatus,
       reason: defaultReasonForStatus(nextStatus),
-      resolvePendingAttendanceAs: 'attended',
+      resolvePendingAttendanceAs: extra.resolvePendingAttendanceAs === 'absent' ? 'absent' : 'attended',
     });
   };
 
@@ -699,10 +699,7 @@ export default function AdminSessionControl({
         onOpenStudent={onOpenStudent}
         onOpenTeacher={onOpenTeacher}
         onMessageStudent={onMessageStudent}
-        onTriggerStatusModal={(sess, st) => openConfirmModal(sess, st)}
-        onQuickCompleteGroup={(sid, resolveAs) =>
-          updateSessionStatus(sid, 'completed', { resolvePendingAttendanceAs: resolveAs })
-        }
+        onTriggerStatusModal={(sess, st, extra) => openConfirmModal(sess, st, extra)}
         onNudgeTeacher={nudgeTeacher}
         onCopyText={copyText}
         busyId={updatingSessionId}

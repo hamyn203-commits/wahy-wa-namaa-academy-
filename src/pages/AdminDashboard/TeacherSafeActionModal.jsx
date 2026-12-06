@@ -108,7 +108,14 @@ export default function TeacherSafeActionModal({
             adminReason: `${auditReason} (نقل الحلقات قبل الحذف)`,
           }, { auth: true });
         }
-        await api.delete(`/api/admin/teachers/${teacherId}?force=true`, { auth: true });
+        const needsForce = Boolean(hasImpact && !replacementTeacherId && forceWithoutReplacement);
+        await api.delete(`/api/admin/teachers/${teacherId}`, {
+          auth: true,
+          body: {
+            force: needsForce,
+            reason: auditReason,
+          },
+        });
         toast.success(
           replacementTeacherId
             ? (isRTL ? 'تم نقل الحلقات للمعلم البديل وحذف حساب المعلم بأمان' : 'Workload transferred and teacher deleted safely')

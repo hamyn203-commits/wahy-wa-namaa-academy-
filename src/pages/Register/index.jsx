@@ -453,12 +453,22 @@ export default function Register() {
   const isIndonesian = marketSlug === 'indonesia-malaysia';
 
   const { locale, isRTL, dir } = useI18n();
-  const baseCopy = isRTL ? REGISTER_COPY.ar : REGISTER_COPY.en;
-  const copy = { ...baseCopy, ...(REGISTER_COPY[locale] || {}) };
+  const baseCopy = locale === 'ar' ? REGISTER_COPY.ar : REGISTER_COPY.en;
+  const EXTRA_REGISTER_FIELD_COPY = {
+    fr: { optionalTitle: 'Ajoutez votre niveau et des informations facultatives', optionalBadge: '(Facultatif)', optionalHint: 'Vous pouvez ignorer cette étape et la compléter plus tard.', ageLabel: 'Âge', genderLabel: 'Genre', selectOpt: 'Sélectionner', maleOpt: 'Homme', femaleOpt: 'Femme', trackLabel: 'Parcours souhaité', levelLabel: 'Votre niveau', photoLabel: 'Photo de profil (facultative)', choosePhoto: 'Choisir une photo', changePhoto: 'Changer la photo', removePhoto: 'Supprimer' },
+    de: { optionalTitle: 'Fügen Sie optional Ihr Niveau und weitere Angaben hinzu', optionalBadge: '(Optional)', optionalHint: 'Sie können diesen Schritt überspringen und später ergänzen.', ageLabel: 'Alter', genderLabel: 'Geschlecht', selectOpt: 'Auswählen', maleOpt: 'Männlich', femaleOpt: 'Weiblich', trackLabel: 'Lernpfad', levelLabel: 'Ihr Niveau', photoLabel: 'Profilbild (optional)', choosePhoto: 'Foto auswählen', changePhoto: 'Foto ändern', removePhoto: 'Entfernen' },
+    tr: { optionalTitle: 'Seviyenizi ve ek bilgilerinizi şimdi ekleyin', optionalBadge: '(İsteğe bağlı)', optionalHint: 'Bu adımı atlayıp daha sonra panelinizden tamamlayabilirsiniz.', ageLabel: 'Yaş', genderLabel: 'Cinsiyet', selectOpt: 'Seçiniz', maleOpt: 'Erkek', femaleOpt: 'Kadın', trackLabel: 'Eğitim Yolu', levelLabel: 'Seviyeniz', photoLabel: 'Profil fotoğrafı (isteğe bağlı)', choosePhoto: 'Fotoğraf seç', changePhoto: 'Fotoğrafı değiştir', removePhoto: 'Kaldır' },
+    ur: { optionalTitle: 'اپنی سطح اور اضافی معلومات ابھی شامل کریں', optionalBadge: '(اختیاری)', optionalHint: 'آپ اس مرحلے کو چھوڑ کر بعد میں اپنے ڈیش بورڈ سے مکمل کر سکتے ہیں۔', ageLabel: 'عمر', genderLabel: 'صنف', selectOpt: 'منتخب کریں', maleOpt: 'مرد', femaleOpt: 'خاتون', trackLabel: 'تعلیمی مسار', levelLabel: 'آپ کی سطح', photoLabel: 'پروفائل تصویر (اختیاری)', choosePhoto: 'تصویر منتخب کریں', changePhoto: 'تصویر تبدیل کریں', removePhoto: 'ہٹائیں' },
+    id: { optionalTitle: 'Tambahkan level dan info tambahan sekarang', optionalBadge: '(Opsional)', optionalHint: 'Anda dapat melewati langkah ini dan melengkapinya nanti.', ageLabel: 'Usia', genderLabel: 'Jenis kelamin', selectOpt: 'Pilih', maleOpt: 'Laki-laki', femaleOpt: 'Perempuan', trackLabel: 'Jalur belajar', levelLabel: 'Level Anda', photoLabel: 'Foto profil (opsional)', choosePhoto: 'Pilih foto', changePhoto: 'Ganti foto', removePhoto: 'Hapus' },
+    ms: { optionalTitle: 'Tambah tahap dan maklumat tambahan sekarang', optionalBadge: '(Pilihan)', optionalHint: 'Anda boleh melangkau langkah ini dan melengkapkannya kemudian.', ageLabel: 'Umur', genderLabel: 'Jantina', selectOpt: 'Pilih', maleOpt: 'Lelaki', femaleOpt: 'Perempuan', trackLabel: 'Laluan pengajian', levelLabel: 'Tahap anda', photoLabel: 'Foto profil (pilihan)', choosePhoto: 'Pilih foto', changePhoto: 'Tukar foto', removePhoto: 'Buang' },
+    ku: { optionalTitle: 'ئاست و زانیاری زیادە ئێستا زیاد بکە', optionalBadge: '(ئارەزوومەندانە)', optionalHint: 'دەتوانیت ئەم هەنگاوە تێپەڕێنیت و دواتر تەواوی بکەیت.', ageLabel: 'تەمەن', genderLabel: 'ڕەگەز', selectOpt: 'هەڵبژێرە', maleOpt: 'نێر', femaleOpt: 'مێ', trackLabel: 'ڕێڕەوی فێربوون', levelLabel: 'ئاستی تۆ', photoLabel: 'وێنەی پرۆفایل (ئارەزوومەندانە)', choosePhoto: 'هەڵبژاردنی وێنە', changePhoto: 'گۆڕینی وێنە', removePhoto: 'سڕینەوە' },
+  };
+  const copy = { ...baseCopy, ...(EXTRA_REGISTER_FIELD_COPY[locale] || {}), ...(REGISTER_COPY[locale] || {}) };
 
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [errorField, setErrorField] = useState('');
   const [errorStatus, setErrorStatus] = useState(null);
   const errorRef = useRef(null);
   const optionalDetailsRef = useRef(null);
@@ -496,6 +506,7 @@ export default function Register() {
       [e.target.name]: e.target.value
     });
     setError('');
+    setErrorField('');
   };
 
   const handleSubmit = async (e) => {
@@ -503,21 +514,25 @@ export default function Register() {
     if (loading) return;
     setLoading(true);
     setError('');
+    setErrorField('');
     setErrorStatus(null);
 
     if (!formData.phone.trim() && !formData.email.trim()) {
-      setError(copy.contactRequiredErr || (isRTL ? 'أدخل رقم الهاتف أو البريد الإلكتروني على الأقل' : 'Please enter a phone number or email address'));
+      setErrorField('contact');
+      setError(copy.contactRequiredErr || (locale === 'ar' ? 'أدخل رقم الهاتف أو البريد الإلكتروني على الأقل' : 'Please enter a phone number or email address'));
       setLoading(false);
       return;
     }
 
     if (formData.password !== formData.confirmPassword) {
+      setErrorField('confirmPassword');
       setError(copy.pwMismatchErr);
       setLoading(false);
       return;
     }
 
     if (formData.password.length < 8) {
+      setErrorField('password');
       setError(copy.pwLengthErr);
       setLoading(false);
       return;
@@ -648,7 +663,7 @@ export default function Register() {
   const fieldLabelClass = 'block text-xs font-bold text-[var(--wn-text-primary)]';
 
   return (
-    <div className="wn-register-shell flex items-center justify-center" dir={dir}>
+    <main id="main-content" tabIndex={-1} className="wn-register-shell flex items-center justify-center" dir={dir}>
       <SEOHead page={{ title: copy.seoTitle, url: '/register', noindex: true }} />
       <div className="w-full max-w-6xl grid lg:grid-cols-12 gap-8 items-stretch">
 
@@ -882,8 +897,8 @@ export default function Register() {
                     value={formData.name}
                     onChange={handleChange}
                     required
-                    aria-invalid={Boolean(error)}
-                    aria-describedby={error ? 'register-error' : undefined}
+                    aria-invalid={errorField === 'name'}
+                    aria-describedby={errorField === 'name' && error ? 'register-error' : undefined}
                     placeholder={copy.fullNamePlaceholder}
                     className={iconFieldClass}
                   />
@@ -957,8 +972,8 @@ export default function Register() {
                     value={formData.email}
                     onChange={handleChange}
                     required={!formData.phone.trim()}
-                    aria-invalid={Boolean(error)}
-                    aria-describedby={error ? 'register-error' : undefined}
+                    aria-invalid={errorField === 'contact' || errorField === 'email'}
+                    aria-describedby={(errorField === 'contact' || errorField === 'email') && error ? 'register-error' : undefined}
                     placeholder="example@email.com"
                     className={iconFieldClass}
                   />
@@ -980,8 +995,8 @@ export default function Register() {
                     value={formData.password}
                     onChange={handleChange}
                     required
-                    aria-invalid={Boolean(error)}
-                    aria-describedby={error ? 'register-error' : undefined}
+                    aria-invalid={errorField === 'password'}
+                    aria-describedby={errorField === 'password' && error ? 'register-error' : undefined}
                     placeholder="••••••••"
                     className={`${iconFieldClass} pe-12`}
                   />
@@ -1033,8 +1048,8 @@ export default function Register() {
                     value={formData.confirmPassword}
                     onChange={handleChange}
                     required
-                    aria-invalid={Boolean(error) || (Boolean(formData.confirmPassword) && formData.password !== formData.confirmPassword)}
-                    aria-describedby={error ? 'register-error' : undefined}
+                    aria-invalid={errorField === 'confirmPassword' || (Boolean(formData.confirmPassword) && formData.password !== formData.confirmPassword)}
+                    aria-describedby={errorField === 'confirmPassword' && error ? 'register-error' : undefined}
                     placeholder="••••••••"
                     className={`${iconFieldClass} pe-12`}
                   />
@@ -1259,6 +1274,6 @@ export default function Register() {
         </motion.div>
 
       </div>
-    </div>
+    </main>
   );
 }

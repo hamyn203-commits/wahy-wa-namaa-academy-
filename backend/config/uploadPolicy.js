@@ -26,8 +26,18 @@ const PURPOSES = Object.freeze({
   },
   'session-chat-audio': {
     roles: ['student', 'teacher'],
-    types: ['audio/mpeg', 'audio/wav', 'audio/ogg', 'audio/webm', 'audio/mp4', 'audio/aac', 'audio/x-m4a'],
+    types: ['audio/mpeg', 'audio/wav', 'audio/ogg', 'audio/webm', 'audio/mp4', 'audio/aac', 'audio/m4a', 'audio/x-m4a'],
     maxBytes: 10 * 1024 * 1024,
+  },
+  'chat-audio': {
+    roles: ['student', 'teacher', 'guardian', 'admin'],
+    types: ['audio/mpeg', 'audio/wav', 'audio/ogg', 'audio/webm', 'audio/mp4', 'audio/aac', 'audio/m4a', 'audio/x-m4a'],
+    maxBytes: 15 * 1024 * 1024,
+  },
+  'chat-media': {
+    roles: ['student', 'teacher', 'guardian', 'admin'],
+    types: ['application/pdf', 'image/jpeg', 'image/png', 'image/webp', 'video/mp4', 'video/webm', 'video/quicktime'],
+    maxBytes: 25 * 1024 * 1024,
   },
   'support-audio': {
     roles: ['student', 'admin'],

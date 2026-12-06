@@ -1,32 +1,20 @@
-import { useState } from 'react';
-import { Star, CheckCircle2, Loader2, Sparkles } from 'lucide-react';
+import { useState, useMemo } from 'react';
+import { Star, CheckCircle2, Loader2, Sparkles, BookOpen } from 'lucide-react';
 import api from '../../lib/api';
 import { useI18n } from '../../i18n';
 import { useToast } from '../../context/ToastProvider';
+import { extractClassroomHarvestSummary, markSessionRatedLocally } from '../../lib/classroomHarvest';
+import { CLOSING_KAFFARAH_DUA_AR, fmtTpl } from './classroomQuranContent';
+import useModalFocusTrap from './useModalFocusTrap';
 
-const PRAISE_CHIPS_AR = [
-  'إتقان التجويد والمخارج',
-  'صبر وتشجيع رائع',
-  'شرح واضح ومبسط',
-  'التزام بالموعد',
-];
-
-const PRAISE_CHIPS_EN = [
+const DEFAULT_PRAISE_CHIPS_EN = [
   'Masterful Tajweed',
   'Patient & encouraging',
   'Clear explanation',
   'Punctual & organized',
 ];
 
-const RATING_LABELS_AR = {
-  1: 'يحتاج تحسيناً',
-  2: 'مقبول',
-  3: 'جيد',
-  4: 'جيد جداً',
-  5: 'ممتاز — بارك الله فيه',
-};
-
-const RATING_LABELS_EN = {
+const DEFAULT_RATING_LABELS_EN = {
   1: 'Needs improvement',
   2: 'Fair',
   3: 'Good',
@@ -39,29 +27,37 @@ export default function PostSessionRatingModal({
   onComplete,
   onSkip,
 }) {
-  const { locale, dir, t } = useI18n();
+  const { dir, t } = useI18n();
   const toast = useToast();
-  const isAr = locale === 'ar';
-  const roomT = t?.live?.room || {};
+  const roomT = t.live?.room || {};
+  const rT = t.live?.rating || {};
 
   const [rating, setRating] = useState(5);
   const [selectedTags, setSelectedTags] = useState([]);
   const [comment, setComment] = useState('');
   const [wouldContinue, setWouldContinue] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  const dialogRef = useModalFocusTrap(true, onSkip, { disableEscape: submitting || !onSkip });
 
   const sessionId = sessionContext?.sessionId || '';
   const sessionType = sessionContext?.sessionType || 'regular';
-  const teacherName = sessionContext?.teacherName || (isAr ? 'معلم الحلقة' : 'Your Tutor');
-  const chips = isAr ? PRAISE_CHIPS_AR : PRAISE_CHIPS_EN;
-  const ratingLabels = isAr ? RATING_LABELS_AR : RATING_LABELS_EN;
+  const teacherName = sessionContext?.teacherName || rT.tutorFallback || roomT.roleTeacher || 'Your Tutor';
+  const chips = Array.isArray(rT.praiseChips) && rT.praiseChips.length > 0
+    ? rT.praiseChips
+    : DEFAULT_PRAISE_CHIPS_EN;
+  const ratingLabels = rT.ratingLabels || DEFAULT_RATING_LABELS_EN;
+  const classroomStateSnapshot = sessionContext?.classroomStateSnapshot;
+  const harvestSummary = useMemo(
+    () => extractClassroomHarvestSummary(classroomStateSnapshot),
+    [classroomStateSnapshot]
+  );
 
   const sessionBadge =
     sessionType === 'trial'
-      ? isAr ? 'حصة تجريبية' : 'Trial Session'
+      ? (rT.trialBadge || 'Trial Session')
       : sessionType === 'group_circle'
-        ? isAr ? 'حلقة جماعية' : 'Group Circle'
-        : isAr ? 'حصة فردية' : '1-on-1 Session';
+        ? (rT.groupBadge || 'Group Circle')
+        : (rT.individualBadge || '1-on-1 Session');
 
   const toggleTag = (tag) => {
     setSelectedTags((prev) =>
@@ -125,20 +121,19 @@ export default function PostSessionRatingModal({
         .catch(() => {});
 
       if (savedAny) {
-        toast.success(
-          roomT.ratingSuccessToast ||
-            (isAr ? 'جزاك الله خيراً! تم حفظ تقييمك للمعلم بنجاح' : 'Thank you! Your tutor rating has been saved.')
-        );
+        markSessionRatedLocally(sessionId);
+        toast.success(roomT.ratingSuccessToast || rT.successToast || 'Thank you! Your tutor rating has been saved.');
       }
       onComplete?.();
     } catch (err) {
-      toast.error(err?.message || (isAr ? 'تعذر حفظ التقييم حالياً' : 'Could not submit rating right now'));
+      toast.error(err?.message || rT.submitError || 'Could not submit rating right now');
       setSubmitting(false);
     }
   };
 
   return (
     <div
+      ref={dialogRef}
       dir={dir}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 overflow-y-auto"
       role="dialog"
@@ -152,18 +147,46 @@ export default function PostSessionRatingModal({
             <span>{sessionBadge}</span>
           </div>
           <p className="text-xs opacity-90">
-            {roomT.sessionEndedBanner || (isAr ? 'تقبّل الله منكم — انتهت الحصة بحمد الله' : 'The session has ended')}
+            {roomT.sessionEndedBanner || 'The session has ended'}
           </p>
           <h2 id="post-session-rating-title" className="text-xl font-extrabold">
-            {roomT.rateTutorTitle || (isAr ? 'قيّم المعلم والحصة' : 'Rate Your Tutor & Session')}
+            {roomT.rateTutorTitle || 'Rate Your Tutor & Session'}
           </h2>
           <p className="text-sm font-semibold text-[var(--wn-gold-light)]">{teacherName}</p>
         </div>
 
         <form onSubmit={handleSubmit} className="p-6 space-y-5">
+          {harvestSummary && (
+            <div className="rounded-2xl border border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)] p-3.5 text-start space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-[var(--wn-heading)]">
+                <span className="inline-flex items-center gap-1.5">
+                  <BookOpen size={14} aria-hidden="true" />
+                  <span>
+                    {fmtTpl(rT.harvestHeading || 'Session harvest: {surah}', {
+                      surah: harvestSummary.surahRecited || rT.blessedRecitation || 'Blessed recitation',
+                    })}
+                  </span>
+                </span>
+                <span>
+                  ★ {harvestSummary.totalStars} • ✓ {harvestSummary.resolvedMistakesCount}{' '}
+                  {rT.masteredLabel || 'mastered'}
+                </span>
+              </div>
+              {harvestSummary.openMistakeWords.length > 0 && (
+                <p className="text-xs font-semibold text-[var(--wn-badge-emerald-text)]">
+                  {rT.wordsToReviewPrefix || '📌 Words to review before next session:'}{' '}
+                  {harvestSummary.openMistakeWords.map((w) => `«${w}»`).join(' · ')}
+                </p>
+              )}
+              <p className="text-[11px] text-[var(--wn-text-secondary)] font-serif" dir="rtl">
+                {CLOSING_KAFFARAH_DUA_AR}
+              </p>
+            </div>
+          )}
+
           <div className="text-center space-y-2">
             <p className="text-xs text-[var(--wn-text-secondary)]">
-              {roomT.rateTutorSubtitle || (isAr ? 'رأيك يساعدنا على الارتقاء بجودة الحلقات القرآنية' : 'Your feedback helps us improve')}
+              {roomT.rateTutorSubtitle || 'Your feedback helps us improve'}
             </p>
             <div className="flex items-center justify-center gap-2" role="radiogroup" aria-label={roomT.rateTutorTitle || 'Rating'}>
               {[1, 2, 3, 4, 5].map((star) => {
@@ -189,7 +212,7 @@ export default function PostSessionRatingModal({
               })}
             </div>
             <p className="text-sm font-bold text-[var(--wn-link)]">
-              {ratingLabels[rating]} ({rating} / 5)
+              {ratingLabels[rating] || DEFAULT_RATING_LABELS_EN[rating]} ({rating} / 5)
             </p>
           </div>
 
@@ -203,7 +226,7 @@ export default function PostSessionRatingModal({
                   disabled={submitting}
                   onClick={() => toggleTag(chip)}
                   aria-pressed={chosen}
-                  className={`min-h-[38px] px-3 py-1.5 rounded-full text-xs font-bold border transition cursor-pointer inline-flex items-center gap-1 ${
+                  className={`min-h-[44px] px-3.5 py-2 rounded-full text-xs font-bold border transition cursor-pointer inline-flex items-center gap-1 ${
                     chosen
                       ? 'border-[var(--wn-emerald)] bg-[var(--wn-emerald-soft)] text-[var(--wn-badge-emerald-text)]'
                       : 'border-[var(--wn-border)] bg-[var(--wn-surface-soft)] text-[var(--wn-text-secondary)]'
@@ -222,10 +245,7 @@ export default function PostSessionRatingModal({
               disabled={submitting}
               value={comment}
               onChange={(e) => setComment(e.target.value)}
-              placeholder={
-                roomT.ratingCommentPlaceholder ||
-                (isAr ? 'اكتب انطباعك عن شرح المعلم وأسلوبه (اختياري)…' : 'Share your thoughts about the session (optional)…')
-              }
+              placeholder={roomT.ratingCommentPlaceholder || 'Share your thoughts about the session (optional)…'}
               className="input-field w-full text-sm"
             />
           </div>
@@ -239,8 +259,7 @@ export default function PostSessionRatingModal({
               className="h-4 w-4 accent-[var(--wn-emerald)]"
             />
             <span>
-              {roomT.wouldContinueLabel ||
-                (isAr ? 'أرغب في الاستمرار بالدراسة مع هذا المعلم' : 'I would like to continue learning with this tutor')}
+              {roomT.wouldContinueLabel || 'I would like to continue learning with this tutor'}
             </span>
           </label>
 
@@ -251,9 +270,7 @@ export default function PostSessionRatingModal({
               className="btn-primary flex-1 min-h-[48px] inline-flex items-center justify-center gap-2 font-bold disabled:opacity-60 cursor-pointer"
             >
               {submitting && <Loader2 size={17} className="animate-spin" aria-hidden="true" />}
-              <span>
-                {roomT.submitRatingCta || (isAr ? 'إرسال التقييم والعودة للوحتي' : 'Submit Rating & Return')}
-              </span>
+              <span>{roomT.submitRatingCta || 'Submit Rating & Return'}</span>
             </button>
             <button
               type="button"
@@ -261,7 +278,7 @@ export default function PostSessionRatingModal({
               onClick={() => onSkip?.()}
               className="min-h-[48px] px-4 rounded-xl border border-[var(--wn-border)] text-xs font-bold text-[var(--wn-text-secondary)] hover:bg-[var(--wn-surface-soft)] cursor-pointer"
             >
-              {roomT.skipRatingCta || (isAr ? 'العودة للوحتي لاحقاً' : 'Skip for now')}
+              {roomT.skipRatingCta || 'Skip for now'}
             </button>
           </div>
         </form>

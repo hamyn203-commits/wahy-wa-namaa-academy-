@@ -30,6 +30,10 @@ const LiveSessionSchema = new mongoose.Schema({
     type: mongoose.Schema.Types.Mixed,
     default: () => ({}),
   },
+  classroomAuditLog: {
+    type: [mongoose.Schema.Types.Mixed],
+    default: () => [],
+  },
   createdAt: { type: Date, default: Date.now }
 }, { timestamps: true, minimize: false });
 

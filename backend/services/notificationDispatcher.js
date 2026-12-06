@@ -164,8 +164,49 @@ async function sendWhatsApp({ phone, text }) {
   return { channel: 'sms', sent: true, provider: 'console-wa-link', link: waLink };
 }
 
+function isExpoPushToken(token = '') {
+  return /^(?:ExponentPushToken|ExpoPushToken)\[[A-Za-z0-9_-]+\]$/.test(String(token || '').trim());
+}
+
 async function sendPush({ token, title, body, data = {} }) {
   if (!token) throw new Error('Push token required');
+
+  const cleanToken = String(token).trim();
+
+  // 0. Expo Push Service (Mobile Student & Teacher React Native Apps)
+  if (isExpoPushToken(cleanToken)) {
+    if (process.env.EXPO_PUSH_DISABLED === 'true') {
+      return { channel: 'push', sent: false, provider: 'not-configured' };
+    }
+    const headers = {
+      Accept: 'application/json',
+      'Accept-encoding': 'gzip, deflate',
+      'Content-Type': 'application/json',
+    };
+    if (process.env.EXPO_ACCESS_TOKEN) {
+      headers.Authorization = `Bearer ${process.env.EXPO_ACCESS_TOKEN}`;
+    }
+    const res = await fetch('https://exp.host/--/api/v2/push/send', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        to: cleanToken,
+        sound: 'default',
+        title,
+        body,
+        data: data || {},
+        priority: 'high',
+        channelId: 'academy-default',
+      }),
+    });
+    if (!res.ok) throw new Error(await res.text());
+    const payload = await res.json().catch(() => ({}));
+    const ticket = Array.isArray(payload?.data) ? payload.data[0] : payload?.data;
+    if (ticket?.status === 'error') {
+      throw new Error(ticket.message || 'Expo push rejected');
+    }
+    return { channel: 'push', sent: true, provider: 'expo-push' };
+  }
 
   const fcmProjectId = process.env.FCM_PROJECT_ID;
   const fcmAccessToken = process.env.FCM_ACCESS_TOKEN;

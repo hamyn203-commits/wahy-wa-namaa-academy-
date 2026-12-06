@@ -191,7 +191,7 @@ export default function BookSession() {
     return (
       <>
         <GlobalHeader />
-        <main className="wn-session-shell" dir={dir}>
+        <main id="main-content" tabIndex={-1} className="wn-session-shell" dir={dir}>
           <div className="wn-booking-wrap" aria-hidden="true">
             <section className="wn-booking-card">
               <div className="wn-booking-head">
@@ -228,7 +228,7 @@ export default function BookSession() {
     return (
       <>
         <GlobalHeader />
-        <main className="wn-session-shell min-h-[70vh] grid place-items-center px-4" dir={dir}>
+        <main id="main-content" tabIndex={-1} className="wn-session-shell min-h-[70vh] grid place-items-center px-4" dir={dir}>
           <div className="max-w-xl w-full">
             <EmptyState
               icon={UserRound}
@@ -262,7 +262,7 @@ export default function BookSession() {
     <>
       <SEOHead page={{ title: bk.seoTitle || 'Book a trial session', url: '/book-trial/' + teacherId, noindex: true }} />
       <GlobalHeader />
-      <main className="wn-session-shell" dir={dir}>
+      <main id="main-content" tabIndex={-1} className="wn-session-shell" dir={dir}>
         <div className="wn-booking-wrap">
           <section className="wn-booking-card">
             <div className="wn-booking-head">

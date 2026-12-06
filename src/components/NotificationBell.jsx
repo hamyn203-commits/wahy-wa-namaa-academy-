@@ -7,7 +7,6 @@ import { useI18n } from '../i18n';
 import { resolveIntlLocale } from '../lib/locale';
 import { isSafeInternalRedirect, localizeInternalHref } from '../lib/navigation';
 import { useToast } from '../context/ToastProvider';
-import { Room, RoomEvent } from 'livekit-client';
 
 const TRUSTED_ACADEMY_HOSTS = new Set(['wahywanamaa.com', 'www.wahywanamaa.com']);
 
@@ -111,6 +110,9 @@ export default function NotificationBell() {
         const connection = await api.get('/api/notifications/realtime-token', { auth: true });
         if (disposed || !connection?.token || !connection?.url) return;
 
+        const { Room, RoomEvent } = await import('livekit-client');
+        if (disposed) return;
+
         const room = new Room();
         realtimeRoomRef.current = room;
 
@@ -119,6 +121,10 @@ export default function NotificationBell() {
 
           try {
             const event = JSON.parse(new TextDecoder().decode(payload));
+            if (typeof event?.type === 'string' && event.type.startsWith('chat:')) {
+              window.dispatchEvent(new CustomEvent('wn:chat-realtime', { detail: event }));
+              return;
+            }
             if (event?.type === 'notifications-changed') { fetchNotifications(); window.dispatchEvent(new Event('wn:notifications-changed')); return; }
             if (event?.type === 'support-updated') { window.dispatchEvent(new Event('wn:support-changed')); return; }
             const notification = event?.notification;
@@ -128,7 +134,11 @@ export default function NotificationBell() {
             const known = knownNotificationIds.current.has(id);
             if (id) knownNotificationIds.current.add(id);
 
-            if (!known && !notification.isRead) toast.info(pickText(notification.message, locale), {
+            const activeConvId = typeof window !== 'undefined' ? String(window.__wnActiveChatConversationId || '') : '';
+            const notifConvId = String(notification?.data?.metadata?.conversationId || '');
+            const suppressActiveChatToast = notification?.type === 'chat-message' && activeConvId && activeConvId === notifConvId;
+
+            if (!known && !notification.isRead && !suppressActiveChatToast) toast.info(pickText(notification.message, locale), {
               title: pickText(notification.title, locale),
               position: 'top-right',
               duration: 5000,
@@ -264,6 +274,8 @@ export default function NotificationBell() {
       'certificate-issued': '🏆',
       'homework-assigned': '📝',
       'teacher-update': '🎥',
+      'chat-message': '💬',
+      'session-chat-message': '💬',
       'system': '🔔',
     };
     return icons[type] || '🔔';

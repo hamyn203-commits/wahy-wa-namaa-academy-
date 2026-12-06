@@ -63,6 +63,27 @@ const GuardianInvitationSchema = new mongoose.Schema({
     ref: 'User',
   },
   respondedAt: Date,
+  /**
+   * OPS-02: a guardian link may be approved by an administrator on the guardian's
+   * behalf. When that happens the record must say so explicitly instead of
+   * pretending the guardian responded. `respondedBy` then holds the acting admin.
+   */
+  approvedByAdmin: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'User',
+  },
+  adminReason: {
+    type: String,
+    trim: true,
+    maxlength: 500,
+    default: '',
+  },
+  verificationMethod: {
+    type: String,
+    trim: true,
+    maxlength: 60,
+    default: '',
+  },
   history: {
     type: [GuardianInvitationHistorySchema],
     default: [],

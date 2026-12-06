@@ -1,11 +1,12 @@
 import { useI18n } from '../../i18n';
+import './approved-homepage.css';
+import './homepage-enhancements.css';
 import GlobalHeader from '../../components/GlobalHeader';
 import GlobalFooter from '../../components/GlobalFooter';
 import SEOHead from '../../components/SEOHead';
 import { useSEO } from '../../hooks/useSEO';
 import { LOCALE_BRAND } from '../../seo/brand';
 import HomepageMotionController from './HomepageMotionController';
-import { SKIP_TO_CONTENT, pickLocale } from './landingI18n';
 
 import HeroSection from './sections/HeroSection';
 import ProgramsSection from './sections/ProgramsSection';
@@ -22,9 +23,8 @@ import FAQHomeSection from './sections/FAQHomeSection';
 import CTASection from './sections/CTASection';
 
 export default function NewLandingPage() {
-  const { locale, isRTL, t } = useI18n();
+  const { locale, t } = useI18n();
   const { createWebPageSchema, createOrganizationSchema } = useSEO();
-  const skipLabel = t.common?.skipToContent || pickLocale(SKIP_TO_CONTENT, locale, isRTL);
 
   const cleanSlogan = String(t.common.slogan || '').replace(/[.۔]+$/, '');
   const pageTitle = LOCALE_BRAND[locale]?.homeTitle || `${t.common.appNameFull || t.common.appName} | ${cleanSlogan}`;
@@ -41,9 +41,6 @@ export default function NewLandingPage() {
 
   return (
     <>
-      <a href="#main-content" className="wn-skip-link">
-        {skipLabel}
-      </a>
       <SEOHead
         page={{
           title: pageTitle,

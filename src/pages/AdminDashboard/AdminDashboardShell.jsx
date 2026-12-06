@@ -20,6 +20,7 @@ const NAV_GROUPS = [
     items: [
       { id: 'overview', icon: Home },
       { id: 'analytics', icon: Activity },
+      { id: 'visits', icon: Activity },
     ],
   },
   {
@@ -102,7 +103,13 @@ export default function AdminDashboardShell({
         ...item,
         label: item.id === 'system'
           ? (sh.systemNavLabel || (isRTL ? 'النظام والجاهزية' : 'System & Readiness'))
-          : (sh.nav?.[item.id] || (item.id === 'analytics' ? (isRTL ? 'الزيارات والتتبع' : 'Traffic & Funnel') : item.id)),
+          : (sh.nav?.[item.id] || (
+            item.id === 'analytics'
+              ? (isRTL ? 'الزيارات والتتبع' : 'Traffic & Funnel')
+              : item.id === 'visits'
+                ? (isRTL ? 'ذكاء الزيارات والحملات' : 'Visits & Campaigns')
+                : item.id
+          )),
       })),
     })),
     [sh.nav, sh.systemNavLabel, isRTL]
@@ -143,6 +150,7 @@ export default function AdminDashboardShell({
 
   const criticalCount = Number(statusSummary?.critical || 0);
   const pendingCount = Number(statusSummary?.totalPending || 0);
+  const statusState = statusSummary?.state || 'ok';
 
   return (
     <div className={`wn-admin-app wn-admin-calm ${collapsed ? 'is-sidebar-collapsed' : ''}`} dir={dir}>
@@ -264,7 +272,7 @@ export default function AdminDashboardShell({
           </button>
         </header>
 
-        <main className="wn-admin-canvas">
+        <main id="main-content" tabIndex={-1} className="wn-admin-canvas">
           {active === 'overview' ? (
             <section className="wn-admin-welcome wn-admin-welcome--illustrated wn-admin-welcome--calm" aria-labelledby="admin-welcome-title">
               <div className="wn-admin-welcome__copy">
@@ -274,15 +282,19 @@ export default function AdminDashboardShell({
                   </span>
                   <a
                     href="#admin-executive-content"
-                    className={`wn-admin-welcome__status-pill ${criticalCount > 0 ? 'is-alert' : 'is-clear'}`}
+                    className={`wn-admin-welcome__status-pill ${statusState === 'error' || criticalCount > 0 ? 'is-alert' : 'is-clear'}`}
                   >
-                    {criticalCount > 0 ? <AlertTriangle size={13} aria-hidden="true" /> : <ShieldCheck size={13} aria-hidden="true" />}
+                    {statusState === 'error' || criticalCount > 0 ? <AlertTriangle size={13} aria-hidden="true" /> : <ShieldCheck size={13} aria-hidden="true" />}
                     <span>
-                      {criticalCount > 0
-                        ? (isRTL ? `${criticalCount} أولوية عاجلة` : `${criticalCount} urgent`)
-                        : pendingCount > 0
-                          ? (isRTL ? `${pendingCount} مهمة للمتابعة` : `${pendingCount} to review`)
-                          : (isRTL ? 'كل شيء مستقر اليوم' : 'All systems calm')}
+                      {statusState === 'error'
+                        ? (isRTL ? 'تعذر التحقق من الحالة' : 'Status unavailable')
+                        : statusState === 'loading'
+                          ? (isRTL ? 'جارٍ التحقق من الحالة...' : 'Checking status...')
+                          : criticalCount > 0
+                            ? (isRTL ? `${criticalCount} أولوية عاجلة` : `${criticalCount} urgent`)
+                            : pendingCount > 0
+                              ? (isRTL ? `${pendingCount} مهمة للمتابعة` : `${pendingCount} to review`)
+                              : (isRTL ? 'كل شيء مستقر اليوم' : 'All systems calm')}
                     </span>
                   </a>
                 </div>

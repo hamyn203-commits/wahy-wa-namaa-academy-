@@ -1,6 +1,14 @@
 import { useState, useEffect, useMemo } from 'react';
 import { X, Sparkles, Activity, BookOpen, Volume2 } from 'lucide-react';
+import { useI18n } from '../../i18n';
 import { MAKHARIJ_ZONES, ARABIC_LETTERS_MAKHARIJ, QAIDA_HARAKAT } from './classroomGamesData';
+import {
+  DEFAULT_MAKHARIJ_LETTER_AR,
+  DEFAULT_TRACING_LETTER_AR,
+  QAIDA_LETTERS_LIST,
+  fmtTpl,
+} from './classroomQuranContent';
+import useModalFocusTrap from './useModalFocusTrap';
 
 const TEMPO_MS = {
   tahqeeq: 950,
@@ -8,8 +16,34 @@ const TEMPO_MS = {
   hadr: 480,
 };
 
+const ZONE_FALLBACK_EN = {
+  jawf: 'Oral Cavity (Al-Jawf)',
+  halq: 'Throat (Al-Halq)',
+  lisan: 'Tongue (Al-Lisan)',
+  shafatan: 'Lips (Ash-Shafatan)',
+  khayshoom: 'Nasal Passage',
+};
+
+const ZONE_SHORT_FALLBACK_EN = {
+  jawf: 'Jawf',
+  halq: 'Throat',
+  lisan: 'Tongue',
+  shafatan: 'Lips',
+  khayshoom: 'Nasal',
+};
+
+const HARAKAT_FALLBACK_EN = {
+  fatha: { label: 'Fatha', hint: 'Open the mouth moderately without tilting (1 count)' },
+  kasra: { label: 'Kasra', hint: 'Lower the jaw clearly (1 count)' },
+  damma: { label: 'Damma', hint: 'Round the lips forward completely (1 count)' },
+  sukoon: { label: 'Sukoon (with Hamza)', hint: 'Articulate cleanly at the point of contact without bounce unless Qalqalah' },
+  shadda_fatha: { label: 'Shadda with Fatha', hint: 'Doubled consonant: first sukoon, second vowelized with firm hold' },
+  tanween_fath: { label: 'Tanween Fath', hint: 'Spoken Noon Sakinah at the end (2-count Madd Iwad on pause)' },
+  madd_alif: { label: 'Natural Madd (Alif)', hint: 'Extend smoothly for 2 equal counts from Al-Jawf' },
+};
+
 /**
- * مختبر التجويد ومخارج الحروف واللوح النوراني الحي المتزامن
+ * Synced Tajweed Lab, Makharij Mirror, and Noorani Qaida Slate — localized across 9 locales.
  */
 export default function TajweedMakharijModal({
   isOpen,
@@ -17,19 +51,26 @@ export default function TajweedMakharijModal({
   isTeacher = false,
   tajweedLabState,
   onUpdateLab,
-  dir = 'rtl',
+  dir,
 }) {
-  const activeTab = tajweedLabState?.activeModal && tajweedLabState.activeModal !== 'none' && tajweedLabState.activeModal !== 'ritual'
-    ? tajweedLabState.activeModal
-    : 'metronome';
+  const { t, isRTL } = useI18n();
+  const tj = t.live?.tajweedLab || {};
+  const resolvedDir = dir || (isRTL ? 'rtl' : 'ltr');
+
+  const activeTab =
+    tajweedLabState?.activeModal &&
+    tajweedLabState.activeModal !== 'none' &&
+    tajweedLabState.activeModal !== 'ritual'
+      ? tajweedLabState.activeModal
+      : 'metronome';
 
   const counts = tajweedLabState?.metronome?.counts || 4;
   const tempo = tajweedLabState?.metronome?.tempo || 'tadweer';
   const isMetronomeActive = Boolean(tajweedLabState?.metronome?.active);
   const metronomeNonce = tajweedLabState?.metronome?.nonce || 0;
 
-  const selectedLetter = tajweedLabState?.selectedLetter || 'ق';
-  const qaidaLetter = tajweedLabState?.qaidaLetter || 'ب';
+  const selectedLetter = tajweedLabState?.selectedLetter || DEFAULT_MAKHARIJ_LETTER_AR;
+  const qaidaLetter = tajweedLabState?.qaidaLetter || DEFAULT_TRACING_LETTER_AR;
   const qaidaHaraka = tajweedLabState?.qaidaHaraka || 'fatha';
 
   const [activeBeat, setActiveBeat] = useState(0);
@@ -63,6 +104,8 @@ export default function TajweedMakharijModal({
     };
   }, [qaidaLetter, qaidaHaraka]);
 
+  const dialogRef = useModalFocusTrap(isOpen, onClose);
+
   if (!isOpen) return null;
 
   const switchTab = (tab) => {
@@ -71,42 +114,56 @@ export default function TajweedMakharijModal({
     }
   };
 
+  const zoneShort = (id) => tj.zonesShort?.[id] || ZONE_SHORT_FALLBACK_EN[id] || id;
+  const activeZoneLabel = tj.zones?.[activeZoneInfo.id] || ZONE_FALLBACK_EN[activeZoneInfo.id] || activeZoneInfo.labelAr;
+  const harakaLabel =
+    tj.harakat?.[qaidaRendered.id]?.label || HARAKAT_FALLBACK_EN[qaidaRendered.id]?.label || qaidaRendered.labelAr;
+  const harakaHint =
+    tj.harakat?.[qaidaRendered.id]?.hint || HARAKAT_FALLBACK_EN[qaidaRendered.id]?.hint || qaidaRendered.hintAr;
+
   return (
     <div
+      ref={dialogRef}
       className="fixed inset-0 z-50 flex items-center justify-center p-3 bg-slate-950/75 backdrop-blur-sm"
-      dir={dir}
+      dir={resolvedDir}
       role="dialog"
       aria-modal="true"
-      aria-label="مختبر التجويد ومخارج الحروف"
+      aria-label={tj.dialogAria || 'Tajweed & Makharij Lab'}
+      onClick={() => onClose?.()}
     >
-      <div className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl border border-[var(--wn-border)] bg-[var(--wn-surface)] text-[var(--wn-text-primary)] shadow-2xl flex flex-col">
+      <div
+        className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl border border-[var(--wn-border)] bg-[var(--wn-surface)] text-[var(--wn-text-primary)] shadow-2xl flex flex-col"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="p-4 border-b border-[var(--wn-border)] bg-[var(--wn-surface-soft)] flex items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <Sparkles size={20} className="text-[var(--wn-text-gold)] shrink-0" aria-hidden="true" />
             <div>
-              <h3 className="font-bold text-base text-[var(--wn-heading)]">مختبر التجويد والنطق الحي المتزامن</h3>
+              <h3 className="font-bold text-base text-[var(--wn-heading)]">
+                {tj.title || 'Live Synced Tajweed & Pronunciation Lab'}
+              </h3>
               <p className="text-xs text-[var(--wn-text-secondary)]">
-                {isTeacher ? 'أي أداة تختارها تظهر فوراً أمام الطالب في نفس اللحظة' : 'يعرض لك المعلم الآن الشرح التفاعلي المباشر'}
+                {isTeacher
+                  ? (tj.teacherSubtitle || 'Every tool you select appears immediately on your student’s screen')
+                  : (tj.studentSubtitle || 'Your tutor is demonstrating live — you may close and return to the Mushaf anytime')}
               </p>
             </div>
           </div>
-          {isTeacher && (
-            <button
-              type="button"
-              onClick={onClose}
-              className="min-w-[44px] min-h-[44px] rounded-xl inline-flex items-center justify-center hover:bg-[var(--wn-surface-sunken)] text-[var(--wn-text-secondary)] cursor-pointer"
-              aria-label="إغلاق"
-            >
-              <X size={20} aria-hidden="true" />
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={onClose}
+            className="min-w-[44px] min-h-[44px] rounded-xl inline-flex items-center justify-center hover:bg-[var(--wn-surface-sunken)] text-[var(--wn-text-secondary)] cursor-pointer"
+            aria-label={t.common?.close || 'Close'}
+          >
+            <X size={20} aria-hidden="true" />
+          </button>
         </div>
 
         <div className="p-2.5 border-b border-[var(--wn-border)] bg-[var(--wn-surface)] flex flex-wrap gap-2">
           {[
-            { id: 'metronome', icon: Activity, label: 'ميزان الحركات والمدود' },
-            { id: 'makharij', icon: Volume2, label: 'مرآة مخارج الحروف' },
-            { id: 'qaida', icon: BookOpen, label: 'اللوح النوراني السريع' },
+            { id: 'metronome', icon: Activity, label: tj.tabMetronome || 'Madd & Ghunnah Meter' },
+            { id: 'makharij', icon: Volume2, label: tj.tabMakharij || 'Makharij Mirror' },
+            { id: 'qaida', icon: BookOpen, label: tj.tabQaida || 'Noorani Qaida Slate' },
           ].map((tab) => {
             const Icon = tab.icon;
             const selected = activeTab === tab.id;
@@ -134,7 +191,8 @@ export default function TajweedMakharijModal({
             <div className="space-y-5 text-center">
               <div className="p-4 rounded-2xl bg-[var(--wn-surface-soft)] border border-[var(--wn-border)] space-y-4">
                 <p className="text-sm font-bold text-[var(--wn-heading)]">
-                  ميزان ضبط زمن الغنّة والمدود البصري (بدون صوت — لتجاوز أي تأخير في الإنترنت)
+                  {tj.metronomeHeading ||
+                    'Visual Ghunnah & Madd Beat Pacer (silent visual pulse — zero audio lag)'}
                 </p>
                 <div className="flex items-center justify-center gap-3 py-4 flex-wrap">
                   {Array.from({ length: counts }).map((_, idx) => {
@@ -158,10 +216,14 @@ export default function TajweedMakharijModal({
                   })}
                 </div>
                 <p className="text-xs text-[var(--wn-text-secondary)]">
-                  {counts === 2 && 'حركتان: للمد الطبيعي، مد العوض، مد البدل، والغنة الكاملة'}
-                  {counts === 4 && '٤ حركات: للمد الواجب المتصل والمد الجائز المنفصل (بالتوسط)'}
-                  {counts === 5 && '٥ حركات: للمد الواجب المتصل (فوق التوسط)'}
-                  {counts === 6 && '٦ حركات لزوماً: للمد اللازم الكلمي والحرفي (مثل: الضَّآلِّينَ، آلم)'}
+                  {counts === 2 &&
+                    (tj.countHint2 || '2 counts: Natural Madd, Madd Iwad, Madd Badal, and full Ghunnah')}
+                  {counts === 4 &&
+                    (tj.countHint4 || '4 counts: Connected (Muttasil) and Separated (Munfasil) Madd')}
+                  {counts === 5 &&
+                    (tj.countHint5 || '5 counts: Obligatory Connected Madd (extended)')}
+                  {counts === 6 &&
+                    (tj.countHint6 || '6 counts: Necessary Madd (Madd Lazim Kalimi & Harfi)')}
                 </p>
               </div>
 
@@ -169,10 +231,10 @@ export default function TajweedMakharijModal({
                 <div className="space-y-3">
                   <div className="flex flex-wrap items-center justify-center gap-2">
                     {[
-                      { n: 2, label: '٢ حركتان (طبيعي/غنة)' },
-                      { n: 4, label: '٤ حركات (متصل/منفصل)' },
-                      { n: 5, label: '٥ حركات' },
-                      { n: 6, label: '٦ حركات (مد لازم)' },
+                      { n: 2, label: tj.countBtn2 || '2 counts (Natural/Ghunnah)' },
+                      { n: 4, label: tj.countBtn4 || '4 counts (Muttasil/Munfasil)' },
+                      { n: 5, label: tj.countBtn5 || '5 counts' },
+                      { n: 6, label: tj.countBtn6 || '6 counts (Madd Lazim)' },
                     ].map((opt) => (
                       <button
                         key={opt.n}
@@ -191,9 +253,9 @@ export default function TajweedMakharijModal({
 
                   <div className="flex flex-wrap items-center justify-center gap-2">
                     {[
-                      { id: 'tahqeeq', label: 'مرتبة التحقيق (بطيء للتعليم)' },
-                      { id: 'tadweer', label: 'مرتبة التدوير (معتدل)' },
-                      { id: 'hadr', label: 'مرتبة الحدر (سريع للمراجعة)' },
+                      { id: 'tahqeeq', label: tj.tempoTahqeeq || 'Tahqeeq (Slow for teaching)' },
+                      { id: 'tadweer', label: tj.tempoTadweer || 'Tadweer (Moderate)' },
+                      { id: 'hadr', label: tj.tempoHadr || 'Hadr (Brisk revision)' },
                     ].map((tOpt) => (
                       <button
                         key={tOpt.id}
@@ -215,7 +277,9 @@ export default function TajweedMakharijModal({
                     onClick={() => onUpdateLab?.({ metronome: { counts, tempo, active: !isMetronomeActive } })}
                     className="min-h-[44px] px-6 py-2.5 rounded-xl bg-[var(--wn-emerald)] hover:bg-[var(--wn-emerald-hover)] text-[var(--wn-white)] font-bold text-sm cursor-pointer"
                   >
-                    {isMetronomeActive ? 'إيقاف النبض الضوئي' : 'تشغيل النبض الضوئي المتزامن للطالب'}
+                    {isMetronomeActive
+                      ? (tj.stopPulseBtn || 'Stop visual pulse')
+                      : (tj.startPulseBtn || 'Start synced visual pulse for student')}
                   </button>
                 </div>
               )}
@@ -226,9 +290,13 @@ export default function TajweedMakharijModal({
             <div className="space-y-4">
               <div className="grid grid-cols-1 md:grid-cols-5 gap-4 items-center">
                 <div className="md:col-span-2 p-4 rounded-2xl bg-[var(--wn-surface-soft)] border border-[var(--wn-border)] flex flex-col items-center">
-                  <svg viewBox="0 0 220 220" className="w-44 h-44" aria-label="رسم توضيحي لمخارج الحروف">
+                  <svg
+                    viewBox="0 0 220 220"
+                    className="w-44 h-44"
+                    aria-label={tj.makharijDiagramAria || 'Articulation points diagram'}
+                  >
                     <circle cx="110" cy="110" r="98" fill="none" stroke="var(--wn-border-strong)" strokeWidth="2" />
-                    {/* الخيشوم */}
+                    {/* Khayshoom */}
                     <ellipse
                       cx="88"
                       cy="68"
@@ -238,8 +306,10 @@ export default function TajweedMakharijModal({
                       stroke="var(--wn-emerald)"
                       strokeWidth="2"
                     />
-                    <text x="88" y="72" textAnchor="middle" fontSize="11" fontWeight="bold" fill="var(--wn-text-primary)">الخيشوم</text>
-                    {/* الشفتان */}
+                    <text x="88" y="72" textAnchor="middle" fontSize="11" fontWeight="bold" fill="var(--wn-text-primary)">
+                      {zoneShort('khayshoom')}
+                    </text>
+                    {/* Shafatan */}
                     <ellipse
                       cx="42"
                       cy="112"
@@ -249,8 +319,10 @@ export default function TajweedMakharijModal({
                       stroke="var(--wn-emerald)"
                       strokeWidth="2"
                     />
-                    <text x="42" y="116" textAnchor="middle" fontSize="10" fontWeight="bold" fill="var(--wn-text-primary)">الشفتان</text>
-                    {/* اللسان */}
+                    <text x="42" y="116" textAnchor="middle" fontSize="10" fontWeight="bold" fill="var(--wn-text-primary)">
+                      {zoneShort('shafatan')}
+                    </text>
+                    {/* Lisan */}
                     <ellipse
                       cx="104"
                       cy="116"
@@ -260,8 +332,10 @@ export default function TajweedMakharijModal({
                       stroke="var(--wn-emerald)"
                       strokeWidth="2"
                     />
-                    <text x="104" y="120" textAnchor="middle" fontSize="12" fontWeight="bold" fill="var(--wn-text-primary)">اللسان</text>
-                    {/* الجوف */}
+                    <text x="104" y="120" textAnchor="middle" fontSize="12" fontWeight="bold" fill="var(--wn-text-primary)">
+                      {zoneShort('lisan')}
+                    </text>
+                    {/* Jawf */}
                     <ellipse
                       cx="145"
                       cy="95"
@@ -271,8 +345,10 @@ export default function TajweedMakharijModal({
                       stroke="var(--wn-emerald)"
                       strokeWidth="2"
                     />
-                    <text x="145" y="99" textAnchor="middle" fontSize="10" fontWeight="bold" fill="var(--wn-text-primary)">الجوف</text>
-                    {/* الحلق */}
+                    <text x="145" y="99" textAnchor="middle" fontSize="10" fontWeight="bold" fill="var(--wn-text-primary)">
+                      {zoneShort('jawf')}
+                    </text>
+                    {/* Halq */}
                     <rect
                       x="132"
                       y="132"
@@ -283,34 +359,51 @@ export default function TajweedMakharijModal({
                       stroke="var(--wn-emerald)"
                       strokeWidth="2"
                     />
-                    <text x="150" y="164" textAnchor="middle" fontSize="11" fontWeight="bold" fill="var(--wn-text-primary)">الحلق</text>
+                    <text x="150" y="164" textAnchor="middle" fontSize="11" fontWeight="bold" fill="var(--wn-text-primary)">
+                      {zoneShort('halq')}
+                    </text>
                   </svg>
                   <span className="mt-2 px-3 py-1 rounded-full text-xs font-bold bg-[var(--wn-emerald-soft)] text-[var(--wn-badge-emerald-text)]">
-                    المنطقة النشطة: {activeZoneInfo.labelAr}
+                    {fmtTpl(tj.activeZoneBadge || 'Active zone: {zone}', { zone: activeZoneLabel })}
                   </span>
                 </div>
 
                 <div className="md:col-span-3 space-y-3">
                   <div className="p-4 rounded-2xl border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="text-4xl font-bold font-serif text-[var(--wn-heading)]">حرف «{letterInfo.letter}»</span>
-                      <span className="px-2.5 py-1 rounded-lg text-xs font-bold bg-[var(--wn-gold-soft)] text-[var(--wn-badge-gold-text)]">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span className="text-4xl font-bold font-serif text-[var(--wn-heading)]">
+                        {fmtTpl(tj.letterHeading || 'Letter «{letter}»', { letter: letterInfo.letter })}
+                      </span>
+                      <span
+                        className="px-2.5 py-1 rounded-lg text-xs font-bold bg-[var(--wn-gold-soft)] text-[var(--wn-badge-gold-text)]"
+                        dir="rtl"
+                      >
                         {letterInfo.sifat}
                       </span>
                     </div>
-                    <p className="text-sm font-bold text-[var(--wn-text-primary)]">المخرج الدقيق: {letterInfo.place}</p>
-                    <p className="text-sm font-serif bg-[var(--wn-surface)] p-2.5 rounded-xl border border-[var(--wn-border)] text-center text-lg">
-                      تدريب النطق: {letterInfo.drill}
+                    <p className="text-sm font-bold text-[var(--wn-text-primary)]">
+                      {tj.exactPlaceLabel || 'Articulation point:'}{' '}
+                      <span dir="rtl">{letterInfo.place}</span>
                     </p>
-                    <p className="text-xs text-[var(--wn-text-secondary)]">💡 تنبيه المعلم: {letterInfo.tip}</p>
+                    <p className="text-sm font-serif bg-[var(--wn-surface)] p-2.5 rounded-xl border border-[var(--wn-border)] text-center text-lg">
+                      <span className="text-xs font-sans font-bold text-[var(--wn-text-secondary)] block mb-1">
+                        {tj.drillLabel || 'Pronunciation drill:'}
+                      </span>
+                      <span dir="rtl">{letterInfo.drill}</span>
+                    </p>
+                    <p className="text-xs text-[var(--wn-text-secondary)]">
+                      {tj.tutorTipLabel || '💡 Tutor tip:'} <span dir="rtl">{letterInfo.tip}</span>
+                    </p>
                   </div>
                 </div>
               </div>
 
               {isTeacher && (
                 <div className="space-y-2">
-                  <p className="text-xs font-bold text-[var(--wn-text-secondary)]">اختر الحرف ليظهر مخرجه وتدريبه عند الطالب فوراً:</p>
-                  <div className="flex flex-wrap gap-2">
+                  <p className="text-xs font-bold text-[var(--wn-text-secondary)]">
+                    {tj.chooseLetterPrompt || 'Select a letter to display its articulation point and drill instantly:'}
+                  </p>
+                  <div className="flex flex-wrap gap-2" dir="rtl">
                     {ARABIC_LETTERS_MAKHARIJ.map((item) => (
                       <button
                         key={item.letter}
@@ -335,19 +428,21 @@ export default function TajweedMakharijModal({
             <div className="space-y-4 text-center">
               <div className="p-6 rounded-2xl border-2 border-[var(--wn-gold)] bg-[var(--wn-surface-soft)] space-y-3">
                 <span className="inline-block px-3 py-1 rounded-full text-xs font-bold bg-[var(--wn-gold-soft)] text-[var(--wn-badge-gold-text)]">
-                  {qaidaRendered.labelAr}
+                  {harakaLabel}
                 </span>
                 <div className="text-6xl font-serif font-bold text-[var(--wn-heading)] py-3" dir="rtl">
                   {qaidaRendered.display}
                 </div>
-                <p className="text-xs text-[var(--wn-text-secondary)]">{qaidaRendered.hintAr}</p>
+                <p className="text-xs text-[var(--wn-text-secondary)]">{harakaHint}</p>
               </div>
 
               {isTeacher && (
                 <div className="space-y-3 text-start">
-                  <p className="text-xs font-bold text-[var(--wn-text-secondary)]">١. اختر الحرف:</p>
-                  <div className="flex flex-wrap gap-1.5">
-                    {['ب', 'ت', 'ث', 'ج', 'ح', 'خ', 'د', 'ذ', 'ر', 'ز', 'س', 'ش', 'ص', 'ض', 'ط', 'ظ', 'ع', 'غ', 'ف', 'ق', 'ك', 'ل', 'م', 'ن', 'هـ', 'و', 'ي'].map((ch) => (
+                  <p className="text-xs font-bold text-[var(--wn-text-secondary)]">
+                    {tj.qaidaStep1 || '1. Choose letter:'}
+                  </p>
+                  <div className="flex flex-wrap gap-1.5" dir="rtl">
+                    {QAIDA_LETTERS_LIST.map((ch) => (
                       <button
                         key={ch}
                         type="button"
@@ -363,7 +458,9 @@ export default function TajweedMakharijModal({
                     ))}
                   </div>
 
-                  <p className="text-xs font-bold text-[var(--wn-text-secondary)]">٢. اختر الحركة أو المهارة النورانية:</p>
+                  <p className="text-xs font-bold text-[var(--wn-text-secondary)]">
+                    {tj.qaidaStep2 || '2. Choose vowel or Noorani skill:'}
+                  </p>
                   <div className="flex flex-wrap gap-2">
                     {QAIDA_HARAKAT.map((h) => (
                       <button
@@ -376,7 +473,7 @@ export default function TajweedMakharijModal({
                             : 'bg-[var(--wn-surface)] border-[var(--wn-border)] text-[var(--wn-text-secondary)]'
                         }`}
                       >
-                        {h.labelAr}
+                        {tj.harakat?.[h.id]?.label || HARAKAT_FALLBACK_EN[h.id]?.label || h.id}
                       </button>
                     ))}
                   </div>

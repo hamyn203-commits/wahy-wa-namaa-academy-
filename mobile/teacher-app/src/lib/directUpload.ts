@@ -51,7 +51,7 @@ export interface DirectUploadResult {
 }
 
 async function uploadBlobDirect(params: {
-  purpose: 'teacher-feedback-audio' | 'teacher-public' | 'session-chat-audio';
+  purpose: 'teacher-feedback-audio' | 'teacher-public' | 'session-chat-audio' | 'chat-audio' | 'chat-media';
   access: 'private' | 'public';
   uri: string;
   ownerId: string;
@@ -239,4 +239,80 @@ export async function uploadTeacherProfilePhotoDirect(params: {
     maxBytes: 5 * 1024 * 1024,
     sizeErrorAr: 'حجم الصورة يجب ألا يتجاوز 5 ميجابايت.',
   });
+}
+
+export async function uploadChatAudioDirect(params: {
+  uri: string;
+  ownerId: string;
+  mimeType?: string | null;
+  fileSize?: number | null;
+}): Promise<DirectUploadResult> {
+  const { mime, ext } = normalizeAudioMime(params.uri, params.mimeType);
+  return uploadBlobDirect({
+    purpose: 'chat-audio',
+    access: 'private',
+    uri: params.uri,
+    ownerId: params.ownerId,
+    filename: `chat-voice-${Date.now()}${ext}`,
+    mime,
+    ext,
+    fileSize: params.fileSize,
+    maxBytes: 15 * 1024 * 1024,
+    sizeErrorAr: 'حجم الرسالة الصوتية يجب ألا يتجاوز 15 ميجابايت.',
+  });
+}
+
+export async function uploadChatMediaDirect(params: {
+  uri: string;
+  ownerId: string;
+  filename?: string | null;
+  mimeType?: string | null;
+  fileSize?: number | null;
+}): Promise<DirectUploadResult & { kind: 'image' | 'video' | 'pdf' }> {
+  const lowerMime = String(params.mimeType || '').toLowerCase();
+  const lowerUri = params.uri.toLowerCase();
+  if (lowerMime === 'application/pdf' || lowerUri.endsWith('.pdf')) {
+    const uploaded = await uploadBlobDirect({
+      purpose: 'chat-media',
+      access: 'private',
+      uri: params.uri,
+      ownerId: params.ownerId,
+      filename: params.filename || `tajweed-${Date.now()}.pdf`,
+      mime: 'application/pdf',
+      ext: '.pdf',
+      fileSize: params.fileSize,
+      maxBytes: 25 * 1024 * 1024,
+      sizeErrorAr: 'حجم ملف PDF يجب ألا يتجاوز 25 ميجابايت.',
+    });
+    return { ...uploaded, kind: 'pdf' };
+  }
+  if (lowerMime.startsWith('video/') || /\.(mp4|mov|webm)$/i.test(lowerUri)) {
+    const uploaded = await uploadBlobDirect({
+      purpose: 'chat-media',
+      access: 'private',
+      uri: params.uri,
+      ownerId: params.ownerId,
+      filename: params.filename || `video-${Date.now()}.mp4`,
+      mime: 'video/mp4',
+      ext: '.mp4',
+      fileSize: params.fileSize,
+      maxBytes: 25 * 1024 * 1024,
+      sizeErrorAr: 'حجم الفيديو يجب ألا يتجاوز 25 ميجابايت.',
+    });
+    return { ...uploaded, kind: 'video' };
+  }
+  const { mime, ext } = normalizeImageMime(params.uri, params.mimeType);
+  const uploaded = await uploadBlobDirect({
+    purpose: 'chat-media',
+    access: 'private',
+    uri: params.uri,
+    ownerId: params.ownerId,
+    filename: params.filename || `photo-${Date.now()}${ext}`,
+    mime,
+    ext,
+    fileSize: params.fileSize,
+    maxBytes: 25 * 1024 * 1024,
+    sizeErrorAr: 'حجم الصورة يجب ألا يتجاوز 25 ميجابايت.',
+  });
+  return { ...uploaded, kind: 'image' };
 }

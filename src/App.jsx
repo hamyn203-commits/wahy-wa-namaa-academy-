@@ -1,5 +1,5 @@
 import { Suspense, lazy } from 'react';
-import { BrowserRouter as Router, Routes, Route } from 'react-router-dom';
+import { BrowserRouter as Router, Routes, Route, useLocation } from 'react-router-dom';
 import { AuthProvider } from './hooks/useAuth.jsx';
 import { ToastProvider } from './context/ToastProvider';
 import { I18nProvider, useI18n } from './i18n';
@@ -23,6 +23,9 @@ const StudentJourney = lazyPage(() => import('./pages/StudentJourney'));
 const StartPage = lazyPage(() => import('./pages/Start'));
 const LiveSessions = lazyPage(() => import('./pages/LiveSessions/LiveSessions'));
 const LiveRoom = lazyPage(() => import('./pages/LiveRoom/LiveRoom'));
+const LocalPreviewHarness = import.meta.env.DEV
+  ? lazyPage(() => import('./pages/LiveRoom/LocalPreviewHarness'))
+  : null;
 const NotFoundPage = lazyPage(() => import('./pages/NotFound/NotFound'));
 const TeacherRegistration = lazyPage(() => import('./pages/TeacherRegistration'));
 const Teachers = lazyPage(() => import('./pages/Teachers'));
@@ -68,6 +71,7 @@ const TracksPage = lazyPage(() => import('./pages/Tracks'));
 const MobileAppPage = lazyPage(() => import('./pages/Mobile'));
 const LeaderboardPage = lazyPage(() => import('./pages/Leaderboard'));
 const NotificationsPage = lazyPage(() => import('./pages/Notifications'));
+const MessagesPage = lazyPage(() => import('./pages/Messages'));
 const NotificationSettings = lazyPage(() => import('./pages/Settings/Notifications'));
 const MeetingRoom = lazyPage(() => import('./pages/Meeting/MeetingRoom'));
 const SessionRsvp = lazyPage(() => import('./pages/SessionRsvp'));
@@ -135,6 +139,9 @@ function pageRoutes() {
       <Route path="admin/payments" element={<ProtectedRoute roles={['admin']}><AdminPayments /></ProtectedRoute>} />
       <Route path="admin/subscriptions" element={<ProtectedRoute roles={['admin']}><AdminSubscriptions /></ProtectedRoute>} />
       <Route path="admin/trials" element={<ProtectedRoute roles={['admin']}><AdminTrials /></ProtectedRoute>} />
+      {import.meta.env.DEV && LocalPreviewHarness && (
+        <Route path="__local-preview" element={<LocalPreviewHarness />} />
+      )}
       <Route path="live" element={<ProtectedRoute><LiveSessions /></ProtectedRoute>} />
       <Route path="live/:roomId" element={<ProtectedRoute><LiveRoom /></ProtectedRoute>} />
       <Route path="meeting/:sessionId" element={<ProtectedRoute><MeetingRoom /></ProtectedRoute>} />
@@ -154,6 +161,7 @@ function pageRoutes() {
       <Route path="app" element={<StudentShell><MobileAppPage /></StudentShell>} />
       <Route path="mobile" element={<StudentShell><MobileAppPage /></StudentShell>} />
       <Route path="notifications" element={<ProtectedRoute><StudentShell><NotificationsPage /></StudentShell></ProtectedRoute>} />
+      <Route path="messages" element={<ProtectedRoute roles={['student', 'teacher', 'guardian', 'admin']}><StudentShell><MessagesPage /></StudentShell></ProtectedRoute>} />
       <Route path="settings/notifications" element={<ProtectedRoute><StudentShell><NotificationSettings /></StudentShell></ProtectedRoute>} />
     </>
   );
@@ -179,6 +187,19 @@ function AppContent() {
   );
 }
 
+function GlobalFloatingWidgets() {
+  const { pathname } = useLocation();
+  // Never render floating AI chat or PWA install banners inside active live classrooms or meeting rooms
+  const inClassroom = /(?:^|\/)(?:live\/[^/]+|meeting\/[^/]+)(?:\/|$)/i.test(pathname);
+  if (inClassroom) return null;
+  return (
+    <>
+      <Suspense fallback={null}><QuranChatWidget /></Suspense>
+      <Suspense fallback={null}><PwaInstallPrompt /></Suspense>
+    </>
+  );
+}
+
 export default function App() {
   return (
     <ErrorBoundary>
@@ -189,8 +210,7 @@ export default function App() {
               <Router>
                 <PageVisitTracker />
                 <AppContent />
-                <Suspense fallback={null}><QuranChatWidget /></Suspense>
-                <Suspense fallback={null}><PwaInstallPrompt /></Suspense>
+                <GlobalFloatingWidgets />
               </Router>
             </ToastProvider>
           </AuthProvider>

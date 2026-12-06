@@ -95,7 +95,7 @@ export default function SessionRsvp() {
       <SEOHead page={{ url: `/sessions/${sessionId}/rsvp`, noindex: true, canonical: false }} />
       <GlobalHeader />
 
-      <main className="flex-1 max-w-xl w-full mx-auto px-4 py-10">
+      <main id="main-content" tabIndex={-1} className="flex-1 max-w-xl w-full mx-auto px-4 py-10">
         <div className="bg-[var(--wn-surface)] rounded-2xl shadow-sm border border-[var(--wn-border)] p-6 sm:p-8 space-y-6">
           <div className="flex items-center gap-3 border-b border-[var(--wn-border)] pb-4">
             <div className="w-12 h-12 rounded-xl bg-[var(--wn-emerald-soft)] text-[var(--wn-badge-emerald-text)] flex items-center justify-center shrink-0">

@@ -153,12 +153,16 @@ function shuffleArray(list) {
   return arr;
 }
 
-function tokenizeAyahWords(text) {
+const STANDALONE_QURAN_MARKS_RE =
+  /^[\u06D6-\u06DC\u06DD\u06DE\u06E9۞۩﴿﴾()[\]«».,،؛:؟!]+|[\u06D6-\u06DC\u06DD\u06DE\u06E9۞۩﴿﴾()[\]«».,،؛:؟!]+$/g;
+const ARABIC_BASE_LETTER_RE = /[\u0621-\u064A\u066E-\u066F\u0671-\u06D3]/;
+
+export function tokenizeAyahWords(text) {
   return String(text || '')
-    .replace(/[۞۩﴿﴾]/g, ' ')
+    .replace(/[۞۩﴿﴾۝]/g, ' ')
     .split(/\s+/)
-    .map((w) => w.trim())
-    .filter((w) => w.length > 0);
+    .map((w) => w.replace(STANDALONE_QURAN_MARKS_RE, '').trim())
+    .filter((w) => w.length > 0 && ARABIC_BASE_LETTER_RE.test(w));
 }
 
 /**

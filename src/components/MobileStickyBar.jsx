@@ -14,6 +14,7 @@ import { localizedPath, DEFAULT_LOCALE } from '../lib/locale';
 import { dashboardPathForRole, isOnboardingPath } from '../lib/navigation';
 import { useAuth } from '../hooks/useAuth';
 import { prefetchRoute } from '../lib/routePrefetch';
+import { trackIntent } from '../lib/analytics';
 
 const STICKY_COPY = {
   ar: {
@@ -237,6 +238,7 @@ export default function MobileStickyBar() {
                 to={to}
                 onTouchStart={() => prefetchRoute(to)}
                 onMouseEnter={() => prefetchRoute(to)}
+                aria-current={active ? 'page' : undefined}
                 className={'wn-mobile-sticky__tab ' + (active ? 'is-active' : '')}
               >
                 <Icon size={17} aria-hidden="true" />
@@ -261,6 +263,7 @@ export default function MobileStickyBar() {
       <div className="wn-mobile-sticky__inner">
         <Link
           to={lp('/teachers')}
+          onClick={() => trackIntent('teacher_view', { targetId: 'mobile_sticky_directory' })}
           onTouchStart={() => prefetchRoute('/teachers')}
           onMouseEnter={() => prefetchRoute('/teachers')}
           className="wn-mobile-sticky__secondary"
@@ -271,6 +274,7 @@ export default function MobileStickyBar() {
         </Link>
         <Link
           to={lp('/start')}
+          onClick={() => trackIntent('trial_cta', { targetId: 'mobile_sticky_start' })}
           onTouchStart={() => prefetchRoute('/start')}
           onMouseEnter={() => prefetchRoute('/start')}
           className="wn-mobile-sticky__primary"
@@ -280,6 +284,7 @@ export default function MobileStickyBar() {
         </Link>
         <Link
           to={lp('/contact')}
+          onClick={() => trackIntent('whatsapp_click', { targetId: 'mobile_sticky_contact' })}
           onTouchStart={() => prefetchRoute('/contact')}
           onMouseEnter={() => prefetchRoute('/contact')}
           className="wn-mobile-sticky__secondary"

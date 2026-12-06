@@ -1261,7 +1261,7 @@ export default function TeacherReviewDossier({
                         <span>{ef.isFeatured}</span>
                       </label>
                       <label className="flex items-center gap-2 text-xs font-bold text-[var(--wn-heading)] py-2 cursor-pointer min-h-[44px]">
-                        <input type="checkbox" checked={editForm.isActive} onChange={(e) => setEditForm((p) => ({ ...p, isActive: e.target.value }))} className="w-4 h-4 accent-[var(--wn-emerald)]" />
+                        <input type="checkbox" checked={editForm.isActive} onChange={(e) => setEditForm((p) => ({ ...p, isActive: e.target.checked }))} className="w-4 h-4 accent-[var(--wn-emerald)]" />
                         <span>{ef.isActive}</span>
                       </label>
                       <button

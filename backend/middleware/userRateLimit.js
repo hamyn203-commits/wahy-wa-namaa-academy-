@@ -42,7 +42,12 @@ const userRateLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: Number(process.env.USER_RATE_LIMIT_MAX || 600),
   keyGenerator: (req) => extractActorKey(req),
-  skip: (req) => req.path === '/health' || req.path === '/readiness' || req.path === '/launch-readiness',
+  // Tracking beacons are guarded by the dedicated analytics ingest limiter;
+  // they must not eat into the account's normal request budget.
+  skip: (req) => req.path === '/health'
+    || req.path === '/readiness'
+    || req.path === '/launch-readiness'
+    || (req.method === 'POST' && (req.path === '/analytics/visit' || req.path === '/analytics/event')),
   message: {
     error: 'Too many requests from this account. Please slow down and try again shortly.',
     code: 'USER_RATE_LIMIT_EXCEEDED',

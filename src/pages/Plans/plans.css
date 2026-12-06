@@ -1,12 +1,12 @@
 .wn-plans-page {
-  --plans-ink: #0a2b24;
-  --plans-green: #0f6b4f;
-  --plans-green-2: #168363;
-  --plans-mint: #e8f6ef;
-  --plans-gold: #c8943c;
-  --plans-cream: #fbf8f0;
-  background: #fbfdfb;
-  color: var(--plans-ink);
+  --plans-ink: var(--wn-heading);
+  --plans-green: var(--wn-emerald);
+  --plans-green-2: var(--wn-emerald-hover);
+  --plans-mint: var(--wn-mint-soft);
+  --plans-gold: var(--wn-gold);
+  --plans-cream: var(--wn-ivory);
+  background: var(--wn-bg);
+  color: var(--wn-text-primary);
 }
 
 .wn-plans-container {
@@ -61,7 +61,7 @@
   gap: 8px;
   padding: 8px 12px;
   border: 1px solid rgba(255,255,255,.18);
-  border-radius: 999px;
+  border-radius: var(--wn-radius-pill);
   background: rgba(255,255,255,.08);
   color: #f6d999;
   font-size: 13px;
@@ -120,7 +120,7 @@
   min-width: 145px;
   padding: 15px 18px;
   border: 1px solid rgba(255,255,255,.32);
-  border-radius: 22px;
+  border-radius: var(--wn-radius-lg);
   background: rgba(255,255,255,.94);
   color: var(--plans-ink);
   box-shadow: 0 22px 50px rgba(0,0,0,.2);
@@ -132,8 +132,8 @@
 .wn-plans-hero__price small,
 .wn-plans-hero__price span {
   display: block;
-  color: #668079;
-  font-size: 11px;
+  color: var(--wn-text-secondary);
+  font-size: var(--wn-text-2xs);
   font-weight: 800;
 }
 
@@ -162,7 +162,7 @@
   gap: 18px;
   padding: 15px;
   border: 1px solid #e1ebe6;
-  border-radius: 24px;
+  border-radius: var(--wn-radius-xl);
   background: rgba(255,255,255,.98);
   box-shadow: 0 20px 60px rgba(13, 74, 56, .11);
 }
@@ -180,7 +180,7 @@
   min-height: 62px;
   padding: 10px 15px;
   border: 1px solid transparent;
-  border-radius: 16px;
+  border-radius: var(--wn-radius-md);
   background: transparent;
   color: #597069;
   text-align: start;
@@ -190,7 +190,7 @@
 
 .wn-plans-segment button span { display: grid; gap: 2px; }
 .wn-plans-segment button strong { color: #153b31; font-size: 14px; }
-.wn-plans-segment button small { font-size: 11px; }
+.wn-plans-segment button small { font-size: var(--wn-text-2xs); }
 .wn-plans-segment button.is-active {
   border-color: #cfe8dc;
   background: #eff9f4;
@@ -207,7 +207,7 @@
   align-items: center;
   gap: 7px;
   padding: 6px;
-  border-radius: 15px;
+  border-radius: var(--wn-radius-md);
   background: #f2f6f4;
 }
 
@@ -222,7 +222,7 @@
   min-height: var(--wn-control-md);
   padding: 8px 13px;
   border: 0;
-  border-radius: 11px;
+  border-radius: var(--wn-radius-sm);
   background: transparent;
   color: #536b64;
   font-size: 12px;
@@ -243,7 +243,7 @@
   margin-top: 20px;
   padding: 16px 18px;
   border: 1px solid #cfe8dc;
-  border-radius: 18px;
+  border-radius: var(--wn-radius-lg);
   background: #eff9f4;
   color: #0f6b4f;
 }
@@ -268,7 +268,7 @@
   margin-top: 20px;
   padding: 20px 24px;
   border: 1px solid #f0dfe3;
-  border-radius: 24px;
+  border-radius: var(--wn-radius-xl);
   background: linear-gradient(110deg, #fff7f8, #fff 58%, #f9f1ec);
 }
 
@@ -277,19 +277,19 @@
   height: 46px;
   display: grid;
   place-items: center;
-  border-radius: 15px;
+  border-radius: var(--wn-radius-md);
   background: #fff;
   color: #a95068;
   box-shadow: 0 9px 24px rgba(135,65,83,.11);
 }
 
 .wn-plans-women-banner span {
-  color: #a95068;
-  font-size: 12px;
+  color: var(--wn-women-accent, #9e425a);
+  font-size: var(--wn-text-xs);
   font-weight: 900;
 }
-.wn-plans-women-banner h2 { margin: 2px 0 3px; font-size: 20px; }
-.wn-plans-women-banner p { color: #6e7774; font-size: 13px; }
+.wn-plans-women-banner h2 { margin: 2px 0 3px; font-size: var(--wn-text-xl); color: var(--wn-heading); }
+.wn-plans-women-banner p { color: var(--wn-text-secondary); font-size: var(--wn-text-sm); }
 .wn-plans-women-banner > img { width: 184px; height: 104px; object-fit: cover; object-position: center 22%; border-radius: var(--wn-radius-md); box-shadow: var(--wn-shadow-sm); }
 
 .wn-plans-catalog { padding: 70px 0 82px; }
@@ -298,9 +298,9 @@
   max-width: 720px;
   margin-bottom: 28px;
 }
-.wn-plans-heading > span { color: #b17f2c; font-size: 12px; font-weight: 900; letter-spacing: .06em; }
-.wn-plans-heading h2 { margin: 5px 0 8px; font-size: clamp(29px, 4vw, 45px); line-height: 1.15; }
-.wn-plans-heading p { color: #667a74; line-height: 1.8; font-size: 14px; }
+.wn-plans-heading > span { color: var(--wn-text-gold); font-size: var(--wn-text-xs); font-weight: 800; letter-spacing: .04em; }
+.wn-plans-heading h2 { margin: 5px 0 8px; font-size: clamp(29px, 4vw, 45px); line-height: 1.15; color: var(--wn-heading); }
+.wn-plans-heading p { color: var(--wn-text-secondary); line-height: 1.8; font-size: var(--wn-text-sm); }
 
 .wn-plans-grid {
   display: grid;
@@ -315,7 +315,7 @@
   display: flex;
   flex-direction: column;
   border: 1px solid #dfebe5;
-  border-radius: 26px;
+  border-radius: var(--wn-radius-xl);
   background: #fff;
   box-shadow: 0 12px 36px rgba(10, 64, 48, .07);
   transition: transform .22s ease, box-shadow .22s ease, border-color .22s ease;
@@ -361,11 +361,11 @@
   position: absolute;
   inset: 14px auto auto 14px;
   padding: 7px 10px;
-  border-radius: 999px;
+  border-radius: var(--wn-radius-pill);
   background: rgba(255,255,255,.93);
   color: #0c674c;
   box-shadow: 0 8px 18px rgba(8,62,47,.1);
-  font-size: 11px;
+  font-size: var(--wn-text-2xs);
   font-weight: 900;
 }
 [dir="rtl"] .wn-plan-card__badge { inset: 14px 14px auto auto; }
@@ -416,10 +416,10 @@
   display: flex;
   justify-content: space-between;
   gap: 12px;
-  color: #b17f2c;
+  color: var(--wn-text-gold);
 }
-.wn-plan-card__title span { color: #71817c; font-size: 11px; font-weight: 800; }
-.wn-plan-card__title h3 { margin-top: 3px; color: #143a30; font-size: 18px; }
+.wn-plan-card__title span { color: var(--wn-text-secondary); font-size: var(--wn-text-2xs); font-weight: 800; }
+.wn-plan-card__title h3 { margin-top: 3px; color: var(--wn-heading); font-size: var(--wn-text-lg); }
 
 .wn-plan-card__duration {
   display: flex;
@@ -427,22 +427,22 @@
   gap: 7px;
   margin-top: 16px;
   padding: 9px 11px;
-  border: 1px solid #e3eee9;
-  border-radius: 12px;
-  background: #fbfdfc;
-  color: #62756f;
-  font-size: 11px;
+  border: 1px solid var(--wn-border);
+  border-radius: var(--wn-radius-md);
+  background: var(--wn-surface-soft);
+  color: var(--wn-text-secondary);
+  font-size: var(--wn-text-2xs);
 }
 
 .wn-plan-card__duration svg {
   flex: 0 0 auto;
-  color: #0f6b4f;
+  color: var(--wn-emerald);
 }
 
 .wn-plan-card__duration strong {
   margin-inline-start: auto;
-  color: #143a30;
-  font-size: 12px;
+  color: var(--wn-heading);
+  font-size: var(--wn-text-xs);
 }
 
 .wn-plan-card__price {
@@ -451,23 +451,23 @@
   gap: 6px;
   margin: 18px 0 12px;
 }
-.wn-plan-card__price > span { padding-bottom: 6px; color: #7b8984; font-size: 12px; font-weight: 800; }
-.wn-plan-card__price > strong { font-size: 48px; line-height: .9; color: #0e6e51; letter-spacing: -.04em; }
+.wn-plan-card__price > span { padding-bottom: 6px; color: var(--wn-text-secondary); font-size: var(--wn-text-xs); font-weight: 800; }
+.wn-plan-card__price > strong { font-size: 48px; line-height: .9; color: var(--wn-emerald); letter-spacing: -.04em; }
 .wn-plan-card__price > div { display: grid; padding-bottom: 2px; }
-.wn-plan-card__price b { font-size: 12px; color: #173c32; }
-.wn-plan-card__price small { color: #7b8984; font-size: 10px; }
+.wn-plan-card__price b { font-size: var(--wn-text-xs); color: var(--wn-heading); }
+.wn-plan-card__price small { color: var(--wn-text-tertiary); font-size: var(--wn-text-2xs); }
 
 .wn-plan-card__monthly {
   display: flex;
   justify-content: space-between;
   gap: 10px;
   padding: 10px 12px;
-  border-radius: 13px;
-  background: #f3f8f5;
-  font-size: 11px;
+  border-radius: var(--wn-radius-md);
+  background: var(--wn-surface-soft);
+  font-size: var(--wn-text-2xs);
 }
-.wn-plan-card__monthly span { color: #71817c; }
-.wn-plan-card__monthly strong { color: #143a30; }
+.wn-plan-card__monthly span { color: var(--wn-text-secondary); }
+.wn-plan-card__monthly strong { color: var(--wn-heading); }
 
 .wn-plan-card ul {
   display: grid;
@@ -500,7 +500,7 @@
   align-items: center;
   justify-content: center;
   gap: 8px;
-  border-radius: 14px;
+  border-radius: var(--wn-radius-md);
   background: #0f6b4f;
   color: #fff !important;
   font-size: 13px;
@@ -518,12 +518,12 @@
   margin-top: 22px;
   padding: 17px 20px;
   border: 1px solid #e0ebe6;
-  border-radius: 18px;
+  border-radius: var(--wn-radius-lg);
   background: #fff;
 }
-.wn-plans-note > svg { color: #b17f2c; flex: 0 0 auto; }
-.wn-plans-note strong { font-size: 13px; }
-.wn-plans-note p { margin-top: 3px; color: #6d7d78; font-size: 12px; line-height: 1.7; }
+.wn-plans-note > svg { color: var(--wn-text-gold); flex: 0 0 auto; }
+.wn-plans-note strong { font-size: var(--wn-text-sm); color: var(--wn-heading); }
+.wn-plans-note p { margin-top: 3px; color: var(--wn-text-secondary); font-size: var(--wn-text-xs); line-height: 1.7; }
 
 .wn-plans-bottom-cta {
   padding: 22px 0 58px;
@@ -534,7 +534,7 @@
   justify-content: space-between;
   gap: 28px;
   padding: 30px 34px;
-  border-radius: 28px;
+  border-radius: var(--wn-radius-xl);
   background:
     radial-gradient(circle at 85% 18%, rgba(217,179,89,.2), transparent 30%),
     linear-gradient(135deg, #082e26, #0d624b);
@@ -549,7 +549,7 @@
   align-items: center;
   gap: 8px;
   padding: 0 18px;
-  border-radius: 14px;
+  border-radius: var(--wn-radius-md);
   background: #fff;
   color: #0a563f !important;
   font-size: 13px;
@@ -580,7 +580,7 @@
   .wn-plans-hero__price { transform: scale(.88); transform-origin: bottom right; }
   [dir="rtl"] .wn-plans-hero__price { transform-origin: bottom left; }
   .wn-plans-control-shell { margin-top: -14px; }
-  .wn-plans-controls { padding: 10px; border-radius: 18px; }
+  .wn-plans-controls { padding: 10px; border-radius: var(--wn-radius-lg); }
   .wn-plans-segment { grid-template-columns: 1fr; }
   .wn-plans-frequency { width: 100%; justify-content: space-between; overflow-x: auto; }
   .wn-plans-frequency > span { white-space: nowrap; }
@@ -601,7 +601,7 @@
 .wn-plans-compare {
   margin-top: 38px;
   border: 1px solid #dfebe5;
-  border-radius: 24px;
+  border-radius: var(--wn-radius-xl);
   background: #fff;
   overflow: hidden;
   box-shadow: 0 12px 34px rgba(10, 64, 48, .05);
@@ -668,10 +668,10 @@
 
 .wn-plans-compare__tag {
   padding: 2px 8px;
-  border-radius: 999px;
-  background: #e3f4ec;
-  color: #0f6b4f;
-  font-size: 10px;
+  border-radius: var(--wn-radius-pill);
+  background: var(--wn-emerald-soft);
+  color: var(--wn-badge-emerald-text);
+  font-size: var(--wn-text-2xs);
   font-weight: 800;
 }
 

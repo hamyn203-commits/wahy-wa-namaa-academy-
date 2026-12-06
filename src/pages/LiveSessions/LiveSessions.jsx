@@ -168,7 +168,7 @@ export default function LiveSessions() {
         </div>
       </div>
 
-      <main className="live-sessions-main">
+      <main id="main-content" tabIndex={-1} className="live-sessions-main">
         {loading ? (
           <div className="sessions-grid" role="status" aria-busy="true" aria-label={t.common.loading}>
             {[0, 1, 2].map((idx) => (

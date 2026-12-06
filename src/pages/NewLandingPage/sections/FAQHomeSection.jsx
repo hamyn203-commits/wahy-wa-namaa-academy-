@@ -56,36 +56,41 @@ export default function FAQHomeSection() {
   };
 
   return (
-    <section className="wn-home-section wn-home-section--white" id="faq">
+    <section aria-labelledby="wn-heading-faq" className="wn-home-section wn-home-section--white" id="faq">
       <div className="page-container">
         <div className="wn-approved-section-heading">
           <span className="wn-approved-eyebrow"><HelpCircle size={14} aria-hidden="true" /> {copy.eyebrow}</span>
-          <h2>{t.faq?.title || copy.title}</h2>
+          <h2 id="wn-heading-faq">{t.faq?.title || copy.title}</h2>
           <p>{t.faq?.subtitle || copy.subtitle}</p>
         </div>
 
         <div className="wn-home-faq">
           <div className="wn-faq-controls">
-            <div className="wn-faq-search">
-              <Search size={18} className="wn-faq-search__icon" aria-hidden="true" />
-              <input
-                type="search"
-                value={query}
-                onChange={(event) => handleQueryChange(event.target.value)}
-                placeholder={t.faq?.searchPlaceholder || copy.searchPlaceholder}
-                aria-label={t.faq?.searchPlaceholder || copy.searchPlaceholder}
-                className="input-field wn-faq-search__input"
-              />
-              {searching && (
-                <button
-                  type="button"
-                  onClick={() => handleQueryChange('')}
-                  aria-label={copy.clearSearch}
-                  className="wn-faq-search__clear"
-                >
-                  <X size={15} aria-hidden="true" />
-                </button>
-              )}
+            <div className="wn-faq-search-field">
+              <label htmlFor="wn-faq-search-input" className="wn-faq-search__label">
+                {copy.searchLabel || t.faq?.searchPlaceholder || copy.searchPlaceholder}
+              </label>
+              <div className="wn-faq-search">
+                <Search size={18} className="wn-faq-search__icon" aria-hidden="true" />
+                <input
+                  id="wn-faq-search-input"
+                  type="search"
+                  value={query}
+                  onChange={(event) => handleQueryChange(event.target.value)}
+                  placeholder={t.faq?.searchPlaceholder || copy.searchPlaceholder}
+                  className="input-field wn-faq-search__input"
+                />
+                {searching && (
+                  <button
+                    type="button"
+                    onClick={() => handleQueryChange('')}
+                    aria-label={copy.clearSearch}
+                    className="wn-faq-search__clear"
+                  >
+                    <X size={15} aria-hidden="true" />
+                  </button>
+                )}
+              </div>
             </div>
 
             <div className="wn-faq-topics" role="group" aria-label={copy.topicsAria}>

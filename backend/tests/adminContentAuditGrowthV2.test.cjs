@@ -166,6 +166,7 @@ test('Audit search, Careers status validation/audit, and Donations search enforc
   const origReady = Object.getOwnPropertyDescriptor(mongoose.connection, 'readyState');
   const origUserFindById = User.findById;
   const origAuditFind = AdminAuditLog.find;
+  const origAuditCount = AdminAuditLog.countDocuments;
   const origAuditCreate = AdminAuditLog.create;
   const origAppFind = JobApplication.find;
   const origAppCount = JobApplication.countDocuments;
@@ -190,6 +191,7 @@ test('Audit search, Careers status validation/audit, and Donations search enforc
     capturedAuditFilter = filter;
     return makeQuery([{ _id: new mongoose.Types.ObjectId(), action: 'course.updated', entityType: 'course' }]);
   };
+  AdminAuditLog.countDocuments = async () => 1;
   AdminAuditLog.create = async (doc) => {
     audits.push(doc);
     return doc;
@@ -249,6 +251,7 @@ test('Audit search, Careers status validation/audit, and Donations search enforc
     if (origReady) Object.defineProperty(mongoose.connection, 'readyState', origReady);
     User.findById = origUserFindById;
     AdminAuditLog.find = origAuditFind;
+    AdminAuditLog.countDocuments = origAuditCount;
     AdminAuditLog.create = origAuditCreate;
     JobApplication.find = origAppFind;
     JobApplication.countDocuments = origAppCount;

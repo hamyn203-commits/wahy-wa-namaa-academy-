@@ -1,5 +1,6 @@
 const { safeErrorMessage } = require('../utils/safeError');
 const express = require('express');
+const mongoose = require('mongoose');
 const router = express.Router();
 const crypto = require('crypto');
 const multer = require('multer');
@@ -66,7 +67,6 @@ const upload = multer({
   },
 });
 
-const mongoose = require('mongoose');
 const { isMockMode } = require('../config/runtime');
 const isDBConnected = () => mongoose.connection.readyState === 1;
 const {
@@ -144,12 +144,29 @@ router.get('/', protect, authorize('admin'), (_req, res) => {
   res.json({ ok: true, module: 'admin', version: 2 });
 });
 
+/**
+ * L-09: never let a failed metric masquerade as a reassuring zero.
+ * Resolves to `{ ok: true, value }` or `{ ok: false, value: null, error }`.
+ */
+function settleCount(promise) {
+  return Promise.resolve(promise).then(
+    (value) => ({ ok: true, value: Number(value) || 0 }),
+    (error) => ({
+      ok: false,
+      value: null,
+      error: String(error?.message || error || 'query-failed').slice(0, 200),
+    })
+  );
+}
+
 router.get('/command-center', protect, authorize('admin'), async (req, res) => {
   if (isMockMode && !isDBConnected()) {
     return res.json({
       summary: {
         totalPendingActions: 0,
         criticalActions: 0,
+        degraded: false,
+        partialErrors: [],
       },
       livePulse: {
         liveRoomsNow: 0,
@@ -221,24 +238,38 @@ router.get('/command-center', protect, authorize('admin'), async (req, res) => {
         .lean(),
       require('../models/TrialRequest').countDocuments({ status: 'pending' }),
       StudentSubscription.countDocuments({ status: 'awaiting_placement' }),
-      Promise.resolve(SupportMessage.countDocuments({ senderRole: 'student', readAt: null })).catch(() => 0),
-      Promise.resolve(
+      settleCount(SupportMessage.countDocuments({ senderRole: 'student', readAt: null })),
+      settleCount(
         StudentSubscription.countDocuments({
           status: 'active',
           sessionsRemaining: { $gt: 0, $lte: 2 },
         })
-      ).catch(() => 0),
-      Promise.resolve(LiveSession.countDocuments({ isLive: true, endedAt: null })).catch(() => 0),
-      Promise.resolve(
+      ),
+      settleCount(LiveSession.countDocuments({ isLive: true, endedAt: null })),
+      settleCount(
         Session.countDocuments({ scheduledAt: { $gte: startOfToday, $lt: endOfToday } })
-      ).catch(() => 0),
-      Promise.resolve(
+      ),
+      settleCount(
         Session.countDocuments({
           scheduledAt: { $gte: startOfToday, $lt: endOfToday },
           status: 'completed',
         })
-      ).catch(() => 0),
+      ),
     ]);
+
+    // L-09: a failing metric must surface as "unknown" (null), never as a reassuring 0.
+    const partialErrors = [];
+    const readSettledCount = (entry, metric) => {
+      if (!entry) return null;
+      if (entry.ok) return entry.value;
+      partialErrors.push({ metric, error: entry.error });
+      return null;
+    };
+    const unreadSupportMessagesValue = readSettledCount(unreadSupportMessages, 'unreadSupportMessages');
+    const lowBalanceSubscriptionsValue = readSettledCount(lowBalanceSubscriptions, 'lowBalanceSubscriptions');
+    const liveRoomsNowValue = readSettledCount(liveRoomsNow, 'liveRoomsNow');
+    const todaySessionsTotalValue = readSettledCount(todaySessionsTotal, 'todaySessionsTotal');
+    const todaySessionsCompletedValue = readSettledCount(todaySessionsCompleted, 'todaySessionsCompleted');
 
     const actions = [
       {
@@ -265,8 +296,8 @@ router.get('/command-center', protect, authorize('admin'), async (req, res) => {
       {
         id: 'support-unread',
         label: 'محادثات دعم طلاب غير مقروءة',
-        count: unreadSupportMessages,
-        severity: unreadSupportMessages ? 'high' : 'ok',
+        count: unreadSupportMessagesValue,
+        severity: unreadSupportMessagesValue ? 'high' : 'ok',
         actionUrl: '/admin?tab=messages',
       },
       {
@@ -314,8 +345,8 @@ router.get('/command-center', protect, authorize('admin'), async (req, res) => {
       {
         id: 'low-balance-subscriptions',
         label: 'باقات طلاب قاربت على النفاد (حصتان أو أقل)',
-        count: lowBalanceSubscriptions,
-        severity: lowBalanceSubscriptions ? 'medium' : 'ok',
+        count: lowBalanceSubscriptionsValue,
+        severity: lowBalanceSubscriptionsValue ? 'medium' : 'ok',
         actionUrl: '/admin/subscriptions',
       },
     ];
@@ -329,15 +360,19 @@ router.get('/command-center', protect, authorize('admin'), async (req, res) => {
       summary: {
         totalPendingActions,
         criticalActions,
+        degraded: partialErrors.length > 0,
+        partialErrors,
       },
       livePulse: {
-        liveRoomsNow: Number(liveRoomsNow || 0),
-        todaySessionsTotal: Number(todaySessionsTotal || 0),
-        todaySessionsCompleted: Number(todaySessionsCompleted || 0),
-        unreadSupportMessages: Number(unreadSupportMessages || 0),
+        liveRoomsNow: liveRoomsNowValue,
+        todaySessionsTotal: todaySessionsTotalValue,
+        todaySessionsCompleted: todaySessionsCompletedValue,
+        unreadSupportMessages: unreadSupportMessagesValue,
         newContactMessages: Number(newMessages || 0),
-        lowBalanceSubscriptions: Number(lowBalanceSubscriptions || 0),
+        lowBalanceSubscriptions: lowBalanceSubscriptionsValue,
       },
+      degraded: partialErrors.length > 0,
+      partialErrors,
       actions,
       recentTeachers,
       recentAudit: recentAudit.map((entry) => ({
@@ -1015,13 +1050,20 @@ router.get('/audit', protect, authorize('admin'), async (req, res) => {
     }
 
     const limit = Math.max(1, Math.min(300, Number(req.query.limit) || 150));
-    const entries = await AdminAuditLog.find(filter)
-      .populate('actor', 'name email')
-      .sort({ createdAt: -1 })
-      .limit(limit)
-      .lean();
+    const canCount = mongoose.connection.readyState === 1 || AdminAuditLog.countDocuments !== mongoose.Model.countDocuments;
+    const [entries, totalCount] = await Promise.all([
+      AdminAuditLog.find(filter)
+        .populate('actor', 'name email')
+        .sort({ createdAt: -1 })
+        .limit(limit)
+        .lean(),
+      canCount ? AdminAuditLog.countDocuments(filter) : Promise.resolve(null),
+    ]);
 
-    return res.json({ entries, total: Array.isArray(entries) ? entries.length : 0 });
+    return res.json({
+      entries,
+      total: typeof totalCount === 'number' ? totalCount : (Array.isArray(entries) ? entries.length : 0),
+    });
   } catch (error) {
     return res.status(500).json({ error: safeErrorMessage(error, 500) });
   }
@@ -1058,10 +1100,47 @@ router.get('/stats', protect, authorize('admin'), async (req, res) => {
       GroupCircle.countDocuments({ status: { $ne: 'completed' } }),
       TrialRequest.countDocuments({ status: 'pending' }),
     ]);
-    const earningsAgg = await Session.aggregate([
-      { $match: { status: 'completed', 'earnings.amount': { $gt: 0 } } },
-      { $group: { _id: null, total: { $sum: '$earnings.amount' } } },
+    const completedAgg = await Session.aggregate([
+      { $match: { status: 'completed' } },
+      {
+        $group: {
+          _id: null,
+          totalMinutes: { $sum: { $ifNull: ['$duration', 60] } },
+          totalEarnings: {
+            $sum: {
+              $cond: [{ $gt: ['$earnings.amount', 0] }, '$earnings.amount', 0],
+            },
+          },
+        },
+      },
     ]);
+    const totalMinutes = Number(completedAgg[0]?.totalMinutes) || 0;
+    const totalHours = Math.round((totalMinutes / 60) * 10) / 10;
+
+    // CMD-01: `totalEarnings` is the teachers' cost, not the academy's revenue.
+    // Collected revenue is the money actually settled through Payment.
+    const revenueByCurrency = { EGP: 0, USD: 0 };
+    const canAggregatePayments = (
+      mongoose.connection.readyState === 1
+      || Payment.aggregate !== mongoose.Model.aggregate
+    ) && typeof Payment.aggregate === 'function';
+    if (canAggregatePayments) {
+      try {
+        const revenueAgg = await Payment.aggregate([
+          { $match: { status: 'succeeded' } },
+          { $group: { _id: '$currency', totalMinor: { $sum: '$amountMinor' } } },
+        ]);
+        for (const row of revenueAgg || []) {
+          const currency = row?._id === 'USD' ? 'USD' : 'EGP';
+          revenueByCurrency[currency] = Math.round(Number(row?.totalMinor) || 0) / 100;
+        }
+      } catch (revenueError) {
+        // Degraded: expose null rather than a fake zero.
+        revenueByCurrency.EGP = null;
+        revenueByCurrency.USD = null;
+      }
+    }
+
     res.json({
       totalStudents,
       totalTeachers: approvedTeachers,
@@ -1071,8 +1150,10 @@ router.get('/stats', protect, authorize('admin'), async (req, res) => {
       pendingTeachers,
       totalCircles,
       pendingTrials,
-      totalHours: Math.round(totalSessions * 0.75),
-      totalEarnings: earningsAgg[0]?.total || 0,
+      totalHours,
+      totalEarnings: completedAgg[0]?.totalEarnings || 0,
+      totalTeacherEarnings: completedAgg[0]?.totalEarnings || 0,
+      revenueByCurrency,
     });
   } catch (error) {
     res.status(500).json({ error: safeErrorMessage(error, 500) });
@@ -1130,7 +1211,8 @@ router.get('/teachers/directory', protect, authorize('admin'), async (req, res) 
     const visibility = ['public', 'hidden'].includes(req.query.visibility) ? req.query.visibility : 'all';
     const q = String(req.query.q || '').trim().slice(0, 120);
     const page = Math.max(1, Math.min(10000, Number.parseInt(req.query.page, 10) || 1));
-    const limit = Math.max(1, Math.min(60, Number.parseInt(req.query.limit, 10) || 24));
+    // OPS-03: the previous ceiling of 60 silently hid every teacher beyond the sixtieth.
+    const limit = Math.max(1, Math.min(200, Number.parseInt(req.query.limit, 10) || 24));
 
     if (isMockMode && !isDBConnected()) {
       const allTeachers = getMockTeachers().map((t) => ({
@@ -1176,6 +1258,7 @@ router.get('/teachers/directory', protect, authorize('admin'), async (req, res) 
         page,
         limit,
         pages: Math.max(1, Math.ceil(total / limit)),
+        hasMore: page * limit < total,
         counts,
       });
     }
@@ -1309,6 +1392,9 @@ router.get('/teachers/directory', protect, authorize('admin'), async (req, res) 
       page,
       limit,
       pages: Math.max(1, Math.ceil(total / limit)),
+      // OPS-03: callers can tell the difference between "these are all of them"
+      // and "there are more than we returned".
+      hasMore: page * limit < total,
       counts: {
         approved: approvedCount,
         pendingReview: pendingReviewCount,
@@ -2069,114 +2155,206 @@ router.put('/teachers/:id', protect, authorize('admin'), async (req, res) => {
 });
 
 router.delete('/teachers/:id', protect, authorize('admin'), async (req, res) => {
+  if (isMockMode && !isDBConnected()) {
+    const mockTeacher = findMockTeacherById(req.params.id);
+    if (!mockTeacher) return res.status(404).json({ error: 'المعلم غير موجود' });
+    const userId = mockTeacher.user?._id || mockTeacher.user;
+    deleteMockTeacher(req.params.id);
+    if (userId) deleteMockUser(userId);
+    return res.json({ success: true, deletedId: String(req.params.id) });
+  }
+
+  if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+    return res.status(400).json({ error: 'معرف المعلم غير صالح', code: 'INVALID_TEACHER_ID' });
+  }
+
+  const replacementTeacherId = req.body?.replacementTeacherId || undefined;
+  if (replacementTeacherId && !mongoose.Types.ObjectId.isValid(replacementTeacherId)) {
+    return res.status(400).json({ error: 'معرف المعلم البديل غير صالح', code: 'INVALID_REPLACEMENT_TEACHER_ID' });
+  }
+  const forceDelete = req.body?.force === true;
+  const deleteReason = String(req.body?.reason || '').trim();
+
+  if (forceDelete && !deleteReason) {
+    return res.status(400).json({
+      error: 'يجب إدخال سبب واضح عند الحذف الشامل لحساب المعلم',
+      code: 'FORCE_DELETE_REASON_REQUIRED',
+    });
+  }
+
+  const dbSession = await mongoose.startSession();
+  let deletedTeacherId = null;
+  let assetsToPurge = [];
+
   try {
-    if (isMockMode && !isDBConnected()) {
-      const mockTeacher = findMockTeacherById(req.params.id);
-      if (!mockTeacher) return res.status(404).json({ error: 'المعلم غير موجود' });
-      const userId = mockTeacher.user?._id || mockTeacher.user;
-      deleteMockTeacher(req.params.id);
-      if (userId) deleteMockUser(userId);
-      return res.json({ success: true, deletedId: String(req.params.id) });
-    }
-    const teacher = await Teacher.findById(req.params.id)
-      .select('+storageOwner documents media personalInfo status user isVerified')
-      .populate('user', 'name email role');
-    if (!teacher) return res.status(404).json({ error: 'المعلم غير موجود' });
+    await dbSession.withTransaction(async () => {
+      const teacher = await Teacher.findById(req.params.id)
+        .select('+storageOwner documents media personalInfo status user isVerified')
+        .populate('user', 'name email role')
+        .session(dbSession);
+      if (!teacher) {
+        const err = new Error('المعلم غير موجود');
+        err.httpStatus = 404;
+        err.payload = { error: 'المعلم غير موجود' };
+        throw err;
+      }
 
-    const replacementTeacherId = req.body?.replacementTeacherId || req.query?.replacementTeacherId;
-    const forceDelete = Boolean(req.body?.force || req.query?.force === 'true');
-    const teacherCircles = await GroupCircle.find({ teacher: teacher._id });
+      const teacherCircles = await GroupCircle.find({ teacher: teacher._id }).session(dbSession);
 
-    if (teacherCircles.length > 0) {
-      if (replacementTeacherId) {
-        if (String(replacementTeacherId) === String(teacher._id)) {
-          return res.status(400).json({ error: 'لا يمكن تعيين نفس المعلم المحذوف كبديل' });
-        }
-        const replacement = await Teacher.findById(replacementTeacherId);
-        if (!replacement) {
-          return res.status(404).json({ error: 'المعلم البديل غير موجود' });
-        }
-        if (replacement.status !== 'approved' || replacement.isVerified !== true) {
-          return res.status(409).json({
-            error: 'يجب أن يكون المعلم البديل معتمداً وموثقاً قبل نقل الحلقات إليه',
-            code: 'REPLACEMENT_TEACHER_NOT_APPROVED',
-          });
-        }
-        for (const circle of teacherCircles) {
-          try {
-            assertGenderAndAgeCompatibility({
-              teacher: replacement,
-              circleGender: circle.gender,
-              section: circle.subscriptionSection,
-            });
-          } catch (safeguardErr) {
-            return res.status(409).json({
-              error: safeguardErr.publicMessage || 'جنس المعلم البديل غير متوافق مع جنس إحدى الحلقات المسجلة',
-              code: 'GENDER_SEPARATION_VIOLATION',
-            });
+      if (teacherCircles.length > 0) {
+        if (replacementTeacherId) {
+          if (String(replacementTeacherId) === String(teacher._id)) {
+            const err = new Error('لا يمكن تعيين نفس المعلم المحذوف كبديل');
+            err.httpStatus = 400;
+            err.payload = { error: 'لا يمكن تعيين نفس المعلم المحذوف كبديل' };
+            throw err;
           }
+          const replacement = await Teacher.findById(replacementTeacherId).session(dbSession);
+          if (!replacement) {
+            const err = new Error('المعلم البديل غير موجود');
+            err.httpStatus = 404;
+            err.payload = { error: 'المعلم البديل غير موجود' };
+            throw err;
+          }
+          if (replacement.status !== 'approved' || replacement.isVerified !== true) {
+            const err = new Error('يجب أن يكون المعلم البديل معتمداً وموثقاً قبل نقل الحلقات إليه');
+            err.httpStatus = 409;
+            err.payload = {
+              error: 'يجب أن يكون المعلم البديل معتمداً وموثقاً قبل نقل الحلقات إليه',
+              code: 'REPLACEMENT_TEACHER_NOT_APPROVED',
+            };
+            throw err;
+          }
+          for (const circle of teacherCircles) {
+            try {
+              assertGenderAndAgeCompatibility({
+                teacher: replacement,
+                circleGender: circle.gender,
+                section: circle.subscriptionSection,
+              });
+            } catch (safeguardErr) {
+              const err = new Error(safeguardErr.publicMessage || 'جنس المعلم البديل غير متوافق مع جنس إحدى الحلقات المسجلة');
+              err.httpStatus = 409;
+              err.payload = {
+                error: safeguardErr.publicMessage || 'جنس المعلم البديل غير متوافق مع جنس إحدى الحلقات المسجلة',
+                code: 'GENDER_SEPARATION_VIOLATION',
+              };
+              throw err;
+            }
+          }
+          await GroupCircle.updateMany(
+            { teacher: teacher._id },
+            { $set: { teacher: replacement._id } },
+            { session: dbSession }
+          );
+          await Session.updateMany(
+            { teacher: teacher._id, status: { $in: ['pending', 'accepted', 'scheduled'] } },
+            { $set: { teacher: replacement._id } },
+            { session: dbSession }
+          );
+        } else {
+          const activeWithStudents = teacherCircles.filter((c) => Array.isArray(c.students) && c.students.length > 0);
+          if (activeWithStudents.length > 0 && !forceDelete) {
+            const err = new Error('TEACHER_HAS_ACTIVE_CIRCLES');
+            err.httpStatus = 409;
+            err.payload = {
+              error: `لا يمكن حذف المعلم لأن لديه ${activeWithStudents.length} حلقة مسجل بها طلاب. يمكنك تغيير معلم الحلقة أولاً أو تأكيد الحذف الشامل.`,
+              code: 'TEACHER_HAS_ACTIVE_CIRCLES',
+              circlesCount: activeWithStudents.length,
+            };
+            throw err;
+          }
+          const circleIds = teacherCircles.map((c) => c._id);
+          await User.updateMany(
+            { circle: { $in: circleIds } },
+            { $unset: { circle: 1 } },
+            { session: dbSession }
+          );
+          await StudentSubscription.updateMany(
+            { circle: { $in: circleIds }, status: { $in: ['placed', 'active', 'paused'] } },
+            { $set: { circle: null, status: 'awaiting_placement' } },
+            { session: dbSession }
+          );
+          await GroupCircle.deleteMany({ _id: { $in: circleIds } }, { session: dbSession });
         }
-        await GroupCircle.updateMany({ teacher: teacher._id }, { $set: { teacher: replacement._id } });
-      } else {
-        const activeWithStudents = teacherCircles.filter((c) => Array.isArray(c.students) && c.students.length > 0);
-        if (activeWithStudents.length > 0 && !forceDelete) {
-          return res.status(409).json({
-            error: `لا يمكن حذف المعلم لأن لديه ${activeWithStudents.length} حلقة مسجل بها طلاب. يمكنك تغيير معلم الحلقة أولاً أو تأكيد الحذف الشامل.`,
-            code: 'TEACHER_HAS_ACTIVE_CIRCLES',
-            circlesCount: activeWithStudents.length,
-          });
-        }
-        const circleIds = teacherCircles.map((c) => c._id);
-        await User.updateMany({ circle: { $in: circleIds } }, { $unset: { circle: 1 } });
-        await StudentSubscription.updateMany(
-          { circle: { $in: circleIds }, status: { $in: ['placed', 'active', 'paused'] } },
-          { $set: { circle: null, status: 'awaiting_placement' } }
+      }
+
+      await StudentSubscription.updateMany(
+        { preferredTeacher: teacher._id },
+        { $set: { preferredTeacher: null } },
+        { session: dbSession }
+      );
+      if (!replacementTeacherId) {
+        await Session.updateMany(
+          { teacher: teacher._id, status: { $in: ['pending', 'accepted', 'scheduled'] } },
+          { $set: { status: 'cancelled' } },
+          { session: dbSession }
         );
-        await GroupCircle.deleteMany({ _id: { $in: circleIds } });
+      }
+
+      const teacherId = String(teacher._id);
+      const teacherName = teacher.personalInfo?.fullName || teacher.user?.name || '';
+      const teacherEmail = teacher.user?.email || '';
+      const linkedUserId = teacher.user?._id || teacher.user;
+
+      try {
+        const { resolveOwnedTeacherAssets } = require('../utils/teacherAssetLifecycle');
+        const lifecycle = resolveOwnedTeacherAssets({ teacher, user: teacher.user });
+        assetsToPurge = Array.isArray(lifecycle?.resolved) ? lifecycle.resolved : [];
+      } catch {
+        assetsToPurge = [];
+      }
+
+      await Teacher.findByIdAndDelete(teacher._id, { session: dbSession });
+      if (linkedUserId) {
+        await User.deleteOne({ _id: linkedUserId, role: 'teacher' }, { session: dbSession });
+      }
+
+      const auditEntry = await logAdminAction({
+        req,
+        action: 'teacher.deleted-by-admin',
+        entityType: 'teacher',
+        entityId: teacherId,
+        reason: deleteReason || 'حذف حساب المعلم من الإدارة',
+        metadata: {
+          teacherName,
+          teacherEmail,
+          forceDelete,
+          replacementTeacherId: replacementTeacherId ? String(replacementTeacherId) : undefined,
+        },
+        session: dbSession,
+      });
+      if (!auditEntry) {
+        const err = new Error('Teacher deletion audit log could not be written');
+        err.httpStatus = 500;
+        err.payload = {
+          error: 'تعذر توثيق سجل حذف المعلم، تم التراجع عن العملية بالكامل',
+          code: 'AUDIT_LOG_REQUIRED',
+        };
+        throw err;
+      }
+
+      deletedTeacherId = teacherId;
+    });
+
+    if (assetsToPurge.length > 0) {
+      try {
+        await Promise.allSettled(
+          assetsToPurge.map((asset) => objectStorage.deleteOwnedObject(asset.reference, asset.purpose, asset.owner))
+        );
+      } catch {
+        // Best-effort storage purge AFTER DB transaction commit.
       }
     }
 
-    await StudentSubscription.updateMany(
-      { preferredTeacher: teacher._id },
-      { $set: { preferredTeacher: null } }
-    );
-    await Session.updateMany(
-      { teacher: teacher._id, status: { $in: ['pending', 'accepted', 'scheduled'] } },
-      { $set: { status: 'cancelled' } }
-    );
-
-    const teacherId = String(teacher._id);
-    const teacherName = teacher.personalInfo?.fullName || teacher.user?.name || '';
-    const teacherEmail = teacher.user?.email || '';
-    const linkedUserId = teacher.user?._id || teacher.user;
-
-    try {
-      const { resolveOwnedTeacherAssets } = require('../utils/teacherAssetLifecycle');
-      const lifecycle = resolveOwnedTeacherAssets({ teacher, user: teacher.user });
-      await Promise.allSettled(
-        (lifecycle.resolved || []).map((asset) => objectStorage.deleteOwnedObject(asset.reference, asset.purpose, asset.owner))
-      );
-    } catch {
-      // Best-effort storage purge during hard delete; do not block DB account removal if legacy refs exist.
-    }
-
-    await Teacher.findByIdAndDelete(teacher._id);
-    if (linkedUserId) {
-      await User.deleteOne({ _id: linkedUserId, role: 'teacher' });
-    }
-
-    await logAdminAction({
-      req,
-      action: 'teacher.deleted-by-admin',
-      entityType: 'teacher',
-      entityId: teacherId,
-      reason: String(req.body?.reason || req.query?.reason || 'حذف حساب المعلم من الإدارة').trim(),
-      metadata: { teacherName, teacherEmail, forceDelete },
-    }).catch(() => {});
-
-    return res.json({ success: true, deletedId: teacherId });
+    return res.json({ success: true, deletedId: deletedTeacherId });
   } catch (error) {
-    return res.status(400).json({ error: safeErrorMessage(error, 400) });
+    if (error?.httpStatus && error?.payload) {
+      return res.status(error.httpStatus).json(error.payload);
+    }
+    return res.status(500).json({ error: safeErrorMessage(error, 500) });
+  } finally {
+    await dbSession.endSession();
   }
 });
 
@@ -2839,23 +3017,10 @@ router.patch('/withdrawals/:id', protect, authorize('admin'), async (req, res) =
       referenceNumber,
       receiptUrl,
       notes: adminNote,
+      req,
     });
 
-    await logAdminAction({
-      req,
-      action: 'payout_processed',
-      entityType: 'TeacherLedger',
-      entityId: payout._id,
-      reason: String(adminNote || '').trim().slice(0, 500) || `معالجة سحب أرباح (${targetStatus})`,
-      metadata: {
-        status: targetStatus,
-        amount: payout.amount,
-        currency: payout.currency,
-        teacherId: payout.teacher?._id || payout.teacher,
-        payoutMethod: payout.payoutMethod,
-        referenceNumber: payout.referenceNumber,
-      },
-    }).catch(() => {});
+    // The audit record is written inside the payout transaction (fail-closed).
 
     res.json({
       success: true,

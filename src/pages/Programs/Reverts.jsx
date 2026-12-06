@@ -207,7 +207,7 @@ export default function RevertsProgram() {
     <>
       <SEOHead page={{ url: '/programs/reverts', title: copy.seoTitle, description: copy.seoDesc }} />
       <GlobalHeader />
-      <main className="wn-program-shell" dir={dir}>
+      <main id="main-content" tabIndex={-1} className="wn-program-shell" dir={dir}>
         <section className="wn-program-hero page-container max-w-3xl">
           <div className="wn-program-hero__icon"><HeartHandshake size={42} aria-hidden="true" /></div>
           <h1 className="text-4xl font-bold mb-4 text-[var(--wn-heading)]">{copy.title}</h1>

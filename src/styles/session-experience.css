@@ -17,7 +17,7 @@
 .wn-booking-card {
   overflow: hidden;
   border: 1px solid rgba(212,175,107,.20);
-  border-radius: 26px;
+  border-radius: var(--wn-radius-xl);
   background: rgba(255,255,255,.92);
   box-shadow: 0 34px 80px -58px rgba(7,53,40,.56);
 }
@@ -59,7 +59,7 @@
 .wn-booking-note {
   padding:.9rem 1rem;
   border:1px solid rgba(15,107,79,.12);
-  border-radius:14px;
+  border-radius:var(--wn-radius-md);
   background:var(--wn-emerald-soft);
   color:var(--wn-text-secondary);
   font-size:.78rem;
@@ -69,13 +69,13 @@
 .wn-booking-field { display:grid; gap:.4rem; }
 .wn-booking-field label {
   color:var(--wn-emerald-deep);
-  font-size:.76rem;font-weight:750;
+  font-size:.76rem;font-weight:700;
 }
 .wn-booking-field select,
 .wn-booking-field textarea {
   width:100%;
   border:1px solid var(--wn-border);
-  border-radius:12px;
+  border-radius:var(--wn-radius-md);
   background:#fff;
   color:var(--wn-text-primary);
   outline:none;
@@ -91,7 +91,7 @@
 .wn-booking-confirm {
   padding:1rem;
   border:1px solid rgba(212,175,107,.28);
-  border-radius:16px;
+  border-radius:var(--wn-radius-md);
   background:linear-gradient(145deg,#fff8e8,#eef7f2);
 }
 
@@ -275,7 +275,7 @@
   border-radius: 50%;
   border: 1px solid rgba(255, 255, 255, 0.24);
   background: rgba(255, 255, 255, 0.06);
-  font-size: 0.68rem;
+  font-size: var(--wn-text-2xs);
   font-weight: 800;
 }
 
@@ -307,7 +307,7 @@
   gap: 0.4rem;
   color: var(--wn-emerald-deep);
   font-size: 0.77rem;
-  font-weight: 750;
+  font-weight: 700;
 }
 
 .wn-booking-date-strip {
@@ -323,7 +323,7 @@
   justify-content: center;
   gap: 0.12rem;
   padding: 0.6rem 0.4rem;
-  border-radius: 14px;
+  border-radius: var(--wn-radius-md);
   border: 1px solid rgba(15, 107, 79, 0.13);
   background: #fff;
   color: var(--wn-text-primary);
@@ -349,7 +349,7 @@
 }
 
 .wn-booking-date-chip small {
-  font-size: 0.65rem;
+  font-size: var(--wn-text-2xs);
   color: var(--wn-text-secondary);
 }
 
@@ -361,7 +361,7 @@
 }
 
 .wn-booking-date-chip span {
-  font-size: 0.63rem;
+  font-size: var(--wn-text-2xs);
   color: var(--wn-text-tertiary);
 }
 
@@ -387,12 +387,12 @@
 .wn-booking-time-pill {
   min-height: var(--wn-control-md);
   padding: 0.45rem 0.85rem;
-  border-radius: 999px;
+  border-radius: var(--wn-radius-pill);
   border: 1px solid rgba(15, 107, 79, 0.15);
   background: #fff;
   color: var(--wn-emerald-deep);
   font-size: 0.74rem;
-  font-weight: 750;
+  font-weight: 700;
   cursor: pointer;
   transition: all 0.18s ease;
 }

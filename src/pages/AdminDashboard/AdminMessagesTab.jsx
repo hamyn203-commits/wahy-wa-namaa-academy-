@@ -37,6 +37,8 @@ export default function AdminMessagesTab({
   updatingMessageStatusId = null,
   onRefreshMessages = null,
   onDeleteMessage,
+  // L-11: when loading failed, do not claim "no messages".
+  error = '',
 }) {
   const { locale, isRTL, t } = useI18n();
   const intlLocale = resolveIntlLocale(locale);
@@ -186,9 +188,11 @@ export default function AdminMessagesTab({
           </div>
 
           {filteredMessages.length === 0 ? (
-            <div className="wn-dashboard-surface">
-              <EmptyState icon={Mail} title={tm.empty} />
-            </div>
+            error ? null : (
+              <div className="wn-dashboard-surface">
+                <EmptyState icon={Mail} title={tm.empty} />
+              </div>
+            )
           ) : (
             filteredMessages.map((m) => {
               const isSending = sendingReplyId === m._id;
@@ -248,6 +252,27 @@ export default function AdminMessagesTab({
                           <strong>{tm.adminReplyPrefix}</strong> {m.adminReply}
                         </div>
                       )}
+                      {/* MSG-01: never let a stored reply look like a delivered one. */}
+                      {m.adminReply && m.replyDeliveryStatus === 'failed' ? (
+                        <p role="status" className="mt-2 text-xs font-semibold rounded-lg border border-[var(--wn-status-warn-border)] bg-[var(--wn-status-warn-bg)] text-[var(--wn-status-warn-text)] px-2.5 py-1.5">
+                          {isRTL
+                            ? 'حُفظ الرد داخلياً فقط — فشل إرسال البريد إلى المستخدم. تواصل معه عبر واتساب أو يدوياً.'
+                            : 'Saved internally only — the email to the user failed. Follow up via WhatsApp or manually.'}
+                        </p>
+                      ) : null}
+                      {m.adminReply && m.replyDeliveryStatus === 'not_attempted' ? (
+                        <p role="status" className="mt-2 text-xs font-semibold rounded-lg border border-[var(--wn-status-warn-border)] bg-[var(--wn-status-warn-bg)] text-[var(--wn-status-warn-text)] px-2.5 py-1.5">
+                          {isRTL
+                            ? 'حُفظ الرد داخلياً فقط — لا يوجد بريد إلكتروني صالح لهذه الرسالة، فلم يُرسَل شيء.'
+                            : 'Saved internally only — this message has no valid email address, so nothing was sent.'}
+                        </p>
+                      ) : null}
+                      {m.adminReply && m.replyDeliveryStatus === 'sent' && m.replyDeliveredAt ? (
+                        <p className="mt-2 text-xs text-[var(--wn-emerald-dark)] font-semibold">
+                          {isRTL ? 'أُرسل بالبريد بتاريخ ' : 'Emailed on '}
+                          {new Date(m.replyDeliveredAt).toLocaleString(intlLocale)}
+                        </p>
+                      ) : null}
                     </div>
 
                     <div className="flex items-center gap-1.5 shrink-0">

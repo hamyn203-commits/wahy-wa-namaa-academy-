@@ -118,7 +118,7 @@ const OFFICIAL_ACADEMY_COURSES = Object.freeze([
     regionalPrices: { EG: 0, GCC: 0, WEST: 0, INTL: 0 },
     duration: '4 أسابيع • 8 دروس تطبيقية',
     durationInHours: 4,
-    image: '/images/programs/program-tajweed.jpg',
+    image: '/images/programs/program-tajweed-800.webp',
     title: {
       ar: 'تصحيح الفاتحة وقصار السور — انطلاقة مجانية متقنة',
       en: 'Perfecting Al-Fatiha & Short Surahs — Free Starter Course',
@@ -183,7 +183,7 @@ const OFFICIAL_ACADEMY_COURSES = Object.freeze([
     compareAtPrices: { EG: 260, GCC: 22, WEST: 29, INTL: 16 },
     duration: '6 أسابيع • 16 درساً تدريجياً',
     durationInHours: 10,
-    image: '/images/programs/program-kids.jpg',
+    image: '/images/programs/program-kids-800.webp',
     title: {
       ar: 'تأسيس القراءة العربية ونور البيان للأطفال والمبتدئين',
       en: 'Noor Al-Bayan & Quranic Reading Foundation',
@@ -248,7 +248,7 @@ const OFFICIAL_ACADEMY_COURSES = Object.freeze([
     compareAtPrices: { EG: 320, GCC: 28, WEST: 35, INTL: 22 },
     duration: '8 أسابيع • 18 درساً تطبيقياً',
     durationInHours: 12,
-    image: '/images/programs/program-tajweed.jpg',
+    image: '/images/programs/program-tajweed-800.webp',
     title: {
       ar: 'إتقان التجويد التطبيقي وشرح تحفة الأطفال',
       en: 'Applied Tajweed Mastery & Tuhfat Al-Atfal',
@@ -313,7 +313,7 @@ const OFFICIAL_ACADEMY_COURSES = Object.freeze([
     compareAtPrices: { EG: 360, GCC: 32, WEST: 39, INTL: 25 },
     duration: '10 أسابيع • 20 درساً وخطة ورد',
     durationInHours: 15,
-    image: '/images/programs/program-hifz.jpg',
+    image: '/images/programs/program-hifz-800.webp',
     title: {
       ar: 'منهج الحفظ المتقن لجزءَي عمّ وتبارك بلا نسيان',
       en: 'Mastered Memorization: Juz Amma & Tabarak Without Forgetting',
@@ -378,7 +378,7 @@ const OFFICIAL_ACADEMY_COURSES = Object.freeze([
     compareAtPrices: { EG: 450, GCC: 39, WEST: 49, INTL: 32 },
     duration: '12 أسبوعاً • 24 درساً تخصصياً',
     durationInHours: 18,
-    image: '/images/programs/program-ijazah.jpg',
+    image: '/images/programs/program-ijazah-800.webp',
     title: {
       ar: 'شرح المقدمة الجزرية والتأهيل للإجازة بالسند المتصل',
       en: 'Al-Jazariyyah Mastery & Connected Sanad Ijazah Prep',

@@ -307,7 +307,7 @@ export default function StartPage() {
         url: '/start',
       }} />
       <GlobalHeader />
-      <main className="wn-start-page" dir={dir}>
+      <main id="main-content" tabIndex={-1} className="wn-start-page" dir={dir}>
         <div className="wn-start-halo wn-start-halo--first" aria-hidden="true" />
         <div className="wn-start-halo wn-start-halo--second" aria-hidden="true" />
         <div className="page-container wn-start-content" ref={contentRef} style={{ scrollMarginTop: '6rem' }}>

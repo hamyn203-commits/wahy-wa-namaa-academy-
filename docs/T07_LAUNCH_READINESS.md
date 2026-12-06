@@ -102,6 +102,7 @@ Status: IMPLEMENTED — awaiting merge/deploy/E2E 🟡
 - The student pays by configured InstaPay/mobile wallet/bank destination and uploads a private proof.
 - The admin must independently verify receipt of funds before approving.
 - Admin approval uses the same transactional enrollment settlement foundation as provider settlement.
+- Admin approval and rejection write `AdminAuditLog` atomically inside the same database transaction and fail closed if audit logging fails (no settlement without an immutable audit trail).
 - Paymob stays dormant as an optional future automatic provider.
 
 ### External-service closure checklist

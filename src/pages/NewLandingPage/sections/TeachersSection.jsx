@@ -189,12 +189,12 @@ export default function TeachersSection() {
       : '/teachers';
 
   return (
-    <section className="wn-home-section wn-home-section--white" id="faculty">
+    <section aria-labelledby="wn-heading-faculty" className="wn-home-section wn-home-section--white" id="faculty">
       <div className="page-container">
         <div className="wn-section-split-heading">
           <div>
             <span className="wn-approved-eyebrow">{copy.eyebrow}</span>
-            <h2 className="wn-home-title">{copy.title}</h2>
+            <h2 id="wn-heading-faculty" className="wn-home-title">{copy.title}</h2>
             <p className="wn-home-lead">{copy.lead}</p>
           </div>
 

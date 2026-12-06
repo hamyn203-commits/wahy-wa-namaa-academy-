@@ -455,7 +455,7 @@ export default function CourseDetail() {
     return (
       <>
         <GlobalHeader />
-        <main className="wn-detail-shell" dir={dir} role="status" aria-live="polite">
+        <main id="main-content" tabIndex={-1} className="wn-detail-shell" dir={dir} role="status" aria-live="polite">
           <span className="sr-only">{t.common?.loading || copy.loadingDetails}</span>
           <section className="wn-detail-hero">
             <div className="page-container">
@@ -493,7 +493,7 @@ export default function CourseDetail() {
     return (
       <>
         <GlobalHeader />
-        <main className="wn-detail-shell min-h-[70vh] grid place-items-center px-4" dir={dir}>
+        <main id="main-content" tabIndex={-1} className="wn-detail-shell min-h-[70vh] grid place-items-center px-4" dir={dir}>
           <div className="wn-public-empty max-w-xl w-full" role="alert">
             <BookOpen size={48} aria-hidden="true" />
             <h3>{copy.errTitle}</h3>
@@ -513,7 +513,7 @@ export default function CourseDetail() {
     return (
       <>
         <GlobalHeader />
-        <main className="wn-detail-shell min-h-[70vh] grid place-items-center px-4" dir={dir}>
+        <main id="main-content" tabIndex={-1} className="wn-detail-shell min-h-[70vh] grid place-items-center px-4" dir={dir}>
           <div className="wn-public-empty max-w-xl w-full">
             <BookOpen size={48} aria-hidden="true" />
             <h3>{copy.notFound}</h3>
@@ -574,7 +574,7 @@ export default function CourseDetail() {
       }} />
       <GlobalHeader />
 
-      <main className="wn-detail-shell" dir={dir}>
+      <main id="main-content" tabIndex={-1} className="wn-detail-shell" dir={dir}>
         <section className="wn-detail-hero">
           <div className="page-container">
             <motion.div initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }}>

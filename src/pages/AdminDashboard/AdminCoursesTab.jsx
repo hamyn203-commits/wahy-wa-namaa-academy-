@@ -12,6 +12,8 @@ const PROGRAM_KEYS = ['kids', 'reverts', 'women', 'general'];
 
 export default function AdminCoursesTab({
   courses,
+  // L-11: when the list request failed, the page must not claim "no courses yet".
+  error = '',
   approved,
   selectedCourse,
   lessons,
@@ -426,7 +428,7 @@ export default function AdminCoursesTab({
           </div>
 
           {filteredCourses.length === 0 ? (
-            <EmptyState icon={BookOpen} title={tc.empty} />
+            error ? null : <EmptyState icon={BookOpen} title={tc.empty} />
           ) : (
             filteredCourses.map((c) => {
               const titleText = localizedValue(c.title, locale) || c.slug;

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle, CheckCircle2, Eye, EyeOff, History, Loader2, MonitorPlay,
@@ -17,12 +17,10 @@ import { localizedPath, resolveIntlLocale } from '../../lib/locale';
 import { localizeInternalHref } from '../../lib/navigation';
 import { formatMsg } from './adminFormat';
 import AdminAuditTab from './AdminAuditTab';
-import AdminAnalyticsTab from './AdminAnalyticsTab';
 import AdminBlogTab from './AdminBlogTab';
 import AdminCoursesTab from './AdminCoursesTab';
 import AdminDashboardShell from './AdminDashboardShell';
 import AdminExecutiveHome from './AdminExecutiveHome';
-import AdminGrowthTab from './AdminGrowthTab';
 import AdminGuardianLinksPanel from './AdminGuardianLinksPanel';
 import AdminMessagesTab from './AdminMessagesTab';
 import AdminPeopleDirectory from './AdminPeopleDirectory';
@@ -37,8 +35,12 @@ import TeacherReviewQueue from './TeacherReviewQueue';
 import TeacherInviteLinksPanel from './TeacherInviteLinksPanel';
 import TeacherSafeActionModal from './TeacherSafeActionModal';
 
+const AdminAnalyticsTab = lazy(() => import('./AdminAnalyticsTab'));
+const AdminGrowthTab = lazy(() => import('./AdminGrowthTab'));
+const AdminVisitsCenter = lazy(() => import('./AdminVisitsCenter'));
+
 const ALLOWED_TABS = [
-  'overview', 'analytics', 'people', 'sessions', 'system',
+  'overview', 'analytics', 'visits', 'people', 'sessions', 'system',
   'messages', 'teachers', 'withdrawals', 'courses', 'blog', 'growth', 'audit',
 ];
 
@@ -65,7 +67,10 @@ export default function AdminDashboard() {
   const te = ta.errors;
   const intlLocale = resolveIntlLocale(locale);
 
-  const [tab, setTab] = useState('overview');
+  const [tab, setTab] = useState(() => {
+    const requested = searchParams.get('tab');
+    return requested && ALLOWED_TABS.includes(requested) ? requested : 'overview';
+  });
   const [peopleRole, setPeopleRole] = useState('all');
   const supportStudent = searchParams.get('student') || '';
   const setSupportStudent = (studentId) => {
@@ -74,6 +79,15 @@ export default function AdminDashboard() {
 
   const [loading, setLoading] = useState(true);
   const [tabError, setTabError] = useState('');
+  const [pendingError, setPendingError] = useState('');
+  const [coreFetchState, setCoreFetchState] = useState({
+    stats: 'idle',
+    commandCenter: 'idle',
+    health: 'idle',
+    pending: 'idle',
+  });
+  const loadReqIdRef = useRef(0);
+  const loadAbortRef = useRef(null);
   const focus = searchParams.get('focus') || '';
 
   const [stats, setStats] = useState({});
@@ -81,6 +95,9 @@ export default function AdminDashboard() {
   const [approved, setApproved] = useState([]);
   const [archivedTeachers, setArchivedTeachers] = useState([]);
   const [teacherDirectoryCounts, setTeacherDirectoryCounts] = useState({});
+  // OPS-03: the tab used to title itself from the (previously capped) loaded array.
+  const [teacherDirectoryTotal, setTeacherDirectoryTotal] = useState(0);
+  const [teacherDirectoryHasMore, setTeacherDirectoryHasMore] = useState(false);
   const [teachersSubTab, setTeachersSubTab] = useState('active');
   const [showGuardianLinks, setShowGuardianLinks] = useState(false);
   const [pendingProfileChanges, setPendingProfileChanges] = useState([]);
@@ -136,6 +153,7 @@ export default function AdminDashboard() {
   const [health, setHealth] = useState(null);
   const [commandCenter, setCommandCenter] = useState({ summary: {}, actions: [], recentTeachers: [], recentAudit: [] });
   const [auditEntries, setAuditEntries] = useState([]);
+  const [auditTotal, setAuditTotal] = useState(0);
   const [teacherDossier, setTeacherDossier] = useState(null);
   const [teacherDossierLoading, setTeacherDossierLoading] = useState(false);
   const [studentDossier, setStudentDossier] = useState(null);
@@ -189,14 +207,18 @@ export default function AdminDashboard() {
       setPending(Array.isArray(result) ? result : (result.teachers || []));
       lastPendingRefreshAtRef.current = Date.now();
       pendingRateLimitedUntilRef.current = 0;
+      setPendingError('');
+      setCoreFetchState((prev) => ({ ...prev, pending: 'ok' }));
       setTabError((current) => (current && current.startsWith(tt.pendingLoadFailed) ? '' : current));
       return true;
     } catch (error) {
       if (error?.status === 429) {
         pendingRateLimitedUntilRef.current = Date.now() + 60000;
       }
+      const message = formatPendingLoadError(error);
+      setPendingError(message);
+      setCoreFetchState((prev) => ({ ...prev, pending: 'error' }));
       if (!silent) {
-        const message = formatPendingLoadError(error);
         setTabError(message);
         toastRef.current.error(message);
       }
@@ -208,10 +230,12 @@ export default function AdminDashboard() {
 
   const loadApprovedTeachers = useCallback(async () => {
     try {
-      const dirResult = await api.get('/api/admin/teachers/directory?status=approved&limit=100', { auth: true });
+      const dirResult = await api.get('/api/admin/teachers/directory?status=approved&limit=200', { auth: true });
       if (Array.isArray(dirResult?.teachers)) {
         setApproved(dirResult.teachers);
         if (dirResult.counts) setTeacherDirectoryCounts(dirResult.counts);
+        setTeacherDirectoryTotal(Number(dirResult.total) || dirResult.teachers.length);
+        setTeacherDirectoryHasMore(Boolean(dirResult.hasMore));
         return;
       }
     } catch {
@@ -226,24 +250,32 @@ export default function AdminDashboard() {
     setHealth(value);
   }, []);
 
-  const loadTeachersTab = useCallback(async () => {
+  const loadTeachersTab = useCallback(async (signal) => {
+    const reqOpts = signal ? { auth: true, signal } : { auth: true };
     const [pendingResult, approvedDirResult, archivedDirResult, profileChangesResult] = await Promise.allSettled([
-      api.get('/api/admin/teachers/pending', { auth: true }),
-      api.get('/api/admin/teachers/directory?status=approved&limit=100', { auth: true }),
-      api.get('/api/admin/teachers/directory?status=archived&limit=60', { auth: true }),
-      api.get('/api/teachers/admin/profile-changes/pending', { auth: true }),
+      api.get('/api/admin/teachers/pending', reqOpts),
+      api.get('/api/admin/teachers/directory?status=approved&limit=200', reqOpts),
+      api.get('/api/admin/teachers/directory?status=archived&limit=60', reqOpts),
+      api.get('/api/teachers/admin/profile-changes/pending', reqOpts),
     ]);
+    if (signal?.aborted) return;
 
     if (pendingResult.status === 'fulfilled') {
       const value = pendingResult.value;
       setPending(Array.isArray(value) ? value : (value?.teachers || []));
       lastPendingRefreshAtRef.current = Date.now();
       pendingRateLimitedUntilRef.current = 0;
+      setPendingError('');
+      setCoreFetchState((prev) => ({ ...prev, pending: 'ok' }));
     }
     if (approvedDirResult.status === 'fulfilled') {
       const value = approvedDirResult.value;
       setApproved(Array.isArray(value) ? value : (value?.teachers || []));
       if (value?.counts) setTeacherDirectoryCounts(value.counts);
+      if (Array.isArray(value?.teachers)) {
+        setTeacherDirectoryTotal(Number(value.total) || value.teachers.length);
+        setTeacherDirectoryHasMore(Boolean(value.hasMore));
+      }
     } else {
       await loadApprovedTeachers().catch(() => {});
     }
@@ -258,19 +290,33 @@ export default function AdminDashboard() {
       if (pendingResult.reason?.status === 429) {
         pendingRateLimitedUntilRef.current = Date.now() + 60000;
       }
-      throw new Error(formatPendingLoadError(pendingResult.reason));
+      const message = formatPendingLoadError(pendingResult.reason);
+      setPendingError(message);
+      setCoreFetchState((prev) => ({ ...prev, pending: 'error' }));
+      throw new Error(message);
     }
   }, [formatPendingLoadError, loadApprovedTeachers]);
 
-  const loadCore = useCallback(async () => {
+  const loadCore = useCallback(async (signal) => {
+    const authOpts = signal ? { auth: true, signal } : { auth: true };
+    const publicOpts = signal ? { signal } : undefined;
     const [statsResult, pendingResult, approvedResult, healthResult, commandResult, profileChangesResult] = await Promise.allSettled([
-      api.get('/api/admin/stats', { auth: true }),
-      api.get('/api/admin/teachers/pending', { auth: true }),
-      api.get('/api/admin/teachers/approved', { auth: true }),
-      api.get('/api/health'),
-      api.get('/api/admin/command-center', { auth: true }),
-      api.get('/api/teachers/admin/profile-changes/pending', { auth: true }),
+      api.get('/api/admin/stats', authOpts),
+      api.get('/api/admin/teachers/pending', authOpts),
+      api.get('/api/admin/teachers/approved', authOpts),
+      api.get('/api/health', publicOpts),
+      api.get('/api/admin/command-center', authOpts),
+      api.get('/api/teachers/admin/profile-changes/pending', authOpts),
     ]);
+    if (signal?.aborted) return;
+
+    const nextState = {
+      stats: statsResult.status === 'fulfilled' ? 'ok' : 'error',
+      pending: pendingResult.status === 'fulfilled' ? 'ok' : 'error',
+      health: healthResult.status === 'fulfilled' ? 'ok' : 'error',
+      commandCenter: commandResult.status === 'fulfilled' ? 'ok' : 'error',
+    };
+    setCoreFetchState(nextState);
 
     if (statsResult.status === 'fulfilled') setStats(statsResult.value || {});
     if (pendingResult.status === 'fulfilled') {
@@ -278,6 +324,7 @@ export default function AdminDashboard() {
       setPending(Array.isArray(value) ? value : (value?.teachers || []));
       lastPendingRefreshAtRef.current = Date.now();
       pendingRateLimitedUntilRef.current = 0;
+      setPendingError('');
     }
     if (approvedResult.status === 'fulfilled') {
       const value = approvedResult.value;
@@ -289,13 +336,33 @@ export default function AdminDashboard() {
     }
     if (profileChangesResult.status === 'fulfilled') setPendingProfileChanges(profileChangesResult.value?.requests || []);
 
+    const failedBlocks = [];
+    if (statsResult.status === 'rejected') {
+      failedBlocks.push(isRTL ? 'الإحصاءات' : 'Stats');
+    }
+    if (commandResult.status === 'rejected') {
+      failedBlocks.push(isRTL ? 'مركز القيادة' : 'Command Center');
+    }
+    if (healthResult.status === 'rejected') {
+      failedBlocks.push(isRTL ? 'صحة النظام' : 'System Health');
+    }
     if (pendingResult.status === 'rejected') {
       if (pendingResult.reason?.status === 429) {
         pendingRateLimitedUntilRef.current = Date.now() + 60000;
       }
-      throw new Error(formatPendingLoadError(pendingResult.reason));
+      const pendingMsg = formatPendingLoadError(pendingResult.reason);
+      setPendingError(pendingMsg);
+      failedBlocks.push(isRTL ? 'طابور المعلمين' : 'Teachers Queue');
     }
-  }, [formatPendingLoadError]);
+
+    if (failedBlocks.length > 0) {
+      throw new Error(
+        isRTL
+          ? `تعذر تحديث بعض بيانات لوحة القيادة (${failedBlocks.join('، ')}). البيانات المعروضة قد لا تكون مكتملة.`
+          : `Some dashboard panels failed to load (${failedBlocks.join(', ')}). Displayed metrics may be incomplete.`
+      );
+    }
+  }, [formatPendingLoadError, isRTL]);
 
   const loadMessages = useCallback(async () => {
     const r = await api.get('/api/contact?limit=80', { auth: true });
@@ -318,6 +385,8 @@ export default function AdminDashboard() {
     try {
       const result = await api.get('/api/admin/audit?limit=150', { auth: true });
       setAuditEntries(result.entries || []);
+      // AUD-TOTAL: keep the real total so the tab can say "showing X of Y".
+      setAuditTotal(Number(result.total) || 0);
     } finally {
       setRefreshingAudit(false);
     }
@@ -402,11 +471,18 @@ export default function AdminDashboard() {
   }, [refreshingTeachers, loadTeachersTab, tt.loadFailed]);
 
   const load = useCallback(async () => {
+    const reqId = ++loadReqIdRef.current;
+    if (loadAbortRef.current) {
+      loadAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
+
     setLoading(true);
     setTabError('');
     try {
-      if (tab === 'overview') await loadCore();
-      if (tab === 'teachers') await loadTeachersTab();
+      if (tab === 'overview') await loadCore(controller.signal);
+      if (tab === 'teachers') await loadTeachersTab(controller.signal);
       if (tab === 'people') loadApprovedTeachers().catch(() => {});
       if (tab === 'system') await loadHealth();
       if (tab === 'messages') await loadMessages();
@@ -416,21 +492,37 @@ export default function AdminDashboard() {
       if (tab === 'growth') await loadGrowth();
       if (tab === 'audit') await loadAudit();
     } catch (e) {
+      if (controller.signal.aborted || e?.name === 'AbortError' || reqId !== loadReqIdRef.current) {
+        return;
+      }
       const message = e.message || tt.loadFailed;
       setTabError(message);
       toastRef.current.error(message);
     } finally {
-      setLoading(false);
+      if (reqId === loadReqIdRef.current) {
+        setLoading(false);
+      }
     }
   }, [tab, loadCore, loadTeachersTab, loadHealth, loadApprovedTeachers, loadMessages, loadCourses, loadBlog, loadWithdrawals, loadGrowth, loadAudit, tt.loadFailed]);
 
-  useEffect(() => { if (ready) load(); }, [ready, load]);
+  useEffect(() => {
+    if (!ready) return undefined;
+    load();
+    return () => {
+      if (loadAbortRef.current) {
+        loadAbortRef.current.abort();
+      }
+    };
+  }, [ready, load]);
 
   useEffect(() => {
     const requestedTab = searchParams.get('tab');
     if (requestedTab && ALLOWED_TABS.includes(requestedTab)) {
-      setTab(requestedTab);
+      setTab((current) => (current === requestedTab ? current : requestedTab));
     } else if (!requestedTab) {
+      setTab('overview');
+    } else {
+      // Unknown tab id: fall back to the overview rather than keeping a stale tab.
       setTab('overview');
     }
   }, [searchParams]);
@@ -477,6 +569,33 @@ export default function AdminDashboard() {
     window.addEventListener('wn:realtime-notification', onRealtimeNotification);
     return () => window.removeEventListener('wn:realtime-notification', onRealtimeNotification);
   }, [ready, loadPendingTeachers, loadWithdrawals]);
+
+  const actionCountById = useMemo(
+    () => Object.fromEntries((commandCenter?.actions || []).map((item) => [item.id, Number(item.count || 0)])),
+    [commandCenter]
+  );
+
+  const sidebarBadges = useMemo(() => ({
+    teachers: Math.max(pending.length, actionCountById['teacher-review'] || 0) + pendingProfileChanges.length,
+    payments: actionCountById['manual-payments'] || 0,
+    withdrawals: actionCountById.payouts || 0,
+    messages: (actionCountById['support-unread'] || 0) + (actionCountById.messages || 0),
+    trials: actionCountById['trial-requests'] || 0,
+    subscriptions: actionCountById['awaiting-placement'] || 0,
+    sessions: (actionCountById['overdue-sessions'] || 0) + (actionCountById['missing-session-reports'] || 0),
+  }), [actionCountById, pending.length, pendingProfileChanges.length]);
+
+  const statusSummary = useMemo(() => {
+    const hasCoreError = coreFetchState.commandCenter === 'error'
+      || coreFetchState.stats === 'error'
+      || coreFetchState.pending === 'error';
+    const isLoaded = coreFetchState.commandCenter === 'ok' && coreFetchState.stats === 'ok';
+    return {
+      critical: Number(commandCenter?.summary?.criticalActions || 0),
+      totalPending: Number(commandCenter?.summary?.totalPendingActions || 0),
+      state: hasCoreError ? 'error' : isLoaded ? 'ok' : 'loading',
+    };
+  }, [commandCenter, coreFetchState]);
 
   if (!ready) return null;
 
@@ -696,8 +815,24 @@ export default function AdminDashboard() {
     if (sendingReplyId) return;
     setSendingReplyId(id);
     try {
-      await api.put(`/api/contact/${id}/reply`, { reply }, { auth: true });
-      toast.success(tt.replySent);
+      const result = await api.put(`/api/contact/${id}/reply`, { reply }, { auth: true });
+      // MSG-01: report delivery truthfully — a stored reply is not a delivered reply.
+      const delivery = result?.delivery || null;
+      if (delivery && delivery.attempted && !delivery.sent) {
+        toast.warning(
+          isRTL
+            ? 'حُفظ الرد داخلياً فقط — لم يُرسَل بريد للمستخدم (مزوّد البريد غير مفعّل أو فشل الإرسال). استخدم زر واتساب أو تواصل معه يدوياً.'
+            : 'The reply was saved internally but no email was sent (mail provider not configured or delivery failed). Use WhatsApp or contact them manually.'
+        );
+      } else if (delivery && !delivery.attempted) {
+        toast.warning(
+          isRTL
+            ? 'حُفظ الرد داخلياً فقط — لا يوجد بريد إلكتروني صالح لهذه الرسالة، فلم يُرسَل شيء.'
+            : 'The reply was saved internally only — this message has no valid email address, so nothing was sent.'
+        );
+      } else {
+        toast.success(tt.replySent);
+      }
       setReplyText((p) => ({ ...p, [id]: '' }));
       await loadMessages();
       api.get('/api/admin/command-center', { auth: true }).then((cc) => {
@@ -1025,12 +1160,17 @@ export default function AdminDashboard() {
       lesson: `/api/admin/lessons/${id}`,
       blog: `/api/admin/blog/${id}`,
       message: `/api/contact/${id}`,
-      teacher: `/api/admin/teachers/${id}?force=true`,
+      teacher: `/api/admin/teachers/${id}`,
       student: `/api/admin/people/students/${id}`,
     };
     setDeletingItem(true);
     try {
-      await api.delete(paths[type], { auth: true });
+      await api.delete(
+        paths[type],
+        type === 'teacher'
+          ? { auth: true, body: { force: false, reason: 'حذف حساب المعلم من الإدارة' } }
+          : { auth: true }
+      );
       toast.success(tt.deleted);
       setConfirmDeleteModal(null);
       if (type === 'teacher' && String(teacherDossier?.teacher?._id) === String(id)) {
@@ -1116,23 +1256,6 @@ export default function AdminDashboard() {
     { key: 'password', type: 'password', required: true, label: tTeachers.fields.password },
   ];
 
-  const actionCountById = Object.fromEntries(
-    (commandCenter?.actions || []).map((item) => [item.id, Number(item.count || 0)])
-  );
-  const sidebarBadges = {
-    teachers: Math.max(pending.length, actionCountById['teacher-review'] || 0) + pendingProfileChanges.length,
-    payments: actionCountById['manual-payments'] || 0,
-    withdrawals: actionCountById.payouts || 0,
-    messages: (actionCountById['support-unread'] || 0) + (actionCountById.messages || 0),
-    trials: actionCountById['trial-requests'] || 0,
-    subscriptions: actionCountById['awaiting-placement'] || 0,
-    sessions: (actionCountById['overdue-sessions'] || 0) + (actionCountById['missing-session-reports'] || 0),
-  };
-  const statusSummary = {
-    critical: Number(commandCenter?.summary?.criticalActions || 0),
-    totalPending: Number(commandCenter?.summary?.totalPendingActions || 0),
-  };
-
   return (
     <>
       <SEOHead page={{ title: ta.seo.dashboardTitle, description: ta.seo.dashboardDesc, noindex: true, canonical: false }} />
@@ -1154,26 +1277,28 @@ export default function AdminDashboard() {
               <Skeleton className="h-44 w-full" />
             </div>
           </div>
-        ) : tabError && !['overview', 'people', 'sessions', 'teachers'].includes(tab) ? (
-          <div
-            role="alert"
-            className="wn-dashboard-surface border-[var(--wn-status-danger-border)] bg-[var(--wn-status-danger-bg)] text-[var(--wn-status-danger-text)] flex flex-wrap items-center justify-between gap-3"
-          >
-            <span className="inline-flex items-center gap-2 font-semibold text-sm">
-              <AlertTriangle size={18} aria-hidden="true" />
-              <span>{tabError}</span>
-            </span>
-            <button
-              type="button"
-              onClick={load}
-              className="min-h-[44px] px-4 py-2 rounded-lg bg-[var(--wn-surface)] text-[var(--wn-text-primary)] border border-[var(--wn-border-strong)] text-sm font-semibold inline-flex items-center gap-1.5"
-            >
-              <RefreshCw size={14} aria-hidden="true" />
-              <span>{te.retry}</span>
-            </button>
-          </div>
         ) : (
           <>
+            {tabError ? (
+              <div
+                role="alert"
+                className="wn-dashboard-surface mb-4 border-[var(--wn-status-danger-border)] bg-[var(--wn-status-danger-bg)] text-[var(--wn-status-danger-text)] flex flex-wrap items-center justify-between gap-3"
+              >
+                <span className="inline-flex items-center gap-2 font-semibold text-sm">
+                  <AlertTriangle size={18} aria-hidden="true" />
+                  <span>{tabError}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={load}
+                  className="min-h-[44px] px-4 py-2 rounded-lg bg-[var(--wn-surface)] text-[var(--wn-text-primary)] border border-[var(--wn-border-strong)] text-sm font-semibold inline-flex items-center gap-1.5"
+                >
+                  <RefreshCw size={14} aria-hidden="true" />
+                  <span>{te.retry}</span>
+                </button>
+              </div>
+            ) : null}
+
             {tab === 'overview' && (
               <AdminExecutiveHome
                 stats={stats}
@@ -1181,6 +1306,9 @@ export default function AdminDashboard() {
                 health={health}
                 pendingTeachers={pending}
                 loading={loading}
+                coreFetchState={coreFetchState}
+                pendingError={pendingError}
+                onRetryCore={load}
                 onRefreshTeachers={loadPendingTeachers}
                 onOpenTeacher={openTeacherDossier}
                 onNavigate={navigateAdmin}
@@ -1188,7 +1316,17 @@ export default function AdminDashboard() {
               />
             )}
 
-            {tab === 'analytics' && <AdminAnalyticsTab />}
+            {tab === 'analytics' && (
+              <Suspense fallback={<Skeleton className="h-44 w-full" />}>
+                <AdminAnalyticsTab />
+              </Suspense>
+            )}
+
+            {tab === 'visits' && (
+              <Suspense fallback={<Skeleton className="h-44 w-full" />}>
+                <AdminVisitsCenter />
+              </Suspense>
+            )}
 
             {tab === 'people' && (
               <>
@@ -1284,6 +1422,7 @@ export default function AdminDashboard() {
                 supportStudent={supportStudent}
                 onSelectStudent={setSupportStudent}
                 onOpenStudent={openStudentDossier}
+                error={tabError}
                 messages={messages}
                 contactSummary={contactSummary}
                 replyText={replyText}
@@ -1299,32 +1438,17 @@ export default function AdminDashboard() {
 
             {tab === 'teachers' && (
               <div className="space-y-6">
-                {tabError ? (
-                  <div
-                    role="alert"
-                    className="wn-dashboard-surface border-[var(--wn-status-danger-border)] bg-[var(--wn-status-danger-bg)] text-[var(--wn-status-danger-text)] flex flex-wrap items-center justify-between gap-3"
-                  >
-                    <span className="inline-flex items-center gap-2 font-semibold text-sm">
-                      <AlertTriangle size={18} aria-hidden="true" />
-                      <span>{tabError}</span>
-                    </span>
-                    <button
-                      type="button"
-                      onClick={load}
-                      className="min-h-[44px] px-4 py-2 rounded-lg bg-[var(--wn-surface)] text-[var(--wn-text-primary)] border border-[var(--wn-border-strong)] text-sm font-semibold inline-flex items-center gap-1.5"
-                    >
-                      <RefreshCw size={14} aria-hidden="true" />
-                      <span>{te.retry}</span>
-                    </button>
-                  </div>
-                ) : null}
+                {/* The unified error banner above already covers every tab; a second
+                    copy here produced two identical alerts (L-06). */}
 
                 <div className="wn-dashboard-surface flex flex-wrap items-center justify-between gap-3">
                   <div className="flex flex-wrap gap-2" role="tablist" aria-label={isRTL ? 'أقسام إدارة المعلمين' : 'Teacher management sections'}>
                     {[
                       {
                         id: 'active',
-                        label: isRTL ? `المعلمون المعتمدون (${approved.length})` : `Approved (${approved.length})`,
+                        label: isRTL
+                          ? `المعلمون المعتمدون (${teacherDirectoryTotal || approved.length})`
+                          : `Approved (${teacherDirectoryTotal || approved.length})`,
                       },
                       {
                         id: 'review',
@@ -1373,6 +1497,18 @@ export default function AdminDashboard() {
                   </button>
                 </div>
 
+                {/* OPS-03: disclose the cap instead of implying the list is complete. */}
+                {teacherDirectoryHasMore ? (
+                  <p
+                    role="status"
+                    className="rounded-xl border border-[var(--wn-status-warn-border)] bg-[var(--wn-status-warn-bg)] text-[var(--wn-status-warn-text)] px-3 py-2 text-xs font-semibold"
+                  >
+                    {isRTL
+                      ? `تُعرض ${approved.length} من أصل ${teacherDirectoryTotal} معلماً معتمداً. استخدم البحث للوصول إلى البقية.`
+                      : `Showing ${approved.length} of ${teacherDirectoryTotal} approved teachers. Use search to reach the rest.`}
+                  </p>
+                ) : null}
+
                 {teachersSubTab === 'review' && (
                   <div className="space-y-6">
                     {pendingProfileChanges.length > 0 && (
@@ -1419,6 +1555,7 @@ export default function AdminDashboard() {
                     <TeacherReviewQueue
                       teachers={pending}
                       loading={loading}
+                      error={pendingError}
                       onRefresh={loadPendingTeachers}
                       onOpenDossier={openTeacherDossier}
                     />
@@ -1751,6 +1888,8 @@ export default function AdminDashboard() {
             {tab === 'audit' && (
               <AdminAuditTab
                 auditEntries={auditEntries}
+                auditTotal={auditTotal}
+                error={tabError}
                 loading={refreshingAudit}
                 onRefresh={refreshAudit}
               />
@@ -1758,6 +1897,7 @@ export default function AdminDashboard() {
 
             {tab === 'courses' && (
               <AdminCoursesTab
+                error={tabError}
                 courses={courses}
                 approved={approved}
                 selectedCourse={selectedCourse}
@@ -1793,6 +1933,7 @@ export default function AdminDashboard() {
 
             {tab === 'blog' && (
               <AdminBlogTab
+                error={tabError}
                 blogPosts={blogPosts}
                 blogForm={blogForm}
                 setBlogForm={setBlogForm}
@@ -1816,15 +1957,17 @@ export default function AdminDashboard() {
             )}
 
             {tab === 'growth' && (
-              <AdminGrowthTab
-                growthSummary={growthSummary}
-                donations={donations}
-                applications={applications}
-                videos={videos}
-                videoForm={videoForm}
-                setVideoForm={setVideoForm}
-                onReloadGrowth={loadGrowth}
-              />
+              <Suspense fallback={<Skeleton className="h-44 w-full" />}>
+                <AdminGrowthTab
+                  growthSummary={growthSummary}
+                  donations={donations}
+                  applications={applications}
+                  videos={videos}
+                  videoForm={videoForm}
+                  setVideoForm={setVideoForm}
+                  onReloadGrowth={loadGrowth}
+                />
+              </Suspense>
             )}
           </>
         )}

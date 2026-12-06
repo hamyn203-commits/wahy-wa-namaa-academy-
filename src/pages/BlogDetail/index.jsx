@@ -176,7 +176,7 @@ export default function BlogDetail() {
     return (
       <>
         <GlobalHeader />
-        <main className="wn-public-shell min-h-[70vh] grid place-items-center px-4" dir={dir}>
+        <main id="main-content" tabIndex={-1} className="wn-public-shell min-h-[70vh] grid place-items-center px-4" dir={dir}>
           <div className="wn-public-empty max-w-xl w-full" role="alert">
             <BookOpen size={46} aria-hidden="true" />
             <h3>{copy.errTitle}</h3>
@@ -196,7 +196,7 @@ export default function BlogDetail() {
     return (
       <>
         <GlobalHeader />
-        <main className="wn-public-shell min-h-[70vh] grid place-items-center px-4" dir={dir}>
+        <main id="main-content" tabIndex={-1} className="wn-public-shell min-h-[70vh] grid place-items-center px-4" dir={dir}>
           <div className="wn-public-empty max-w-xl w-full">
             <BookOpen size={46} aria-hidden="true" />
             <h3>{copy.notFound}</h3>
@@ -239,7 +239,7 @@ export default function BlogDetail() {
         schema: [articleSchema, breadcrumbSchema],
       }} />
       <GlobalHeader />
-      <main className="wn-public-shell" dir={dir}>
+      <main id="main-content" tabIndex={-1} className="wn-public-shell" dir={dir}>
         <article className="wn-editorial-wrap">
           <motion.div initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} className="wn-editorial-card">
             <span className="wn-public-eyebrow"><Tag size={13} aria-hidden="true" /> {post.category || copy.fallbackCategory}</span>

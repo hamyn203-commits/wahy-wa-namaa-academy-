@@ -233,7 +233,7 @@ export default function NotificationsPage() {
         </div>
       </section>
 
-      <main className="wn-utility-wrap">
+      <main id="main-content" tabIndex={-1} className="wn-utility-wrap">
         <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
           <div className="flex flex-wrap gap-2" role="tablist" aria-label={nt.filterLabel || 'Filter notifications'}>
             {filterTabs.map((tabItem, index) => (

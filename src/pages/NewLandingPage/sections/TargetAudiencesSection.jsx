@@ -25,11 +25,11 @@ export default function TargetAudiencesSection() {
   }));
 
   return (
-    <section className="wn-home-section wn-home-section--white" id="audiences">
+    <section aria-labelledby="wn-heading-audiences" className="wn-home-section wn-home-section--white" id="audiences">
       <div className="page-container">
         <div className="wn-approved-section-heading">
           <span className="wn-approved-eyebrow">{copy.eyebrow}</span>
-          <h2>{copy.title}</h2>
+          <h2 id="wn-heading-audiences">{copy.title}</h2>
           <p>{copy.subtitle}</p>
         </div>
 

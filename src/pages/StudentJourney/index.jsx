@@ -171,7 +171,7 @@ export default function StudentJourney() {
     return (
       <>
         <GlobalHeader />
-        <main className="min-h-screen bg-[var(--wn-bg)] py-10 px-4" dir={dir}>
+        <main id="main-content" tabIndex={-1} className="min-h-screen bg-[var(--wn-bg)] py-10 px-4" dir={dir}>
           <div className="mx-auto max-w-5xl space-y-5" role="status" aria-live="polite">
             <span className="sr-only">{common.loading || 'Loading…'}</span>
             <Skeleton className="h-10 w-72" />
@@ -207,7 +207,7 @@ export default function StudentJourney() {
     <>
       <SEOHead page={{ url: '/journey', noindex: true, canonical: false }} />
       <GlobalHeader />
-      <main className="min-h-screen bg-[var(--wn-bg)] text-[var(--wn-text-primary)] py-10 px-4" dir={dir}>
+      <main id="main-content" tabIndex={-1} className="min-h-screen bg-[var(--wn-bg)] text-[var(--wn-text-primary)] py-10 px-4" dir={dir}>
         <div className="mx-auto max-w-5xl">
           <span className="text-[var(--wn-link)] font-bold text-sm">
             {jt.eyebrow || 'Wahy Wa Namaa • Your learning journey'}

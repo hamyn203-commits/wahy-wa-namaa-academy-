@@ -273,7 +273,7 @@ export default function AIHub() {
     <div className="wn-ai-shell" dir={dir}>
       <SEOHead page={{ url: '/ai', noindex: true, canonical: false }} />
       <GlobalHeader />
-      <main className="wn-ai-wrap">
+      <main id="main-content" tabIndex={-1} className="wn-ai-wrap">
         <div className="wn-ai-heading">
           <div className="wn-ai-heading__icon">
             <Sparkles className="text-[var(--wn-emerald)]" size={28} aria-hidden="true" />

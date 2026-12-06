@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useParams } from 'react-router-dom';
 import { useI18n } from '../i18n';
 import { localizedPath, DEFAULT_LOCALE } from '../lib/locale';
@@ -243,14 +243,19 @@ function PublicGlobalHeader() {
   const { isAuthenticated } = useAuth();
   const { locale: paramLocale } = useParams();
   const activeLocale = paramLocale || locale || DEFAULT_LOCALE;
-  const copy = HEADER_COPY[activeLocale] || (isRTL ? HEADER_COPY.ar : HEADER_COPY.en);
+  const copy = HEADER_COPY[activeLocale] || (activeLocale === 'ar' ? HEADER_COPY.ar : HEADER_COPY.en);
   const [isMenuOpen, setIsMenuOpen] = useState(false);
+  const menuBtnRef = useRef(null);
   const location = useLocation();
 
   useEffect(() => {
     if (!isMenuOpen) return undefined;
     const handleKeyDown = (event) => {
-      if (event.key === 'Escape') setIsMenuOpen(false);
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setIsMenuOpen(false);
+        menuBtnRef.current?.focus();
+      }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
@@ -260,11 +265,11 @@ function PublicGlobalHeader() {
   const inOnboarding = isOnboardingPath(location.pathname);
 
   const navLinks = [
-    { path: lp('/'), label: t.common?.home || copy.home },
+    { path: lp('/'), label: copy.home || t.common?.home },
     { path: lp('/courses'), label: copy.programs },
     { path: lp('/teachers'), label: copy.teachers },
-    { path: lp('/plans'), label: t.common?.plans || copy.plans },
-    { path: lp('/about'), label: t.common?.about || copy.about },
+    { path: lp('/plans'), label: copy.plans || t.common?.plans },
+    { path: lp('/about'), label: copy.about || t.common?.about },
     { path: lp('/contact'), label: copy.contact },
   ];
 
@@ -284,21 +289,25 @@ function PublicGlobalHeader() {
     <header className="wn-approved-header">
       <div className="page-container">
         <div className="wn-approved-header__row">
-          <BrandLogo to={lp('/')} size={52} />
+          <BrandLogo to={lp('/')} size={46} />
 
           <nav className="wn-approved-header__nav" aria-label={copy.mainNav}>
-            {navLinks.map((link) => (
-              <Link
-                key={link.path}
-                to={link.path}
-                onMouseEnter={() => prefetchRoute(link.path)}
-                onFocus={() => prefetchRoute(link.path)}
-                onTouchStart={() => prefetchRoute(link.path)}
-                className={'wn-approved-header__link ' + (isActive(link.path) ? 'is-active' : '')}
-              >
-                {link.label}
-              </Link>
-            ))}
+            {navLinks.map((link) => {
+              const active = isActive(link.path);
+              return (
+                <Link
+                  key={link.path}
+                  to={link.path}
+                  onMouseEnter={() => prefetchRoute(link.path)}
+                  onFocus={() => prefetchRoute(link.path)}
+                  onTouchStart={() => prefetchRoute(link.path)}
+                  aria-current={active ? 'page' : undefined}
+                  className={'wn-approved-header__link ' + (active ? 'is-active' : '')}
+                >
+                  {link.label}
+                </Link>
+              );
+            })}
           </nav>
 
           <div className="wn-approved-header__actions">
@@ -336,7 +345,7 @@ function PublicGlobalHeader() {
                     onFocus={() => prefetchRoute('/start')}
                     className="wn-approved-header__cta"
                   >
-                    <span>{t.hero?.cta1 || copy.ctaStart}</span>
+                    <span>{copy.ctaStart || t.hero?.cta1}</span>
                     <ArrowIcon size={15} aria-hidden="true" />
                   </Link>
                 )}
@@ -345,30 +354,36 @@ function PublicGlobalHeader() {
           </div>
 
           <button
+            ref={menuBtnRef}
             type="button"
             onClick={() => setIsMenuOpen((open) => !open)}
             className="wn-approved-header__menu"
             aria-label={isMenuOpen ? (t.common?.closeMenu || copy.closeMenu) : (t.common?.openMenu || copy.openMenu)}
             aria-expanded={isMenuOpen}
+            aria-controls="wn-global-mobile-menu"
           >
             {isMenuOpen ? <X size={24} aria-hidden="true" /> : <Menu size={24} aria-hidden="true" />}
           </button>
         </div>
 
         {isMenuOpen && (
-          <div className="wn-approved-mobile-menu">
+          <div id="wn-global-mobile-menu" className="wn-approved-mobile-menu">
             <nav className="grid gap-1" aria-label={copy.mobileNav}>
-              {mobileNavLinks.map((link) => (
-                <Link
-                  key={link.path}
-                  to={link.path}
-                  onTouchStart={() => prefetchRoute(link.path)}
-                  onClick={() => setIsMenuOpen(false)}
-                  className={'wn-approved-mobile-menu__link ' + (isActive(link.path) ? 'is-active' : '')}
-                >
-                  {link.label}
-                </Link>
-              ))}
+              {mobileNavLinks.map((link) => {
+                const active = isActive(link.path);
+                return (
+                  <Link
+                    key={link.path}
+                    to={link.path}
+                    onTouchStart={() => prefetchRoute(link.path)}
+                    onClick={() => setIsMenuOpen(false)}
+                    aria-current={active ? 'page' : undefined}
+                    className={'wn-approved-mobile-menu__link ' + (active ? 'is-active' : '')}
+                  >
+                    {link.label}
+                  </Link>
+                );
+              })}
             </nav>
 
             <div className="wn-approved-mobile-menu__tools">

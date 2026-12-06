@@ -2,6 +2,7 @@ const mongoose = require('mongoose');
 
 const VALID_PLATFORMS = ['web', 'pwa', 'android', 'ios'];
 const VALID_DEVICES = ['mobile', 'tablet', 'desktop', 'unknown'];
+const VALID_EVENT_TYPES = ['pageview', 'intent', 'heartbeat'];
 
 const siteVisitSchema = new mongoose.Schema({
   visitorId: { type: String, required: true, trim: true, maxlength: 80, index: true },
@@ -19,7 +20,38 @@ const siteVisitSchema = new mongoose.Schema({
   dayOfWeek: { type: Number, min: 0, max: 6, required: true },
   dateKey: { type: String, required: true, maxlength: 16, index: true },
   ipHash: { type: String, trim: true, maxlength: 64, default: '' },
-  createdAt: { type: Date, default: Date.now, index: { expires: 60 * 60 * 24 * 180 } },
+  createdAt: { type: Date, default: Date.now, index: { expires: 60 * 60 * 24 * 120 } },
+
+  // ---- Visitor & campaign intelligence (batch 1) -------------------------
+  eventType: {
+    type: String,
+    enum: VALID_EVENT_TYPES,
+    default: 'pageview',
+    index: true,
+  },
+  /** Authenticated visitor — lets the journey join a real account without a form. */
+  userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null, index: true },
+  /** Host only (no full URL with query strings, which may carry tokens). */
+  referrerHost: { type: String, trim: true, maxlength: 120, default: '' },
+
+  // Deeper ad attribution.
+  utmContent: { type: String, trim: true, maxlength: 80, default: '' },
+  utmTerm: { type: String, trim: true, maxlength: 80, default: '' },
+  clickIdType: { type: String, trim: true, maxlength: 12, default: '' },
+  /** SHA-256 of the ad click id — the raw identifier is never stored. */
+  clickIdHash: { type: String, trim: true, maxlength: 64, default: '' },
+
+  // Behavioural signals.
+  intent: { type: String, trim: true, maxlength: 40, default: '' },
+  targetId: { type: String, trim: true, maxlength: 64, default: '' },
+  dwellMs: { type: Number, min: 0, max: 3600000, default: 0 },
+
+  // Context.
+  country: { type: String, trim: true, uppercase: true, maxlength: 2, default: '' },
+  /** CIDR /24 (IPv4) or /48 (IPv6) — safe for ad-platform exclusion lists. */
+  ipMasked: { type: String, trim: true, maxlength: 24, default: '' },
+  isBot: { type: Boolean, default: false, index: true },
+  botScore: { type: Number, min: 0, max: 100, default: 0 },
 }, {
   versionKey: false,
 });
@@ -29,8 +61,16 @@ siteVisitSchema.index({ dateKey: 1, visitorId: 1 });
 siteVisitSchema.index({ platform: 1, createdAt: -1 });
 siteVisitSchema.index({ path: 1, createdAt: -1 });
 siteVisitSchema.index({ hourLocal: 1, createdAt: -1 });
+// Intelligence indexes.
+siteVisitSchema.index({ visitorId: 1, createdAt: -1 });
+siteVisitSchema.index({ sessionId: 1, createdAt: 1 });
+siteVisitSchema.index({ createdAt: -1, eventType: 1 });
+siteVisitSchema.index({ ipHash: 1, createdAt: -1 });
+siteVisitSchema.index({ source: 1, campaign: 1, createdAt: -1 });
+siteVisitSchema.index({ country: 1, createdAt: -1 });
 
 siteVisitSchema.statics.VALID_PLATFORMS = VALID_PLATFORMS;
 siteVisitSchema.statics.VALID_DEVICES = VALID_DEVICES;
+siteVisitSchema.statics.VALID_EVENT_TYPES = VALID_EVENT_TYPES;
 
 module.exports = mongoose.model('SiteVisit', siteVisitSchema);

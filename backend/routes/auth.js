@@ -375,6 +375,26 @@ router.post('/register', async (req, res) => {
         await processReferralSignup(req.body.referralCode, user._id).catch(() => {});
       }
 
+      // Analytics identity bridge: links the visitor cookie to the new account at
+      // confidence 1.0 when the form carried a visitorId (approved decision #3).
+      try {
+        const { linkVisitToLead } = require('../services/analyticsIntel');
+        await linkVisitToLead({
+          visitorId: req.body?.visitorId,
+          sessionId: req.body?.sessionId,
+          leadType: 'student',
+          leadId: user._id,
+          userId: user._id,
+          phone: normalizedPhone || phone,
+          whatsapp: whatsappPhone,
+          email: normalizedEmail,
+          name: name.trim(),
+          req,
+        });
+      } catch (linkError) {
+        console.warn('[analytics] student identity link failed:', linkError?.message || linkError);
+      }
+
       if (user.role === 'student' && guardianPhone) {
         await createGuardianInvitation({
           studentId: user._id,

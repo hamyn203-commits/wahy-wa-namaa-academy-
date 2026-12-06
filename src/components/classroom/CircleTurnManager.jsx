@@ -1,432 +1,318 @@
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import {
-  Users, Hand, Clock, Play, Pause,
-  RotateCcw, VolumeX,
-  ChevronRight, ChevronLeft, Award
+  Users,
+  Hand,
+  Clock,
+  Play,
+  Pause,
+  RotateCcw,
+  VolumeX,
+  CheckCircle2,
+  ChevronRight,
+  ChevronLeft,
+  Award,
+  Mic,
+  MicOff,
+  Lock,
+  Unlock,
+  UserX,
+  UserCheck,
 } from 'lucide-react';
-import { motion, AnimatePresence } from 'framer-motion';
 import { useI18n } from '../../i18n';
 import EmptyState from '../shared/EmptyState';
+import { fmtTpl } from './classroomQuranContent';
+import { useTurnState } from './useTurnState';
 import './classroom.css';
 
+const DURATION_PRESETS = [120, 180, 240, 300]; // 2m, 3m, 4m, 5m
+
 /**
- * مكون إدارة الحلقة ونظام التسميع
+ * Server-Backed Turn-Based Halaqah Queue — localized across all 9 locales.
  */
 export default function CircleTurnManager({
-  room,
-  localParticipant,
   participants = [],
   isTeacher = false,
   isObserver = false,
-  currentUserName,
-  onMuteLocalMic = null,
-  onActiveReciterChange = null,
-  allowHandRaise = true,
+  currentUserId = '',
+  currentUserName = '',
   rosterStudents = [],
+  circleQueue = {},
+  micPolicy = 'open',
+  allowHandRaise = true,
+  roomLocked = false,
+  mutedStudentIds = [],
+  removedStudentIds = [],
+  onHostQueueAction,
+  onToggleHandRaise,
+  onLockMicsToReciter,
+  onToggleRoomLock,
+  onMuteStudent,
+  onRemoveStudent,
+  compact = false,
 }) {
   const { isRTL, t } = useI18n();
-  const resolvedUserName = currentUserName || t.live.circle.participantFallback;
-  const currentParticipantId = localParticipant?.localParticipant?.identity || resolvedUserName;
+  const c = t.live?.circle || {};
+  const studentFallback = c.studentFallback || 'Student';
+  const cleanMe = String(currentUserId || '').replace(/^student:/, '');
+  const mutedSet = useMemo(
+    () => new Set(Array.isArray(mutedStudentIds) ? mutedStudentIds : []),
+    [mutedStudentIds]
+  );
+  const removedSet = useMemo(
+    () => new Set(Array.isArray(removedStudentIds) ? removedStudentIds : []),
+    [removedStudentIds]
+  );
 
-  const [activeReciter, setActiveReciter] = useState(null); // { id, name }
-  const [timerDuration] = useState(300); // 5 minutes
-  const [timeLeft, setTimeLeft] = useState(300);
-  const [isTimerRunning, setIsTimerRunning] = useState(false);
-
-  const [waitingQueue, setWaitingQueue] = useState([]); // [{ id, name, timestamp }]
-  const [timeSpentMap, setTimeSpentMap] = useState({}); // { [studentId]: seconds }
-  const [actionNotice, setActionNotice] = useState(null);
-  const noticeTimerRef = useRef(null);
-  const lastHandRaiseAtRef = useRef(0);
-
-  const showNotice = useCallback((message, durationMs = 3500) => {
-    if (noticeTimerRef.current) {
-      clearTimeout(noticeTimerRef.current);
-    }
-    setActionNotice(message);
-    noticeTimerRef.current = setTimeout(() => {
-      setActionNotice(null);
-      noticeTimerRef.current = null;
-    }, durationMs);
-  }, []);
-
-  useEffect(() => () => {
-    if (noticeTimerRef.current) {
-      clearTimeout(noticeTimerRef.current);
-    }
-  }, []);
-
-  const isHandRaised = useMemo(() => {
-    return waitingQueue.some((item) => item.id === currentParticipantId || item.name === resolvedUserName);
-  }, [waitingQueue, currentParticipantId, resolvedUserName]);
-
-  const broadcastCircleAction = useCallback((action, payload = {}) => {
-    if (!room || !localParticipant?.localParticipant) return;
-
-    const messageData = {
-      type: 'CIRCLE_ACTION',
-      action,
-      payload,
-      senderName: resolvedUserName,
-      senderId: currentParticipantId,
-      timestamp: Date.now()
-    };
-
-    try {
-      localParticipant.localParticipant.publishData(
-        new TextEncoder().encode(JSON.stringify(messageData)),
-        { reliable: true }
-      );
-    } catch (err) {
-      console.error('Failed to publish circle action:', err);
-    }
-  }, [room, localParticipant, resolvedUserName, currentParticipantId]);
+  const [selectedDuration, setSelectedDuration] = useState(
+    Number(circleQueue?.turnDurationSec) || 240
+  );
+  const {
+    rawActiveReciterId: activeReciterId,
+    activeReciterName,
+    turnDurationSec,
+    timerPaused,
+    waitingQueue,
+    completedSet,
+    timeSpentByStudent: timeSpentMap,
+    secondsLeft: timeLeft,
+  } = useTurnState(circleQueue, { idleSeconds: selectedDuration });
 
   useEffect(() => {
-    if (!room) return;
+    setSelectedDuration(turnDurationSec);
+  }, [turnDurationSec]);
 
-    const isTrustedHostSender = (participant) => {
-      const id = String(participant?.identity || '');
-      return id.startsWith('teacher:') || id.startsWith('admin:');
-    };
-
-    const handleDataReceived = (payload, participant) => {
-      try {
-        const data = JSON.parse(new TextDecoder().decode(payload));
-        if (data.type !== 'CIRCLE_ACTION') return;
-
-        const { action, payload: p = {} } = data;
-        const senderIdentity = String(participant?.identity || '');
-
-        switch (action) {
-          case 'MUTE_ALL':
-            if (!isTrustedHostSender(participant)) return;
-            if (!isTeacher) {
-              if (onMuteLocalMic) onMuteLocalMic();
-              try { localParticipant?.localParticipant?.setMicrophoneEnabled(false); } catch { /* ignore */ }
-              showNotice(t.live.circle.mutedNotice, 4000);
-            }
-            break;
-
-          case 'START_RECITATION': {
-            if (!isTrustedHostSender(participant)) return;
-            const safeDuration = Math.min(1800, Math.max(30, Number(p.duration) || 300));
-            const safeName = String(p.studentName || t.live.circle.studentFallback).slice(0, 80);
-            const safeStudentId = String(p.studentId || '').slice(0, 120);
-            if (!safeStudentId) return;
-            setActiveReciter({ id: safeStudentId, name: safeName });
-            setTimeLeft(safeDuration);
-            setIsTimerRunning(true);
-            setWaitingQueue((prev) => prev.filter((item) => item.id !== safeStudentId));
-            showNotice(`${t.live.circle.startedNotice} ${safeName}`, 3500);
-            break;
-          }
-
-          case 'END_RECITATION':
-            if (!isTrustedHostSender(participant)) return;
-            setActiveReciter(null);
-            setIsTimerRunning(false);
-            showNotice(t.live.circle.endedNotice, 3000);
-            break;
-
-          case 'TIMER_TICK':
-            if (!isTrustedHostSender(participant)) return;
-            if (!isTeacher && p.timeLeft !== undefined) {
-              const safeLeft = Math.min(1800, Math.max(0, Number(p.timeLeft) || 0));
-              setTimeLeft(safeLeft);
-              setIsTimerRunning(Boolean(p.isRunning));
-            }
-            break;
-
-          case 'RAISE_HAND': {
-            if (!senderIdentity || senderIdentity.startsWith('guardian:')) return;
-            if (p.studentId && String(p.studentId) !== senderIdentity) return;
-            const verifiedId = senderIdentity;
-            const verifiedName = String(participant?.name || p.studentName || t.live.circle.studentFallback).slice(0, 80);
-            setWaitingQueue((prev) => {
-              if (prev.some((item) => item.id === verifiedId)) return prev;
-              return [...prev, { id: verifiedId, name: verifiedName, timestamp: Date.now() }];
-            });
-            break;
-          }
-
-          case 'LOWER_HAND': {
-            if (!senderIdentity) return;
-            const targetId = isTrustedHostSender(participant) && p.studentId
-              ? String(p.studentId)
-              : senderIdentity;
-            if (!isTrustedHostSender(participant) && p.studentId && String(p.studentId) !== senderIdentity) {
-              return;
-            }
-            setWaitingQueue((prev) => prev.filter((item) => item.id !== targetId));
-            break;
-          }
-
-          default:
-            break;
-        }
-      } catch {
-        // ignore malformed packets
-      }
-    };
-
-    room.on('dataReceived', handleDataReceived);
-    return () => room.off('dataReceived', handleDataReceived);
-  }, [room, isTeacher, onMuteLocalMic, localParticipant?.localParticipant, showNotice, t]);
-
-  useEffect(() => {
-    let interval = null;
-    if (isTimerRunning && timeLeft > 0) {
-      interval = setInterval(() => {
-        setTimeLeft((prev) => {
-          const next = prev - 1;
-          if (activeReciter) {
-            setTimeSpentMap((m) => ({
-              ...m,
-              [activeReciter.id]: (m[activeReciter.id] || 0) + 1
-            }));
-          }
-          if (isTeacher && next % 5 === 0) {
-            broadcastCircleAction('TIMER_TICK', { timeLeft: next, isRunning: true });
-          }
-          return next;
-        });
-      }, 1000);
-    } else if (timeLeft === 0 && isTimerRunning) {
-      setIsTimerRunning(false);
-      showNotice(t.live.circle.timeUpNotice, 4000);
-    }
-    return () => clearInterval(interval);
-  }, [isTimerRunning, timeLeft, activeReciter, isTeacher, broadcastCircleAction, showNotice, t]);
+  const isHandRaised = useMemo(
+    () => Boolean(cleanMe && waitingQueue.some((item) => item.studentId === cleanMe)),
+    [cleanMe, waitingQueue]
+  );
 
   const circleStudents = useMemo(() => {
-    const activeNames = new Set(participants.map((p) => p.name || p.identity));
-    const activeIdentities = new Set(participants.map((p) => p.identity).filter(Boolean));
-    if (resolvedUserName) activeNames.add(resolvedUserName);
-    if (currentParticipantId) activeIdentities.add(currentParticipantId);
-    const baseList = Array.isArray(rosterStudents) ? rosterStudents : [];
+    const onlineIds = new Set();
+    const liveStudentsMap = new Map();
 
-    return baseList.map((student) => {
-      const matchedParticipant = participants.find(
-        (p) => p.identity === student.id || p.name === student.name
-      );
-      const isOnline = Boolean(matchedParticipant) || activeIdentities.has(student.id) || activeNames.has(student.name);
+    for (const p of participants) {
+      const rawId = String(p?.identity || '');
+      if (!rawId || rawId.startsWith('teacher:') || rawId.startsWith('admin:') || rawId.startsWith('guardian:')) {
+        continue;
+      }
+      const bareId = rawId.replace(/^student:/, '');
+      onlineIds.add(bareId);
+      liveStudentsMap.set(bareId, String(p.name || studentFallback).trim());
+    }
+    if (cleanMe && !isTeacher && !isObserver) {
+      onlineIds.add(cleanMe);
+    }
 
-      const studentName = matchedParticipant?.name || student.name;
-      const studentId = matchedParticipant?.identity || student.id;
+    const mergedMap = new Map();
+    for (const st of Array.isArray(rosterStudents) ? rosterStudents : []) {
+      const bareId = String(st.userId || st.id || '').replace(/^student:/, '');
+      if (!bareId) continue;
+      const nm = liveStudentsMap.get(bareId) || st.name || studentFallback;
+      mergedMap.set(bareId, {
+        userId: bareId,
+        name: nm,
+        avatar: st.avatar || String(nm).trim().charAt(0) || studentFallback.charAt(0) || 'S',
+      });
+    }
+    for (const [bareId, pName] of liveStudentsMap.entries()) {
+      if (!mergedMap.has(bareId)) {
+        mergedMap.set(bareId, {
+          userId: bareId,
+          name: pName,
+          avatar: pName.charAt(0) || studentFallback.charAt(0) || 'S',
+        });
+      }
+    }
 
-      const isRecitingNow = activeReciter?.id === studentId || activeReciter?.name === studentName;
-      const queuePosition = waitingQueue.findIndex((item) => item.id === studentId || item.name === studentName);
-
+    return Array.from(mergedMap.values()).map((st) => {
+      const qIdx = waitingQueue.findIndex((q) => q.studentId === st.userId);
       return {
-        ...student,
-        id: studentId,
-        name: studentName,
-        isOnline,
-        isRecitingNow,
-        inQueue: queuePosition !== -1,
-        queueNumber: queuePosition !== -1 ? queuePosition + 1 : null,
-        timeSpent: timeSpentMap[studentId] || 0
+        ...st,
+        isOnline: onlineIds.has(st.userId),
+        isRecitingNow: activeReciterId === st.userId,
+        inQueue: qIdx !== -1,
+        queueNumber: qIdx !== -1 ? qIdx + 1 : null,
+        isCompleted: completedSet.has(st.userId),
+        timeSpent: Number(timeSpentMap[st.userId]) || 0,
       };
     });
-  }, [participants, resolvedUserName, currentParticipantId, rosterStudents, activeReciter, waitingQueue, timeSpentMap]);
-
-  const handleMuteAll = () => {
-    if (!isTeacher) return;
-    broadcastCircleAction('MUTE_ALL');
-    showNotice(t.live.circle.muteAllSentNotice, 3000);
-  };
-
-  const handleStartRecitation = (student) => {
-    if (!isTeacher) return;
-    const duration = timerDuration;
-    setActiveReciter({ id: student.id, name: student.name });
-    setTimeLeft(duration);
-    setIsTimerRunning(true);
-    onActiveReciterChange?.(student.userId || student.id);
-    broadcastCircleAction('START_RECITATION', {
-      studentId: student.id,
-      studentName: student.name,
-      duration
-    });
-  };
-
-  const handleEndRecitation = () => {
-    if (!isTeacher) return;
-    setActiveReciter(null);
-    setIsTimerRunning(false);
-    onActiveReciterChange?.('');
-    broadcastCircleAction('END_RECITATION');
-  };
-
-  const handleNextInQueue = () => {
-    if (!isTeacher || waitingQueue.length === 0) return;
-    const nextStudent = waitingQueue[0];
-    handleStartRecitation({ id: nextStudent.id, name: nextStudent.name });
-  };
-
-  const toggleRaiseHand = () => {
-    if (isObserver || !allowHandRaise) return;
-
-    if (isHandRaised) {
-      broadcastCircleAction('LOWER_HAND', { studentId: currentParticipantId });
-      setWaitingQueue((prev) => prev.filter((item) => item.id !== currentParticipantId && item.name !== resolvedUserName));
-    } else {
-      const now = Date.now();
-      if (now - lastHandRaiseAtRef.current < 15000) {
-        showNotice('يرجى الانتظار قليلاً قبل رفع اليد مجدداً', 2500);
-        return;
-      }
-      lastHandRaiseAtRef.current = now;
-      broadcastCircleAction('RAISE_HAND', {
-        studentId: currentParticipantId,
-        studentName: resolvedUserName
-      });
-      setWaitingQueue((prev) => [
-        ...prev,
-        { id: currentParticipantId, name: resolvedUserName, timestamp: now }
-      ]);
-    }
-  };
+  }, [
+    participants,
+    cleanMe,
+    isTeacher,
+    isObserver,
+    rosterStudents,
+    waitingQueue,
+    activeReciterId,
+    completedSet,
+    timeSpentMap,
+    studentFallback,
+  ]);
 
   const formatTime = (seconds) => {
-    const mins = Math.floor(seconds / 60);
-    const secs = seconds % 60;
+    const mins = Math.floor(Math.max(0, seconds) / 60);
+    const secs = Math.max(0, seconds) % 60;
     return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
   };
 
-  const progressPercent = Math.max(0, Math.min(100, (timeLeft / timerDuration) * 100));
+  const progressPercent = activeReciterId
+    ? Math.max(0, Math.min(100, (timeLeft / Math.max(1, turnDurationSec)) * 100))
+    : 100;
 
   return (
-    <div className="circle-manager-card">
+    <div className={`circle-manager-card ${compact ? 'is-compact' : ''}`}>
       <div className="circle-manager-header">
         <div className="circle-manager-title">
-          <Users size={18} className="text-[var(--wn-emerald)]" aria-hidden="true" />
+          <Users size={17} className="text-[var(--wn-emerald)] shrink-0" aria-hidden="true" />
           <h3>
             {t.live.circle.title}
-            <span className="circle-count-badge">{circleStudents.length} {t.live.circle.studentsCount}</span>
+            <span className="circle-count-badge">
+              {circleStudents.filter((s) => s.isOnline).length}/{circleStudents.length}
+            </span>
           </h3>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 flex-wrap">
           {isTeacher ? (
-            <button
-              type="button"
-              onClick={handleMuteAll}
-              className="btn-mute-all min-h-[44px]"
-              title={t.live.circle.muteAllTitle}
-            >
-              <VolumeX size={15} aria-hidden="true" />
-              <span>{t.live.circle.muteAll}</span>
-            </button>
+            <>
+              {onToggleRoomLock && (
+                <button
+                  type="button"
+                  onClick={() => onToggleRoomLock(!roomLocked)}
+                  aria-pressed={roomLocked}
+                  className={`btn-mute-all min-h-[40px] ${roomLocked ? 'is-active' : ''}`}
+                  title={c.lockRoomTitle || 'Lock room after recitation starts to block late entry'}
+                >
+                  {roomLocked ? <Lock size={14} aria-hidden="true" /> : <Unlock size={14} aria-hidden="true" />}
+                  <span>{roomLocked ? (c.roomLockedBtn || '🔒 Locked') : (c.lockRoomBtn || 'Lock room')}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onLockMicsToReciter}
+                className={`btn-mute-all min-h-[40px] ${micPolicy === 'reciter_only' ? 'is-active' : ''}`}
+                title={c.reciterOnlyTitle || 'Restrict microphone and camera to the active reciter'}
+                aria-label={c.reciterOnlyAria || 'Restrict microphone and camera to the active reciter'}
+                aria-pressed={micPolicy === 'reciter_only'}
+              >
+                <VolumeX size={14} aria-hidden="true" />
+                <span>
+                  {micPolicy === 'reciter_only' ? (c.reciterOnlyActive || '🎙️ Reciter only ✓') : t.live.circle.muteAll}
+                </span>
+              </button>
+            </>
           ) : !isObserver && allowHandRaise ? (
             <button
               type="button"
-              onClick={toggleRaiseHand}
+              onClick={() => onToggleHandRaise?.(!isHandRaised)}
               aria-pressed={isHandRaised}
-              className={`btn-raise-hand min-h-[44px] ${isHandRaised ? 'is-raised' : ''}`}
+              className={`btn-raise-hand min-h-[40px] ${isHandRaised ? 'is-raised' : ''}`}
             >
-              <Hand size={15} aria-hidden="true" />
+              <Hand size={14} aria-hidden="true" />
               <span>{isHandRaised ? t.live.circle.lowerHand : t.live.circle.raiseHand}</span>
             </button>
-          ) : (
-            <span className="text-xs text-[var(--wn-text-secondary)] font-semibold px-2.5 py-1.5 bg-[var(--wn-surface-sunken)] rounded-md border border-[var(--wn-border)]">
-              {t.live.circle.listenOnly}
-            </span>
-          )}
+          ) : null}
         </div>
       </div>
 
-      <AnimatePresence>
-        {actionNotice && (
-          <motion.div
-            role="status"
-            aria-live="polite"
-            className="p-2 text-center text-xs font-bold bg-[var(--wn-gold-soft)] text-[var(--wn-badge-gold-text)] border-b border-[var(--wn-border)]"
-            initial={{ opacity: 0, height: 0 }}
-            animate={{ opacity: 1, height: 'auto' }}
-            exit={{ opacity: 0, height: 0 }}
-          >
-            {actionNotice}
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      <div className={`recitation-timer-banner ${
-        timeLeft < 30 ? 'timer-critical' : timeLeft < 60 ? 'timer-warning' : 'timer-active'
-      }`}>
-        <div className="flex items-center gap-3 min-w-0">
-          <Clock size={20} className="text-[var(--wn-heading)] shrink-0" aria-hidden="true" />
+      {/* Recitation timer & duration selector */}
+      <div
+        className={`recitation-timer-banner ${
+          activeReciterId && timeLeft < 30
+            ? 'timer-critical'
+            : activeReciterId && timeLeft < 60
+              ? 'timer-warning'
+              : 'timer-active'
+        }`}
+      >
+        <div className="flex items-center gap-2.5 min-w-0">
+          <Clock size={18} className="text-[var(--wn-heading)] shrink-0" aria-hidden="true" />
           <div className="min-w-0">
-            <div className="text-xs text-[var(--wn-text-secondary)] font-semibold truncate">
-              {activeReciter ? `${t.live.circle.recitingNow}: ${activeReciter.name}` : t.live.circle.noActiveReciter}
+            <div className="text-xs text-[var(--wn-text-secondary)] font-bold truncate">
+              {activeReciterId
+                ? `${t.live.circle.recitingNow}: ${activeReciterName}`
+                : t.live.circle.noActiveReciter}
             </div>
-            <div className="timer-clock">
-              {formatTime(timeLeft)}
-            </div>
+            <div className="timer-clock">{formatTime(timeLeft)}</div>
           </div>
         </div>
 
         {isTeacher && (
-          <div className="flex items-center gap-1.5 flex-wrap">
-            <button
-              type="button"
-              onClick={() => setIsTimerRunning(!isTimerRunning)}
-              disabled={!activeReciter}
-              aria-label={isTimerRunning ? t.live.circle.pauseTimer : t.live.circle.resumeTimer}
-              title={isTimerRunning ? t.live.circle.pauseTimer : t.live.circle.resumeTimer}
-              className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg border border-[var(--wn-border)] bg-[var(--wn-surface)] hover:bg-[var(--wn-surface-soft)] text-[var(--wn-text-primary)] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wn-focus)]"
-            >
-              {isTimerRunning ? <Pause size={16} aria-hidden="true" /> : <Play size={16} aria-hidden="true" />}
-            </button>
-            <button
-              type="button"
-              onClick={() => setTimeLeft(timerDuration)}
-              disabled={!activeReciter}
-              aria-label={t.live.circle.resetTimer}
-              title={t.live.circle.resetTimer}
-              className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg border border-[var(--wn-border)] bg-[var(--wn-surface)] hover:bg-[var(--wn-surface-soft)] text-[var(--wn-text-primary)] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wn-focus)]"
-            >
-              <RotateCcw size={16} aria-hidden="true" />
-            </button>
-            {activeReciter && (
+          <div className="flex items-center gap-1 flex-wrap">
+            {DURATION_PRESETS.map((sec) => (
               <button
+                key={sec}
                 type="button"
-                onClick={handleEndRecitation}
-                className="min-h-[44px] px-3 bg-[var(--wn-danger)] text-[var(--wn-white)] rounded-lg text-xs font-bold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wn-focus)]"
+                onClick={() => {
+                  setSelectedDuration(sec);
+                  onHostQueueAction?.({ durationSec: sec });
+                }}
+                className={`min-h-[36px] px-2.5 rounded-md text-xs font-bold border cursor-pointer ${
+                  selectedDuration === sec
+                    ? 'bg-[var(--wn-emerald)] text-[var(--wn-white)] border-[var(--wn-emerald)]'
+                    : 'bg-[var(--wn-surface)] text-[var(--wn-text-secondary)] border-[var(--wn-border)]'
+                }`}
               >
-                {t.live.circle.endRecitation}
+                {fmtTpl(c.minutePreset || '{m}m', { m: sec / 60 })}
               </button>
+            ))}
+
+            {activeReciterId && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => onHostQueueAction?.({ togglePauseTimer: true })}
+                  aria-label={timerPaused ? t.live.circle.resumeTimer : t.live.circle.pauseTimer}
+                  className="min-w-[38px] min-h-[38px] inline-flex items-center justify-center rounded-lg border border-[var(--wn-border)] bg-[var(--wn-surface)] text-[var(--wn-text-primary)] cursor-pointer"
+                >
+                  {timerPaused ? <Play size={14} aria-hidden="true" /> : <Pause size={14} aria-hidden="true" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onHostQueueAction?.({ resetTimer: { durationSec: selectedDuration } })}
+                  aria-label={t.live.circle.resetTimer}
+                  className="min-w-[38px] min-h-[38px] inline-flex items-center justify-center rounded-lg border border-[var(--wn-border)] bg-[var(--wn-surface)] text-[var(--wn-text-primary)] cursor-pointer"
+                >
+                  <RotateCcw size={14} aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onHostQueueAction?.({ endRecitation: { markCompleted: true } })}
+                  aria-label={c.doneTurnAria || t.live.circle.endRecitation}
+                  className="min-h-[38px] px-2.5 bg-[var(--wn-emerald)] text-[var(--wn-white)] rounded-lg text-xs font-bold cursor-pointer"
+                >
+                  {c.doneTurnBtn || '✓ Done'}
+                </button>
+              </>
             )}
           </div>
         )}
 
         <div className="timer-progress-bar">
-          <div
-            className="timer-progress-fill"
-            style={{ width: `${progressPercent}%` }}
-          />
+          <div className="timer-progress-fill" style={{ width: `${progressPercent}%` }} />
         </div>
       </div>
 
+      {/* Waiting queue strip */}
       {waitingQueue.length > 0 && (
-        <div className="p-2.5 px-3 bg-[var(--wn-gold-soft)] border-b border-[var(--wn-border)] flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-[var(--wn-badge-gold-text)] min-w-0 flex-1">
-            <Hand size={14} className="shrink-0" aria-hidden="true" />
+        <div className="p-2 px-3 bg-[var(--wn-gold-soft)] border-b border-[var(--wn-border)] flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5 text-xs font-bold text-[var(--wn-badge-gold-text)] min-w-0 flex-1">
+            <Hand size={13} className="shrink-0" aria-hidden="true" />
             <span>{t.live.circle.queueLabel} ({waitingQueue.length}):</span>
-            <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-              {waitingQueue.map((item, idx) => (
-                <span key={item.id} className="bg-[var(--wn-surface)] border border-[var(--wn-border)] text-[var(--wn-text-primary)] px-2 py-0.5 rounded text-[11px] whitespace-nowrap">
-                  #{idx + 1} {item.name}
-                </span>
-              ))}
-            </div>
+            {waitingQueue.map((item, idx) => (
+              <span
+                key={item.studentId}
+                className="bg-[var(--wn-surface)] border border-[var(--wn-border)] text-[var(--wn-text-primary)] px-2 py-0.5 rounded text-xs whitespace-nowrap"
+              >
+                #{idx + 1} {item.studentName}
+              </span>
+            ))}
           </div>
           {isTeacher && (
             <button
               type="button"
-              onClick={handleNextInQueue}
-              className="min-h-[44px] px-3 bg-[var(--wn-emerald)] hover:bg-[var(--wn-emerald-hover)] text-[var(--wn-white)] rounded-lg text-xs font-bold inline-flex items-center gap-1 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wn-focus)]"
+              onClick={() => onHostQueueAction?.({ nextInQueue: true })}
+              className="min-h-[38px] px-3 bg-[var(--wn-emerald)] hover:bg-[var(--wn-emerald-hover)] text-[var(--wn-white)] rounded-lg text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
             >
               <span>{t.live.circle.nextInQueue}</span>
               {isRTL ? <ChevronLeft size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
@@ -435,21 +321,19 @@ export default function CircleTurnManager({
         </div>
       )}
 
+      {/* Circle student seats */}
       {circleStudents.length === 0 ? (
-        <div className="flex-1 flex items-center justify-center p-6">
-          <EmptyState
-            icon={Users}
-            title={t.live.circle.emptyRoster}
-          />
+        <div className="flex-1 flex items-center justify-center p-5">
+          <EmptyState icon={Users} title={t.live.circle.emptyRoster || currentUserName} />
         </div>
       ) : (
-        <div className="students-circle-grid">
+        <div className={`students-circle-grid ${compact ? 'is-single-col' : ''}`}>
           {circleStudents.map((student, idx) => (
             <div
-              key={student.id}
-              className={`student-seat-card ${
-                student.isRecitingNow ? 'is-reciting' : ''
-              } ${student.isOnline ? 'is-online' : 'is-offline'}`}
+              key={student.userId}
+              className={`student-seat-card ${student.isRecitingNow ? 'is-reciting' : ''} ${
+                student.isOnline ? 'is-online' : 'is-offline'
+              }`}
             >
               <div className="seat-avatar-wrap">
                 <span>{student.avatar}</span>
@@ -457,18 +341,31 @@ export default function CircleTurnManager({
               </div>
 
               <div className="seat-info">
-                <p className="seat-name">{student.name}</p>
+                <p className="seat-name">
+                  {student.name}
+                  {student.userId === cleanMe ? ` (${c.youSuffix || 'You'})` : ''}
+                </p>
                 <div className="seat-status-row">
-                  <span className={`status-dot ${
-                    student.isRecitingNow ? 'status-dot-reciting' :
-                    student.isOnline ? 'status-dot-online' : 'status-dot-offline'
-                  }`} />
+                  <span
+                    className={`status-dot ${
+                      student.isRecitingNow
+                        ? 'status-dot-reciting'
+                        : student.isOnline
+                          ? 'status-dot-online'
+                          : 'status-dot-offline'
+                    }`}
+                  />
                   <span className="text-[var(--wn-text-secondary)]">
-                    {student.isRecitingNow ? t.live.circle.recitingBadge :
-                     student.isOnline ? t.live.circle.onlineStatus : t.live.circle.offlineStatus}
+                    {student.isRecitingNow
+                      ? t.live.circle.recitingBadge
+                      : student.isCompleted
+                        ? (c.completedBadge || 'Completed ✓')
+                        : student.isOnline
+                          ? t.live.circle.onlineStatus
+                          : t.live.circle.offlineStatus}
                   </span>
                   {student.timeSpent > 0 && (
-                    <span className="text-[var(--wn-text-accent)] font-mono text-[10px]">
+                    <span className="text-[var(--wn-text-accent)] font-mono">
                       ({formatTime(student.timeSpent)})
                     </span>
                   )}
@@ -476,22 +373,77 @@ export default function CircleTurnManager({
               </div>
 
               <div className="flex items-center gap-1.5 shrink-0">
+                {student.isCompleted && !student.isRecitingNow && (
+                  <CheckCircle2 size={15} className="text-[var(--wn-emerald)]" aria-hidden="true" />
+                )}
                 {student.inQueue && (
                   <span className="raised-hand-badge" title={t.live.circle.inQueueTitle}>
                     <Hand size={11} aria-hidden="true" />
                     #{student.queueNumber}
                   </span>
                 )}
-
-                {isTeacher && !student.isRecitingNow && (
+                {isTeacher && !student.isRecitingNow && !removedSet.has(student.userId) && (
                   <button
                     type="button"
-                    onClick={() => handleStartRecitation(student)}
-                    className="min-h-[44px] px-3 rounded-lg bg-[var(--wn-emerald-soft)] hover:bg-[var(--wn-mint)] text-[var(--wn-badge-emerald-text)] text-xs font-bold transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wn-focus)]"
-                    aria-label={`${t.live.circle.startRecitationTitle} ${student.name}`}
-                    title={`${t.live.circle.startRecitationTitle} ${student.name}`}
+                    onClick={() =>
+                      onHostQueueAction?.({
+                        startReciter: {
+                          studentId: student.userId,
+                          studentName: student.name,
+                          durationSec: selectedDuration,
+                        },
+                      })
+                    }
+                    className="min-h-[38px] px-2.5 rounded-lg bg-[var(--wn-emerald-soft)] hover:bg-[var(--wn-mint)] text-[var(--wn-badge-emerald-text)] text-xs font-bold inline-flex items-center gap-1 transition cursor-pointer"
                   >
-                    {t.live.circle.reciteBtn}
+                    <Mic size={12} aria-hidden="true" />
+                    <span>{t.live.circle.reciteBtn}</span>
+                  </button>
+                )}
+                {isTeacher && onMuteStudent && !removedSet.has(student.userId) && (
+                  <button
+                    type="button"
+                    onClick={() => onMuteStudent(student.userId, !mutedSet.has(student.userId))}
+                    aria-label={
+                      mutedSet.has(student.userId)
+                        ? fmtTpl(c.unmuteStudentAria || 'Unmute {name}', { name: student.name })
+                        : fmtTpl(c.muteStudentAria || 'Mute {name}', { name: student.name })
+                    }
+                    title={
+                      mutedSet.has(student.userId)
+                        ? (c.unmuteStudentTitle || 'Unmute student')
+                        : (c.muteStudentTitle || 'Mute student')
+                    }
+                    className={`min-w-[38px] min-h-[38px] inline-flex items-center justify-center rounded-lg border cursor-pointer ${
+                      mutedSet.has(student.userId)
+                        ? 'bg-[var(--wn-gold-soft)] text-[var(--wn-badge-gold-text)] border-[var(--wn-gold)]'
+                        : 'bg-[var(--wn-surface)] text-[var(--wn-text-secondary)] border-[var(--wn-border)]'
+                    }`}
+                  >
+                    {mutedSet.has(student.userId) ? <MicOff size={14} aria-hidden="true" /> : <Mic size={14} aria-hidden="true" />}
+                  </button>
+                )}
+                {isTeacher && onRemoveStudent && (
+                  <button
+                    type="button"
+                    onClick={() => onRemoveStudent(student.userId, removedSet.has(student.userId))}
+                    aria-label={
+                      removedSet.has(student.userId)
+                        ? fmtTpl(c.restoreStudentAria || 'Readmit {name}', { name: student.name })
+                        : fmtTpl(c.removeStudentAria || 'Remove {name}', { name: student.name })
+                    }
+                    title={
+                      removedSet.has(student.userId)
+                        ? (c.restoreStudentTitle || 'Readmit student to circle')
+                        : (c.removeStudentTitle || 'Remove student from circle')
+                    }
+                    className={`min-w-[38px] min-h-[38px] inline-flex items-center justify-center rounded-lg border cursor-pointer ${
+                      removedSet.has(student.userId)
+                        ? 'bg-[var(--wn-emerald-soft)] text-[var(--wn-badge-emerald-text)] border-[var(--wn-emerald)]'
+                        : 'bg-[var(--wn-danger-soft)] text-[var(--wn-text-danger)] border-[var(--wn-danger)]'
+                    }`}
+                  >
+                    {removedSet.has(student.userId) ? <UserCheck size={14} aria-hidden="true" /> : <UserX size={14} aria-hidden="true" />}
                   </button>
                 )}
               </div>
@@ -500,15 +452,25 @@ export default function CircleTurnManager({
         </div>
       )}
 
-      <div className="p-2.5 bg-[var(--wn-surface-soft)] border-t border-[var(--wn-border)] text-xs text-[var(--wn-text-secondary)] flex flex-wrap items-center justify-between gap-2">
+      <div className="p-2 px-3 bg-[var(--wn-surface-soft)] border-t border-[var(--wn-border)] text-xs text-[var(--wn-text-secondary)] flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-1.5">
           <Award size={14} className="text-[var(--wn-text-gold)] shrink-0" aria-hidden="true" />
-          <span>{t.live.circle.fairnessTitle}</span>
-          <span className="font-semibold text-[var(--wn-text-primary)]">{t.live.circle.fairnessDesc}</span>
+          <span>
+            {fmtTpl(c.completedSummary || 'Completed turns: {done}/{total}', {
+              done: circleStudents.filter((s) => s.isCompleted).length,
+              total: circleStudents.length,
+            })}
+          </span>
         </div>
-        <div className="text-[11px] text-[var(--wn-text-secondary)]">
-          {t.live.circle.attendanceSummary} {circleStudents.filter((s) => s.isOnline).length}/{circleStudents.length}
-        </div>
+        {isTeacher && completedSet.size > 0 && (
+          <button
+            type="button"
+            onClick={() => onHostQueueAction?.({ resetCompleted: true })}
+            className="text-xs font-bold text-[var(--wn-emerald)] hover:underline cursor-pointer"
+          >
+            {c.newRecitationCycle || 'Start new recitation round'}
+          </button>
+        )}
       </div>
     </div>
   );

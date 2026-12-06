@@ -30,6 +30,9 @@ const TeacherLedger = require('../models/TeacherLedger');
 const WithdrawRequest = require('../models/WithdrawRequest');
 const GroupCircle = require('../models/GroupCircle');
 const Notification = require('../models/Notification');
+// F04: payout settlement now writes its audit record inside the transaction
+// (fail-closed), so this suite must provide the audit sink the real DB would.
+const AdminAuditLog = require('../models/AdminAuditLog');
 
 const googleIdentity = require('../services/googleIdentity');
 const objectStorage = require('../services/objectStorage');
@@ -639,12 +642,18 @@ test('V4-CRIT-05: calculateTeacherBalance does not double-deduct withdrawnEarnin
     // Step 2: Admin processes the 400 EGP pending payout to completed
     const pendingRow = ledgerRows.find((r) => r.type === 'payout' && r.status === 'pending');
     assert.ok(pendingRow, 'Migrated pending withdrawal must exist');
-    await processTeacherPayout({
-      payoutId: pendingRow._id,
-      targetStatus: 'completed',
-      adminUserId: ids.admin,
-      referenceNumber: 'TX-400',
-    });
+    const origAuditCreate = AdminAuditLog.create;
+    AdminAuditLog.create = async (payload) => (Array.isArray(payload) ? payload[0] : payload);
+    try {
+      await processTeacherPayout({
+        payoutId: pendingRow._id,
+        targetStatus: 'completed',
+        adminUserId: ids.admin,
+        referenceNumber: 'TX-400',
+      });
+    } finally {
+      AdminAuditLog.create = origAuditCreate;
+    }
 
     // Step 3: Subsequent balance check MUST still show available = 600, withdrawn = 400 (NOT 200 / 800!)
     const afterPayout = await calculateTeacherBalance(ids.teacherProfile);

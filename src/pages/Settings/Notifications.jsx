@@ -157,7 +157,7 @@ export default function NotificationSettings() {
         </div>
       </section>
 
-      <main className="wn-utility-wrap max-w-2xl">
+      <main id="main-content" tabIndex={-1} className="wn-utility-wrap max-w-2xl">
         {loading ? (
           <div className="space-y-4" role="status" aria-live="polite">
             <span className="sr-only">{common.loading || 'Loading…'}</span>

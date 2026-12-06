@@ -1,5 +1,5 @@
 import {
-  Activity, ArrowLeft, ArrowRight, BookOpen, Calendar, CalendarClock, CheckCircle2,
+  Activity, AlertTriangle, ArrowLeft, ArrowRight, BookOpen, Calendar, CalendarClock, CheckCircle2,
   CreditCard, DollarSign, GraduationCap, History, MessageSquare, Radio, RefreshCw,
   ServerCog, Sparkles, Users, WalletCards,
 } from 'lucide-react';
@@ -84,6 +84,9 @@ export default function AdminExecutiveHome({
   health,
   pendingTeachers,
   loading,
+  coreFetchState = {},
+  pendingError = '',
+  onRetryCore,
   onRefreshTeachers,
   onOpenTeacher,
   onNavigate,
@@ -104,16 +107,41 @@ export default function AdminExecutiveHome({
 
   const features = Object.entries(health?.features || {});
   const healthyFeatures = features.filter(([, enabled]) => Boolean(enabled)).length;
-  const healthPercent = features.length ? Math.round((healthyFeatures / features.length) * 100) : 100;
+  const healthStatus = coreFetchState.health || (health ? 'ok' : 'idle');
+  const commandStatus = coreFetchState.commandCenter || (commandCenter?.actions ? 'ok' : 'idle');
+  const healthPercent = healthStatus === 'ok'
+    ? (features.length ? Math.round((healthyFeatures / features.length) * 100) : 100)
+    : null;
   const totalPending = Number(commandCenter?.summary?.totalPendingActions || 0);
   const pendingTeachersCount = Array.isArray(pendingTeachers) ? pendingTeachers.length : 0;
   const livePulse = commandCenter?.livePulse || {};
   const recentAudit = Array.isArray(commandCenter?.recentAudit) ? commandCenter.recentAudit.slice(0, 6) : [];
-  const liveRoomsNow = Number(livePulse.liveRoomsNow || 0);
-  const todayTotal = Number(livePulse.todaySessionsTotal || 0);
-  const todayCompleted = Number(livePulse.todaySessionsCompleted || 0);
-  const unreadSupport = Number(livePulse.unreadSupportMessages || 0);
-  const lowBalanceCount = Number(livePulse.lowBalanceSubscriptions || 0);
+  // L-09: the API now returns null for a metric it could not compute. A null must
+  // never be rendered as a confident 0 — it is shown as "unavailable" instead.
+  const metricNumber = (value) => (value === null || value === undefined ? null : Number(value));
+  const pulseValue = (value) => (value === null ? t.adminPortal.common.dash : compactNumber(value, intlLocale));
+  const liveRoomsNow = metricNumber(livePulse.liveRoomsNow);
+  const todayTotal = metricNumber(livePulse.todaySessionsTotal);
+  const todayCompleted = metricNumber(livePulse.todaySessionsCompleted);
+  const unreadSupport = metricNumber(livePulse.unreadSupportMessages);
+  const lowBalanceCount = metricNumber(livePulse.lowBalanceSubscriptions);
+  const pulseDegraded = Boolean(commandCenter?.summary?.degraded) || Boolean(commandCenter?.degraded);
+
+  // CMD-01: collected revenue comes from settled payments, not from the teachers'
+  // earnings column (which is a cost). The two are shown as distinct facts.
+  const revenueEgp = stats?.revenueByCurrency?.EGP;
+  const revenueUsd = stats?.revenueByCurrency?.USD;
+  const teacherDues = stats?.totalTeacherEarnings ?? stats?.totalEarnings;
+  const revenueParts = [
+    Number.isFinite(Number(revenueEgp)) ? currency(revenueEgp, intlLocale) : null,
+    Number(revenueUsd) > 0
+      ? `$${Number(revenueUsd).toLocaleString('en-US', { maximumFractionDigits: 0 })}`
+      : null,
+  ].filter(Boolean);
+  const revenueDisplay = revenueParts.length ? revenueParts.join(' · ') : t.adminPortal.common.dash;
+  const revenueNote = teacherDues !== undefined && teacherDues !== null
+    ? formatMsg(ex.metrics.teacherDuesNote || '', { amount: currency(teacherDues, intlLocale) })
+    : ex.metrics.revenueNote;
 
   const handleAction = (item) => {
     if (!item?.actionUrl) return;
@@ -159,13 +187,27 @@ export default function AdminExecutiveHome({
           <OverviewMetric
             icon={DollarSign}
             label={ex.metrics.revenue}
-            value={currency(stats?.totalEarnings, intlLocale)}
-            note={ex.metrics.revenueNote}
+            value={revenueDisplay}
+            note={revenueNote}
             tone="emerald-deep"
             onClick={() => onNavigate?.('/admin/payments')}
           />
         </section>
       )}
+
+      {pulseDegraded ? (
+        <div
+          role="status"
+          className="rounded-xl border border-[var(--wn-status-warn-border)] bg-[var(--wn-status-warn-bg)] text-[var(--wn-status-warn-text)] px-3 py-2 text-xs font-semibold flex items-center gap-2"
+        >
+          <AlertTriangle size={15} aria-hidden="true" />
+          <span>
+            {isRTL
+              ? 'تعذر حساب بعض المؤشرات الآن — القيم الناقصة معروضة «—» وليست صفراً.'
+              : 'Some metrics could not be computed — missing values show as "—", not zero.'}
+          </span>
+        </div>
+      ) : null}
 
       {/* Live Daily Operations Pulse Strip */}
       <section
@@ -182,12 +224,14 @@ export default function AdminExecutiveHome({
               {isRTL ? 'غرف مباشرة جارية الآن' : 'Live Classrooms Now'}
             </span>
             <strong className="text-lg font-extrabold text-[var(--wn-heading)] mt-0.5 block">
-              {compactNumber(liveRoomsNow, intlLocale)}
+              {pulseValue(liveRoomsNow)}
             </strong>
             <small className="text-[0.72rem] text-[var(--wn-text-tertiary)]">
-              {liveRoomsNow > 0
-                ? (isRTL ? 'اضغط للمراقبة الحية الفورية' : 'Click to observe live rooms')
-                : (isRTL ? 'لا توجد غرف مفتوحة اللحظة' : 'No active rooms right now')}
+              {liveRoomsNow === null
+                ? (isRTL ? 'غير متاح حالياً' : 'Unavailable right now')
+                : liveRoomsNow > 0
+                  ? (isRTL ? 'اضغط للمراقبة الحية الفورية' : 'Click to observe live rooms')
+                  : (isRTL ? 'لا توجد غرف مفتوحة اللحظة' : 'No active rooms right now')}
             </small>
           </div>
           <span className={`p-2.5 rounded-xl shrink-0 ${liveRoomsNow > 0 ? 'bg-[var(--wn-emerald-soft)] text-[var(--wn-emerald)] animate-pulse' : 'bg-[var(--wn-surface-soft)] text-[var(--wn-text-tertiary)]'}`}>
@@ -205,12 +249,16 @@ export default function AdminExecutiveHome({
               {isRTL ? 'إنجاز حصص اليوم' : 'Today’s Sessions Progress'}
             </span>
             <strong className="text-lg font-extrabold text-[var(--wn-heading)] mt-0.5 block" dir="ltr">
-              {todayCompleted} / {todayTotal}
+              {todayCompleted === null || todayTotal === null
+                ? t.adminPortal.common.dash
+                : `${todayCompleted} / ${todayTotal}`}
             </strong>
             <small className="text-[0.72rem] text-[var(--wn-text-tertiary)]">
-              {todayTotal > 0
-                ? (isRTL ? `اكتمل ${Math.round((todayCompleted / todayTotal) * 100)}% من جدول اليوم` : `${Math.round((todayCompleted / todayTotal) * 100)}% completed today`)
-                : (isRTL ? 'لا توجد حصص مجدولة اليوم' : 'No sessions scheduled today')}
+              {todayTotal === null || todayCompleted === null
+                ? (isRTL ? 'غير متاح حالياً' : 'Unavailable right now')
+                : todayTotal > 0
+                  ? (isRTL ? `اكتمل ${Math.round((todayCompleted / todayTotal) * 100)}% من جدول اليوم` : `${Math.round((todayCompleted / todayTotal) * 100)}% completed today`)
+                  : (isRTL ? 'لا توجد حصص مجدولة اليوم' : 'No sessions scheduled today')}
             </small>
           </div>
           <span className="p-2.5 rounded-xl shrink-0 bg-[var(--wn-surface-mint)] text-[var(--wn-emerald)]">
@@ -227,13 +275,15 @@ export default function AdminExecutiveHome({
             <span className="text-xs font-semibold text-[var(--wn-text-secondary)] block">
               {isRTL ? 'دعم الطلاب الحي (غير مقروء)' : 'Unread Student Support'}
             </span>
-            <strong className={`text-lg font-extrabold mt-0.5 block ${unreadSupport > 0 ? 'text-[var(--wn-status-danger-text)]' : 'text-[var(--wn-heading)]'}`}>
-              {compactNumber(unreadSupport, intlLocale)}
+            <strong className={`text-lg font-extrabold mt-0.5 block ${Number(unreadSupport) > 0 ? 'text-[var(--wn-status-danger-text)]' : 'text-[var(--wn-heading)]'}`}>
+              {pulseValue(unreadSupport)}
             </strong>
             <small className="text-[0.72rem] text-[var(--wn-text-tertiary)]">
-              {unreadSupport > 0
-                ? (isRTL ? 'رسائل طلاب بانتظار الرد المباشر' : 'Student messages awaiting reply')
-                : (isRTL ? 'كل محادثات الطلاب مقروءة' : 'All student chats caught up')}
+              {unreadSupport === null
+                ? (isRTL ? 'غير متاح حالياً' : 'Unavailable right now')
+                : unreadSupport > 0
+                  ? (isRTL ? 'رسائل طلاب بانتظار الرد المباشر' : 'Student messages awaiting reply')
+                  : (isRTL ? 'كل محادثات الطلاب مقروءة' : 'All student chats caught up')}
             </small>
           </div>
           <span className={`p-2.5 rounded-xl shrink-0 ${unreadSupport > 0 ? 'bg-[var(--wn-status-danger-bg)] text-[var(--wn-status-danger-text)]' : 'bg-[var(--wn-surface-soft)] text-[var(--wn-text-tertiary)]'}`}>
@@ -250,8 +300,8 @@ export default function AdminExecutiveHome({
             <span className="text-xs font-semibold text-[var(--wn-text-secondary)] block">
               {isRTL ? 'باقات قاربت على النفاد' : 'Low-Balance Subscriptions'}
             </span>
-            <strong className={`text-lg font-extrabold mt-0.5 block ${lowBalanceCount > 0 ? 'text-[var(--wn-badge-gold-text)]' : 'text-[var(--wn-heading)]'}`}>
-              {compactNumber(lowBalanceCount, intlLocale)}
+            <strong className={`text-lg font-extrabold mt-0.5 block ${Number(lowBalanceCount) > 0 ? 'text-[var(--wn-badge-gold-text)]' : 'text-[var(--wn-heading)]'}`}>
+              {pulseValue(lowBalanceCount)}
             </strong>
             <small className="text-[0.72rem] text-[var(--wn-text-tertiary)]">
               {isRTL ? 'رصيد حصتين أو أقل (فرصة تجديد)' : '2 or fewer sessions remaining'}
@@ -304,6 +354,39 @@ export default function AdminExecutiveHome({
                   </button>
                 );
               })
+            ) : commandStatus === 'error' ? (
+              <div
+                role="alert"
+                className="rounded-xl border border-[var(--wn-status-danger-border)] bg-[var(--wn-status-danger-bg)] text-[var(--wn-status-danger-text)] p-4 flex flex-wrap items-center justify-between gap-3"
+              >
+                <div className="flex items-start gap-2.5">
+                  <AlertTriangle size={20} className="shrink-0 mt-0.5" aria-hidden="true" />
+                  <div>
+                    <strong className="block text-sm font-bold">
+                      {isRTL ? 'تعذر تحميل أولويات مركز القيادة' : 'Unable to load command center priorities'}
+                    </strong>
+                    <p className="text-xs opacity-90 mt-0.5">
+                      {isRTL
+                        ? 'لا يمكن تأكيد استقرار المهام حالياً قبل إعادة التحميل بنجاح.'
+                        : 'Operational status cannot be verified until data loads successfully.'}
+                    </p>
+                  </div>
+                </div>
+                {onRetryCore ? (
+                  <button
+                    type="button"
+                    onClick={onRetryCore}
+                    className="min-h-[40px] px-3 py-1.5 rounded-lg bg-[var(--wn-surface)] text-[var(--wn-text-primary)] border border-[var(--wn-border-strong)] text-xs font-bold"
+                  >
+                    {t.adminPortal.errors?.retry || (isRTL ? 'إعادة المحاولة' : 'Retry')}
+                  </button>
+                ) : null}
+              </div>
+            ) : loading && commandStatus !== 'ok' ? (
+              <div className="space-y-2.5" role="status" aria-label={t.adminPortal.common.loading}>
+                <Skeleton className="h-14 w-full rounded-xl" />
+                <Skeleton className="h-14 w-full rounded-xl" />
+              </div>
             ) : (
               <div className="wn-admin-exec-all-clear">
                 <span className="wn-admin-exec-all-clear__icon">
@@ -332,7 +415,13 @@ export default function AdminExecutiveHome({
             </button>
             <button type="button" onClick={() => onNavigate?.('/admin?tab=system')}>
               <ServerCog size={15} aria-hidden="true" />
-              <span>{isRTL ? `النظام والجاهزية (${healthPercent}%)` : `System & Readiness (${healthPercent}%)`}</span>
+              <span>
+                {healthStatus === 'error'
+                  ? (isRTL ? 'النظام والجاهزية (تعذر التحقق)' : 'System & Readiness (Unavailable)')
+                  : healthPercent === null
+                    ? (isRTL ? 'النظام والجاهزية (...)' : 'System & Readiness (...)')
+                    : (isRTL ? `النظام والجاهزية (${healthPercent}%)` : `System & Readiness (${healthPercent}%)`)}
+              </span>
             </button>
           </footer>
         </article>
@@ -352,6 +441,7 @@ export default function AdminExecutiveHome({
           <TeacherReviewQueue
             teachers={pendingTeachers}
             loading={loading}
+            error={pendingError}
             onRefresh={onRefreshTeachers}
             onOpenDossier={onOpenTeacher}
             compact

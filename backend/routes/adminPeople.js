@@ -1923,11 +1923,24 @@ router.post('/guardians/:id/link-student', async (req, res) => {
           guardian: guardianUser._id,
           'privacyConsent.parentalConsentVerified': true,
           'privacyConsent.parentalConsentAt': new Date(),
+          'privacyConsent.parentalConsentMethod': 'admin_manual_link',
+          'privacyConsent.parentalConsentVerifiedBy': req.user.id,
+          'privacyConsent.parentalConsentNote': reason,
         },
       }),
+      // OPS-02: the admin performed the link — never attribute the acceptance to the guardian.
       GuardianInvitation.updateMany(
         { student: student._id, status: 'pending' },
-        { $set: { status: 'accepted', respondedBy: guardianUser._id, respondedAt: new Date() } }
+        {
+          $set: {
+            status: 'accepted',
+            respondedBy: req.user.id,
+            approvedByAdmin: req.user.id,
+            adminReason: reason,
+            verificationMethod: 'admin_manual_link',
+            respondedAt: new Date(),
+          },
+        }
       ),
     ]);
 
@@ -2012,19 +2025,31 @@ router.post('/guardian-links/:invitationId/action', async (req, res) => {
       return res.status(409).json({ error: 'هذه الدعوة لم تعد معلقة' });
     }
 
-    if (action === 'cancel') {
-      invitation.status = 'cancelled';
-      invitation.respondedAt = new Date();
-      await invitation.save();
+    const reason = String(req.body?.reason || '').trim();
+    if (reason.length < 10) {
+      return res.status(400).json({
+        error: 'سبب الإجراء إلزامي ولا يقل عن 10 أحرف',
+        code: 'GUARDIAN_LINK_REASON_REQUIRED',
+      });
+    }
 
+    if (action === 'cancel') {
+      // Fail-closed: the audit record is written before the state change, so a
+      // cancellation can never happen untracked.
       await logAdminAction({
         req,
         action: 'guardian-links.cancelled-by-admin',
         entityType: 'guardian-links',
         entityId: String(invitation._id),
-        reason: String(req.body?.reason || 'إلغاء دعوة ربط ولي أمر معلقة من الإدارة').slice(0, 240),
-        metadata: { studentId: String(invitation.student) },
-      }).catch(() => {});
+        reason: reason.slice(0, 240),
+        metadata: { studentId: String(invitation.student), cancelledByAdmin: true },
+      });
+
+      invitation.status = 'cancelled';
+      invitation.respondedAt = new Date();
+      invitation.adminReason = reason.slice(0, 500);
+      invitation.history.push({ action: 'cancelled', actor: req.user.id });
+      await invitation.save();
 
       return res.json({ success: true, status: 'cancelled' });
     }
@@ -2050,6 +2075,47 @@ router.post('/guardian-links/:invitationId/action', async (req, res) => {
       });
     }
 
+    // OPS-02: an administrator may not manufacture parental consent by a single click.
+    // Linking on the guardian's behalf requires an explicit confirmation plus the
+    // documented verification method, and both are persisted for later audit.
+    const guardianConsentConfirmed = req.body?.guardianConsentConfirmed === true;
+    const verificationMethod = String(req.body?.verificationMethod || '').trim();
+    const ALLOWED_VERIFICATION_METHODS = [
+      'guardian_portal_acceptance',
+      'phone_call_confirmation',
+      'in_person_meeting',
+      'offline_document',
+    ];
+
+    if (!guardianConsentConfirmed) {
+      return res.status(409).json({
+        error: 'لا يمكن اعتماد الربط دون تأكيد موثق لموافقة ولي الأمر. أعد إرسال الدعوة ليقبلها بنفسه، أو سجّل تحققاً موثقاً من موافقته.',
+        code: 'GUARDIAN_CONSENT_CONFIRMATION_REQUIRED',
+      });
+    }
+
+    if (!ALLOWED_VERIFICATION_METHODS.includes(verificationMethod)) {
+      return res.status(400).json({
+        error: 'طريقة التحقق من موافقة ولي الأمر غير صالحة',
+        code: 'GUARDIAN_VERIFICATION_METHOD_INVALID',
+      });
+    }
+
+    // Fail-closed: audit the decision before any guardian/student record changes.
+    await logAdminAction({
+      req,
+      action: 'guardian-links.approved-by-admin',
+      entityType: 'guardian-links',
+      entityId: String(invitation._id),
+      reason: reason.slice(0, 240),
+      metadata: {
+        studentId: String(invitation.student),
+        guardianId: String(guardianUser._id),
+        verificationMethod,
+        consentConfirmedByAdmin: true,
+      },
+    });
+
     let guardianProfile = await Guardian.findOne({ user: guardianUser._id });
     if (!guardianProfile) {
       guardianProfile = await Guardian.create({ user: guardianUser._id, isActive: true, children: [] });
@@ -2067,8 +2133,14 @@ router.post('/guardian-links/:invitationId/action', async (req, res) => {
     }
 
     invitation.status = 'accepted';
-    invitation.respondedBy = guardianUser._id;
+    // Truthful attribution: the actor is the administrator, never the guardian.
+    invitation.respondedBy = req.user.id;
+    invitation.approvedByAdmin = req.user.id;
+    invitation.adminReason = reason.slice(0, 500);
+    invitation.verificationMethod = verificationMethod;
     invitation.respondedAt = new Date();
+    invitation.history.push({ action: 'accepted', actor: req.user.id });
+
     await Promise.all([
       invitation.save(),
       User.findByIdAndUpdate(guardianUser._id, { $addToSet: { children: invitation.student } }),
@@ -2077,20 +2149,19 @@ router.post('/guardian-links/:invitationId/action', async (req, res) => {
           guardian: guardianUser._id,
           'privacyConsent.parentalConsentVerified': true,
           'privacyConsent.parentalConsentAt': new Date(),
+          'privacyConsent.parentalConsentMethod': 'admin_verified_offline',
+          'privacyConsent.parentalConsentVerifiedBy': req.user.id,
+          'privacyConsent.parentalConsentNote': reason.slice(0, 500),
         },
       }),
     ]);
 
-    await logAdminAction({
-      req,
-      action: 'guardian-links.approved-by-admin',
-      entityType: 'guardian-links',
-      entityId: String(invitation._id),
-      reason: String(req.body?.reason || 'اعتماد ربط ولي الأمر بالطالب من الإدارة').slice(0, 240),
-      metadata: { studentId: String(invitation.student), guardianId: String(guardianUser._id) },
-    }).catch(() => {});
-
-    return res.json({ success: true, status: 'accepted', guardianId: String(guardianUser._id) });
+    return res.json({
+      success: true,
+      status: 'accepted',
+      guardianId: String(guardianUser._id),
+      verificationMethod,
+    });
   } catch (error) {
     return res.status(400).json({ error: safeErrorMessage(error, 400) });
   }

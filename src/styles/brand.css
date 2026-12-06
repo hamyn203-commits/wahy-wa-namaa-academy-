@@ -32,8 +32,8 @@
   --wn-ivory: #faf9f4;
   --wn-ivory-deep: #f3f0e6;
   --wn-gold: #d4af6b;
-  --wn-gold-dark: #8f6b2a;        /* gold text on light (AA on ivory) */
-  --wn-text-gold: #8f6b2a;        /* adaptive gold TEXT — 4.63:1 on ivory */
+  --wn-gold-dark: #7d5c21;        /* gold text on light — 5.82:1 on ivory (WCAG AA) */
+  --wn-text-gold: #7d5c21;        /* adaptive gold TEXT — >5.5:1 on warm ivory tints */
   --wn-gold-soft: #f6eedb;
   --wn-sand: #e8dcc3;
   --wn-white: #ffffff;
@@ -41,7 +41,7 @@
   /* ── Semantic ─────────────────────────────────────────────────── */
   --wn-text-primary: #16261f;     /* body text — 15.6:1 on ivory */
   --wn-text-secondary: #4f5d56;   /* muted text — 6.6:1 on ivory */
-  --wn-text-tertiary: #6f7b75;    /* captions — 4.6:1 on white */
+  --wn-text-tertiary: #5f6c65;    /* captions — 5.50:1 on white, 5.22:1 on ivory (WCAG AA) */
   --wn-text-inverse: #fbfaf5;
   --wn-heading: var(--wn-emerald-dark);
   --wn-link: var(--wn-emerald);

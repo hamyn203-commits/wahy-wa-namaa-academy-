@@ -8,6 +8,8 @@ const Session = require('../models/Session');
 const StudentSubscription = require('../models/StudentSubscription');
 const GroupCircle = require('../models/GroupCircle');
 const User = require('../models/User');
+const AdminAuditLog = require('../models/AdminAuditLog');
+const { logAdminAction } = require('./adminAudit');
 const { isRunningCircle, circleStatusForCount, operationalCapacity } = require('./subscriptionCircleLifecycle');
 const { getPlan } = require('../config/subscriptionPlans');
 const { assertPaymentTransition } = require('../utils/paymentIntegrity');
@@ -33,6 +35,7 @@ async function processManualPaymentReview({
   adminId,
   action,
   note = '',
+  req = null,
 }) {
   const normalizedAction = String(action || '').trim().toLowerCase();
   if (!['approve', 'reject'].includes(normalizedAction)) {
@@ -40,6 +43,12 @@ async function processManualPaymentReview({
     error.code = 'INVALID_REVIEW_ACTION';
     throw error;
   }
+
+  const shouldWriteAudit = Boolean(
+    req
+    || mongoose.connection.readyState === 1
+    || AdminAuditLog.create !== mongoose.Model.create
+  );
 
   const session = await mongoose.startSession();
   let result = null;
@@ -228,92 +237,135 @@ async function processManualPaymentReview({
             renewalActivated,
             renewalCircleId,
           };
-          return;
+        } else {
+          const fulfillment = await createEnrollmentForSettledPayment(payment, session);
+          result = {
+            paymentId: String(payment._id),
+            paymentStatus: payment.status,
+            enrollmentId: fulfillment.enrollment ? String(fulfillment.enrollment._id) : null,
+            enrollmentCreated: fulfillment.created,
+            studentId: payment.student ? String(payment.student) : null,
+            courseId: payment.course ? String(payment.course) : null,
+            subscriptionId: null,
+            awaitingPlacement: false,
+          };
         }
+      } else {
+        assertPaymentTransition(payment.status, 'failed');
+        payment.status = 'failed';
+        payment.failedAt = new Date();
+        payment.failureCode = 'MANUAL_PAYMENT_REJECTED';
+        await payment.save({ session });
 
-        const fulfillment = await createEnrollmentForSettledPayment(payment, session);
-        result = {
-          paymentId: String(payment._id),
-          paymentStatus: payment.status,
-          enrollmentId: fulfillment.enrollment ? String(fulfillment.enrollment._id) : null,
-          enrollmentCreated: fulfillment.created,
-          studentId: payment.student ? String(payment.student) : null,
-          courseId: payment.course ? String(payment.course) : null,
-          subscriptionId: null,
-          awaitingPlacement: false,
-        };
-        return;
-      }
+        if (payment.kind === 'subscription' && payment.subscription) {
+          let shouldResetSubscription = true;
+          let nextSubStatus = 'pending_payment';
+          let isRenewal = false;
 
-      assertPaymentTransition(payment.status, 'failed');
-      payment.status = 'failed';
-      payment.failedAt = new Date();
-      payment.failureCode = 'MANUAL_PAYMENT_REJECTED';
-      await payment.save({ session });
-
-      if (payment.kind === 'subscription' && payment.subscription) {
-        let shouldResetSubscription = true;
-        let nextSubStatus = 'pending_payment';
-        let isRenewal = false;
-
-        if (mongoose.connection.readyState === 1 || StudentSubscription.findOne !== mongoose.Model.findOne) {
-          const targetSub = await StudentSubscription.findOne({
-            _id: payment.subscription,
-            student: payment.student,
-          }).session(session);
-          if (
-            !targetSub
-            || targetSub.status !== 'payment_review'
-            || (targetSub.payment && String(targetSub.payment) !== String(payment._id))
-          ) {
-            shouldResetSubscription = false;
-          } else {
-            isRenewal = Boolean(targetSub?.renewalOf);
-
-            const otherPendingSub = await StudentSubscription.findOne({
+          if (mongoose.connection.readyState === 1 || StudentSubscription.findOne !== mongoose.Model.findOne) {
+            const targetSub = await StudentSubscription.findOne({
+              _id: payment.subscription,
               student: payment.student,
-              status: 'pending_payment',
-              _id: { $ne: payment.subscription },
             }).session(session);
+            if (
+              !targetSub
+              || targetSub.status !== 'payment_review'
+              || (targetSub.payment && String(targetSub.payment) !== String(payment._id))
+            ) {
+              shouldResetSubscription = false;
+            } else {
+              isRenewal = Boolean(targetSub?.renewalOf);
 
-            if (otherPendingSub) {
-              nextSubStatus = 'cancelled';
+              const otherPendingSub = await StudentSubscription.findOne({
+                student: payment.student,
+                status: 'pending_payment',
+                _id: { $ne: payment.subscription },
+              }).session(session);
+
+              if (otherPendingSub) {
+                nextSubStatus = 'cancelled';
+              }
             }
+          }
+
+          if (shouldResetSubscription) {
+            await StudentSubscription.updateOne(
+              {
+                _id: payment.subscription,
+                student: payment.student,
+                status: 'payment_review',
+                $or: [{ payment: payment._id }, { payment: null }, { payment: { $exists: false } }],
+              },
+              {
+                $set: { status: nextSubStatus },
+                $unset: {
+                  payment: 1,
+                  paidAt: 1,
+                  ...(!isRenewal ? { preferredTeacher: 1 } : {}),
+                },
+              },
+              { session }
+            );
           }
         }
 
-        if (shouldResetSubscription) {
-          await StudentSubscription.updateOne(
-            {
-              _id: payment.subscription,
-              student: payment.student,
-              status: 'payment_review',
-              $or: [{ payment: payment._id }, { payment: null }, { payment: { $exists: false } }],
-            },
-            {
-              $set: { status: nextSubStatus },
-              $unset: {
-                payment: 1,
-                paidAt: 1,
-                ...(!isRenewal ? { preferredTeacher: 1 } : {}),
-              },
-            },
-            { session }
-          );
-        }
+        result = {
+          paymentId: String(payment._id),
+          paymentStatus: payment.status,
+          enrollmentId: null,
+          enrollmentCreated: false,
+          studentId: payment.student ? String(payment.student) : null,
+          courseId: payment.course ? String(payment.course) : null,
+          subscriptionId: payment.subscription ? String(payment.subscription) : null,
+          awaitingPlacement: false,
+        };
       }
 
-      result = {
-        paymentId: String(payment._id),
-        paymentStatus: payment.status,
-        enrollmentId: null,
-        enrollmentCreated: false,
-        studentId: payment.student ? String(payment.student) : null,
-        courseId: payment.course ? String(payment.course) : null,
-        subscriptionId: payment.subscription ? String(payment.subscription) : null,
-        awaitingPlacement: false,
-      };
+      if (shouldWriteAudit) {
+        const isApproved = result.paymentStatus === 'succeeded';
+        let auditEntry;
+        try {
+          auditEntry = await logAdminAction({
+            req,
+            actorId: adminId,
+            action: isApproved ? 'payment.manual.approved' : 'payment.manual.rejected',
+            entityType: 'payment',
+            entityId: result.paymentId || paymentId,
+            reason: String(note || '').trim() || (isApproved ? 'اعتماد تحويل يدوي' : 'رفض تحويل يدوي'),
+            metadata: {
+              paymentStatus: result.paymentStatus,
+              studentId: result.studentId ? String(result.studentId) : undefined,
+              subscriptionId: result.subscriptionId ? String(result.subscriptionId) : undefined,
+              courseId: result.courseId ? String(result.courseId) : undefined,
+            },
+            session,
+          });
+        } catch (auditWriteError) {
+          if (auditWriteError && typeof auditWriteError === 'object' && !auditWriteError.code) {
+            auditWriteError.code = 'AUDIT_LOG_REQUIRED';
+          }
+          throw auditWriteError;
+        }
+        if (!auditEntry) {
+          const auditError = new Error('Manual payment review audit record could not be written');
+          auditError.code = 'AUDIT_LOG_REQUIRED';
+          throw auditError;
+        }
+      }
     });
+
+    if (result?.paymentStatus === 'succeeded' && result?.studentId) {
+      try {
+        const { markVisitorSubscribed } = require('./analyticsIntel');
+        await markVisitorSubscribed({
+          userId: result.studentId,
+          paymentId: result.paymentId,
+          subscriptionId: result.subscriptionId,
+        });
+      } catch {
+        // Analytics enrichment must never fail a committed financial settlement.
+      }
+    }
 
     return result;
   } finally {

@@ -18,6 +18,7 @@ import Skeleton from '../../components/shared/Skeleton';
 import { useI18n } from '../../i18n';
 import { useToast } from '../../context/ToastProvider';
 import api from '../../lib/api';
+import { getVisitorIdentity, trackIntent } from '../../lib/analytics';
 import { uploadFileDirect } from '../../lib/fileUpload';
 import { resolveIntlLocale } from '../../lib/locale';
 import { usdLocalEquivalentNote } from '../../lib/regionalPricing';
@@ -221,7 +222,9 @@ export default function ManualPayment() {
         proofFilename: storageFile.name,
         proofContentType: storageFile.contentType,
         proofSize: storageFile.size,
+        ...getVisitorIdentity(),
       };
+      trackIntent('form_start', { targetId: isSubscription ? 'subscription_payment' : (slug || 'course_payment') });
 
       const result = isSubscription
         ? await api.post(
@@ -255,7 +258,7 @@ export default function ManualPayment() {
       <>
         <SEOHead page={{ title: mp.seoTitle, description: mp.seoDesc, noindex: true, canonical: false }} />
         <GlobalHeader />
-        <main className="wn-detail-shell min-h-[70vh] grid place-items-center px-4" dir={dir}>
+        <main id="main-content" tabIndex={-1} className="wn-detail-shell min-h-[70vh] grid place-items-center px-4" dir={dir}>
           <div className="wn-detail-card max-w-2xl w-full p-8 text-center">
             <CheckCircle size={52} className="mx-auto text-[var(--wn-emerald)] mb-4" aria-hidden="true" />
             <h1 className="text-2xl font-bold text-[var(--wn-heading)] mb-3">
@@ -301,7 +304,7 @@ export default function ManualPayment() {
     <>
       <SEOHead page={{ title: mp.seoTitle, description: mp.seoDesc, noindex: true, canonical: false }} />
       <GlobalHeader />
-      <main className="wn-detail-shell" dir={dir}>
+      <main id="main-content" tabIndex={-1} className="wn-detail-shell" dir={dir}>
         <div className="page-container py-10 max-w-3xl">
           <div className="wn-detail-card p-6 md:p-8">
             <div className="flex items-center gap-3 mb-5">

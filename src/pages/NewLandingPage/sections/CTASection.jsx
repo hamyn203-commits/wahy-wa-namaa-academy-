@@ -3,6 +3,7 @@ import { ArrowLeft, ArrowRight, CheckCircle2, MessageCircleMore, GraduationCap, 
 import LocalizedLink from '../../../components/LocalizedLink';
 import WahyNamaaEmblem from '../../../components/WahyNamaaEmblem';
 import { prefetchRoute } from '../../../lib/routePrefetch';
+import { trackIntent } from '../../../lib/analytics';
 import { CTA_COPY, pickLocale } from '../landingI18nPart2';
 
 export default function CTASection() {
@@ -11,7 +12,7 @@ export default function CTASection() {
   const copy = pickLocale(CTA_COPY, locale, isRTL);
 
   return (
-    <section className="wn-home-section wn-home-section--ivory" id="cta">
+    <section aria-labelledby="wn-heading-cta" className="wn-home-section wn-home-section--ivory" id="cta">
       <div className="page-container">
         <div className="wn-final-cta wn-pattern-geo--gold">
           <div className="wn-final-cta__glow" aria-hidden="true" />
@@ -20,13 +21,14 @@ export default function CTASection() {
           </div>
 
           <span className="wn-badge wn-badge--onDark">{copy.badge}</span>
-          <h2>{copy.title}</h2>
+          <h2 id="wn-heading-cta">{copy.title}</h2>
           <p>{copy.lead}</p>
 
           <div className="wn-final-cta__actions">
             <LocalizedLink
               to="/start"
               locale={locale}
+              onClick={() => trackIntent('trial_cta', { targetId: 'final_cta_start' })}
               onMouseEnter={() => prefetchRoute('/start')}
               className="wn-btn wn-btn--light wn-btn--lg"
             >
@@ -36,6 +38,7 @@ export default function CTASection() {
             <LocalizedLink
               to="/contact"
               locale={locale}
+              onClick={() => trackIntent('whatsapp_click', { targetId: 'final_cta_contact' })}
               onMouseEnter={() => prefetchRoute('/contact')}
               className="wn-btn wn-btn--outline-light wn-btn--lg"
             >

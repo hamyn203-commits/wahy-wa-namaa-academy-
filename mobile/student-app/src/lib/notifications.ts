@@ -3,7 +3,6 @@ import * as Notifications from 'expo-notifications';
 import Constants from 'expo-constants';
 import { Platform } from 'react-native';
 import { api } from './api';
-import { APP_AUDIENCE } from './config';
 
 Notifications.setNotificationHandler({
   handleNotification: async () => ({
@@ -19,8 +18,8 @@ export async function registerForPushNotificationsAsync(): Promise<string | null
   }
 
   if (Platform.OS === 'android') {
-    await Notifications.setNotificationChannelAsync('academy-default', {
-      name: 'Wahy Wa Namaa Alerts',
+    await Notifications.setNotificationChannelAsync('academy-learner', {
+      name: 'تنبيهات ومحادثات وحي ونماء',
       importance: Notifications.AndroidImportance.HIGH,
       vibrationPattern: [0, 250, 250, 250],
       lightColor: '#0F6B4F',
@@ -53,7 +52,7 @@ export async function registerForPushNotificationsAsync(): Promise<string | null
       {
         token,
         platform: Platform.OS,
-        appAudience: APP_AUDIENCE,
+        appAudience: 'student-app',
       },
       { auth: true }
     );

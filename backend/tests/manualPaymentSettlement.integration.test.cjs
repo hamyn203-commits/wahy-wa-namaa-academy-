@@ -9,6 +9,7 @@ const Enrollment = require('../models/Enrollment');
 const Progress = require('../models/Progress');
 const Course = require('../models/Course');
 const StudentSubscription = require('../models/StudentSubscription');
+const AdminAuditLog = require('../models/AdminAuditLog');
 
 const oid = () => new mongoose.Types.ObjectId();
 
@@ -511,6 +512,184 @@ test('paid renewal queues while the current package still has remaining sessions
     mongoose.startSession = originalStartSession;
     Payment.findOne = originalPaymentFindOne;
     StudentSubscription.findOne = originalSubscriptionFindOne;
+    delete require.cache[require.resolve('../services/manualPaymentSettlement')];
+  }
+});
+
+test('manual payment review writes AdminAuditLog inside the same transaction session (C2)', async () => {
+  const studentId = oid();
+  const courseId = oid();
+  const paymentId = oid();
+  const adminId = oid();
+  const enrollmentId = oid();
+
+  const payment = {
+    _id: paymentId,
+    provider: 'manual',
+    kind: 'course_enrollment',
+    student: studentId,
+    course: courseId,
+    amountMinor: 50000,
+    currency: 'EGP',
+    status: 'pending',
+    manual: {},
+    async save() {
+      return this;
+    },
+  };
+
+  let auditDocs = null;
+  let auditOpts = null;
+  const mockSession = {
+    id: 'tx-session-c2-ok',
+    async withTransaction(fn) {
+      return fn();
+    },
+    async endSession() {},
+  };
+
+  const originalStartSession = mongoose.startSession;
+  const originalPaymentFindOne = Payment.findOne;
+  const originalEnrollmentFindOne = Enrollment.findOne;
+  const originalEnrollmentCreate = Enrollment.create;
+  const originalProgressUpdateOne = Progress.updateOne;
+  const originalCourseUpdateOne = Course.updateOne;
+  const originalAuditCreate = AdminAuditLog.create;
+
+  mongoose.startSession = async () => mockSession;
+  Payment.findOne = () => querySession(payment);
+  Enrollment.findOne = () => querySession(null);
+  Enrollment.create = async (docs) => [{ _id: enrollmentId, ...docs[0] }];
+  Progress.updateOne = async () => ({ acknowledged: true });
+  Course.updateOne = async () => ({ acknowledged: true });
+  AdminAuditLog.create = async (docs, opts) => {
+    auditDocs = docs;
+    auditOpts = opts;
+    return [{ _id: oid(), ...(Array.isArray(docs) ? docs[0] : docs) }];
+  };
+
+  delete require.cache[require.resolve('../services/adminAudit')];
+  delete require.cache[require.resolve('../services/paymentSettlement')];
+  delete require.cache[require.resolve('../services/manualPaymentSettlement')];
+  const { processManualPaymentReview } = require('../services/manualPaymentSettlement');
+
+  try {
+    const approved = await processManualPaymentReview({
+      paymentId,
+      adminId,
+      action: 'approve',
+      note: 'Verified InstaPay ref #991',
+      req: { user: { id: adminId }, method: 'PATCH', originalUrl: `/api/payments/admin/manual/${paymentId}/review`, ip: '127.0.0.1', get: () => 'node-test' },
+    });
+
+    assert.equal(approved.paymentStatus, 'succeeded');
+    assert.ok(Array.isArray(auditDocs), 'AdminAuditLog.create must receive array payload when passing session');
+    assert.equal(auditDocs[0].action, 'payment.manual.approved');
+    assert.equal(String(auditDocs[0].actor), String(adminId));
+    assert.equal(String(auditDocs[0].entityId), String(paymentId));
+    assert.equal(auditOpts?.session, mockSession, 'AdminAuditLog must be written using the exact transaction session');
+  } finally {
+    mongoose.startSession = originalStartSession;
+    Payment.findOne = originalPaymentFindOne;
+    Enrollment.findOne = originalEnrollmentFindOne;
+    Enrollment.create = originalEnrollmentCreate;
+    Progress.updateOne = originalProgressUpdateOne;
+    Course.updateOne = originalCourseUpdateOne;
+    AdminAuditLog.create = originalAuditCreate;
+    delete require.cache[require.resolve('../services/adminAudit')];
+    delete require.cache[require.resolve('../services/paymentSettlement')];
+    delete require.cache[require.resolve('../services/manualPaymentSettlement')];
+  }
+});
+
+test('manual payment review aborts transaction and fails closed if AdminAuditLog.create throws (C2)', async () => {
+  const studentId = oid();
+  const courseId = oid();
+  const paymentId = oid();
+  const adminId = oid();
+  const enrollmentId = oid();
+
+  const payment = {
+    _id: paymentId,
+    provider: 'manual',
+    kind: 'course_enrollment',
+    student: studentId,
+    course: courseId,
+    amountMinor: 50000,
+    currency: 'EGP',
+    status: 'pending',
+    manual: {},
+    async save() {
+      return this;
+    },
+  };
+
+  let transactionAborted = false;
+  let sessionEnded = false;
+  const mockSession = {
+    async withTransaction(fn) {
+      try {
+        return await fn();
+      } catch (err) {
+        transactionAborted = true;
+        throw err;
+      }
+    },
+    async endSession() {
+      sessionEnded = true;
+    },
+  };
+
+  const originalStartSession = mongoose.startSession;
+  const originalPaymentFindOne = Payment.findOne;
+  const originalEnrollmentFindOne = Enrollment.findOne;
+  const originalEnrollmentCreate = Enrollment.create;
+  const originalProgressUpdateOne = Progress.updateOne;
+  const originalCourseUpdateOne = Course.updateOne;
+  const originalAuditCreate = AdminAuditLog.create;
+
+  mongoose.startSession = async () => mockSession;
+  Payment.findOne = () => querySession(payment);
+  Enrollment.findOne = () => querySession(null);
+  Enrollment.create = async (docs) => [{ _id: enrollmentId, ...docs[0] }];
+  Progress.updateOne = async () => ({ acknowledged: true });
+  Course.updateOne = async () => ({ acknowledged: true });
+  AdminAuditLog.create = async () => {
+    throw new Error('Audit write failure simulated');
+  };
+
+  delete require.cache[require.resolve('../services/adminAudit')];
+  delete require.cache[require.resolve('../services/paymentSettlement')];
+  delete require.cache[require.resolve('../services/manualPaymentSettlement')];
+  const { processManualPaymentReview } = require('../services/manualPaymentSettlement');
+
+  try {
+    await assert.rejects(
+      () => processManualPaymentReview({
+        paymentId,
+        adminId,
+        action: 'approve',
+        note: 'Must abort if audit fails',
+        req: { user: { id: adminId }, method: 'PATCH', originalUrl: `/api/payments/admin/manual/${paymentId}/review`, ip: '127.0.0.1', get: () => 'node-test' },
+      }),
+      (error) => {
+        assert.equal(error.code, 'AUDIT_LOG_REQUIRED');
+        return true;
+      }
+    );
+
+    assert.equal(transactionAborted, true, 'Transaction MUST abort when audit log creation fails');
+    assert.equal(sessionEnded, true, 'DB session MUST always be closed in finally');
+  } finally {
+    mongoose.startSession = originalStartSession;
+    Payment.findOne = originalPaymentFindOne;
+    Enrollment.findOne = originalEnrollmentFindOne;
+    Enrollment.create = originalEnrollmentCreate;
+    Progress.updateOne = originalProgressUpdateOne;
+    Course.updateOne = originalCourseUpdateOne;
+    AdminAuditLog.create = originalAuditCreate;
+    delete require.cache[require.resolve('../services/adminAudit')];
+    delete require.cache[require.resolve('../services/paymentSettlement')];
     delete require.cache[require.resolve('../services/manualPaymentSettlement')];
   }
 });

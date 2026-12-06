@@ -28,7 +28,7 @@ export default function AlAzharHeritageSection() {
   }));
 
   return (
-    <section className="wn-azhar-heritage wn-pattern-geo--gold" id="azhar-heritage">
+    <section aria-labelledby="wn-heading-azhar" className="wn-azhar-heritage wn-pattern-geo--gold" id="azhar-heritage">
       <div className="wn-azhar-heritage__glow" aria-hidden="true" />
 
       <div className="page-container relative z-10">
@@ -38,7 +38,7 @@ export default function AlAzharHeritageSection() {
               <Award size={14} aria-hidden="true" />
               {copy.eyebrow}
             </span>
-            <h2>{copy.title}</h2>
+            <h2 id="wn-heading-azhar">{copy.title}</h2>
           </div>
           <p className="wn-azhar-heritage__lead">{copy.lead}</p>
         </div>

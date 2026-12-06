@@ -2,6 +2,7 @@ const mongoose = require('mongoose');
 const Teacher = require('../models/Teacher');
 const TeacherLedger = require('../models/TeacherLedger');
 const WithdrawRequest = require('../models/WithdrawRequest');
+const { logAdminAction } = require('./adminAudit');
 
 const MIN_PAYOUT_EGP = 100;
 const MIN_PAYOUT_USD = 10;
@@ -592,6 +593,7 @@ async function processTeacherPayout({
   referenceNumber,
   receiptUrl,
   notes,
+  req = null,
 }) {
   if (!targetStatus || !['processing', 'completed', 'rejected'].includes(targetStatus)) {
     throw createFinanceError(
@@ -693,6 +695,47 @@ async function processTeacherPayout({
           teacherId,
           { $inc: { 'earnings.withdrawnEarnings': updated.amount } },
           dbSession ? { session: dbSession } : undefined
+        );
+      }
+
+      // F04: the payout audit record belongs to the same transaction as the money
+      // movement. If it cannot be written, the whole payout is rolled back, so a
+      // completed transfer can never exist without a durable audit trail.
+      let auditEntry = null;
+      try {
+        auditEntry = await logAdminAction({
+          req,
+          actorId: adminUserId,
+          action: 'payout_processed',
+          entityType: 'TeacherLedger',
+          entityId: String(updated._id),
+          reason: String(notes || '').trim().slice(0, 500) || `معالجة سحب أرباح (${targetStatus})`,
+          metadata: {
+            status: targetStatus,
+            amount: updated.amount,
+            currency: updated.currency,
+            teacherId: String(teacherId || ''),
+            payoutMethod: updated.payoutMethod,
+            referenceNumber: updated.referenceNumber,
+          },
+          session: dbSession,
+        });
+      } catch (auditWriteError) {
+        if (auditWriteError && typeof auditWriteError === 'object') {
+          if (!auditWriteError.code) auditWriteError.code = 'AUDIT_LOG_REQUIRED';
+          if (!auditWriteError.status) auditWriteError.status = 500;
+          if (!auditWriteError.publicMessage) {
+            auditWriteError.publicMessage = 'تعذر تسجيل عملية صرف الأرباح في سجل التدقيق — أُلغيت العملية';
+          }
+        }
+        throw auditWriteError;
+      }
+
+      if (!auditEntry && mongoose.connection.readyState === 1) {
+        throw createFinanceError(
+          500,
+          'تعذر تسجيل عملية صرف الأرباح في سجل التدقيق — أُلغيت العملية',
+          'AUDIT_LOG_REQUIRED'
         );
       }
 

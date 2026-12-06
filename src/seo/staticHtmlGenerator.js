@@ -189,7 +189,7 @@ export function renderStaticRouteHtml(templateHtml, route, locale, siteUrl) {
   html = html.replace(/<link\b[^>]*rel=["']alternate["'][^>]*hreflang=["'][^"']*["'][^>]*>\s*/gi, '');
   html = html.replace(/<meta\b[^>]*property=["']og:locale:alternate["'][^>]*>\s*/gi, '');
   html = html.replace(/<script\s+type=["']application\/ld\+json["'][^>]*>[\s\S]*?<\/script>\s*/gi, '');
-  html = html.replace(/<link\b[^>]*rel=["']preload["'][^>]*href=["']\/images\/hero-wahy-namaa\.jpg["'][^>]*>\s*/gi, '');
+  html = html.replace(/<link\b[^>]*rel=["']preload["'][^>]*href=["']\/images\/hero-wahy-namaa\.(?:jpg|webp)["'][^>]*>\s*/gi, '');
 
   html = replaceOrInsertMeta(html, 'name', 'description', description);
   html = replaceOrInsertMeta(html, 'name', 'keywords', brand.seoKeywords);
@@ -226,7 +226,7 @@ export function renderStaticRouteHtml(templateHtml, route, locale, siteUrl) {
     .join('\n');
 
   const preloadHero = route.path === '/'
-    ? `    <link rel="preload" as="image" href="/images/hero-wahy-namaa.jpg" fetchpriority="high" />\n`
+    ? '    <link rel="preload" as="image" type="image/webp" href="/images/hero-wahy-namaa.webp" imagesrcset="/images/hero-wahy-namaa-800.webp 800w, /images/hero-wahy-namaa.webp 1200w" imagesizes="(max-width: 767px) 92vw, 1200px" fetchpriority="high" />\n'
     : '';
 
   const jsonLd = buildRouteSchemas({

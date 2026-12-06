@@ -14,6 +14,15 @@ const ContactMessageSchema = new mongoose.Schema({
   adminReply: { type: String, default: '' },
   repliedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
   repliedAt: Date,
+  /** MSG-01: honest delivery record — a stored reply is not a delivered reply. */
+  replyDeliveryStatus: {
+    type: String,
+    enum: ['not_attempted', 'sent', 'failed'],
+    default: 'not_attempted',
+  },
+  replyDeliveryProvider: { type: String, default: '' },
+  replyDeliveryError: { type: String, default: '' },
+  replyDeliveredAt: { type: Date, default: null },
 }, { timestamps: true });
 
 ContactMessageSchema.index({ status: 1, createdAt: -1 });

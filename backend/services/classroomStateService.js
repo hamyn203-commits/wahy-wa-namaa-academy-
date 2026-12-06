@@ -3,6 +3,7 @@
 const crypto = require('crypto');
 
 const ALLOWED_VEIL_MODES = new Set(['none', 'heads', 'alternating', 'full']);
+const ALLOWED_MUSHAF_DISPLAY_MODES = new Set(['stream', 'manuscript']);
 const ALLOWED_MODALS = new Set(['none', 'metronome', 'makharij', 'qaida', 'ritual']);
 const ALLOWED_TEMPOS = new Set(['tahqeeq', 'tadweer', 'hadr']);
 const ALLOWED_RITUALS = new Set(['none', 'opening', 'closing', 'sajdah']);
@@ -22,7 +23,94 @@ const ALLOWED_PEN_COLORS = new Set(['madd', 'ghunnah', 'qalqalah', 'silent', 'em
 const ALLOWED_BOARD_BADGES = new Set(['', 'star', 'retry']);
 const ALLOWED_STAGE_TABS = new Set(['mushaf', 'whiteboard', 'games', 'circle', 'video']);
 const ALLOWED_MIC_POLICIES = new Set(['open', 'reciter_only', 'locked']);
+const ALLOWED_CAMERA_POLICIES = new Set(['open', 'reciter_only', 'locked']);
 const ALLOWED_CHAT_MODES = new Set(['teacher_only', 'everyone', 'locked']);
+const ALLOWED_CHAT_SCOPES = new Set(['everyone', 'teacher_only']);
+const ALLOWED_SENDER_ROLES = new Set(['teacher', 'student', 'admin']);
+
+function stripStudentPrefix(rawId) {
+  const clean = cleanStr(rawId, 64, '');
+  return clean.startsWith('student:') ? clean.slice('student:'.length) : clean;
+}
+
+function cleanStudentIdList(rawList, maxItems = 40) {
+  if (!Array.isArray(rawList)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const item of rawList) {
+    const sid = stripStudentPrefix(item);
+    if (!sid || sid.startsWith('$') || sid.includes('.') || seen.has(sid)) continue;
+    seen.add(sid);
+    out.push(sid);
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
+
+function normalizeSafetyText(text = '') {
+  return String(text || '')
+    .normalize('NFKC')
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF\u0640\u00AD\u061C\u180E\u034F]/g, '')
+    .replace(/[。．｡]/g, '.')
+    .replace(/[＠﹫]/g, '@')
+    .replace(/[／⁄∕]/g, '/')
+    .replace(/[：﹕]/g, ':')
+    .replace(/[\u0660-\u0669]/g, (c) => String(c.charCodeAt(0) - 0x0660))
+    .replace(/[\u06F0-\u06F9]/g, (c) => String(c.charCodeAt(0) - 0x06f0));
+}
+
+function inspectClassroomChatText(rawText = '') {
+  const trimmed = String(rawText || '').trim();
+  if (!trimmed) return { ok: false, reason: 'empty', message: 'نص الرسالة مطلوب' };
+  const norm = normalizeSafetyText(trimmed);
+  const lower = norm.toLowerCase();
+
+  if (
+    /\b[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}\b/i.test(lower) ||
+    /[a-z0-9._%+-]+\s*(?:@|\[at\]|\(at\)|\sat\s|آت)\s*[a-z0-9.-]+\s*(?:\.|\sdot\s|دوت)\s*[a-z]{2,}/i.test(lower)
+  ) {
+    return {
+      ok: false,
+      reason: 'email',
+      message: 'حفاظاً على الخصوصية، يُمنع مشاركة البريد الإلكتروني داخل الغرفة',
+    };
+  }
+
+  const blockedDomains = [
+    'wa.me', 'api.whatsapp.com', 'chat.whatsapp.com', 't.me', 'telegram.me',
+    'bit.ly', 'tinyurl.com', 'zoom.us', 'meet.google.com', 'teams.microsoft.com',
+    'facebook.com', 'instagram.com', 'tiktok.com', 'discord.gg',
+  ];
+  const ipv4Pattern = /\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b/;
+  if (
+    /https?:\/\/|ftp:\/\/|www\.[a-z0-9-]+(\.[a-z0-9-]+)+/i.test(lower) ||
+    ipv4Pattern.test(lower) ||
+    blockedDomains.some((d) => lower.includes(d)) ||
+    /\b[a-z0-9\-_]{2,}\.(com|org|net|edu|gov|io|me|app|ai|co|live|eg|sa|ae|kw|qa|jo|tr|pk|id|my|uk|us|de|fr)\b/i.test(lower)
+  ) {
+    return {
+      ok: false,
+      reason: 'url',
+      message: 'حفاظاً على سلامة الحلقة، يُمنع مشاركة الروابط الخارجية داخل الغرفة',
+    };
+  }
+
+  const stripped = norm.replace(/[\s\-._/()+,]/g, '');
+  const compact = norm.replace(/[^\p{L}\p{N}]+/gu, '');
+  if (
+    /\d{7,}/.test(stripped) ||
+    /\d{9,}/.test(compact) ||
+    /(?:\+|00)\s*(?:\d[\s\-._/]*){7,15}(?=[^\d]|$)/.test(norm)
+  ) {
+    return {
+      ok: false,
+      reason: 'phone',
+      message: 'حفاظاً على خصوصية الطلاب والمعلمين، يُمنع مشاركة أرقام الهواتف داخل الغرفة',
+    };
+  }
+
+  return { ok: true, cleanText: trimmed.slice(0, 600) };
+}
 
 function clampInt(val, min, max, fallback) {
   const parsed = Number.parseInt(val, 10);
@@ -88,14 +176,19 @@ function normalizeStamps(rawList, maxItems = 30) {
   return out;
 }
 
-function normalizeClassroomState(raw = {}) {
+function normalizeClassroomState(raw = {}, options = {}) {
   const src = raw && typeof raw === 'object' ? raw : {};
   const m = src.mushaf && typeof src.mushaf === 'object' ? src.mushaf : {};
   const t = src.tajweedLab && typeof src.tajweedLab === 'object' ? src.tajweedLab : {};
   const g = src.activeGame && typeof src.activeGame === 'object' ? src.activeGame : {};
   const e = src.engagement && typeof src.engagement === 'object' ? src.engagement : {};
   const wb = src.whiteboard && typeof src.whiteboard === 'object' ? src.whiteboard : {};
+  const cq = src.circleQueue && typeof src.circleQueue === 'object' ? src.circleQueue : {};
+  const ch = src.chat && typeof src.chat === 'object' ? src.chat : {};
   const ctrl = src.controls && typeof src.controls === 'object' ? src.controls : {};
+  const mod = src.moderation && typeof src.moderation === 'object' ? src.moderation : {};
+  const sessionType = cleanStr(options?.sessionType, 32, '');
+  const isGroupDefault = sessionType === 'group_circle';
   const now = Date.now();
 
   const rawBoards = wb.studentBoards && typeof wb.studentBoards === 'object' ? wb.studentBoards : {};
@@ -142,6 +235,7 @@ function normalizeClassroomState(raw = {}) {
       wordIndex: clampInt(m.wordIndex, -1, 250, -1),
       wordText: cleanStr(m.wordText, 100, ''),
       spotlightWord: cleanStr(m.spotlightWord, 100, ''),
+      displayMode: ALLOWED_MUSHAF_DISPLAY_MODES.has(m.displayMode) ? m.displayMode : 'stream',
       hifzVeilMode: ALLOWED_VEIL_MODES.has(m.hifzVeilMode) ? m.hifzVeilMode : 'none',
       peekWordKey: cleanStr(m.peekWordKey, 48, ''),
       peekExpiresAt: Number.isFinite(Number(m.peekExpiresAt)) ? Number(m.peekExpiresAt) : 0,
@@ -163,10 +257,11 @@ function normalizeClassroomState(raw = {}) {
             surah: clampInt(m.qariAudio.surah, 1, 114, 1),
             ayah: clampInt(m.qariAudio.ayah, 1, 286, 1),
             repeat: clampInt(m.qariAudio.repeat, 1, 5, 1),
+            pauseAfterEach: Boolean(m.qariAudio.pauseAfterEach),
             playing: Boolean(m.qariAudio.playing),
             nonce: clampInt(m.qariAudio.nonce, 0, 1e9, 0),
           }
-        : { reciter: 'Husary_Muallim_128kbps', surah: 1, ayah: 1, repeat: 1, playing: false, nonce: 0 },
+        : { reciter: 'Husary_Muallim_128kbps', surah: 1, ayah: 1, repeat: 1, pauseAfterEach: false, playing: false, nonce: 0 },
       pinnedMistakes: Array.isArray(m.pinnedMistakes)
         ? m.pinnedMistakes.slice(0, 40).map((item) => ({
             id: cleanStr(item?.id, 48, crypto.randomBytes(6).toString('hex')),
@@ -175,7 +270,9 @@ function normalizeClassroomState(raw = {}) {
             ayahNumber: clampInt(item?.ayahNumber, 1, 286, 1),
             wordText: cleanStr(item?.wordText, 100, ''),
             type: ALLOWED_MISTAKE_TYPES.has(item?.type) ? item.type : 'tajweed',
+            note: cleanStr(item?.note, 140, ''),
             studentId: cleanStr(item?.studentId, 64, ''),
+            studentName: cleanStr(item?.studentName, 80, ''),
             annotationId: cleanStr(item?.annotationId, 64, ''),
             timestamp: Number(item?.timestamp) || Date.now(),
           }))
@@ -217,6 +314,7 @@ function normalizeClassroomState(raw = {}) {
             studentName: cleanStr(sub?.studentName, 80, 'طالب'),
             answer: normalizeAnswerText(sub?.answer),
             isCorrect: Boolean(sub?.isCorrect),
+            starsAwarded: clampInt(sub?.starsAwarded, 0, 5, sub?.isCorrect ? 2 : 0),
             timeMs: clampInt(sub?.timeMs, 0, 120000, 0),
             submittedAt: Number(sub?.submittedAt) || Date.now(),
           }))
@@ -246,6 +344,7 @@ function normalizeClassroomState(raw = {}) {
           }))
         : [],
       visitedPages: Array.from(visitedSet),
+      resolvedMistakesCount: clampInt(e.resolvedMistakesCount, 0, 9999, 0),
     },
     whiteboard: {
       mode: ALLOWED_WB_MODES.has(wb.mode) ? wb.mode : 'ayah',
@@ -264,24 +363,113 @@ function normalizeClassroomState(raw = {}) {
       studentBoards,
       teleportNonce: clampInt(wb.teleportNonce, 0, 1e9, 0),
     },
-    controls: {
-      activeStageTab: ALLOWED_STAGE_TABS.has(ctrl.activeStageTab) ? ctrl.activeStageTab : 'mushaf',
-      followTeacherTab: ctrl.followTeacherTab !== undefined ? Boolean(ctrl.followTeacherTab) : true,
-      micPolicy: ALLOWED_MIC_POLICIES.has(ctrl.micPolicy) ? ctrl.micPolicy : 'open',
-      activeReciterUserId: cleanStr(ctrl.activeReciterUserId, 64, ''),
-      cameraAllowed: Boolean(ctrl.cameraAllowed),
-      chatMode: ALLOWED_CHAT_MODES.has(ctrl.chatMode) ? ctrl.chatMode : 'teacher_only',
-      allowHandRaise: ctrl.allowHandRaise !== undefined ? Boolean(ctrl.allowHandRaise) : true,
-      studentPointerAllowed: Boolean(ctrl.studentPointerAllowed),
-      sessionEnded: Boolean(ctrl.sessionEnded),
-      endedAtMs: Number(ctrl.endedAtMs) || 0,
+    circleQueue: (() => {
+      const activeReciterId = stripStudentPrefix(cq.activeReciterId);
+      const rawQueue = Array.isArray(cq.queue) ? cq.queue : [];
+      const seenQueue = new Set();
+      const normalizedQueue = [];
+      for (const item of rawQueue) {
+        const sid = stripStudentPrefix(item?.studentId);
+        if (!sid || sid.startsWith('$') || sid.includes('.') || seenQueue.has(sid) || sid === activeReciterId) continue;
+        seenQueue.add(sid);
+        normalizedQueue.push({
+          studentId: sid,
+          studentName: cleanStr(item?.studentName, 80, 'طالب'),
+          raisedAt: Number(item?.raisedAt) || now,
+        });
+        if (normalizedQueue.length >= 25) break;
+      }
+      const rawCompleted = Array.isArray(cq.completedStudentIds) ? cq.completedStudentIds : [];
+      const completedSet = new Set();
+      for (const cid of rawCompleted) {
+        const cleanCid = stripStudentPrefix(cid);
+        if (cleanCid && !cleanCid.startsWith('$') && !cleanCid.includes('.')) completedSet.add(cleanCid);
+        if (completedSet.size >= 40) break;
+      }
+      const rawSpent = cq.timeSpentByStudent && typeof cq.timeSpentByStudent === 'object' ? cq.timeSpentByStudent : {};
+      const timeSpentByStudent = {};
+      for (const [k, v] of Object.entries(rawSpent).slice(0, 40)) {
+        const cleanK = stripStudentPrefix(k);
+        if (cleanK && !cleanK.startsWith('$') && !cleanK.includes('.')) {
+          timeSpentByStudent[cleanK] = clampInt(v, 0, 7200, 0);
+        }
+      }
+      return {
+        activeReciterId,
+        activeReciterName: activeReciterId ? cleanStr(cq.activeReciterName, 80, 'طالب') : '',
+        turnStartedAt: activeReciterId ? (Number(cq.turnStartedAt) || 0) : 0,
+        turnDurationSec: clampInt(cq.turnDurationSec, 30, 1800, 240),
+        timerPaused: Boolean(cq.timerPaused),
+        pausedRemainingSec: clampInt(cq.pausedRemainingSec, 0, 1800, 0),
+        queue: normalizedQueue,
+        completedStudentIds: Array.from(completedSet),
+        timeSpentByStudent,
+      };
+    })(),
+    chat: {
+      pinnedNotice: cleanStr(ch.pinnedNotice, 300, ''),
+      messages: Array.isArray(ch.messages)
+        ? ch.messages.slice(-50).map((msg) => ({
+            id: cleanStr(msg?.id, 48, `msg_${crypto.randomBytes(5).toString('hex')}`),
+            senderId: cleanStr(msg?.senderId, 64, ''),
+            senderName: cleanStr(msg?.senderName, 80, 'مشارك'),
+            senderRole: ALLOWED_SENDER_ROLES.has(msg?.senderRole) ? msg.senderRole : 'student',
+            recipientScope: ALLOWED_CHAT_SCOPES.has(msg?.recipientScope) ? msg.recipientScope : 'everyone',
+            replyToStudentId: stripStudentPrefix(msg?.replyToStudentId),
+            text: cleanStr(msg?.text, 600, ''),
+            createdAt: Number(msg?.createdAt) || now,
+          })).filter((mItem) => Boolean(mItem.text))
+        : [],
+    },
+    controls: (() => {
+      const resolvedMicPolicy = ALLOWED_MIC_POLICIES.has(ctrl.micPolicy)
+        ? ctrl.micPolicy
+        : (isGroupDefault ? 'reciter_only' : 'open');
+      const resolvedCameraPolicy = ALLOWED_CAMERA_POLICIES.has(ctrl.cameraPolicy)
+        ? ctrl.cameraPolicy
+        : (isGroupDefault ? 'reciter_only' : 'open');
+      const activeReciterFromCtrl = stripStudentPrefix(ctrl.activeReciterUserId || cq.activeReciterId);
+      return {
+        activeStageTab: ALLOWED_STAGE_TABS.has(ctrl.activeStageTab) ? ctrl.activeStageTab : 'mushaf',
+        followTeacherTab: ctrl.followTeacherTab !== undefined ? Boolean(ctrl.followTeacherTab) : true,
+        micPolicy: resolvedMicPolicy,
+        activeReciterUserId: activeReciterFromCtrl,
+        cameraPolicy: resolvedCameraPolicy,
+        chatMode: ALLOWED_CHAT_MODES.has(ctrl.chatMode) ? ctrl.chatMode : 'teacher_only',
+        allowHandRaise: ctrl.allowHandRaise !== undefined ? Boolean(ctrl.allowHandRaise) : true,
+        studentPointerAllowed: Boolean(ctrl.studentPointerAllowed),
+        startedAtMs: Math.max(0, Number(ctrl.startedAtMs) || 0),
+        sessionEnded: Boolean(ctrl.sessionEnded),
+        endedAtMs: Number(ctrl.endedAtMs) || 0,
+      };
+    })(),
+    moderation: {
+      roomLocked: Boolean(mod.roomLocked),
+      admittedStudentIds: cleanStudentIdList(mod.admittedStudentIds, 40),
+      mutedStudentIds: cleanStudentIdList(mod.mutedStudentIds, 40),
+      removedStudentIds: cleanStudentIdList(mod.removedStudentIds, 40),
     },
     updatedAtMs: Number(src.updatedAtMs) || 0,
   };
 }
 
-function applyHostStatePatch(existingRaw = {}, patch = {}) {
-  const next = normalizeClassroomState(existingRaw);
+function buildInitialClassroomState(options = {}) {
+  return normalizeClassroomState({}, options);
+}
+
+function ensureClassroomStarted(existingRaw = {}, options = {}, startedAtMs = Date.now()) {
+  const next = normalizeClassroomState(existingRaw, options);
+  if (next.controls.startedAtMs > 0) {
+    return { state: next, changed: false };
+  }
+  const stamp = Math.max(1, Number(startedAtMs) || Date.now());
+  next.controls.startedAtMs = stamp;
+  next.updatedAtMs = stamp;
+  return { state: next, changed: true };
+}
+
+function applyHostStatePatch(existingRaw = {}, patch = {}, options = {}) {
+  const next = normalizeClassroomState(existingRaw, options);
   if (!patch || typeof patch !== 'object') return next;
   const now = Date.now();
 
@@ -299,6 +487,9 @@ function applyHostStatePatch(existingRaw = {}, patch = {}) {
     if (pm.wordIndex !== undefined) next.mushaf.wordIndex = clampInt(pm.wordIndex, -1, 250, -1);
     if (pm.wordText !== undefined) next.mushaf.wordText = cleanStr(pm.wordText, 100, '');
     if (pm.spotlightWord !== undefined) next.mushaf.spotlightWord = cleanStr(pm.spotlightWord, 100, '');
+    if (pm.displayMode !== undefined && ALLOWED_MUSHAF_DISPLAY_MODES.has(pm.displayMode)) {
+      next.mushaf.displayMode = pm.displayMode;
+    }
     if (pm.hifzVeilMode !== undefined && ALLOWED_VEIL_MODES.has(pm.hifzVeilMode)) {
       next.mushaf.hifzVeilMode = pm.hifzVeilMode;
     }
@@ -316,6 +507,7 @@ function applyHostStatePatch(existingRaw = {}, patch = {}) {
         surah: clampInt(pm.qariAudio.surah, 1, 114, next.mushaf.surahNumber),
         ayah: clampInt(pm.qariAudio.ayah, 1, 286, 1),
         repeat: clampInt(pm.qariAudio.repeat, 1, 5, 1),
+        pauseAfterEach: Boolean(pm.qariAudio.pauseAfterEach),
         playing: Boolean(pm.qariAudio.playing),
         nonce: (next.mushaf.qariAudio.nonce || 0) + 1,
       };
@@ -325,27 +517,59 @@ function applyHostStatePatch(existingRaw = {}, patch = {}) {
   if (patch.pinnedMistake && typeof patch.pinnedMistake === 'object') {
     const item = patch.pinnedMistake;
     if (ALLOWED_MISTAKE_TYPES.has(item.type)) {
+      const nextSurah = clampInt(item.surahNumber, 1, 114, next.mushaf.surahNumber);
+      const nextAyah = clampInt(item.ayahNumber, 1, 286, 1);
+      const nextWord = cleanStr(item.wordText, 100, '');
+      const nextStudentId = cleanStr(item.studentId, 64, '');
+      const filteredExisting = next.mushaf.pinnedMistakes.filter(
+        (m) =>
+          !(
+            m.surahNumber === nextSurah &&
+            m.ayahNumber === nextAyah &&
+            m.wordText === nextWord &&
+            m.type === item.type &&
+            m.studentId === nextStudentId
+          )
+      );
       next.mushaf.pinnedMistakes = [
         {
           id: cleanStr(item.id, 48, crypto.randomBytes(6).toString('hex')),
-          surahNumber: clampInt(item.surahNumber, 1, 114, next.mushaf.surahNumber),
+          surahNumber: nextSurah,
           surahName: cleanStr(item.surahName, 80, ''),
-          ayahNumber: clampInt(item.ayahNumber, 1, 286, 1),
-          wordText: cleanStr(item.wordText, 100, ''),
+          ayahNumber: nextAyah,
+          wordText: nextWord,
           type: item.type,
-          studentId: cleanStr(item.studentId, 64, ''),
+          note: cleanStr(item.note, 140, ''),
+          studentId: nextStudentId,
+          studentName: cleanStr(item.studentName, 80, ''),
           annotationId: cleanStr(item.annotationId, 64, ''),
           timestamp: now,
         },
-        ...next.mushaf.pinnedMistakes,
+        ...filteredExisting,
       ].slice(0, 40);
     }
   }
 
   if (patch.removeMistakeId) {
     const targetId = cleanStr(patch.removeMistakeId, 64, '');
+    const beforeCount = next.mushaf.pinnedMistakes.length;
     next.mushaf.pinnedMistakes = next.mushaf.pinnedMistakes.filter(
       (m) => m.id !== targetId && m.annotationId !== targetId
+    );
+    if (next.mushaf.pinnedMistakes.length < beforeCount || patch.resolvedAnnotation) {
+      next.engagement.resolvedMistakesCount = clampInt(
+        (next.engagement.resolvedMistakesCount || 0) + 1,
+        0,
+        9999,
+        0
+      );
+    }
+  } else if (patch.resolvedAnnotation) {
+    next.engagement.resolvedMistakesCount = clampInt(
+      (next.engagement.resolvedMistakesCount || 0) + 1,
+      0,
+      9999,
+      0
     );
   }
 
@@ -490,9 +714,37 @@ function applyHostStatePatch(existingRaw = {}, patch = {}) {
     if (pw.syllableMode !== undefined) next.whiteboard.syllableMode = Boolean(pw.syllableMode);
     if (pw.tracingLetter !== undefined) next.whiteboard.tracingLetter = cleanStr(pw.tracingLetter, 8, 'ب');
 
+    const targetBoardSid = stripStudentPrefix(pw.targetStudentBoardId || '');
+    const validTargetBoardSid =
+      targetBoardSid && !targetBoardSid.startsWith('$') && !targetBoardSid.includes('.')
+        ? targetBoardSid
+        : '';
+
+    const ensureTargetStudentBoard = () => {
+      if (!validTargetBoardSid) return null;
+      if (!next.whiteboard.studentBoards[validTargetBoardSid]) {
+        next.whiteboard.studentBoards[validTargetBoardSid] = {
+          studentId: validTargetBoardSid,
+          studentName: cleanStr(pw.targetStudentName, 80, 'طالب'),
+          strokes: [],
+          updatedAt: now,
+          badge: '',
+        };
+      }
+      return next.whiteboard.studentBoards[validTargetBoardSid];
+    };
+
     if (pw.clearMainBoard) {
-      next.whiteboard.strokes = [];
-      next.whiteboard.stamps = [];
+      if (validTargetBoardSid) {
+        const tb = ensureTargetStudentBoard();
+        if (tb) {
+          tb.strokes = [];
+          tb.updatedAt = now;
+        }
+      } else {
+        next.whiteboard.strokes = [];
+        next.whiteboard.stamps = [];
+      }
     }
     if (pw.clearStudentBoards) {
       next.whiteboard.studentBoards = {};
@@ -511,11 +763,26 @@ function applyHostStatePatch(existingRaw = {}, patch = {}) {
         now
       );
       if (normalized.length > 0) {
-        next.whiteboard.strokes = [...next.whiteboard.strokes, normalized[0]].slice(-60);
+        if (validTargetBoardSid) {
+          const tb = ensureTargetStudentBoard();
+          if (tb) {
+            tb.strokes = [...(tb.strokes || []), normalized[0]].slice(-50);
+            tb.updatedAt = now;
+          }
+        } else {
+          next.whiteboard.strokes = [...next.whiteboard.strokes, normalized[0]].slice(-60);
+        }
       }
     }
     if (pw.undoLastStroke) {
-      next.whiteboard.strokes = next.whiteboard.strokes.slice(0, -1);
+      if (validTargetBoardSid && next.whiteboard.studentBoards[validTargetBoardSid]) {
+        next.whiteboard.studentBoards[validTargetBoardSid].strokes = (
+          next.whiteboard.studentBoards[validTargetBoardSid].strokes || []
+        ).slice(0, -1);
+        next.whiteboard.studentBoards[validTargetBoardSid].updatedAt = now;
+      } else {
+        next.whiteboard.strokes = next.whiteboard.strokes.slice(0, -1);
+      }
     }
     if (pw.addStamp && typeof pw.addStamp === 'object') {
       const normalized = normalizeStamps([pw.addStamp], 1);
@@ -554,6 +821,175 @@ function applyHostStatePatch(existingRaw = {}, patch = {}) {
     }
   }
 
+  if (patch.circleQueue && typeof patch.circleQueue === 'object') {
+    const pq = patch.circleQueue;
+    const accumulateCurrentReciter = () => {
+      const prevId = next.circleQueue.activeReciterId;
+      if (!prevId) return;
+      let elapsedSec = 0;
+      if (next.circleQueue.timerPaused) {
+        elapsedSec = Math.max(0, (next.circleQueue.turnDurationSec || 240) - (next.circleQueue.pausedRemainingSec || 0));
+      } else if (next.circleQueue.turnStartedAt > 0) {
+        elapsedSec = Math.min(
+          next.circleQueue.turnDurationSec || 240,
+          Math.max(0, Math.floor((now - next.circleQueue.turnStartedAt) / 1000))
+        );
+      }
+      if (elapsedSec > 0) {
+        next.circleQueue.timeSpentByStudent[prevId] = clampInt(
+          (next.circleQueue.timeSpentByStudent[prevId] || 0) + elapsedSec,
+          0,
+          7200,
+          0
+        );
+      }
+    };
+
+    if (pq.durationSec !== undefined) {
+      next.circleQueue.turnDurationSec = clampInt(pq.durationSec, 30, 1800, next.circleQueue.turnDurationSec || 240);
+    }
+
+    const startReciterReq =
+      pq.startReciter && typeof pq.startReciter === 'object'
+        ? pq.startReciter
+        : pq.setReciter && typeof pq.setReciter === 'object'
+          ? pq.setReciter
+          : null;
+
+    if (startReciterReq) {
+      accumulateCurrentReciter();
+      if (next.circleQueue.activeReciterId && !next.circleQueue.completedStudentIds.includes(next.circleQueue.activeReciterId)) {
+        next.circleQueue.completedStudentIds = [
+          ...next.circleQueue.completedStudentIds,
+          next.circleQueue.activeReciterId,
+        ].slice(-40);
+      }
+      const nextSid = stripStudentPrefix(startReciterReq.studentId);
+      const nextSname = cleanStr(startReciterReq.studentName, 80, 'طالب');
+      const dur = clampInt(startReciterReq.durationSec, 30, 1800, next.circleQueue.turnDurationSec || 240);
+      if (nextSid && !nextSid.startsWith('$') && !nextSid.includes('.')) {
+        next.circleQueue.activeReciterId = nextSid;
+        next.circleQueue.activeReciterName = nextSname;
+        next.circleQueue.turnDurationSec = dur;
+        next.circleQueue.turnStartedAt = now;
+        next.circleQueue.timerPaused = false;
+        next.circleQueue.pausedRemainingSec = 0;
+        next.circleQueue.queue = next.circleQueue.queue.filter((item) => item.studentId !== nextSid);
+        next.controls.activeReciterUserId = nextSid;
+      }
+    } else if (pq.nextInQueue) {
+      accumulateCurrentReciter();
+      if (next.circleQueue.activeReciterId && !next.circleQueue.completedStudentIds.includes(next.circleQueue.activeReciterId)) {
+        next.circleQueue.completedStudentIds = [
+          ...next.circleQueue.completedStudentIds,
+          next.circleQueue.activeReciterId,
+        ].slice(-40);
+      }
+      const [firstInLine, ...restQueue] = next.circleQueue.queue;
+      if (firstInLine) {
+        next.circleQueue.activeReciterId = firstInLine.studentId;
+        next.circleQueue.activeReciterName = firstInLine.studentName;
+        next.circleQueue.turnStartedAt = now;
+        next.circleQueue.timerPaused = false;
+        next.circleQueue.pausedRemainingSec = 0;
+        next.circleQueue.queue = restQueue;
+        next.controls.activeReciterUserId = firstInLine.studentId;
+      } else {
+        next.circleQueue.activeReciterId = '';
+        next.circleQueue.activeReciterName = '';
+        next.circleQueue.turnStartedAt = 0;
+        next.circleQueue.timerPaused = false;
+        next.circleQueue.pausedRemainingSec = 0;
+        next.controls.activeReciterUserId = '';
+      }
+    } else if (pq.endRecitation) {
+      accumulateCurrentReciter();
+      const markDone = typeof pq.endRecitation === 'object' ? pq.endRecitation.markCompleted !== false : true;
+      if (markDone && next.circleQueue.activeReciterId && !next.circleQueue.completedStudentIds.includes(next.circleQueue.activeReciterId)) {
+        next.circleQueue.completedStudentIds = [
+          ...next.circleQueue.completedStudentIds,
+          next.circleQueue.activeReciterId,
+        ].slice(-40);
+      }
+      next.circleQueue.activeReciterId = '';
+      next.circleQueue.activeReciterName = '';
+      next.circleQueue.turnStartedAt = 0;
+      next.circleQueue.timerPaused = false;
+      next.circleQueue.pausedRemainingSec = 0;
+      next.controls.activeReciterUserId = '';
+    }
+
+    if (pq.togglePauseTimer && next.circleQueue.activeReciterId) {
+      if (!next.circleQueue.timerPaused) {
+        const elapsed = next.circleQueue.turnStartedAt > 0
+          ? Math.max(0, Math.floor((now - next.circleQueue.turnStartedAt) / 1000))
+          : 0;
+        next.circleQueue.pausedRemainingSec = Math.max(0, (next.circleQueue.turnDurationSec || 240) - elapsed);
+        next.circleQueue.timerPaused = true;
+      } else {
+        const rem = next.circleQueue.pausedRemainingSec || next.circleQueue.turnDurationSec || 240;
+        const alreadyElapsed = Math.max(0, (next.circleQueue.turnDurationSec || 240) - rem);
+        next.circleQueue.turnStartedAt = now - alreadyElapsed * 1000;
+        next.circleQueue.timerPaused = false;
+        next.circleQueue.pausedRemainingSec = 0;
+      }
+    }
+
+    if (pq.extendTimerSec && next.circleQueue.activeReciterId) {
+      const addSec = clampInt(pq.extendTimerSec, 15, 600, 60);
+      next.circleQueue.turnDurationSec = clampInt(
+        (next.circleQueue.turnDurationSec || 240) + addSec,
+        30,
+        1800,
+        300
+      );
+      if (next.circleQueue.timerPaused) {
+        next.circleQueue.pausedRemainingSec = clampInt(
+          (next.circleQueue.pausedRemainingSec || 0) + addSec,
+          0,
+          1800,
+          60
+        );
+      }
+    }
+
+    if (pq.resetTimer && next.circleQueue.activeReciterId) {
+      if (typeof pq.resetTimer === 'object' && pq.resetTimer.durationSec !== undefined) {
+        next.circleQueue.turnDurationSec = clampInt(pq.resetTimer.durationSec, 30, 1800, next.circleQueue.turnDurationSec || 240);
+      }
+      next.circleQueue.turnStartedAt = now;
+      next.circleQueue.timerPaused = false;
+      next.circleQueue.pausedRemainingSec = 0;
+    }
+
+    if (pq.removeFromQueueId) {
+      const rmId = stripStudentPrefix(pq.removeFromQueueId);
+      next.circleQueue.queue = next.circleQueue.queue.filter((item) => item.studentId !== rmId);
+    }
+    if (pq.clearQueue) {
+      next.circleQueue.queue = [];
+    }
+    if (pq.resetCompleted) {
+      next.circleQueue.completedStudentIds = [];
+    }
+  }
+
+  if (patch.chat && typeof patch.chat === 'object') {
+    const pch = patch.chat;
+    if (pch.pinnedNotice !== undefined) {
+      const cleanPin = cleanStr(pch.pinnedNotice, 300, '');
+      if (!cleanPin) {
+        next.chat.pinnedNotice = '';
+      } else {
+        const check = inspectClassroomChatText(cleanPin);
+        if (check.ok) next.chat.pinnedNotice = check.cleanText.slice(0, 300);
+      }
+    }
+    if (pch.clearMessages) {
+      next.chat.messages = [];
+    }
+  }
+
   if (patch.controls && typeof patch.controls === 'object') {
     const pc = patch.controls;
     if (pc.activeStageTab !== undefined && ALLOWED_STAGE_TABS.has(pc.activeStageTab)) {
@@ -566,19 +1002,19 @@ function applyHostStatePatch(existingRaw = {}, patch = {}) {
       next.controls.micPolicy = pc.micPolicy;
     }
     if (pc.activeReciterUserId !== undefined) {
-      const rawReciter = cleanStr(pc.activeReciterUserId, 64, '');
-      next.controls.activeReciterUserId = rawReciter.startsWith('student:')
-        ? rawReciter.slice('student:'.length)
-        : rawReciter;
+      next.controls.activeReciterUserId = stripStudentPrefix(pc.activeReciterUserId);
     }
-    if (pc.cameraAllowed !== undefined) {
-      next.controls.cameraAllowed = Boolean(pc.cameraAllowed);
+    if (pc.cameraPolicy !== undefined && ALLOWED_CAMERA_POLICIES.has(pc.cameraPolicy)) {
+      next.controls.cameraPolicy = pc.cameraPolicy;
     }
     if (pc.chatMode !== undefined && ALLOWED_CHAT_MODES.has(pc.chatMode)) {
       next.controls.chatMode = pc.chatMode;
     }
     if (pc.allowHandRaise !== undefined) {
       next.controls.allowHandRaise = Boolean(pc.allowHandRaise);
+      if (!next.controls.allowHandRaise) {
+        next.circleQueue.queue = [];
+      }
     }
     if (pc.studentPointerAllowed !== undefined) {
       next.controls.studentPointerAllowed = Boolean(pc.studentPointerAllowed);
@@ -592,15 +1028,25 @@ function applyHostStatePatch(existingRaw = {}, patch = {}) {
     }
   }
 
+  if (patch.moderation && typeof patch.moderation === 'object') {
+    const pmod = patch.moderation;
+    if (pmod.roomLocked !== undefined) {
+      next.moderation.roomLocked = Boolean(pmod.roomLocked);
+    }
+  }
+
   next.updatedAtMs = now;
   return next;
 }
 
 function recordStudentMushafPointer(existingRaw = {}, { studentId, studentName, pointerPayload = {} }) {
   const next = normalizeClassroomState(existingRaw);
-  const cleanId = cleanStr(studentId, 64, '');
+  const cleanId = stripStudentPrefix(studentId);
   if (!cleanId) {
     return { ok: false, status: 400, message: 'Invalid student identifier' };
+  }
+  if (next.moderation.removedStudentIds.includes(cleanId)) {
+    return { ok: false, status: 403, code: 'STUDENT_REMOVED_FROM_ROOM', message: 'تم إيقاف صلاحيتك في هذه الجلسة' };
   }
   if (!next.controls.studentPointerAllowed) {
     return { ok: false, status: 403, message: 'مؤشر الطالب مقفل — يفتحه المعلم فقط عند السؤال' };
@@ -620,9 +1066,12 @@ function recordStudentMushafPointer(existingRaw = {}, { studentId, studentName, 
 
 function recordStudentWhiteboardAction(existingRaw = {}, { studentId, studentName, actionPayload = {} }) {
   const next = normalizeClassroomState(existingRaw);
-  const cleanId = cleanStr(studentId, 64, '');
+  const cleanId = stripStudentPrefix(studentId);
   if (!cleanId || cleanId.startsWith('$') || cleanId.includes('.')) {
     return { ok: false, status: 400, message: 'Invalid student identifier' };
+  }
+  if (next.moderation.removedStudentIds.includes(cleanId)) {
+    return { ok: false, status: 403, code: 'STUDENT_REMOVED_FROM_ROOM', message: 'تم إيقاف صلاحيتك في هذه الجلسة' };
   }
   if (next.whiteboard.boardsFrozen) {
     return { ok: false, status: 423, message: 'قام المعلم بتجميد الألواح للمراجعة والتصحيح' };
@@ -693,9 +1142,12 @@ function recordStudentWhiteboardAction(existingRaw = {}, { studentId, studentNam
 
 function recordStudentGameAnswer(existingRaw = {}, { studentId, studentName, answer }) {
   const next = normalizeClassroomState(existingRaw);
-  const cleanId = cleanStr(studentId, 64, '');
+  const cleanId = stripStudentPrefix(studentId);
   if (!cleanId) {
     return { ok: false, status: 400, message: 'Invalid student identifier' };
+  }
+  if (next.moderation.removedStudentIds.includes(cleanId)) {
+    return { ok: false, status: 403, code: 'STUDENT_REMOVED_FROM_ROOM', message: 'تم إيقاف صلاحيتك في هذه الجلسة' };
   }
   if (next.activeGame.status !== 'active' || !next.activeGame.roundId) {
     return { ok: false, status: 400, message: 'لا توجد جولة تحدي نشطة حالياً' };
@@ -710,6 +1162,16 @@ function recordStudentGameAnswer(existingRaw = {}, { studentId, studentName, ans
   }
 
   const now = Date.now();
+  const graceWindowMs = ((Number(next.activeGame.durationSec) || 25) + 5) * 1000;
+  if (next.activeGame.startedAt && now - next.activeGame.startedAt > graceWindowMs) {
+    return {
+      ok: false,
+      status: 410,
+      code: 'GAME_ROUND_EXPIRED',
+      message: 'انتهى وقت الجولة — انتظر كشف الشيخ للإجابة والجولة القادمة',
+    };
+  }
+
   const isCorrect = normalizedSubmitted === next.activeGame.correctAnswer;
   const hadAnyCorrectBefore = next.activeGame.submissions.some((s) => s.isCorrect);
   const starsAwarded = isCorrect ? (hadAnyCorrectBefore ? 2 : 3) : 0;
@@ -719,6 +1181,7 @@ function recordStudentGameAnswer(existingRaw = {}, { studentId, studentName, ans
     studentName: cleanStr(studentName, 80, 'طالب'),
     answer: normalizedSubmitted,
     isCorrect,
+    starsAwarded,
     timeMs: clampInt(now - (next.activeGame.startedAt || now), 0, 120000, 0),
     submittedAt: now,
   };
@@ -748,9 +1211,12 @@ function recordStudentGameAnswer(existingRaw = {}, { studentId, studentName, ans
 
 function recordActiveListenerBell(existingRaw = {}, { studentId, studentName, page, ayahKey }) {
   const next = normalizeClassroomState(existingRaw);
-  const cleanId = cleanStr(studentId, 64, '');
+  const cleanId = stripStudentPrefix(studentId);
   if (!cleanId) {
     return { ok: false, status: 400, message: 'Invalid student identifier' };
+  }
+  if (next.moderation.removedStudentIds.includes(cleanId)) {
+    return { ok: false, status: 403, code: 'STUDENT_REMOVED_FROM_ROOM', message: 'تم إيقاف صلاحيتك في هذه الجلسة' };
   }
   const now = Date.now();
   const recentFromSame = next.engagement.activeListenerAlerts.find(
@@ -774,15 +1240,409 @@ function recordActiveListenerBell(existingRaw = {}, { studentId, studentName, pa
   return { ok: true, state: next, alert: alertEntry };
 }
 
-function presentClassroomState(raw = {}, { isHost = false, viewerUserId = '' } = {}) {
-  const state = normalizeClassroomState(raw);
-  const viewerIdStr = cleanStr(viewerUserId, 64, '');
+function recordStudentHandRaise(existingRaw = {}, { studentId, studentName, raised = true, sessionType = '' }) {
+  const next = normalizeClassroomState(existingRaw, { sessionType });
+  const cleanId = stripStudentPrefix(studentId);
+  if (!cleanId || cleanId.startsWith('$') || cleanId.includes('.')) {
+    return { ok: false, status: 400, message: 'Invalid student identifier' };
+  }
+  if (next.moderation.removedStudentIds.includes(cleanId)) {
+    return { ok: false, status: 403, code: 'STUDENT_REMOVED_FROM_ROOM', message: 'تم إيقاف صلاحيتك في هذه الجلسة' };
+  }
+
+  const now = Date.now();
+  if (!raised) {
+    next.circleQueue.queue = next.circleQueue.queue.filter((item) => item.studentId !== cleanId);
+    next.updatedAtMs = now;
+    return { ok: true, state: next, inQueue: false, queuePosition: null };
+  }
+
+  if (!next.controls.allowHandRaise) {
+    return { ok: false, status: 403, message: 'طلب الدور موقوف مؤقتاً من المعلم' };
+  }
+
+  if (next.circleQueue.activeReciterId === cleanId) {
+    return { ok: true, state: next, inQueue: false, queuePosition: 0, alreadyReciting: true };
+  }
+
+  const existingIdx = next.circleQueue.queue.findIndex((item) => item.studentId === cleanId);
+  if (existingIdx !== -1) {
+    return { ok: true, state: next, inQueue: true, queuePosition: existingIdx + 1 };
+  }
+
+  const entry = {
+    studentId: cleanId,
+    studentName: cleanStr(studentName, 80, 'طالب'),
+    raisedAt: now,
+  };
+  next.circleQueue.queue = [...next.circleQueue.queue, entry].slice(0, 25);
+  next.updatedAtMs = now;
+  return {
+    ok: true,
+    state: next,
+    inQueue: true,
+    queuePosition: next.circleQueue.queue.length,
+  };
+}
+
+function recordClassroomChatMessage(
+  existingRaw = {},
+  { senderId, senderName, senderRole = 'student', isHost = false, text = '', replyToStudentId = '', sessionType = '' }
+) {
+  const next = normalizeClassroomState(existingRaw, { sessionType });
+  const cleanSenderId = stripStudentPrefix(senderId);
+  if (!cleanSenderId || cleanSenderId.startsWith('$') || cleanSenderId.includes('.')) {
+    return { ok: false, status: 400, message: 'Invalid sender identifier' };
+  }
+  if (!isHost && next.moderation.removedStudentIds.includes(cleanSenderId)) {
+    return { ok: false, status: 403, code: 'STUDENT_REMOVED_FROM_ROOM', message: 'تم إيقاف صلاحيتك في هذه الجلسة' };
+  }
+
+  if (!isHost && next.controls.chatMode === 'locked') {
+    return { ok: false, status: 403, message: 'المحادثة مغلقة من المعلم حالياً لمنع التشتيت' };
+  }
+
+  const safety = inspectClassroomChatText(text);
+  if (!safety.ok) {
+    return {
+      ok: false,
+      status: safety.reason === 'empty' ? 400 : 422,
+      code: 'CHAT_SAFETY_BLOCKED',
+      reason: safety.reason,
+      message: safety.message,
+    };
+  }
+
+  const now = Date.now();
+  const normalizedRole = isHost
+    ? (senderRole === 'admin' ? 'admin' : 'teacher')
+    : 'student';
+  const cleanReplyTarget = isHost ? stripStudentPrefix(replyToStudentId) : '';
+  const recipientScope = isHost
+    ? (cleanReplyTarget ? 'teacher_only' : 'everyone')
+    : (next.controls.chatMode === 'everyone' ? 'everyone' : 'teacher_only');
+
+  const messageItem = {
+    id: `msg_${crypto.randomBytes(6).toString('hex')}`,
+    senderId: cleanSenderId,
+    senderName: cleanStr(senderName, 80, isHost ? 'المعلم' : 'طالب'),
+    senderRole: normalizedRole,
+    recipientScope,
+    replyToStudentId: cleanReplyTarget,
+    text: safety.cleanText,
+    createdAt: now,
+  };
+
+  next.chat.messages = [...next.chat.messages, messageItem].slice(-50);
+  next.updatedAtMs = now;
+  return { ok: true, state: next, messageItem };
+}
+
+function computeParticipantCapabilities(
+  rawState = {},
+  {
+    role = 'student',
+    userId = '',
+    isHost = false,
+    isObserver = false,
+    sessionEnded = false,
+    sessionType = '',
+  } = {}
+) {
+  const state = normalizeClassroomState(rawState, { sessionType });
+  const uid = stripStudentPrefix(userId);
+  const ended = Boolean(sessionEnded || state.controls.sessionEnded);
+
+  if (isHost) {
+    return {
+      canPublishMic: !ended,
+      canPublishCamera: !ended,
+      canScreenShare: !ended,
+      canPublishData: !ended,
+      canChat: !ended,
+      canRaiseHand: false,
+      canUsePointer: !ended,
+      canDrawWhiteboard: !ended,
+      isMutedByHost: false,
+      isRemoved: false,
+    };
+  }
+
+  if (isObserver || role === 'guardian') {
+    return {
+      canPublishMic: false,
+      canPublishCamera: false,
+      canScreenShare: false,
+      canPublishData: false,
+      canChat: false,
+      canRaiseHand: false,
+      canUsePointer: false,
+      canDrawWhiteboard: false,
+      isMutedByHost: false,
+      isRemoved: false,
+    };
+  }
+
+  const isRemoved = Boolean(uid && state.moderation.removedStudentIds.includes(uid));
+  const isMutedByHost = Boolean(uid && state.moderation.mutedStudentIds.includes(uid));
+
+  if (ended || isRemoved || role !== 'student') {
+    return {
+      canPublishMic: false,
+      canPublishCamera: false,
+      canScreenShare: false,
+      canPublishData: false,
+      canChat: false,
+      canRaiseHand: false,
+      canUsePointer: false,
+      canDrawWhiteboard: false,
+      isMutedByHost,
+      isRemoved,
+    };
+  }
+
+  const activeReciterId = stripStudentPrefix(
+    state.circleQueue.activeReciterId || state.controls.activeReciterUserId
+  );
+  const isReciter = Boolean(uid && activeReciterId && uid === activeReciterId);
+  const micPolicy = state.controls.micPolicy;
+  const cameraPolicy = state.controls.cameraPolicy;
+
+  const canPublishMic =
+    !isMutedByHost &&
+    (micPolicy === 'open' || (micPolicy === 'reciter_only' && isReciter));
+  const canPublishCamera =
+    cameraPolicy === 'open' || (cameraPolicy === 'reciter_only' && isReciter);
+
+  const wbPerm = state.whiteboard.permission;
+  const canDrawWhiteboard =
+    !state.whiteboard.boardsFrozen &&
+    (wbPerm === 'all_miniboards' ||
+      (wbPerm === 'delegated' && stripStudentPrefix(state.whiteboard.delegatedStudentId) === uid));
+
+  return {
+    canPublishMic,
+    canPublishCamera,
+    canScreenShare: false,
+    canPublishData: state.controls.chatMode !== 'locked',
+    canChat: state.controls.chatMode !== 'locked',
+    canRaiseHand: Boolean(state.controls.allowHandRaise),
+    canUsePointer: Boolean(state.controls.studentPointerAllowed),
+    canDrawWhiteboard,
+    isMutedByHost,
+    isRemoved,
+  };
+}
+
+function registerAdmittedStudent(existingRaw = {}, studentId, options = {}) {
+  const next = normalizeClassroomState(existingRaw, options);
+  const cleanId = stripStudentPrefix(studentId);
+  if (!cleanId || cleanId.startsWith('$') || cleanId.includes('.')) {
+    return { changed: false, state: next };
+  }
+  if (next.moderation.admittedStudentIds.includes(cleanId)) {
+    return { changed: false, state: next };
+  }
+  next.moderation.admittedStudentIds = [...next.moderation.admittedStudentIds, cleanId].slice(-40);
+  return { changed: true, state: next };
+}
+
+function applyParticipantModeration(
+  existingRaw = {},
+  { action, studentId, sessionType = '' } = {}
+) {
+  const next = normalizeClassroomState(existingRaw, { sessionType });
+  const cleanId = stripStudentPrefix(studentId);
+  if (!cleanId || cleanId.startsWith('$') || cleanId.includes('.')) {
+    return { ok: false, status: 400, message: 'معرّف الطالب غير صالح' };
+  }
+
+  const now = Date.now();
+  const prevMuted = new Set(next.moderation.mutedStudentIds);
+  const prevRemoved = new Set(next.moderation.removedStudentIds);
+
+  if (action === 'mute') {
+    prevMuted.add(cleanId);
+    next.moderation.mutedStudentIds = Array.from(prevMuted).slice(-40);
+  } else if (action === 'unmute') {
+    prevMuted.delete(cleanId);
+    next.moderation.mutedStudentIds = Array.from(prevMuted);
+  } else if (action === 'remove') {
+    prevRemoved.add(cleanId);
+    prevMuted.add(cleanId);
+    next.moderation.removedStudentIds = Array.from(prevRemoved).slice(-40);
+    next.moderation.mutedStudentIds = Array.from(prevMuted).slice(-40);
+    next.circleQueue.queue = next.circleQueue.queue.filter((item) => item.studentId !== cleanId);
+    if (next.circleQueue.activeReciterId === cleanId) {
+      next.circleQueue.activeReciterId = '';
+      next.circleQueue.activeReciterName = '';
+      next.circleQueue.turnStartedAt = 0;
+      next.circleQueue.timerPaused = false;
+      next.circleQueue.pausedRemainingSec = 0;
+      next.controls.activeReciterUserId = '';
+    }
+  } else if (action === 'restore') {
+    prevRemoved.delete(cleanId);
+    prevMuted.delete(cleanId);
+    next.moderation.removedStudentIds = Array.from(prevRemoved);
+    next.moderation.mutedStudentIds = Array.from(prevMuted);
+  } else {
+    return { ok: false, status: 400, message: 'إجراء غير مدعوم' };
+  }
+
+  next.updatedAtMs = now;
+  return { ok: true, state: next, targetStudentId: cleanId };
+}
+
+function diffClassroomAuditEvents(prevRaw = {}, nextRaw = {}, { sessionType = '' } = {}) {
+  const prev = normalizeClassroomState(prevRaw, { sessionType });
+  const next = normalizeClassroomState(nextRaw, { sessionType });
+  const events = [];
+
+  if (prev.controls.micPolicy !== next.controls.micPolicy) {
+    events.push({
+      action: 'mic_policy_changed',
+      targetId: '',
+      before: prev.controls.micPolicy,
+      after: next.controls.micPolicy,
+    });
+  }
+  if (prev.controls.cameraPolicy !== next.controls.cameraPolicy) {
+    events.push({
+      action: 'camera_policy_changed',
+      targetId: '',
+      before: prev.controls.cameraPolicy,
+      after: next.controls.cameraPolicy,
+    });
+  }
+  if (prev.moderation.roomLocked !== next.moderation.roomLocked) {
+    events.push({
+      action: next.moderation.roomLocked ? 'room_locked' : 'room_unlocked',
+      targetId: '',
+      before: prev.moderation.roomLocked,
+      after: next.moderation.roomLocked,
+    });
+  }
+  const prevReciter = prev.circleQueue.activeReciterId || prev.controls.activeReciterUserId || '';
+  const nextReciter = next.circleQueue.activeReciterId || next.controls.activeReciterUserId || '';
+  if (prevReciter !== nextReciter) {
+    events.push({
+      action: 'reciter_turn_changed',
+      targetId: nextReciter || prevReciter,
+      before: prevReciter,
+      after: nextReciter,
+    });
+  }
+  if (
+    prev.whiteboard.permission !== next.whiteboard.permission ||
+    prev.whiteboard.delegatedStudentId !== next.whiteboard.delegatedStudentId
+  ) {
+    events.push({
+      action: 'whiteboard_delegated',
+      targetId: next.whiteboard.delegatedStudentId || '',
+      before: {
+        permission: prev.whiteboard.permission,
+        delegatedStudentId: prev.whiteboard.delegatedStudentId,
+      },
+      after: {
+        permission: next.whiteboard.permission,
+        delegatedStudentId: next.whiteboard.delegatedStudentId,
+      },
+    });
+  }
+  if (prev.activeGame.roundId !== next.activeGame.roundId && next.activeGame.status === 'active') {
+    events.push({
+      action: 'game_launched',
+      targetId: next.activeGame.roundId,
+      before: prev.activeGame.roundId || '',
+      after: {
+        roundId: next.activeGame.roundId,
+        mode: next.activeGame.mode,
+        durationSec: next.activeGame.durationSec,
+      },
+    });
+  }
+  if (!prev.controls.sessionEnded && next.controls.sessionEnded) {
+    events.push({
+      action: 'session_ended',
+      targetId: '',
+      before: false,
+      after: true,
+    });
+  }
+
+  return events;
+}
+
+function presentClassroomState(
+  raw = {},
+  {
+    isHost = false,
+    isObserver = false,
+    viewerUserId = '',
+    viewerRole = '',
+    observedChildIds = [],
+    observerPresent = false,
+    sessionEnded = false,
+    sessionType = '',
+  } = {}
+) {
+  const state = normalizeClassroomState(raw, { sessionType });
+  const viewerIdStr = stripStudentPrefix(viewerUserId);
+  const now = Date.now();
+
+  // Auto-mark expired active game rounds
+  if (state.activeGame.status === 'active' && state.activeGame.startedAt) {
+    const graceMs = ((Number(state.activeGame.durationSec) || 25) + 5) * 1000;
+    state.activeGame = {
+      ...state.activeGame,
+      timeExpired: now - state.activeGame.startedAt > graceMs,
+    };
+  }
 
   // Redact activeListenerAlerts for non-hosts so students don't distract the reciter
   if (!isHost) {
     state.engagement.activeListenerAlerts = state.engagement.activeListenerAlerts.filter(
       (a) => a.studentId === viewerIdStr
     );
+  }
+
+  // V7: Redact peer pinnedMistakes & student names for non-hosts (safeguarding & dignity)
+  if (!isHost && Array.isArray(state.mushaf?.pinnedMistakes)) {
+    const childSet = new Set((observedChildIds || []).map((id) => stripStudentPrefix(id)).filter(Boolean));
+    state.mushaf = {
+      ...state.mushaf,
+      pinnedMistakes: state.mushaf.pinnedMistakes
+        .filter((m) => {
+          const targetSid = stripStudentPrefix(m.studentId);
+          if (!targetSid) return true;
+          if (isObserver) return childSet.has(targetSid);
+          return targetSid === viewerIdStr;
+        })
+        .map((m) => {
+          const targetSid = stripStudentPrefix(m.studentId);
+          if (!targetSid) return { ...m, studentName: '' };
+          return m;
+        }),
+    };
+  }
+
+  // Redact private / teacher-only chat messages so learners are never distracted by peers' questions
+  if (!isHost && state.chat?.messages) {
+    state.chat = {
+      ...state.chat,
+      messages: state.chat.messages.filter((msg) => {
+        const fromHost = msg.senderRole === 'teacher' || msg.senderRole === 'admin';
+        if (isObserver) {
+          return fromHost && !msg.replyToStudentId;
+        }
+        if (fromHost) {
+          return !msg.replyToStudentId || msg.replyToStudentId === viewerIdStr;
+        }
+        if (msg.senderId === viewerIdStr) return true;
+        return msg.recipientScope === 'everyone';
+      }),
+    };
   }
 
   // Anti-cheat: while a game round is actively running, hide correctAnswer & others' answers from non-hosts
@@ -799,6 +1659,7 @@ function presentClassroomState(raw = {}, { isHost = false, viewerUserId = '' } =
               studentName: sub.studentName,
               answer: '',
               isCorrect: false,
+              starsAwarded: 0,
               timeMs: sub.timeMs,
               submittedAt: sub.submittedAt,
             }
@@ -822,15 +1683,47 @@ function presentClassroomState(raw = {}, { isHost = false, viewerUserId = '' } =
     };
   }
 
+  // Redact peer moderation lists for non-hosts
+  if (!isHost) {
+    state.moderation = {
+      roomLocked: Boolean(state.moderation.roomLocked),
+    };
+  }
+
+  // V6: Expose silent guardian-observer presence ONLY to the host teacher/admin
+  if (isHost) {
+    state.hostSignals = {
+      observerPresent: Boolean(observerPresent),
+    };
+  }
+
+  const resolvedRole = viewerRole || (isHost ? 'teacher' : isObserver ? 'guardian' : 'student');
+  state.capabilities = computeParticipantCapabilities(raw, {
+    role: resolvedRole,
+    userId: viewerIdStr,
+    isHost,
+    isObserver,
+    sessionEnded,
+    sessionType,
+  });
+
   return state;
 }
 
 module.exports = {
+  buildInitialClassroomState,
+  ensureClassroomStarted,
   normalizeClassroomState,
+  computeParticipantCapabilities,
+  registerAdmittedStudent,
+  applyParticipantModeration,
+  diffClassroomAuditEvents,
   applyHostStatePatch,
   recordStudentGameAnswer,
   recordActiveListenerBell,
   recordStudentWhiteboardAction,
   recordStudentMushafPointer,
+  recordStudentHandRaise,
+  recordClassroomChatMessage,
   presentClassroomState,
 };

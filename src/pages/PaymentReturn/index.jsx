@@ -142,7 +142,7 @@ export default function PaymentReturn() {
     <>
       <SEOHead page={{ title: pr.seoTitle, description: pr.seoDesc, noindex: true, canonical: false }} />
       <GlobalHeader />
-      <main className="wn-public-shell min-h-[70vh]" dir={dir}>
+      <main id="main-content" tabIndex={-1} className="wn-public-shell min-h-[70vh]" dir={dir}>
         <section className="wn-utility-wrap">
           <div className="wn-utility-card max-w-xl mx-auto text-center">
             <div role="status" aria-live="polite">

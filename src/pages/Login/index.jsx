@@ -355,7 +355,7 @@ export default function Login() {
   }));
 
   return (
-    <main className="wn-public-shell" dir={dir}>
+    <main id="main-content" tabIndex={-1} className="wn-public-shell" dir={dir}>
       <SEOHead page={{ title: copy.seoTitle, url: '/login', noindex: true }} />
       <div className="wn-auth-layout">
         <section className="wn-auth-visual">

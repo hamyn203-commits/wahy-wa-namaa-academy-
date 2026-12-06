@@ -134,7 +134,7 @@ test('emitStaticSeoAssets generates 252 localized HTML shells, sitemaps, valid J
       }
 
       if (sample.isHome) {
-        assert.match(html, /<link rel="preload" as="image" href="\/images\/hero-wahy-namaa\.jpg"/);
+        assert.match(html, /<link rel="preload" as="image" type="image\/webp" href="\/images\/hero-wahy-namaa\.webp"/);
       } else {
         assert.match(html, /"@type":"BreadcrumbList"/);
         assert.match(html, /<noscript>/);

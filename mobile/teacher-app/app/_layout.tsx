@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { ActivityIndicator, StyleSheet, View } from 'react-native';
-import { Stack } from 'expo-router';
+import { Stack, useRouter } from 'expo-router';
+import * as Notifications from 'expo-notifications';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import {
@@ -18,6 +19,24 @@ import { ThemeProvider } from '../src/context/ThemeContext';
 import { AppErrorBoundary } from '../src/components/AppErrorBoundary';
 import { UpdateGate } from '../src/components/UpdateGate';
 import { colors } from '../src/theme/tokens';
+
+function PushDeepLinkBridge() {
+  const router = useRouter();
+
+  useEffect(() => {
+    const sub = Notifications.addNotificationResponseReceivedListener((response) => {
+      const data = response.notification.request.content.data as Record<string, unknown> | undefined;
+      const meta = data?.metadata as Record<string, unknown> | undefined;
+      const convId = String(meta?.conversationId || data?.conversationId || '');
+      if (convId) {
+        router.push(`/chat/${encodeURIComponent(convId)}` as never);
+      }
+    });
+    return () => sub.remove();
+  }, [router]);
+
+  return null;
+}
 
 export default function RootLayout() {
   const [fontsLoaded] = useFonts({
@@ -46,6 +65,7 @@ export default function RootLayout() {
           <I18nProvider>
             <AuthProvider>
               <StatusBar style="light" backgroundColor={colors.emeraldDeep} />
+              <PushDeepLinkBridge />
               <UpdateGate>
                 <Stack
                   screenOptions={{
@@ -57,6 +77,7 @@ export default function RootLayout() {
                   <Stack.Screen name="index" />
                   <Stack.Screen name="(auth)" />
                   <Stack.Screen name="(tabs)" />
+                  <Stack.Screen name="chat/[conversationId]" />
                   <Stack.Screen name="ai-copilot" />
                   <Stack.Screen name="achievement-card" />
                   <Stack.Screen name="mushaf-board" />

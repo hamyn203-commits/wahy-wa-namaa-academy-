@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import { AppState } from 'react-native';
 import { api, ApiError, trackMobileAppVisit } from '../lib/api';
 import { secureStorage } from '../lib/secureStorage';
+import { registerForPushNotificationsAsync } from '../lib/notifications';
 import { AcademyUser } from '../types/academy';
 import { useI18n } from '../i18n/I18nProvider';
 
@@ -71,6 +72,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       assertLearnerRole(resolved);
       setUser(resolved);
       await secureStorage.setCachedUser(resolved as unknown as Record<string, unknown>);
+      void registerForPushNotificationsAsync().catch(() => {});
     } catch (error) {
       // Only clear session on explicit auth/role rejection.
       // Never log the student out on transient network/offline/WAF errors or server hiccups!

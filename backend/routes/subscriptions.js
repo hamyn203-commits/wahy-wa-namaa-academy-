@@ -788,9 +788,10 @@ router.get('/admin/circles', protect, authorize('admin'), async (_req, res) => {
               _id: sub?._id || `direct-${s._id}`,
               student: { _id: s._id, name: s.name, email: s.email },
               status: sub?.status || (['active', 'full'].includes(circle.status) ? 'active' : 'placed'),
-              sessionsRemaining: sub?.sessionsRemaining ?? 8,
-              sessionCount: sub?.sessionCount ?? 8,
-              sessionsUsed: sub?.sessionsUsed ?? 0,
+              sessionsRemaining: sub ? (sub.sessionsRemaining ?? null) : null,
+              sessionCount: sub ? (sub.sessionCount ?? null) : null,
+              sessionsUsed: sub ? (sub.sessionsUsed ?? null) : null,
+              hasSubscription: Boolean(sub),
             };
           });
           return {
@@ -857,9 +858,12 @@ router.get('/admin/circles', protect, authorize('admin'), async (_req, res) => {
             _id: `direct-${s._id}`,
             student: { _id: s._id, name: s.name, email: s.email },
             status: ['active', 'full'].includes(circle.status) ? 'active' : 'placed',
-            sessionsRemaining: plan?.defaultSessions || 8,
-            sessionCount: plan?.defaultSessions || 8,
-            sessionsUsed: 0,
+            // F13: students placed directly in the circle have no subscription record.
+            // Never invent a plan balance for them — say explicitly that none is linked.
+            sessionsRemaining: null,
+            sessionCount: null,
+            sessionsUsed: null,
+            hasSubscription: false,
           }));
         const fullRoster = [
           ...subRoster.map(item => ({ ...serializeSubscription(item), student: item.student })),

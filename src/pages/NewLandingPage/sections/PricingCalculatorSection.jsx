@@ -220,14 +220,14 @@ export default function PricingCalculatorSection() {
   };
 
   return (
-    <section className="wn-home-section wn-home-section--white" id="pricing-calculator">
+    <section aria-labelledby="wn-heading-calculator" className="wn-home-section wn-home-section--white" id="pricing-calculator">
       <div className="page-container">
         <div className="wn-approved-section-heading">
           <span className="wn-approved-eyebrow">
             <Calculator size={14} aria-hidden="true" />
             {copy.eyebrow}
           </span>
-          <h2>{copy.title}</h2>
+          <h2 id="wn-heading-calculator">{copy.title}</h2>
           <p>{copy.lead.replace('{minPrice}', minFormattedPrice)}</p>
         </div>
 

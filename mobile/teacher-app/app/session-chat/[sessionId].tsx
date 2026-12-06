@@ -79,10 +79,24 @@ export default function SessionChatScreen() {
   );
 
   useEffect(() => {
+    let active = true;
+    if (sessionId) {
+      api
+        .get<{ conversationId?: string }>(`/api/chat/conversations/by-session/${encodeURIComponent(String(sessionId))}`, { auth: true })
+        .then((res) => {
+          if (active && res?.conversationId) {
+            router.replace(`/chat/${encodeURIComponent(res.conversationId)}` as never);
+          }
+        })
+        .catch(() => {});
+    }
     void loadMessages(false);
     const interval = setInterval(() => void loadMessages(true), 10000);
-    return () => clearInterval(interval);
-  }, [loadMessages]);
+    return () => {
+      active = false;
+      clearInterval(interval);
+    };
+  }, [loadMessages, router, sessionId]);
 
   const handleSend = async () => {
     const clean = text.trim();

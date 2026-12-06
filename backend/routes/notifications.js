@@ -265,9 +265,10 @@ router.get('/preferences', protect, async (req, res) => {
 // @access  Private
 router.post('/push-token', protect, async (req, res) => {
   try {
-    const { token, platform } = req.body || {};
+    const { token, platform, appAudience } = req.body || {};
     const cleanToken = typeof token === 'string' ? token.trim() : '';
     const cleanPlatform = String(platform || 'web').trim().toLowerCase();
+    const cleanAudience = typeof appAudience === 'string' ? appAudience.trim().slice(0, 40) : '';
     if (!cleanToken || cleanToken.length > 512) {
       return res.status(400).json({ error: 'Valid push token is required' });
     }
@@ -275,7 +276,7 @@ router.post('/push-token', protect, async (req, res) => {
       return res.status(400).json({ error: 'Unsupported push platform' });
     }
 
-    const user = await User.findById(req.user.id);
+    const user = await User.findById(req.user.id).select('+pushDevices');
 
     if (!user) {
       return res.status(404).json({ error: 'User not found' });
@@ -283,6 +284,15 @@ router.post('/push-token', protect, async (req, res) => {
 
     user.pushToken = cleanToken;
     user.pushPlatform = cleanPlatform;
+    const existingDevices = Array.isArray(user.pushDevices) ? user.pushDevices : [];
+    const filteredDevices = existingDevices.filter((d) => d?.token && d.token !== cleanToken);
+    filteredDevices.unshift({
+      token: cleanToken,
+      platform: cleanPlatform,
+      appAudience: cleanAudience,
+      updatedAt: new Date(),
+    });
+    user.pushDevices = filteredDevices.slice(0, 8);
     await user.save();
 
     res.json({ message: 'Push token registered' });

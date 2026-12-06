@@ -633,6 +633,29 @@ router.post('/tasks', protect, authorize('teacher'), async (req, res) => {
         }),
       ]);
 
+      if (Boolean(mongoose.connection?.db)) {
+        try {
+          const { publishAutomatedConversationCard } = require('../services/chatService');
+          publishAutomatedConversationCard({
+            teacherDoc: teacher,
+            studentId,
+            senderUserId: req.user.id,
+            senderName: teacher?.personalInfo?.fullName || req.user.name || 'المعلم',
+            kind: 'homework_card',
+            clientId: `hw_card_${String(task._id)}`,
+            activityCard: {
+              cardType: 'homework_card',
+              taskId: task._id,
+              title: String(title || '').slice(0, 220),
+              nextHomework: String(cleanDescription || title || '').slice(0, 500),
+              dueDate: parsedDueDate || null,
+            },
+          }).catch(() => {});
+        } catch {
+          // Non-blocking messenger card side-effect
+        }
+      }
+
       return res.status(201).json({ success: true, task: serializeTaskForResponse(task) });
     }
 
@@ -693,7 +716,10 @@ router.post('/tasks', protect, authorize('teacher'), async (req, res) => {
       createdTasks.push(created);
     }
 
-    const studentUsers = await User.find({ _id: { $in: targetStudentIds } }).select('name').lean();
+    const canQueryUsers = Boolean(mongoose.connection?.db) || User.find !== mongoose.Model.find;
+    const studentUsers = canQueryUsers
+      ? await User.find({ _id: { $in: targetStudentIds } }).select('name').lean().catch(() => [])
+      : [];
     const studentNameById = new Map((studentUsers || []).map((u) => [String(u._id), u.name || 'الطالب']));
 
     await Promise.allSettled(
@@ -727,6 +753,29 @@ router.post('/tasks', protect, authorize('teacher'), async (req, res) => {
         ];
       })
     );
+
+    if (Boolean(mongoose.connection?.db)) {
+      try {
+        const { publishAutomatedConversationCard } = require('../services/chatService');
+        publishAutomatedConversationCard({
+          teacherDoc: teacher,
+          circleDoc: circle,
+          senderUserId: req.user.id,
+          senderName: teacher?.personalInfo?.fullName || req.user.name || 'المعلم',
+          kind: 'homework_card',
+          clientId: `hw_circle_${String(circle._id)}_${String(createdTasks[0]?._id || Date.now())}`,
+          activityCard: {
+            cardType: 'homework_card',
+            taskId: createdTasks[0]?._id || null,
+            title: String(title || '').slice(0, 220),
+            nextHomework: String(cleanDescription || title || '').slice(0, 500),
+            dueDate: parsedDueDate || null,
+          },
+        }).catch(() => {});
+      } catch {
+        // Non-blocking messenger card side-effect
+      }
+    }
 
     const safeTasks = createdTasks.map(serializeTaskForResponse);
     return res.status(201).json({

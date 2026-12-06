@@ -3,10 +3,41 @@ import { apiUrl } from '../config';
 const VISITOR_KEY = 'wn_analytics_visitor_id';
 const SESSION_KEY = 'wn_analytics_session_id';
 const ATTR_KEY = 'wn_analytics_attribution';
+const ATTR_FIRST_KEY = 'wn_analytics_attribution_first';
 const TEACHER_FUNNEL_KEY = 'wn_teacher_funnel_session_id';
+
+const ATTR_TTL_MS = 30 * 24 * 60 * 60 * 1000; // last-touch attribution lives 30 days
+const CLICK_ID_PARAMS = ['gclid', 'fbclid', 'ttclid', 'msclkid'];
 
 let lastTrackedPath = '';
 let lastTrackedAt = 0;
+let pageEnteredAt = 0;
+let lastDwellReportedAt = 0;
+
+const INTERNAL_EXCLUDED_PATH_RE = /^\/(?:(?:ar|en|fr|de|tr|ur|id|ms|ku)\/)?(admin|live|meeting)(\/|$)/i;
+
+function consumeDwellDelta(now = Date.now()) {
+  if (!lastDwellReportedAt) return 0;
+  const delta = Math.max(0, Math.min(1800000, now - lastDwellReportedAt));
+  lastDwellReportedAt = now;
+  return delta;
+}
+
+export function pauseDwellClock() {
+  lastDwellReportedAt = 0;
+}
+
+export function resumeDwellClock() {
+  if (!lastDwellReportedAt) lastDwellReportedAt = Date.now();
+}
+
+/* -------------------------------------------------------------- event queue */
+
+const MAX_BATCH = 20;
+let queue = [];
+let droppedCount = 0;
+let flushTimer = null;
+let flushing = false;
 
 function generateId(prefix = 'wn') {
   try {
@@ -49,6 +80,12 @@ export function getOrCreateSessionId() {
     safeStorageSet(window.sessionStorage, SESSION_KEY, id);
   }
   return id;
+}
+
+/** Identity payload for public lead forms — lets the backend link at confidence 1.0. */
+export function getVisitorIdentity() {
+  if (typeof window === 'undefined') return { visitorId: '', sessionId: '' };
+  return { visitorId: getOrCreateVisitorId(), sessionId: getOrCreateSessionId() };
 }
 
 export function getOrCreateTeacherFunnelSessionId() {
@@ -111,11 +148,35 @@ export function detectDeviceType() {
   return 'desktop';
 }
 
-export function resolveAttribution(search = '') {
-  if (typeof window === 'undefined') {
-    return { source: 'direct', medium: '', campaign: '', referrer: '' };
+/* ------------------------------------------------------------- attribution */
+
+function readCachedAttribution(storage, key) {
+  try {
+    const parsed = JSON.parse(safeStorageGet(storage, key) || 'null');
+    if (!parsed || typeof parsed !== 'object') return null;
+    if (!parsed.at || Date.now() - Number(parsed.at) > ATTR_TTL_MS) return null;
+    return parsed;
+  } catch {
+    return null;
   }
+}
+
+/**
+ * Attribution resolution.
+ * - A landing URL with any tracking parameter wins and is persisted (30 days).
+ * - Click ids are kept client-side only and hashed again on the server.
+ * - First-touch is stored separately from last-touch so we can show both.
+ */
+export function resolveAttribution(search = '') {
+  const empty = {
+    source: 'direct', medium: '', campaign: '', content: '', term: '',
+    referrer: '', clickIdType: '', clickIdValue: '',
+  };
+  if (typeof window === 'undefined') return empty;
+
   const params = new URLSearchParams(search || window.location.search || '');
+  const referrer = String(document.referrer || '').slice(0, 300);
+
   const paramSource = (
     params.get('src')
     || params.get('utm_source')
@@ -124,74 +185,259 @@ export function resolveAttribution(search = '') {
   ).trim().toLowerCase().slice(0, 80);
   const paramMedium = (params.get('utm_medium') || '').trim().toLowerCase().slice(0, 60);
   const paramCampaign = (params.get('utm_campaign') || '').trim().slice(0, 80);
-  const referrer = String(document.referrer || '').slice(0, 300);
+  const paramContent = (params.get('utm_content') || '').trim().slice(0, 80);
+  const paramTerm = (params.get('utm_term') || '').trim().slice(0, 80);
 
-  if (paramSource) {
-    const next = { source: paramSource, medium: paramMedium, campaign: paramCampaign, referrer };
-    safeStorageSet(window.sessionStorage, ATTR_KEY, JSON.stringify(next));
+  let clickIdType = '';
+  let clickIdValue = '';
+  for (const type of CLICK_ID_PARAMS) {
+    const value = params.get(type);
+    if (value) {
+      clickIdType = type;
+      clickIdValue = String(value).trim().slice(0, 512);
+      break;
+    }
+  }
+
+  const hasTrackingParams = Boolean(paramSource || paramMedium || paramCampaign || clickIdType);
+
+  if (hasTrackingParams) {
+    const next = {
+      source: paramSource || (clickIdType === 'fbclid' ? 'facebook' : clickIdType === 'gclid' ? 'google' : ''),
+      medium: paramMedium,
+      campaign: paramCampaign,
+      content: paramContent,
+      term: paramTerm,
+      referrer,
+      clickIdType,
+      clickIdValue,
+      at: Date.now(),
+    };
+    safeStorageSet(window.localStorage, ATTR_KEY, JSON.stringify(next));
+    if (!readCachedAttribution(window.localStorage, ATTR_FIRST_KEY)) {
+      safeStorageSet(window.localStorage, ATTR_FIRST_KEY, JSON.stringify(next));
+    }
     return next;
   }
 
-  try {
-    const cached = JSON.parse(safeStorageGet(window.sessionStorage, ATTR_KEY) || 'null');
-    if (cached && cached.source) {
-      return { ...cached, referrer: cached.referrer || referrer };
-    }
-  } catch { /* ignore */ }
+  const cached = readCachedAttribution(window.localStorage, ATTR_KEY);
+  if (cached) return { ...cached, referrer: cached.referrer || referrer };
+  return { ...empty, referrer };
+}
 
-  const initial = { source: '', medium: '', campaign: '', referrer };
-  if (referrer) {
-    safeStorageSet(window.sessionStorage, ATTR_KEY, JSON.stringify(initial));
+export function getStoredAttribution() {
+  if (typeof window === 'undefined') return null;
+  return readCachedAttribution(window.localStorage, ATTR_KEY);
+}
+
+/* ----------------------------------------------------------------- transport */
+
+function attributionPayload() {
+  const attr = getStoredAttribution() || resolveAttribution('');
+  const payload = {
+    source: attr?.source || 'direct',
+    medium: attr?.medium || '',
+    campaign: attr?.campaign || '',
+    utmContent: attr?.content || '',
+    utmTerm: attr?.term || '',
+    referrer: attr?.referrer || '',
+  };
+  if (attr?.clickIdType && attr?.clickIdValue) {
+    payload[attr.clickIdType] = attr.clickIdValue;
   }
-  return initial;
+  return payload;
 }
 
-function sendAnalyticsEvent(endpoint, body) {
-  if (typeof window === 'undefined') return;
+function basePayload() {
+  return {
+    visitorId: getOrCreateVisitorId(),
+    sessionId: getOrCreateSessionId(),
+    platform: detectAppPlatform(),
+    appVersion: detectAppVersion(),
+    deviceType: detectDeviceType(),
+    locale: (typeof window !== 'undefined' && window.localStorage?.getItem('locale')) || 'ar',
+    ...attributionPayload(),
+  };
+}
+
+function flushQueue({ keepalive = false } = {}) {
+  if (typeof window === 'undefined' || queue.length === 0 || flushing) return;
+  const batch = queue.slice(0, MAX_BATCH);
+  queue = queue.slice(batch.length);
+  flushing = true;
+
   try {
-    const platform = detectAppPlatform();
-    const appVersion = detectAppVersion();
-    const headers = {
-      'Content-Type': 'application/json',
-      'X-App-Platform': platform,
-    };
-    if (appVersion) headers['X-App-Version'] = appVersion;
-
-    fetch(apiUrl(endpoint), {
+    fetch(apiUrl('/api/analytics/event'), {
       method: 'POST',
-      headers,
-      body: JSON.stringify({
-        platform,
-        appVersion,
-        deviceType: detectDeviceType(),
-        ...body,
-      }),
-      keepalive: true,
-    }).catch(() => { /* never interrupt UX */ });
-  } catch { /* never interrupt UX */ }
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...basePayload(), events: batch, dropped: droppedCount }),
+      keepalive,
+    })
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        // The server acknowledged the batch (including the dropped counter) — reset it.
+        droppedCount = 0;
+      })
+      .catch(() => {
+        // Put the events back so the next flush retries; count what we could not keep.
+        droppedCount += batch.length;
+        if (queue.length < MAX_BATCH * 5) queue = batch.concat(queue);
+      })
+      .finally(() => {
+        flushing = false;
+        if (queue.length > 0) scheduleFlush(1200);
+      });
+  } catch {
+    droppedCount += batch.length;
+    flushing = false;
+  }
 }
+
+function scheduleFlush(delay = 2500) {
+  if (typeof window === 'undefined' || flushTimer) return;
+  flushTimer = window.setTimeout(() => {
+    flushTimer = null;
+    flushQueue();
+  }, delay);
+}
+
+function enqueue(event) {
+  if (typeof window === 'undefined') return;
+  queue.push(event);
+  if (queue.length >= MAX_BATCH) {
+    if (flushTimer) { window.clearTimeout(flushTimer); flushTimer = null; }
+    flushQueue();
+  } else {
+    scheduleFlush();
+  }
+}
+
+/** Flush pending beacons when the tab is hidden or closing. */
+export function flushAnalytics() {
+  if (flushTimer) {
+    window.clearTimeout(flushTimer);
+    flushTimer = null;
+  }
+  flushQueue({ keepalive: true });
+}
+
+/* -------------------------------------------------------------------- public */
 
 export function trackPageVisit({ pathname, search = '', locale = 'ar' } = {}) {
   if (typeof window === 'undefined') return;
   const rawPath = String(pathname || window.location.pathname || '/');
-  if (/^\/([a-z]{2}\/)?admin(\/|$)/i.test(rawPath)) return;
+  // Internal tracking is intentionally allowed on lead forms; only operational
+  // surfaces (admin console, live classroom, meeting room) are excluded across all locales.
+  if (INTERNAL_EXCLUDED_PATH_RE.test(rawPath)) return;
 
   const now = Date.now();
   if (rawPath === lastTrackedPath && now - lastTrackedAt < 2500) return;
+  // Report only the uncounted delta since the last heartbeat/pageview so $inc never double-counts.
+  const dwellMs = pageEnteredAt ? consumeDwellDelta(now) : 0;
   lastTrackedPath = rawPath;
   lastTrackedAt = now;
+  pageEnteredAt = now;
+  lastDwellReportedAt = now;
 
   const attr = resolveAttribution(search);
-  sendAnalyticsEvent('/api/analytics/visit', {
-    visitorId: getOrCreateVisitorId(),
-    sessionId: getOrCreateSessionId(),
+  fetch(apiUrl('/api/analytics/visit'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      ...basePayload(),
+      path: rawPath,
+      locale,
+      source: attr.source || 'direct',
+      medium: attr.medium,
+      campaign: attr.campaign,
+      utmContent: attr.content,
+      utmTerm: attr.term,
+      ...(attr.clickIdType && attr.clickIdValue ? { [attr.clickIdType]: attr.clickIdValue } : {}),
+      referrer: attr.referrer,
+      eventType: 'pageview',
+      dwellMs,
+    }),
+    keepalive: true,
+  }).catch(() => { /* never interrupt UX */ });
+}
+
+/** Heartbeat for "live now" accuracy. Cheap, batched, never blocks the UI. */
+export function trackHeartbeat({ pathname, force = false } = {}) {
+  if (typeof window === 'undefined') return;
+  if (!force && typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+  const rawPath = String(pathname || window.location.pathname || '/');
+  if (INTERNAL_EXCLUDED_PATH_RE.test(rawPath)) return;
+  const dwellMs = consumeDwellDelta(Date.now());
+  enqueue({ type: 'heartbeat', path: rawPath, dwellMs });
+}
+
+/** Purchase-intent signal (WhatsApp click, trial CTA, plan view, teacher view…). */
+export function trackIntent(intent, { targetId = '', pathname } = {}) {
+  if (typeof window === 'undefined') return;
+  const rawPath = String(pathname || window.location.pathname || '/');
+  if (INTERNAL_EXCLUDED_PATH_RE.test(rawPath)) return;
+  enqueue({
+    type: 'intent',
+    intent,
+    targetId: String(targetId || '').slice(0, 64),
     path: rawPath,
-    locale,
-    source: attr.source,
-    medium: attr.medium,
-    campaign: attr.campaign,
-    referrer: attr.referrer,
   });
+}
+
+let draftTimer = null;
+let lastDraftSignature = '';
+
+/**
+ * Light guardian draft capture for /free-trial and /start.
+ * Sends only the ADULT contact — never the child's name, age or any free text.
+ */
+export function trackGuardianDraft({
+  form = 'free-trial',
+  phone = '',
+  whatsapp = '',
+  email = '',
+  countryCode = '',
+  step = 1,
+  hasChildAge = false,
+  hasName = false,
+} = {}) {
+  if (typeof window === 'undefined') return;
+  const cleanPhone = String(phone || '').replace(/[^\d+]/g, '');
+  const cleanWhatsapp = String(whatsapp || '').replace(/[^\d+]/g, '');
+  const cleanEmail = String(email || '').trim();
+  const digits = (cleanWhatsapp || cleanPhone).replace(/\D/g, '');
+  // Nothing reachable yet → keep waiting. A draft with no contact is noise.
+  if (digits.length < 8 && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(cleanEmail)) return;
+
+  const signature = [form, digits, cleanEmail, step, hasChildAge, hasName].join('|');
+  if (signature === lastDraftSignature) return;
+
+  if (draftTimer) window.clearTimeout(draftTimer);
+  draftTimer = window.setTimeout(() => {
+    draftTimer = null;
+    lastDraftSignature = signature;
+    try {
+      fetch(apiUrl('/api/analytics/draft'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          visitorId: getOrCreateVisitorId(),
+          sessionId: getOrCreateSessionId(),
+          form,
+          path: window.location.pathname || '',
+          locale: window.localStorage?.getItem('locale') || 'ar',
+          phone: cleanPhone,
+          whatsapp: cleanWhatsapp,
+          email: cleanEmail,
+          countryCode,
+          step,
+          hasChildAge: Boolean(hasChildAge),
+          hasName: Boolean(hasName),
+        }),
+        keepalive: true,
+      }).catch(() => { /* never interrupt UX */ });
+    } catch { /* ignore */ }
+  }, 1500);
 }
 
 export function trackTeacherFunnel({
@@ -211,25 +457,38 @@ export function trackTeacherFunnel({
 } = {}) {
   if (typeof window === 'undefined') return;
   const attr = resolveAttribution(window.location.search || '');
-  sendAnalyticsEvent('/api/analytics/teacher-funnel', {
-    sessionId: getOrCreateTeacherFunnelSessionId(),
-    visitorId: getOrCreateVisitorId(),
-    event,
-    step,
-    touchedFieldsCount,
-    filesSelectedCount,
-    emailVerified: Boolean(emailVerified),
-    fullName,
-    email,
-    phone,
-    whatsapp,
-    country,
-    gender,
-    locale,
-    entryPath: window.location.pathname || '/register/teacher',
-    source: attr.source,
-    campaign: attr.campaign,
-    referrer: attr.referrer,
-    lastError,
-  });
+  try {
+    fetch(apiUrl('/api/analytics/teacher-funnel'), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-App-Platform': detectAppPlatform(),
+      },
+      body: JSON.stringify({
+        platform: detectAppPlatform(),
+        appVersion: detectAppVersion(),
+        deviceType: detectDeviceType(),
+        sessionId: getOrCreateTeacherFunnelSessionId(),
+        visitorId: getOrCreateVisitorId(),
+        event,
+        step,
+        touchedFieldsCount,
+        filesSelectedCount,
+        emailVerified: Boolean(emailVerified),
+        fullName,
+        email,
+        phone,
+        whatsapp,
+        country,
+        gender,
+        locale,
+        entryPath: window.location.pathname || '/register/teacher',
+        source: attr.source,
+        campaign: attr.campaign,
+        referrer: attr.referrer,
+        lastError,
+      }),
+      keepalive: true,
+    }).catch(() => { /* never interrupt UX */ });
+  } catch { /* never interrupt UX */ }
 }

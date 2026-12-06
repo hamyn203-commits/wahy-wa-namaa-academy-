@@ -127,7 +127,7 @@ export default function CertificateView() {
           }}
         />
         <GlobalHeader />
-        <main className="wn-public-shell" dir={dir} role="status" aria-live="polite">
+        <main id="main-content" tabIndex={-1} className="wn-public-shell" dir={dir} role="status" aria-live="polite">
           <span className="sr-only">{t.lms?.certificate?.loadingMsg || 'Verifying certificate…'}</span>
           <section className="wn-utility-wrap max-w-4xl space-y-4">
             <Skeleton className="h-16 w-full rounded-2xl" />
@@ -167,7 +167,7 @@ export default function CertificateView() {
           }}
         />
         <GlobalHeader />
-        <main className="wn-public-shell min-h-[70vh] grid place-items-center px-4" dir={dir}>
+        <main id="main-content" tabIndex={-1} className="wn-public-shell min-h-[70vh] grid place-items-center px-4" dir={dir}>
           <div className="max-w-xl w-full">
             <EmptyState
               icon={XCircle}
@@ -203,7 +203,7 @@ export default function CertificateView() {
         }}
       />
       <GlobalHeader />
-      <main className="wn-public-shell" dir={dir}>
+      <main id="main-content" tabIndex={-1} className="wn-public-shell" dir={dir}>
         <section className="wn-utility-wrap max-w-4xl">
           <div
             className={

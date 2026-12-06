@@ -1,8 +1,24 @@
 import { useState, useRef, useEffect } from 'react';
 import {
-  PenTool, Eraser, RotateCcw, Download, Lock, Users, UserCheck,
-  Sparkles, BookOpen, SplitSquareHorizontal, Award, Eye
+  PenTool,
+  Eraser,
+  RotateCcw,
+  Download,
+  Lock,
+  Users,
+  UserCheck,
+  Sparkles,
+  BookOpen,
+  SplitSquareHorizontal,
+  Award,
+  Eye,
 } from 'lucide-react';
+import { useI18n } from '../../i18n';
+import {
+  DEFAULT_WHITEBOARD_AYAH_AR,
+  DEFAULT_TRACING_LETTER_AR,
+  fmtTpl,
+} from './classroomQuranContent';
 import {
   TAJWEED_PENS,
   PEN_COLOR_MAP,
@@ -15,6 +31,26 @@ import {
   exportSvgBoardAsPng,
 } from './whiteboardUtils';
 
+const PEN_FALLBACK_EN = {
+  emerald: 'Teaching Pen',
+  madd: '🔴 Madd',
+  ghunnah: '🟢 Ghunnah & Ikhfa',
+  qalqalah: '🔵 Qalqalah & Tafkheem',
+  silent: '⚪ Silent letters',
+  laser: '✨ Laser (3s)',
+};
+
+const STAMP_FALLBACK_EN = {
+  fatha: 'Fatha',
+  kasra: 'Kasra',
+  damma: 'Damma',
+  sukoon: 'Quranic Sukoon',
+  shadda: 'Shadda',
+  madd: 'Madd sign',
+  iqlab: 'Iqlab Meem',
+  tanween: 'Tanween',
+};
+
 function BoardSvgSurface({
   svgRef = null,
   mode = 'ayah',
@@ -22,13 +58,14 @@ function BoardSvgSurface({
   compareText = '',
   stripTashkeel = false,
   syllableMode = false,
-  tracingLetter = 'ب',
+  tracingLetter = DEFAULT_TRACING_LETTER_AR,
   strokes = [],
   stamps = [],
   draftPath = '',
   draftColorKey = 'emerald',
   canDraw = false,
   activeTool = 'pen',
+  wb = {},
   onPointerDown,
   onPointerMove,
   onPointerUp,
@@ -50,12 +87,12 @@ function BoardSvgSurface({
       onPointerUp={canDraw ? onPointerUp : undefined}
       onPointerCancel={canDraw ? onPointerUp : undefined}
     >
-      {/* إطار اللوح القرآني والسطر الإرشادي للخط العربي */}
+      {/* Quranic slate frame & baseline */}
       <rect x="14" y="14" width="972" height="572" rx="18" fill="none" stroke="var(--wn-border)" strokeWidth="2" />
       <line x1="60" y1="340" x2="940" y2="340" stroke="var(--wn-border-strong)" strokeWidth="2" strokeDasharray="10 8" />
       <line x1="60" y1="450" x2="940" y2="450" stroke="var(--wn-border)" strokeWidth="1" strokeDasharray="6 8" />
 
-      {/* الوضع ٢: تتبّع الحروف المنقّطة للأطفال */}
+      {/* Mode 2: Dotted letter tracing for kids */}
       {mode === 'tracing' && !syllableMode && (
         <g>
           <text
@@ -83,16 +120,19 @@ function BoardSvgSurface({
             {tracingLetter}
           </text>
           <text x="500" y="90" textAnchor="middle" fontSize="22" fontWeight="bold" fill="var(--wn-text-secondary)">
-            مرِّر إصبعك أو القلم فوق النقاط لكتابة حرف «{tracingLetter}» على السطر (١ ← ٢)
+            {fmtTpl(
+              wb.tracingInstruction || 'Trace over the dots with your finger or pen to write letter «{letter}»',
+              { letter: tracingLetter }
+            )}
           </text>
         </g>
       )}
 
-      {/* تفكيك المقاطع الصوتية البصري */}
+      {/* Visual phonetic syllable cards */}
       {syllableMode && syllables.length > 0 && (
         <g>
           <text x="500" y="95" textAnchor="middle" fontSize="22" fontWeight="bold" fill="var(--wn-heading)">
-            المقاطع الصوتية للتهجئة السليمة (اقرأ كل بطاقة كمقطع واحد):
+            {wb.syllablesInstruction || 'Phonetic syllables for fluent reading (read each card as one unit):'}
           </text>
           {syllables.slice(0, 8).map((syl, idx) => {
             const count = Math.min(8, syllables.length);
@@ -130,13 +170,13 @@ function BoardSvgSurface({
         </g>
       )}
 
-      {/* الوضع ١ أو ٣: نص الآية أو الكلمة القرآنية أو مقارنة المتشابهات */}
+      {/* Mode 1 or 3: Verse text or Mutashabihat side-by-side comparison */}
       {mode !== 'tracing' && !syllableMode && displayAyah && (
         compareText ? (
           <g>
             <line x1="500" y1="60" x2="500" y2="540" stroke="var(--wn-gold)" strokeWidth="3" strokeDasharray="8 6" />
             <text x="745" y="95" textAnchor="middle" fontSize="20" fontWeight="bold" fill="var(--wn-badge-gold-text)">
-              الموضع الأول
+              {wb.firstPassageLabel || 'First Passage'}
             </text>
             <text
               x="745"
@@ -150,7 +190,7 @@ function BoardSvgSurface({
               {displayAyah.slice(0, 42)}
             </text>
             <text x="255" y="95" textAnchor="middle" fontSize="20" fontWeight="bold" fill="var(--wn-badge-gold-text)">
-              الموضع المتشابه
+              {wb.similarPassageLabel || 'Similar Passage'}
             </text>
             <text
               x="255"
@@ -179,7 +219,7 @@ function BoardSvgSurface({
         )
       )}
 
-      {/* الخطوط المتجهية المرسومة */}
+      {/* Vector strokes */}
       {strokes.map((st) => (
         <path
           key={st.id}
@@ -193,7 +233,7 @@ function BoardSvgSurface({
         />
       ))}
 
-      {/* المسار الجاري رسمه حالياً بـ 60 إطار/ثانية */}
+      {/* Live 60fps draft path */}
       {draftPath && (
         <path
           d={draftPath}
@@ -205,7 +245,7 @@ function BoardSvgSurface({
         />
       )}
 
-      {/* أختام التشكيل والتجويد الموضوعة على السبورة */}
+      {/* Harakat & Tajweed stamps */}
       {stamps.map((sp) => (
         <g
           key={sp.id}
@@ -236,7 +276,7 @@ function BoardSvgSurface({
 }
 
 /**
- * السبورة القرآنية التفاعلية الذكية (3 أوضاع مدمجة + خفة متجهية فائقة)
+ * Smart Interactive Quran Whiteboard — localized across all 9 locales.
  */
 export default function SmartQuranWhiteboard({
   isTeacher = false,
@@ -246,8 +286,13 @@ export default function SmartQuranWhiteboard({
   whiteboardState = {},
   onHostUpdateWhiteboard,
   onStudentWhiteboardAction,
-  dir = 'rtl',
+  dir,
 }) {
+  const { t, isRTL } = useI18n();
+  const wb = t.live?.whiteboard || {};
+  const resolvedDir = dir || (isRTL ? 'rtl' : 'ltr');
+  const studentFallback = wb.studentFallback || t.live?.circle?.studentFallback || 'Student';
+
   const [activeTool, setActiveTool] = useState('pen'); // 'pen' | 'stamp' | 'eraser'
   const [selectedPen, setSelectedPen] = useState('emerald');
   const [selectedStamp, setSelectedStamp] = useState(HARAKAT_STAMPS[0]);
@@ -266,32 +311,42 @@ export default function SmartQuranWhiteboard({
   const boardsFrozen = Boolean(whiteboardState?.boardsFrozen);
   const delegatedStudentId = whiteboardState?.delegatedStudentId || '';
   const featuredStudentId = whiteboardState?.featuredStudentId || '';
-  const ayahText = whiteboardState?.ayahText || 'بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ';
+  const ayahText = whiteboardState?.ayahText || DEFAULT_WHITEBOARD_AYAH_AR;
   const compareText = whiteboardState?.compareText || '';
   const stripTashkeel = Boolean(whiteboardState?.stripTashkeel);
   const syllableMode = Boolean(whiteboardState?.syllableMode);
-  const tracingLetter = whiteboardState?.tracingLetter || 'ب';
+  const tracingLetter = whiteboardState?.tracingLetter || DEFAULT_TRACING_LETTER_AR;
   const serverStrokes = Array.isArray(whiteboardState?.strokes) ? whiteboardState.strokes : [];
-  const rawStrokes = nowCutoff > 0
-    ? serverStrokes.filter((s) => !s.expiresAt || s.expiresAt > nowCutoff)
-    : serverStrokes;
+  const filterUnexpiredStrokes = (list) =>
+    nowCutoff > 0 ? list.filter((s) => !s.expiresAt || s.expiresAt > nowCutoff) : list;
+
+  const rawStrokes = filterUnexpiredStrokes(serverStrokes);
   const mainStamps = Array.isArray(whiteboardState?.stamps) ? whiteboardState.stamps : [];
   const studentBoardsMap = whiteboardState?.studentBoards || {};
-
-  // Auto-clean expired 3.5-second laser strokes smoothly on client
-  useEffect(() => {
-    const strokesArr = Array.isArray(whiteboardState?.strokes) ? whiteboardState.strokes : [];
-    const hasLaser = strokesArr.some((s) => s.expiresAt && s.expiresAt > 0);
-    if (!hasLaser) return undefined;
-    const timer = setTimeout(() => {
-      setNowCutoff(Date.now());
-    }, 1200);
-    return () => clearTimeout(timer);
-  }, [whiteboardState?.strokes]);
 
   const isMiniBoardStudentView = !isTeacher && !isObserver && permission === 'all_miniboards' && !featuredStudentId;
   const myMiniBoard = studentBoardsMap[String(currentUserId)] || { strokes: [], stamps: [], badge: '' };
   const featuredBoard = featuredStudentId ? studentBoardsMap[featuredStudentId] : null;
+
+  useEffect(() => {
+    const candidateStrokes = [
+      ...(Array.isArray(whiteboardState?.strokes) ? whiteboardState.strokes : []),
+      ...(Array.isArray(featuredBoard?.strokes) ? featuredBoard.strokes : []),
+    ];
+    const now = Date.now();
+    const activeExpiries = candidateStrokes
+      .map((s) => Number(s?.expiresAt) || 0)
+      .filter((exp) => exp > 0 && (nowCutoff === 0 || exp > nowCutoff));
+
+    if (activeExpiries.length === 0) return undefined;
+
+    const earliestExpiry = Math.min(...activeExpiries);
+    const delayMs = Math.max(80, earliestExpiry - now + 60);
+    const timer = setTimeout(() => {
+      setNowCutoff(Date.now());
+    }, delayMs);
+    return () => clearTimeout(timer);
+  }, [whiteboardState?.strokes, featuredBoard?.strokes, nowCutoff]);
 
   const canDrawOnActiveSurface =
     !isObserver &&
@@ -301,9 +356,9 @@ export default function SmartQuranWhiteboard({
           isMiniBoardStudentView)));
 
   const activeStrokes = featuredBoard
-    ? featuredBoard.strokes || []
+    ? filterUnexpiredStrokes(featuredBoard.strokes || [])
     : isMiniBoardStudentView
-      ? myMiniBoard.strokes || []
+      ? filterUnexpiredStrokes(myMiniBoard.strokes || [])
       : rawStrokes;
 
   const activeStamps = featuredBoard
@@ -326,7 +381,15 @@ export default function SmartQuranWhiteboard({
 
   const emitAction = (payload) => {
     if (isTeacher) {
-      onHostUpdateWhiteboard?.(payload);
+      onHostUpdateWhiteboard?.({
+        ...payload,
+        ...(featuredStudentId
+          ? {
+              targetStudentBoardId: featuredStudentId,
+              targetStudentName: featuredBoard?.studentName || studentFallback,
+            }
+          : {}),
+      });
     } else {
       onStudentWhiteboardAction?.(payload);
     }
@@ -390,14 +453,17 @@ export default function SmartQuranWhiteboard({
   const studentBoardsList = Object.values(studentBoardsMap);
 
   return (
-    <div className="w-full h-full flex flex-col gap-2.5 p-2 md:p-3 bg-[var(--wn-surface-soft)] text-[var(--wn-text-primary)] overflow-y-auto" dir={dir}>
-      {/* الشريط العلوي: أوضاع السبورة الثلاثة + الصلاحيات + الحفظ كصورة */}
+    <div
+      className="w-full h-full flex flex-col gap-2.5 p-2 md:p-3 bg-[var(--wn-surface-soft)] text-[var(--wn-text-primary)] overflow-y-auto"
+      dir={resolvedDir}
+    >
+      {/* Top bar: 3 modes + permissions + save as PNG */}
       <div className="rounded-2xl border border-[var(--wn-border)] bg-[var(--wn-surface)] p-2.5 flex flex-wrap items-center justify-between gap-2 shadow-xs">
         <div className="flex flex-wrap items-center gap-1.5">
           {[
-            { id: 'ayah', icon: BookOpen, label: '١. تشريح الآيات والتجويد' },
-            { id: 'tracing', icon: Sparkles, label: '٢. تأسيس الأطفال والمقاطع' },
-            { id: 'miniboards', icon: Users, label: '٣. ألواح الحلقة المستقلة' },
+            { id: 'ayah', icon: BookOpen, label: wb.modeAyah || '1. Verse & Tajweed Analysis' },
+            { id: 'tracing', icon: Sparkles, label: wb.modeTracing || '2. Kids Tracing & Syllables' },
+            { id: 'miniboards', icon: Users, label: wb.modeMiniboards || '3. Individual Student Boards' },
           ].map((m) => {
             const Icon = m.icon;
             const active = mode === m.id;
@@ -412,7 +478,7 @@ export default function SmartQuranWhiteboard({
                     ...(m.id === 'miniboards' ? { permission: 'all_miniboards', featuredStudentId: '' } : {}),
                   })
                 }
-                className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer disabled:cursor-default ${
+                className={`min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer disabled:cursor-default ${
                   active
                     ? 'bg-[var(--wn-emerald)] text-[var(--wn-white)]'
                     : 'bg-[var(--wn-surface-soft)] text-[var(--wn-text-secondary)] border border-[var(--wn-border)]'
@@ -425,49 +491,54 @@ export default function SmartQuranWhiteboard({
           })}
         </div>
 
-        {/* التحكم في صلاحيات الكتابة للمعلم + تنزيل صورة المراجعة */}
         <div className="flex flex-wrap items-center gap-1.5">
           {isTeacher && (
             <>
               <button
                 type="button"
                 onClick={() => onHostUpdateWhiteboard?.({ permission: 'teacher_only', featuredStudentId: '' })}
-                className={`min-h-[36px] px-2.5 py-1 rounded-lg text-xs font-bold inline-flex items-center gap-1 border cursor-pointer ${
+                className={`min-h-[38px] px-2.5 py-1 rounded-lg text-xs font-bold inline-flex items-center gap-1 border cursor-pointer ${
                   permission === 'teacher_only'
                     ? 'bg-[var(--wn-gold-soft)] border-[var(--wn-gold)] text-[var(--wn-badge-gold-text)]'
                     : 'bg-[var(--wn-surface-soft)] border-[var(--wn-border)] text-[var(--wn-text-secondary)]'
                 }`}
               >
                 <Lock size={13} aria-hidden="true" />
-                <span>المعلم فقط</span>
+                <span>{wb.teacherOnlyBtn || 'Tutor only'}</span>
               </button>
 
               {rosterStudents.length > 0 && (
                 <select
-                  aria-label="تفويض طالب للكتابة"
+                  aria-label={wb.delegateStudentAria || 'Delegate a student to draw'}
                   value={permission === 'delegated' ? delegatedStudentId : ''}
                   onChange={(e) => {
                     const val = e.target.value;
                     if (!val) {
-                      onHostUpdateWhiteboard?.({ permission: 'teacher_only', delegatedStudentId: '', delegatedStudentName: '' });
+                      onHostUpdateWhiteboard?.({
+                        permission: 'teacher_only',
+                        delegatedStudentId: '',
+                        delegatedStudentName: '',
+                      });
                     } else {
-                      const st = rosterStudents.find((r) => (r.userId || r.id.replace('student:', '')) === val);
+                      const st = rosterStudents.find(
+                        (r) => String(r.userId || String(r.id || '').replace('student:', '')) === val
+                      );
                       onHostUpdateWhiteboard?.({
                         permission: 'delegated',
                         delegatedStudentId: val,
-                        delegatedStudentName: st?.name || 'طالب',
+                        delegatedStudentName: st?.name || studentFallback,
                         featuredStudentId: '',
                       });
                     }
                   }}
-                  className="min-h-[36px] px-2 rounded-lg border border-[var(--wn-border)] bg-[var(--wn-surface)] text-xs font-bold"
+                  className="min-h-[38px] px-2 rounded-lg border border-[var(--wn-border)] bg-[var(--wn-surface)] text-xs font-bold"
                 >
-                  <option value="">🎯 فوِّض طالباً…</option>
+                  <option value="">{wb.delegatePlaceholder || '🎯 Delegate student…'}</option>
                   {rosterStudents.map((st) => {
                     const cleanUid = st.userId || String(st.id || '').replace('student:', '');
                     return (
                       <option key={cleanUid} value={cleanUid}>
-                        تفويض: {st.name}
+                        {fmtTpl(wb.delegateOption || 'Delegate: {name}', { name: st.name })}
                       </option>
                     );
                   })}
@@ -476,28 +547,32 @@ export default function SmartQuranWhiteboard({
 
               <button
                 type="button"
-                onClick={() => onHostUpdateWhiteboard?.({ mode: 'miniboards', permission: 'all_miniboards', featuredStudentId: '' })}
-                className={`min-h-[36px] px-2.5 py-1 rounded-lg text-xs font-bold inline-flex items-center gap-1 border cursor-pointer ${
+                onClick={() =>
+                  onHostUpdateWhiteboard?.({ mode: 'miniboards', permission: 'all_miniboards', featuredStudentId: '' })
+                }
+                className={`min-h-[38px] px-2.5 py-1 rounded-lg text-xs font-bold inline-flex items-center gap-1 border cursor-pointer ${
                   permission === 'all_miniboards'
                     ? 'bg-[var(--wn-emerald)] border-[var(--wn-emerald)] text-[var(--wn-white)]'
                     : 'bg-[var(--wn-surface-soft)] border-[var(--wn-border)] text-[var(--wn-text-secondary)]'
                 }`}
               >
                 <UserCheck size={13} aria-hidden="true" />
-                <span>لوح لكل طالب</span>
+                <span>{wb.boardPerStudentBtn || 'Board per student'}</span>
               </button>
 
               {permission !== 'teacher_only' && (
                 <button
                   type="button"
                   onClick={() => onHostUpdateWhiteboard?.({ boardsFrozen: !boardsFrozen })}
-                  className={`min-h-[36px] px-2.5 py-1 rounded-lg text-xs font-bold border cursor-pointer ${
+                  className={`min-h-[38px] px-2.5 py-1 rounded-lg text-xs font-bold border cursor-pointer ${
                     boardsFrozen
                       ? 'bg-[var(--wn-danger-soft)] border-[var(--wn-danger)] text-[var(--wn-text-danger)]'
                       : 'bg-[var(--wn-surface-soft)] border-[var(--wn-border)] text-[var(--wn-text-secondary)]'
                   }`}
                 >
-                  {boardsFrozen ? '❄️ الألواح مجمّدة (فك التجميد)' : '❄️ تجميد ألواح الطلاب'}
+                  {boardsFrozen
+                    ? (wb.unfreezeBoardsBtn || '❄️ Boards frozen (Unfreeze)')
+                    : (wb.freezeBoardsBtn || '❄️ Freeze student boards')}
                 </button>
               )}
             </>
@@ -506,16 +581,16 @@ export default function SmartQuranWhiteboard({
           <button
             type="button"
             onClick={() => exportSvgBoardAsPng(svgRef.current, `wahy-board-${mode}.png`)}
-            className="min-h-[36px] px-2.5 py-1 rounded-lg bg-[var(--wn-surface-soft)] hover:bg-[var(--wn-emerald-soft)] border border-[var(--wn-border)] text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
-            title="حفظ السبورة الحالية كصورة مراجعة للطالب"
+            className="min-h-[38px] px-2.5 py-1 rounded-lg bg-[var(--wn-surface-soft)] hover:bg-[var(--wn-emerald-soft)] border border-[var(--wn-border)] text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+            title={wb.saveImageTitle || 'Save current whiteboard as a PNG review card'}
           >
             <Download size={13} aria-hidden="true" />
-            <span>حفظ كصورة</span>
+            <span>{wb.saveImageBtn || 'Save PNG'}</span>
           </button>
         </div>
       </div>
 
-      {/* أدوات الوضع النشط للمعلم (تشريح الآية / تفكيك المقاطع / اختيار الحرف المنقّط) */}
+      {/* Host mode tools */}
       {isTeacher && (
         <div className="rounded-2xl border border-[var(--wn-border)] bg-[var(--wn-surface)] p-2.5 space-y-2">
           {mode !== 'tracing' ? (
@@ -534,39 +609,43 @@ export default function SmartQuranWhiteboard({
                   type="text"
                   value={customInput}
                   onChange={(e) => setCustomInput(e.target.value)}
-                  placeholder="اكتب كلمة أو آية لعرضها على السبورة…"
-                  className="flex-1 min-h-[36px] px-3 rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] text-xs font-serif"
+                  placeholder={wb.ayahInputPlaceholder || 'Type a word or verse to display on the board…'}
+                  className="flex-1 min-h-[38px] px-3 rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] text-xs font-serif"
                 />
                 <button
                   type="submit"
-                  className="min-h-[36px] px-3 rounded-xl bg-[var(--wn-emerald)] text-[var(--wn-white)] text-xs font-bold cursor-pointer"
+                  className="min-h-[38px] px-3 rounded-xl bg-[var(--wn-emerald)] text-[var(--wn-white)] text-xs font-bold cursor-pointer"
                 >
-                  عرض على اللوح
+                  {wb.displayOnBoardBtn || 'Show on board'}
                 </button>
               </form>
 
               <button
                 type="button"
                 onClick={() => onHostUpdateWhiteboard?.({ stripTashkeel: !stripTashkeel })}
-                className={`min-h-[36px] px-3 rounded-xl text-xs font-bold border cursor-pointer ${
+                className={`min-h-[38px] px-3 rounded-xl text-xs font-bold border cursor-pointer ${
                   stripTashkeel
                     ? 'bg-[var(--wn-gold-soft)] border-[var(--wn-gold)] text-[var(--wn-badge-gold-text)]'
                     : 'bg-[var(--wn-surface-soft)] border-[var(--wn-border)] text-[var(--wn-text-secondary)]'
                 }`}
               >
-                {stripTashkeel ? 'إظهار التشكيل الأصلي' : 'اختبر الطالب (إخفاء التشكيل)'}
+                {stripTashkeel
+                  ? (wb.showTashkeelBtn || 'Show original Tashkeel')
+                  : (wb.hideTashkeelQuizBtn || 'Quiz student (Hide Tashkeel)')}
               </button>
 
               <button
                 type="button"
                 onClick={() => onHostUpdateWhiteboard?.({ syllableMode: !syllableMode })}
-                className={`min-h-[36px] px-3 rounded-xl text-xs font-bold border cursor-pointer ${
+                className={`min-h-[38px] px-3 rounded-xl text-xs font-bold border cursor-pointer ${
                   syllableMode
                     ? 'bg-[var(--wn-emerald)] border-[var(--wn-emerald)] text-[var(--wn-white)]'
                     : 'bg-[var(--wn-surface-soft)] border-[var(--wn-border)] text-[var(--wn-text-secondary)]'
                 }`}
               >
-                {syllableMode ? 'دمج الكلمة' : '✂️ تفكيك لمقاطع صوتية'}
+                {syllableMode
+                  ? (wb.mergeWordBtn || 'Merge word')
+                  : (wb.splitSyllablesBtn || '✂️ Split into syllables')}
               </button>
 
               <button
@@ -579,21 +658,27 @@ export default function SmartQuranWhiteboard({
                     setShowCompareEditor((v) => !v);
                   }
                 }}
-                className="min-h-[36px] px-3 rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                className="min-h-[38px] px-3 rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
               >
                 <SplitSquareHorizontal size={13} aria-hidden="true" />
-                <span>{compareText ? 'إلغاء المقارنة' : 'مقارنة متشابهات'}</span>
+                <span>
+                  {compareText
+                    ? (wb.cancelCompareBtn || 'Cancel comparison')
+                    : (wb.compareMutashabihatBtn || 'Compare Mutashabihat')}
+                </span>
               </button>
             </div>
           ) : (
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-xs font-bold text-[var(--wn-text-secondary)] me-1">اختر الحرف المنقّط للطفل:</span>
+              <span className="text-xs font-bold text-[var(--wn-text-secondary)] me-1">
+                {wb.chooseTracingLetterLabel || 'Choose dotted letter for child:'}
+              </span>
               {TRACING_LETTERS.map((ch) => (
                 <button
                   key={ch}
                   type="button"
                   onClick={() => onHostUpdateWhiteboard?.({ tracingLetter: ch, syllableMode: false, clearMainBoard: true })}
-                  className={`min-w-[34px] min-h-[34px] rounded-lg font-serif text-base font-bold border cursor-pointer ${
+                  className={`min-w-[36px] min-h-[36px] rounded-lg font-serif text-base font-bold border cursor-pointer ${
                     tracingLetter === ch
                       ? 'bg-[var(--wn-emerald)] text-[var(--wn-white)] border-[var(--wn-emerald)]'
                       : 'bg-[var(--wn-surface-soft)] text-[var(--wn-text-primary)] border-[var(--wn-border)]'
@@ -605,9 +690,11 @@ export default function SmartQuranWhiteboard({
               <button
                 type="button"
                 onClick={() => onHostUpdateWhiteboard?.({ syllableMode: !syllableMode })}
-                className="min-h-[34px] px-2.5 rounded-lg bg-[var(--wn-gold-soft)] border border-[var(--wn-gold)] text-[var(--wn-badge-gold-text)] text-xs font-bold cursor-pointer ms-auto"
+                className="min-h-[36px] px-2.5 rounded-lg bg-[var(--wn-gold-soft)] border border-[var(--wn-gold)] text-[var(--wn-badge-gold-text)] text-xs font-bold cursor-pointer ms-auto"
               >
-                {syllableMode ? 'العودة لتتبّع الحرف' : '✂️ بطاقات المقاطع الصوتية'}
+                {syllableMode
+                  ? (wb.backToTracingBtn || 'Back to letter tracing')
+                  : (wb.syllableCardsBtn || '✂️ Syllable cards')}
               </button>
             </div>
           )}
@@ -627,21 +714,21 @@ export default function SmartQuranWhiteboard({
                 type="text"
                 value={compareInput}
                 onChange={(e) => setCompareInput(e.target.value)}
-                placeholder="اكتب الآية المشابهة للمقارنة في العمود الثاني…"
-                className="flex-1 min-h-[36px] px-3 rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] text-xs font-serif"
+                placeholder={wb.compareInputPlaceholder || 'Type the similar verse to compare in column 2…'}
+                className="flex-1 min-h-[38px] px-3 rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] text-xs font-serif"
               />
               <button
                 type="submit"
-                className="min-h-[36px] px-3 rounded-xl bg-[var(--wn-emerald)] text-[var(--wn-white)] text-xs font-bold cursor-pointer"
+                className="min-h-[38px] px-3 rounded-xl bg-[var(--wn-emerald)] text-[var(--wn-white)] text-xs font-bold cursor-pointer"
               >
-                تثبيت المقارنة
+                {wb.pinComparisonBtn || 'Pin comparison'}
               </button>
             </form>
           )}
         </div>
       )}
 
-      {/* شريط الأقلام التجويدية وأختام التشكيل (يظهر فقط لمن يملك صلاحية الكتابة) */}
+      {/* Tajweed pens & Harakat stamps toolbar */}
       {canDrawOnActiveSurface && (
         <div className="rounded-2xl border border-[var(--wn-border)] bg-[var(--wn-surface)] p-2 flex flex-wrap items-center justify-between gap-2 text-xs">
           <div className="flex flex-wrap items-center gap-1.5">
@@ -653,49 +740,56 @@ export default function SmartQuranWhiteboard({
                   setActiveTool('pen');
                   setSelectedPen(pen.id);
                 }}
-                className={`min-h-[34px] px-2.5 py-1 rounded-lg font-bold border inline-flex items-center gap-1 cursor-pointer ${
+                className={`min-h-[36px] px-2.5 py-1 rounded-lg font-bold border inline-flex items-center gap-1 cursor-pointer ${
                   activeTool === 'pen' && selectedPen === pen.id
                     ? 'bg-[var(--wn-emerald)] text-[var(--wn-white)] border-[var(--wn-emerald)]'
                     : 'bg-[var(--wn-surface-soft)] text-[var(--wn-text-primary)] border-[var(--wn-border)]'
                 }`}
               >
                 <PenTool size={12} aria-hidden="true" />
-                <span>{pen.labelAr}</span>
+                <span>{wb.pens?.[pen.id] || PEN_FALLBACK_EN[pen.id] || pen.id}</span>
               </button>
             ))}
           </div>
 
           <div className="flex flex-wrap items-center gap-1">
-            <span className="text-[var(--wn-text-secondary)] font-bold">أختام:</span>
-            {HARAKAT_STAMPS.map((st) => (
-              <button
-                key={st.id}
-                type="button"
-                onClick={() => {
-                  setActiveTool('stamp');
-                  setSelectedStamp(st);
-                }}
-                title={st.labelAr}
-                className={`min-w-[34px] min-h-[34px] px-1.5 rounded-lg font-serif text-base font-bold border cursor-pointer ${
-                  activeTool === 'stamp' && selectedStamp.id === st.id
-                    ? 'bg-[var(--wn-gold-soft)] border-[var(--wn-gold)] text-[var(--wn-badge-gold-text)]'
-                    : 'bg-[var(--wn-surface-soft)] border-[var(--wn-border)] text-[var(--wn-heading)]'
-                }`}
-              >
-                {st.symbol}
-              </button>
-            ))}
+            <span className="text-[var(--wn-text-secondary)] font-bold">
+              {wb.stampsLabel || 'Stamps:'}
+            </span>
+            {HARAKAT_STAMPS.map((st) => {
+              const stampTitle = wb.stamps?.[st.id] || STAMP_FALLBACK_EN[st.id] || st.id;
+              return (
+                <button
+                  key={st.id}
+                  type="button"
+                  onClick={() => {
+                    setActiveTool('stamp');
+                    setSelectedStamp(st);
+                  }}
+                  title={stampTitle}
+                  aria-label={stampTitle}
+                  className={`min-w-[36px] min-h-[36px] px-1.5 rounded-lg font-serif text-base font-bold border cursor-pointer ${
+                    activeTool === 'stamp' && selectedStamp.id === st.id
+                      ? 'bg-[var(--wn-gold-soft)] border-[var(--wn-gold)] text-[var(--wn-badge-gold-text)]'
+                      : 'bg-[var(--wn-surface-soft)] border-[var(--wn-border)] text-[var(--wn-heading)]'
+                  }`}
+                >
+                  {st.symbol}
+                </button>
+              );
+            })}
 
             {isTeacher && (
               <button
                 type="button"
                 onClick={() => setActiveTool('eraser')}
-                className={`min-h-[34px] px-2 rounded-lg border font-bold inline-flex items-center gap-1 cursor-pointer ${
+                className={`min-h-[36px] px-2 rounded-lg border font-bold inline-flex items-center gap-1 cursor-pointer ${
                   activeTool === 'eraser'
                     ? 'bg-[var(--wn-danger-soft)] border-[var(--wn-danger)] text-[var(--wn-text-danger)]'
                     : 'bg-[var(--wn-surface-soft)] border-[var(--wn-border)] text-[var(--wn-text-secondary)]'
                 }`}
-                title="اضغط على أي ختم لحذفه"
+                title={wb.eraserTitle || 'Click any stamp to erase it'}
+                aria-label={wb.eraserTitle || 'Eraser'}
               >
                 <Eraser size={13} aria-hidden="true" />
               </button>
@@ -705,83 +799,117 @@ export default function SmartQuranWhiteboard({
               type="button"
               onClick={() => {
                 if (isTeacher) {
-                  onHostUpdateWhiteboard?.({ undoLastStroke: true });
+                  onHostUpdateWhiteboard?.({
+                    undoLastStroke: true,
+                    ...(featuredStudentId ? { targetStudentBoardId: featuredStudentId } : {}),
+                  });
                 } else {
                   onStudentWhiteboardAction?.({ clearMine: true });
                 }
               }}
-              className="min-h-[34px] px-2.5 rounded-lg border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] font-bold inline-flex items-center gap-1 cursor-pointer"
+              className="min-h-[36px] px-2.5 rounded-lg border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] font-bold inline-flex items-center gap-1 cursor-pointer"
             >
               <RotateCcw size={12} aria-hidden="true" />
-              <span>{isTeacher ? 'تراجع' : 'مسح لوحي'}</span>
+              <span>{isTeacher ? (wb.undoBtn || 'Undo') : (wb.clearMyBoardBtn || 'Clear my board')}</span>
             </button>
 
             {isTeacher && (
               <button
                 type="button"
-                onClick={() => onHostUpdateWhiteboard?.({ clearMainBoard: true })}
-                className="min-h-[34px] px-2.5 rounded-lg bg-[var(--wn-danger-soft)] text-[var(--wn-text-danger)] font-bold cursor-pointer"
+                onClick={() =>
+                  onHostUpdateWhiteboard?.({
+                    clearMainBoard: true,
+                    ...(featuredStudentId ? { targetStudentBoardId: featuredStudentId } : {}),
+                  })
+                }
+                className="min-h-[36px] px-2.5 rounded-lg bg-[var(--wn-danger-soft)] text-[var(--wn-text-danger)] font-bold cursor-pointer"
               >
-                مسح الكل
+                {featuredBoard
+                  ? (wb.clearStudentBoardBtn || 'Clear student board')
+                  : (wb.clearAllBtn || 'Clear all')}
               </button>
             )}
           </div>
         </div>
       )}
 
-      {/* تنبيه حالة اللوح للطالب */}
+      {/* Featured student board banner for host */}
+      {isTeacher && featuredBoard && (
+        <div className="px-3 py-1.5 rounded-xl bg-[var(--wn-gold-soft)] border border-[var(--wn-gold)] flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-[var(--wn-badge-gold-text)]">
+          <span>
+            {fmtTpl(wb.reviewingStudentBanner || '🖊️ Reviewing & correcting live on {name}’s board', {
+              name: featuredBoard.studentName,
+            })}
+          </span>
+          <button
+            type="button"
+            onClick={() => onHostUpdateWhiteboard?.({ featuredStudentId: '' })}
+            className="min-h-[36px] px-2.5 py-1 rounded-lg bg-[var(--wn-surface)] border border-[var(--wn-border)] text-[var(--wn-text-primary)] cursor-pointer"
+          >
+            {wb.closeStudentBoardBtn || 'Close student board'}
+          </button>
+        </div>
+      )}
+
+      {/* Learner board status banner */}
       {!isTeacher && (
         <div className="px-3 py-1.5 rounded-xl bg-[var(--wn-emerald-soft)] border border-[var(--wn-border-mint)] flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-[var(--wn-badge-emerald-text)]">
           <span>
             {boardsFrozen
-              ? '❄️ قام المعلم بتجميد الألواح لمراجعة الإجابات وتصحيحها'
+              ? (wb.learnerFrozenNotice || '❄️ Your tutor froze the boards to review answers')
               : featuredBoard
-                ? `🌟 يعرض المعلم الآن لوح الطالب المتفوق: ${featuredBoard.studentName}`
+                ? fmtTpl(wb.learnerFeaturedNotice || '🌟 Your tutor is showcasing {name}’s board', {
+                    name: featuredBoard.studentName,
+                  })
                 : isMiniBoardStudentView
-                  ? '🧩 هذا لوحك الشخصي المستقل — ارسم أو ضع أختام التشكيل وسيرى المعلم إجابتك مباشرة!'
+                  ? (wb.learnerMiniboardNotice ||
+                    '🧩 This is your private mini-board — draw or place Harakat stamps and your tutor will see it live!')
                   : permission === 'delegated' && String(currentUserId) === String(delegatedStudentId)
-                    ? '🎯 فوّضك المعلم للكتابة الآن على السبورة الرئيسية أمام زملائك!'
-                    : '👀 أنت تتابع شرح المعلم المباشر على السبورة'}
+                    ? (wb.learnerDelegatedNotice || '🎯 Your tutor invited you to write on the main whiteboard!')
+                    : (wb.learnerWatchingNotice || '👀 Following your tutor’s live explanation on the whiteboard')}
           </span>
           {isMiniBoardStudentView && myMiniBoard.badge === 'star' && (
             <span className="px-2.5 py-0.5 rounded-full bg-[var(--wn-gold-soft)] text-[var(--wn-badge-gold-text)] border border-[var(--wn-gold)]">
-              🌟 أحسنت! اعتمد المعلم لوحك (+٢ نجمة)
+              {wb.learnerStarBadge || '🌟 Well done! Approved (+2 stars)'}
             </span>
           )}
           {isMiniBoardStudentView && myMiniBoard.badge === 'retry' && (
             <span className="px-2.5 py-0.5 rounded-full bg-[var(--wn-danger-soft)] text-[var(--wn-text-danger)]">
-              🔄 راجع الحركة وحاول مجدداً
+              {wb.learnerRetryBadge || '🔄 Check the vowel mark and try again'}
             </span>
           )}
         </div>
       )}
 
-      {/* في وضع ألواح الحلقة الجماعية للمعلم: شبكة معاينات SVG الخفيفة لجميع ألواح الطلاب! */}
+      {/* Teacher grid of all live student mini-boards */}
       {isTeacher && mode === 'miniboards' && permission === 'all_miniboards' && !featuredBoard ? (
         <div className="flex-1 rounded-2xl border border-[var(--wn-border)] bg-[var(--wn-surface)] p-4 space-y-3 overflow-y-auto">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h4 className="text-sm font-bold text-[var(--wn-heading)]">
-                🧩 شبكة ألواح طلاب الحلقة المباشرة ({studentBoardsList.length} ألواح نشطة)
+                {fmtTpl(wb.miniboardsGridTitle || '🧩 Live Student Mini-Boards ({count} active)', {
+                  count: studentBoardsList.length,
+                })}
               </h4>
               <p className="text-xs text-[var(--wn-text-secondary)]">
-                يعمل كل طالب في لوحه المستقل دون رؤية إجابة زملائه — راقب تقدمهم واختم بضغطة واحدة:
+                {wb.miniboardsGridDesc ||
+                  'Each student writes independently without seeing peers’ boards — review and award in one click:'}
               </p>
             </div>
             {studentBoardsList.length > 0 && (
               <button
                 type="button"
                 onClick={() => onHostUpdateWhiteboard?.({ clearStudentBoards: true })}
-                className="min-h-[36px] px-3 rounded-xl border border-[var(--wn-border)] text-xs font-bold cursor-pointer"
+                className="min-h-[38px] px-3 rounded-xl border border-[var(--wn-border)] text-xs font-bold cursor-pointer"
               >
-                تفريغ جميع ألواح الطلاب لجولة جديدة
+                {wb.clearAllStudentBoardsBtn || 'Clear all student boards for next round'}
               </button>
             )}
           </div>
 
           {studentBoardsList.length === 0 ? (
             <div className="p-8 text-center rounded-2xl bg-[var(--wn-surface-soft)] border border-dashed border-[var(--wn-border-strong)] text-xs text-[var(--wn-text-secondary)]">
-              بانتظار بدء الطلاب بالكتابة أو وضع أختام التشكيل على ألواحهم الفردية…
+              {wb.waitingForStudentBoards || 'Waiting for students to start writing or placing stamps on their boards…'}
             </div>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
@@ -792,8 +920,16 @@ export default function SmartQuranWhiteboard({
                 >
                   <div className="flex items-center justify-between">
                     <span className="font-bold text-xs text-[var(--wn-heading)]">{sb.studentName}</span>
-                    {sb.badge === 'star' && <span className="text-xs font-bold text-[var(--wn-badge-gold-text)]">🌟 متقن</span>}
-                    {sb.badge === 'retry' && <span className="text-xs font-bold text-[var(--wn-text-danger)]">🔄 يحتاج مراجعة</span>}
+                    {sb.badge === 'star' && (
+                      <span className="text-xs font-bold text-[var(--wn-badge-gold-text)]">
+                        {wb.masteredShortBadge || '🌟 Mastered'}
+                      </span>
+                    )}
+                    {sb.badge === 'retry' && (
+                      <span className="text-xs font-bold text-[var(--wn-text-danger)]">
+                        {wb.needsReviewShortBadge || '🔄 Review'}
+                      </span>
+                    )}
                   </div>
                   <div className="h-36">
                     <BoardSvgSurface
@@ -805,6 +941,7 @@ export default function SmartQuranWhiteboard({
                       strokes={sb.strokes || []}
                       stamps={sb.stamps || []}
                       canDraw={false}
+                      wb={wb}
                     />
                   </div>
                   <div className="flex items-center justify-between gap-1.5">
@@ -815,10 +952,10 @@ export default function SmartQuranWhiteboard({
                           reviewStudentBoard: { studentId: sb.studentId, badge: 'star' },
                         })
                       }
-                      className="flex-1 min-h-[34px] rounded-lg bg-[var(--wn-emerald)] text-[var(--wn-white)] text-xs font-bold inline-flex items-center justify-center gap-1 cursor-pointer"
+                      className="flex-1 min-h-[36px] rounded-lg bg-[var(--wn-emerald)] text-[var(--wn-white)] text-xs font-bold inline-flex items-center justify-center gap-1 cursor-pointer"
                     >
                       <Award size={12} aria-hidden="true" />
-                      <span>متقن +٢⭐</span>
+                      <span>{wb.awardMasteredBtn || 'Mastered +2⭐'}</span>
                     </button>
                     <button
                       type="button"
@@ -827,18 +964,18 @@ export default function SmartQuranWhiteboard({
                           reviewStudentBoard: { studentId: sb.studentId, badge: 'retry' },
                         })
                       }
-                      className="min-h-[34px] px-2.5 rounded-lg border border-[var(--wn-border)] bg-[var(--wn-surface)] text-xs font-bold cursor-pointer"
+                      className="min-h-[36px] px-2.5 rounded-lg border border-[var(--wn-border)] bg-[var(--wn-surface)] text-xs font-bold cursor-pointer"
                     >
-                      🔄 راجع
+                      {wb.requestRetryBtn || '🔄 Retry'}
                     </button>
                     <button
                       type="button"
                       onClick={() => onHostUpdateWhiteboard?.({ featuredStudentId: sb.studentId })}
-                      className="min-h-[34px] px-2.5 rounded-lg bg-[var(--wn-gold-soft)] text-[var(--wn-badge-gold-text)] text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
-                      title="عرض لوح هذا الطالب أمام الفصل كقدوة"
+                      className="min-h-[36px] px-2.5 rounded-lg bg-[var(--wn-gold-soft)] text-[var(--wn-badge-gold-text)] text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                      title={wb.showcaseBoardTitle || 'Showcase this student’s board to the class'}
                     >
                       <Eye size={12} aria-hidden="true" />
-                      <span>عرض</span>
+                      <span>{wb.showcaseBoardBtn || 'Show'}</span>
                     </button>
                   </div>
                 </div>
@@ -852,9 +989,9 @@ export default function SmartQuranWhiteboard({
             <button
               type="button"
               onClick={() => onHostUpdateWhiteboard?.({ featuredStudentId: '' })}
-              className="absolute top-3 start-3 z-20 min-h-[36px] px-3 rounded-xl bg-[var(--wn-emerald)] text-[var(--wn-white)] text-xs font-bold shadow-md cursor-pointer"
+              className="absolute top-3 start-3 z-20 min-h-[38px] px-3 rounded-xl bg-[var(--wn-emerald)] text-[var(--wn-white)] text-xs font-bold shadow-md cursor-pointer"
             >
-              العودة لشبكة ألواح الطلاب
+              {wb.backToBoardsGridBtn || 'Back to student boards'}
             </button>
           )}
           <BoardSvgSurface
@@ -871,6 +1008,7 @@ export default function SmartQuranWhiteboard({
             draftColorKey={selectedPen}
             canDraw={canDrawOnActiveSurface}
             activeTool={activeTool}
+            wb={wb}
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}

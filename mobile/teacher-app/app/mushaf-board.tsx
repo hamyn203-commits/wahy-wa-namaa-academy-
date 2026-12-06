@@ -15,7 +15,10 @@ import * as Haptics from 'expo-haptics';
 import {
   BookOpen,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   CircleDot,
+  Compass,
   Plus,
   Sparkles,
 } from 'lucide-react-native';
@@ -23,6 +26,7 @@ import { useI18n } from '../src/i18n/I18nProvider';
 import { useTheme } from '../src/context/ThemeContext';
 import { api } from '../src/lib/api';
 import { swrCache } from '../src/lib/cache';
+import { SURAHS } from '../src/lib/surahs';
 import { ActiveStudent } from '../src/types/teacher';
 import { IslamicHero } from '../src/components/IslamicHero';
 import { PrimaryButton } from '../src/components/PrimaryButton';
@@ -97,6 +101,19 @@ export default function TeacherMushafBoardScreen() {
   const [note, setNote] = useState('');
   const [saving, setSaving] = useState(false);
   const [surahModalOpen, setSurahModalOpen] = useState(false);
+  const [pickerInitialTab, setPickerInitialTab] = useState<'surahs' | 'juz'>('surahs');
+
+  const currentSurahMeta = SURAHS.find((s) => s.number === surahNumber) || SURAHS[66];
+  const stepSurah = (delta: number) => {
+    const nextNum = Math.max(1, Math.min(114, surahNumber + delta));
+    const found = SURAHS.find((s) => s.number === nextNum);
+    if (found) {
+      void Haptics.selectionAsync().catch(() => {});
+      setSurahNumber(found.number);
+      setSurahName(`سورة ${found.nameAr}`);
+      setAyahNumber('1');
+    }
+  };
 
   useEffect(() => {
     void (async () => {
@@ -343,14 +360,50 @@ export default function TeacherMushafBoardScreen() {
           <>
             {/* Quick Add Color-Coded Correction */}
             <View style={[styles.card, { backgroundColor: palette.surface, borderColor: palette.border }]}>
-              <View style={[styles.rowBetween, { flexDirection: rowDir }]}>
+              <View style={[styles.rowBetween, { flexDirection: rowDir, flexWrap: 'wrap' }]}>
                 <Text style={[styles.sectionTitle, { color: palette.text }]}>
                   {isRTL ? 'إضافة علامة تصحيح على المصحف' : 'Add Mushaf Correction'}
                 </Text>
-                <Pressable onPress={() => setSurahModalOpen(true)} style={styles.surahBtn}>
-                  <BookOpen size={14} color={colors.emeraldDark} />
-                  <Text style={styles.surahBtnText}>{surahName}</Text>
-                </Pressable>
+                <View style={{ flexDirection: rowDir, alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  <Pressable
+                    onPress={() => stepSurah(-1)}
+                    disabled={surahNumber <= 1}
+                    style={[styles.surahBtn, surahNumber <= 1 && { opacity: 0.4 }]}
+                    accessibilityLabel="السورة السابقة"
+                  >
+                    {isRTL ? <ChevronRight size={14} color={colors.emeraldDark} /> : <ChevronLeft size={14} color={colors.emeraldDark} />}
+                  </Pressable>
+                  <Pressable
+                    onPress={() => {
+                      setPickerInitialTab('surahs');
+                      setSurahModalOpen(true);
+                    }}
+                    style={styles.surahBtn}
+                  >
+                    <BookOpen size={14} color={colors.emeraldDark} />
+                    <Text style={styles.surahBtnText}>{surahName} ▾</Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => stepSurah(1)}
+                    disabled={surahNumber >= 114}
+                    style={[styles.surahBtn, surahNumber >= 114 && { opacity: 0.4 }]}
+                    accessibilityLabel="السورة التالية"
+                  >
+                    {isRTL ? <ChevronLeft size={14} color={colors.emeraldDark} /> : <ChevronRight size={14} color={colors.emeraldDark} />}
+                  </Pressable>
+                  <Pressable
+                    onPress={() => {
+                      setPickerInitialTab('juz');
+                      setSurahModalOpen(true);
+                    }}
+                    style={[styles.surahBtn, { backgroundColor: colors.goldSoft }]}
+                  >
+                    <Compass size={13} color={colors.goldDark} />
+                    <Text style={[styles.surahBtnText, { color: colors.goldDark }]}>
+                      {isRTL ? `الجزء ${currentSurahMeta.juz} ▾` : `Juz ${currentSurahMeta.juz} ▾`}
+                    </Text>
+                  </Pressable>
+                </View>
               </View>
 
               <View style={[styles.chipRow, { flexDirection: rowDir }]}>
@@ -515,10 +568,12 @@ export default function TeacherMushafBoardScreen() {
       <SurahPickerModal
         visible={surahModalOpen}
         isRTL={isRTL}
+        initialTab={pickerInitialTab}
         onClose={() => setSurahModalOpen(false)}
         onSelect={(s) => {
           setSurahNumber(s.number);
           setSurahName(`سورة ${s.nameAr}`);
+          setAyahNumber('1');
         }}
       />
     </SafeAreaView>

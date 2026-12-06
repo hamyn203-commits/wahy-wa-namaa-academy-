@@ -82,10 +82,20 @@ export default function AdminGrowthTab({
   const [deleteVideoModal, setDeleteVideoModal] = useState(null);
   const [deletingVideo, setDeletingVideo] = useState(false);
 
-  const donationPieData = Object.entries(growthSummary.donationsByCategory || {}).map(([name, value]) => ({
-    name: tg.charts.categories?.[name] || tg.charts.categories.general,
-    value,
-  }));
+  // GRW-02: each category entry is an object ({ total, pledgedTotal, byCurrency… }).
+  // Passing that object as the Recharts `value` produced an empty/NaN pie.
+  const donationPieData = Object.entries(growthSummary.donationsByCategory || {})
+    .map(([name, entry]) => ({
+      name: tg.charts.categories?.[name] || tg.charts.categories.general,
+      value: Number(entry?.total || 0) + Number(entry?.pledgedTotal || 0),
+    }))
+    .filter((row) => row.value > 0);
+
+  // GRW-01: the card used to show the "pledged" bucket only, which reads as 0 when
+  // every donation is already confirmed.
+  const donationConfirmedCount = Number(growthSummary.donations?.confirmed?.count || 0);
+  const donationPledgedCount = Number(growthSummary.donations?.pledged?.count || 0);
+  const donationTotalCount = donationConfirmedCount + donationPledgedCount;
 
   const regsData = (growthSummary.monthlyRegs || []).map((r) => ({
     name: r.month,
@@ -221,7 +231,15 @@ export default function AdminGrowthTab({
   return (
     <div className="space-y-6">
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-        <StatCard label={tg.stats.donations} value={growthSummary.donations?.pledged?.count || 0} icon={TrendingUp} color="orange" />
+        <StatCard
+          label={tg.stats.donations}
+          value={donationTotalCount}
+          sub={isRTL
+            ? `مؤكدة ${donationConfirmedCount} · موعودة ${donationPledgedCount}`
+            : `Confirmed ${donationConfirmedCount} · Pledged ${donationPledgedCount}`}
+          icon={TrendingUp}
+          color="orange"
+        />
         <StatCard label={tg.stats.applications} value={growthSummary.newApplications || 0} icon={BriefcaseBusiness} color="blue" />
         <StatCard label={tg.stats.videos} value={growthSummary.publishedVideos || 0} icon={MonitorPlay} color="purple" />
         <StatCard label={tg.stats.referrals} value={growthSummary.totalReferrals || 0} icon={Users} color="emerald" />

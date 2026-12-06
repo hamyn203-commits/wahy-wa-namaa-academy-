@@ -31,7 +31,7 @@
 .wn-admin-dossier .wn-admin-dossier__header-actions button {
   min-height: 44px;
   padding: 9px 12px;
-  border-radius: 10px;
+  border-radius: var(--wn-radius-sm);
 }
 .wn-admin-dossier .wn-admin-dossier__header-actions button.wn-admin-dossier__close {
   width: 44px;
@@ -50,7 +50,7 @@
 .wn-admin-dossier .wn-admin-dossier__section {
   padding: clamp(16px, 2vw, 24px);
   border: 1px solid var(--wn-border);
-  border-radius: 18px;
+  border-radius: var(--wn-radius-lg);
   background: var(--wn-surface);
   margin-bottom: 18px;
   scroll-margin-top: 16px;
@@ -79,7 +79,7 @@
 .wn-admin-dossier .wn-admin-review-gate__intro {
   margin: 18px 0;
   padding: 13px 15px;
-  border-radius: 12px;
+  border-radius: var(--wn-radius-md);
   border-inline-start: 3px solid var(--wn-emerald);
   background: var(--wn-surface-mint);
   color: var(--wn-text-primary);
@@ -102,7 +102,7 @@
 }
 .wn-admin-dossier .wn-admin-review-group__heading h3 {
   font-size: 17px;
-  font-weight: 850;
+  font-weight: 800;
   color: var(--wn-heading);
 }
 .wn-admin-dossier .wn-admin-review-group__heading p {
@@ -115,7 +115,7 @@
   flex-shrink: 0;
   padding: 7px 11px;
   background: var(--wn-emerald-soft);
-  border-radius: 999px;
+  border-radius: var(--wn-radius-pill);
   color: var(--wn-emerald-dark);
   font-size: 12px;
   font-weight: 700;
@@ -132,7 +132,7 @@
   justify-content: space-between;
   gap: 15px;
   padding: 16px;
-  border-radius: 14px;
+  border-radius: var(--wn-radius-md);
   border: 1px solid var(--wn-border);
   background: var(--wn-surface-soft);
   min-width: 0;
@@ -159,7 +159,7 @@
 .wn-admin-dossier .wn-admin-review-checklist__label strong {
   font-size: 15px;
   line-height: 1.65;
-  font-weight: 850;
+  font-weight: 800;
 }
 .wn-admin-dossier .wn-admin-review-checklist__label small {
   font-size: 12px;
@@ -175,7 +175,7 @@
 .wn-admin-dossier .wn-admin-review-checklist__label p.wn-admin-review-checklist__note {
   margin-top: 8px;
   padding: 8px 10px;
-  border-radius: 8px;
+  border-radius: var(--wn-radius-sm);
   background: var(--wn-status-warn-bg);
   color: var(--wn-status-warn-text);
   font-size: 12px;
@@ -190,8 +190,8 @@
   min-height: 44px;
   padding: 8px 12px;
   font-size: 12px;
-  font-weight: 750;
-  border-radius: 9px;
+  font-weight: 700;
+  border-radius: var(--wn-radius-sm);
   line-height: 1.5;
 }
 .wn-admin-dossier .wn-admin-review-checklist__actions button.is-inspect {
@@ -237,7 +237,7 @@
 .wn-admin-dossier .wn-admin-dossier__asset-grid > button {
   min-height: 76px;
   padding: 12px;
-  border-radius: 12px;
+  border-radius: var(--wn-radius-md);
 }
 .wn-admin-dossier .wn-admin-dossier__asset-grid strong {
   font-size: 14px;
@@ -289,7 +289,7 @@
   flex-direction: column;
   overflow: hidden;
   background: var(--wn-surface);
-  border-radius: 18px;
+  border-radius: var(--wn-radius-lg);
   box-shadow: 0 24px 80px rgba(0,0,0,.28);
 }
 .wn-admin-asset-viewer__header,
@@ -306,7 +306,7 @@
 }
 .wn-admin-asset-viewer__header h3 {
   font-size: 19px;
-  font-weight: 850;
+  font-weight: 800;
   color: var(--wn-heading);
 }
 .wn-admin-asset-viewer__header p {
@@ -318,7 +318,7 @@
   min-height: 44px;
   display: grid;
   place-items: center;
-  border-radius: 9px;
+  border-radius: var(--wn-radius-sm);
   background: var(--wn-surface-soft);
   color: var(--wn-heading);
 }
@@ -391,7 +391,7 @@
   justify-content: center;
   gap: 8px;
   padding: 9px 14px;
-  border-radius: 10px;
+  border-radius: var(--wn-radius-sm);
   font-size: 13px;
   font-weight: 700;
   text-decoration: none;

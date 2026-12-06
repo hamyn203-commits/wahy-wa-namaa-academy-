@@ -27,6 +27,7 @@ const NotificationSchema = new mongoose.Schema({
       'session-cancelled',
       'session-rescheduled',
       'session-chat-message',
+      'chat-message',
       'support-message',
       'homework-assigned',
       'homework-submitted',
@@ -235,16 +236,38 @@ NotificationSchema.methods.sendEmail = async function() {
 
 NotificationSchema.methods.sendPush = async function() {
   const User = mongoose.model('User');
-  const user = await User.findById(this.user).select('+pushToken');
-  if (!user?.pushToken) throw new Error('User push token not found');
+  const user = await User.findById(this.user).select('+pushToken +pushDevices');
+  const tokens = new Set();
+  if (user?.pushToken) tokens.add(String(user.pushToken).trim());
+  for (const device of user?.pushDevices || []) {
+    if (device?.token) tokens.add(String(device.token).trim());
+  }
+  if (!tokens.size) throw new Error('User push token not found');
 
-  const result = await dispatcher.sendPush({
-    token: user.pushToken,
-    title: this.title.ar || this.title.en,
-    body: this.message.ar || this.message.en,
-    data: { notificationId: String(this._id), type: this.type },
-  });
-  if (!result?.sent) throw new Error(`Push delivery unavailable (${result?.provider || 'unknown'})`);
+  const pushData = {
+    notificationId: String(this._id),
+    type: this.type,
+    ...(this.data?.actionUrl ? { actionUrl: String(this.data.actionUrl) } : {}),
+    ...(this.data?.metadata?.conversationId ? { conversationId: String(this.data.metadata.conversationId) } : {}),
+  };
+
+  let anySent = false;
+  let lastProvider = 'unknown';
+  for (const token of tokens) {
+    try {
+      const result = await dispatcher.sendPush({
+        token,
+        title: this.title.ar || this.title.en,
+        body: this.message.ar || this.message.en,
+        data: pushData,
+      });
+      lastProvider = result?.provider || lastProvider;
+      if (result?.sent) anySent = true;
+    } catch {
+      // Continue attempting remaining registered devices for this user.
+    }
+  }
+  if (!anySent) throw new Error(`Push delivery unavailable (${lastProvider})`);
   return true;
 };
 

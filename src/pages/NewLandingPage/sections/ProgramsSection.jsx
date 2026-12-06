@@ -14,11 +14,41 @@ import { prefetchRoute } from '../../../lib/routePrefetch';
 import { PROGRAMS_COPY, pickLocale } from '../landingI18n';
 
 const PROGRAM_META = {
-  kids: { icon: Sparkles, to: '/plans?program=kids&plan=private', image: '/images/programs/program-kids.jpg?v=2' },
-  hifz: { icon: BookOpen, to: '/plans?program=hifz&plan=private', image: '/images/programs/program-hifz.jpg?v=2' },
-  tajweed: { icon: Award, to: '/plans?program=tajweed&plan=private', image: '/images/programs/program-tajweed.jpg' },
-  understanding: { icon: Languages, to: '/plans?program=understanding&plan=focused', image: '/images/programs/program-understanding.jpg?v=2' },
-  ijazah: { icon: ScrollText, to: '/plans?program=ijazah&plan=private_intensive', image: '/images/programs/program-ijazah.jpg' },
+  kids: {
+    icon: Sparkles,
+    to: '/plans?program=kids&plan=private',
+    image: '/images/programs/program-kids.jpg?v=2',
+    webp480: '/images/programs/program-kids-480.webp',
+    webp800: '/images/programs/program-kids-800.webp',
+  },
+  hifz: {
+    icon: BookOpen,
+    to: '/plans?program=hifz&plan=private',
+    image: '/images/programs/program-hifz.jpg?v=2',
+    webp480: '/images/programs/program-hifz-480.webp',
+    webp800: '/images/programs/program-hifz-800.webp',
+  },
+  tajweed: {
+    icon: Award,
+    to: '/plans?program=tajweed&plan=private',
+    image: '/images/programs/program-tajweed.jpg',
+    webp480: '/images/programs/program-tajweed-480.webp',
+    webp800: '/images/programs/program-tajweed-800.webp',
+  },
+  understanding: {
+    icon: Languages,
+    to: '/plans?program=understanding&plan=focused',
+    image: '/images/programs/program-understanding.jpg?v=2',
+    webp480: '/images/programs/program-understanding-480.webp',
+    webp800: '/images/programs/program-understanding-800.webp',
+  },
+  ijazah: {
+    icon: ScrollText,
+    to: '/plans?program=ijazah&plan=private_intensive',
+    image: '/images/programs/program-ijazah.jpg',
+    webp480: '/images/programs/program-ijazah-480.webp',
+    webp800: '/images/programs/program-ijazah-800.webp',
+  },
 };
 
 export default function ProgramsSection() {
@@ -31,31 +61,44 @@ export default function ProgramsSection() {
     icon: PROGRAM_META[item.id]?.icon || BookOpen,
     to: PROGRAM_META[item.id]?.to || '/courses',
     image: PROGRAM_META[item.id]?.image || null,
+    webp480: PROGRAM_META[item.id]?.webp480 || null,
+    webp800: PROGRAM_META[item.id]?.webp800 || null,
   }));
 
   return (
-    <section className="wn-approved-programs" id="programs">
+    <section aria-labelledby="wn-heading-programs" className="wn-approved-programs" id="programs">
       <div className="wn-approved-programs__pattern" aria-hidden="true" />
       <div className="page-container relative z-10">
         <div className="wn-approved-section-heading">
           <span className="wn-approved-eyebrow">{copy.eyebrow}</span>
-          <h2>{copy.title}</h2>
+          <h2 id="wn-heading-programs">{copy.title}</h2>
           <p>{copy.subtitle}</p>
         </div>
 
         <div className="wn-approved-programs__grid">
-          {programs.map(({ id, icon: Icon, image, tag, title, desc, ctaLabel, to }) => (
+          {programs.map(({ id, icon: Icon, image, webp480, webp800, tag, title, desc, ctaLabel, to }) => (
             <article key={id} className="wn-approved-program-card">
               <div className={`wn-approved-program-card__visual${image ? ' wn-approved-program-card__visual--photo' : ''}`}>
                 {image ? (
                   <>
-                    <img
-                      src={image}
-                      alt={title}
-                      loading="lazy"
-                      decoding="async"
-                      className="wn-approved-program-card__img"
-                    />
+                    <picture>
+                      {webp480 && webp800 && (
+                        <source
+                          type="image/webp"
+                          srcSet={`${webp480} 480w, ${webp800} 800w`}
+                          sizes="(max-width: 640px) 92vw, (max-width: 1024px) 46vw, 400px"
+                        />
+                      )}
+                      <img
+                        src={image}
+                        alt={title}
+                        width="800"
+                        height="447"
+                        loading="lazy"
+                        decoding="async"
+                        className="wn-approved-program-card__img"
+                      />
+                    </picture>
                     <div className="wn-approved-program-card__scrim" aria-hidden="true" />
                     <span className="wn-approved-program-card__icon-badge" aria-hidden="true">
                       <Icon size={18} strokeWidth={1.75} />

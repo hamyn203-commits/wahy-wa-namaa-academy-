@@ -68,7 +68,7 @@ export default function ProfileSetup() {
 
   if (!ready) {
     return (
-      <main dir={dir} className="min-h-screen bg-[var(--wn-bg)] py-12 px-4">
+      <main id="main-content" tabIndex={-1} dir={dir} className="min-h-screen bg-[var(--wn-bg)] py-12 px-4">
         <div className="mx-auto max-w-xl rounded-2xl bg-[var(--wn-surface)] p-8 border border-[var(--wn-border)] space-y-4" role="status" aria-live="polite">
           <span className="sr-only">{ps.loading || 'Loading profile…'}</span>
           <Skeleton className="h-8 w-56" />
@@ -152,7 +152,7 @@ export default function ProfileSetup() {
   const inputClass = 'input-field w-full mt-2 min-h-[44px] bg-[var(--wn-surface)] text-[var(--wn-text-primary)] border-[var(--wn-border)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wn-focus)]';
 
   return (
-    <main className="min-h-screen bg-[var(--wn-bg)] text-[var(--wn-text-primary)] py-12 px-4" dir={dir}>
+    <main id="main-content" tabIndex={-1} className="min-h-screen bg-[var(--wn-bg)] text-[var(--wn-text-primary)] py-12 px-4" dir={dir}>
       <section className="mx-auto max-w-xl rounded-2xl bg-[var(--wn-surface)] p-6 sm:p-8 shadow-sm border border-[var(--wn-border)]">
         <h1 className="text-2xl font-bold text-[var(--wn-heading)] mb-2">{ps.title || 'Complete Your Profile'}</h1>
         {error && (

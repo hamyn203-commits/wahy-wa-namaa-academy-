@@ -31,13 +31,13 @@ export default function WhyWahyNamaaSection() {
   }));
 
   return (
-    <section className="wn-approved-why" id="why-wahy-namaa">
+    <section aria-labelledby="wn-heading-why" className="wn-approved-why" id="why-wahy-namaa">
       <div className="page-container">
         <div className="wn-approved-section-heading">
           <span className="wn-approved-eyebrow">
             <Sparkles size={14} aria-hidden="true" /> {copy.eyebrow}
           </span>
-          <h2>{copy.title}</h2>
+          <h2 id="wn-heading-why">{copy.title}</h2>
           <p>{copy.subtitle}</p>
         </div>
 

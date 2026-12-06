@@ -13,6 +13,7 @@ import { useAuth } from '../../hooks/useAuth.jsx';
 import { useSEO } from '../../hooks/useSEO';
 import { useToast } from '../../context/ToastProvider';
 import api from '../../lib/api';
+import { trackIntent } from '../../lib/analytics';
 import { localizedPath } from '../../lib/locale';
 import {
   currencyLabelsFor,
@@ -22,6 +23,7 @@ import {
   usdLocalEquivalentNote,
 } from '../../lib/regionalPricing';
 import './plans.css';
+import { PLANS_EXTRA_COPY, resolvePlanText } from './plansI18n';
 
 const LIVE_ONLINE_LABEL = {
   ar: 'مباشر أونلاين',
@@ -506,8 +508,9 @@ const PLANS_COPY = {
 
 export default function PlansPage() {
   const { locale, isRTL, dir } = useI18n();
-  const baseCopy = isRTL ? PLANS_COPY.ar : PLANS_COPY.en;
-  const copy = { ...baseCopy, ...(PLANS_COPY[locale] || {}) };
+  const isArabic = locale === 'ar';
+  const baseCopy = isArabic ? PLANS_COPY.ar : PLANS_COPY.en;
+  const copy = { ...baseCopy, ...(PLANS_EXTRA_COPY[locale] || {}), ...(PLANS_COPY[locale] || {}) };
   const { user, isAuthenticated, isLoading } = useAuth();
   const { createOfferCatalogSchema, createBreadcrumbSchema } = useSEO();
   const toast = useToast();
@@ -605,13 +608,13 @@ export default function PlansPage() {
         }
       })
       .catch((error) => {
-        if (!cancelled) toast.error(error.message || (isRTL ? 'تعذر تحميل بيانات التجديد.' : 'Could not load renewal details.'));
+        if (!cancelled) toast.error(error.message || (isArabic ? 'تعذر تحميل بيانات التجديد.' : 'Could not load renewal details.'));
       });
 
     return () => {
       cancelled = true;
     };
-  }, [renewalId, isAuthenticated, user?.role, toast, isRTL]);
+  }, [renewalId, isAuthenticated, user?.role, toast, isArabic]);
 
   const serverPlans = useMemo(
     () => new Map((catalog?.plans || []).map((plan) => [plan.key, plan])),
@@ -719,7 +722,7 @@ export default function PlansPage() {
   const minPlan = plans.find((plan) => plan.id === 'focused') || plans[0];
   const minFormattedPrice = formatRegionalMoney(minPlan?.minBaseMinor ?? 1900, billingCurrency, locale);
   const minDisplayNum = formatMajorNumber(minPlan?.minBaseMinor ?? 1900);
-  const dynamicHeroTitle = isRTL
+  const dynamicHeroTitle = isArabic
     ? `ابدأ رحلتك القرآنية من ${minFormattedPrice} للحصة`
     : `Start your Quran journey from ${minFormattedPrice} per session`;
 
@@ -747,11 +750,12 @@ export default function PlansPage() {
     }
 
     if (user?.role !== 'student' && !(user?.role === 'guardian' && (targetStudentId || renewalId))) {
-      toast.warning(isRTL ? 'اختيار باقات الطلاب متاح من حساب الطالب.' : 'Student packages can only be selected from a student account.');
+      toast.warning(isArabic ? 'اختيار باقات الطلاب متاح من حساب الطالب.' : 'Student packages can only be selected from a student account.');
       return;
     }
 
     const chosenSessionCount = plan.effectiveSessionCount || sessionCount;
+    trackIntent('plans_view', { targetId: `${plan.id}:${chosenSessionCount}` });
     setSelectingPlan(plan.id);
     try {
       const data = renewalSource
@@ -770,10 +774,10 @@ export default function PlansPage() {
       setSelection(data.subscription || null);
       toast.success(
         renewalSource
-          ? (isRTL
+          ? (isArabic
               ? 'تم إنشاء التجديد بنفس المعلم والجروب. أكمل التحويل.'
               : 'Renewal created for the same tutor and group. Complete the transfer.')
-          : (isRTL
+          : (isArabic
               ? 'تم حفظ اختيارك. اختر الشيخ ثم ارفع إثبات التحويل.'
               : 'Your selection is saved. Choose your tutor, then upload the transfer proof.')
       );
@@ -787,7 +791,7 @@ export default function PlansPage() {
         );
       }
     } catch (error) {
-      toast.error(error.message || (isRTL ? 'تعذر حفظ اختيار الباقة.' : 'Could not save the package selection.'));
+      toast.error(error.message || (isArabic ? 'تعذر حفظ اختيار الباقة.' : 'Could not save the package selection.'));
     } finally {
       setSelectingPlan('');
     }
@@ -798,18 +802,17 @@ export default function PlansPage() {
       name: copy.pageTitle,
       description: copy.pageDesc,
       url: '/plans',
-      offers: PLAN_DEFS.map((plan) => ({
-        name: isRTL ? plan.nameAr : plan.nameEn,
-        description: [
-          isRTL ? plan.studentsAr : plan.studentsEn,
-          isRTL ? plan.durationAr : plan.durationEn,
-          ...((isRTL ? plan.featuresAr : plan.featuresEn) || []),
-        ]
-          .filter(Boolean)
-          .join(' • '),
-        price: plan.price,
-        currency: billingCurrency,
-      })),
+      offers: PLAN_DEFS.map((plan) => {
+        const pt = resolvePlanText(plan, locale);
+        return {
+          name: pt.name,
+          description: [pt.students, pt.duration, ...(pt.features || [])]
+            .filter(Boolean)
+            .join(' • '),
+          price: plan.price,
+          currency: billingCurrency,
+        };
+      }),
     }),
     createBreadcrumbSchema([
       { name: copy.home, url: '/' },
@@ -830,7 +833,7 @@ export default function PlansPage() {
       />
       <GlobalHeader />
 
-      <main className="wn-plans-page" dir={dir}>
+      <main id="main-content" tabIndex={-1} className="wn-plans-page" dir={dir}>
         <section className="wn-plans-hero">
           <div className="wn-plans-hero__glow" aria-hidden="true" />
           <div className="wn-plans-container wn-plans-hero__grid">
@@ -845,10 +848,10 @@ export default function PlansPage() {
                 <span className="wn-plans-region-pill">
                   <Globe size={16} aria-hidden="true" />
                   {billingCurrency === 'USD'
-                    ? (isRTL
+                    ? (isArabic
                       ? `تسعير ${regionLabelText}: ${usdLocalEquivalentNote(true)}`
                       : `${regionLabelText}: ${usdLocalEquivalentNote(false)}`)
-                    : (isRTL
+                    : (isArabic
                       ? `تسعير منطقتك: ${regionLabelText} (${billingCurrency})`
                       : `Regional pricing: ${regionLabelText} (${billingCurrency})`)}
                 </span>
@@ -892,7 +895,7 @@ export default function PlansPage() {
                   <Sparkles size={20} />
                 </div>
                 <div className="wn-plans-program-banner__body">
-                  <span>{isRTL ? 'المسار المختار من برامجنا القرآنية' : 'Selected Quranic pathway'}</span>
+                  <span>{isArabic ? 'المسار المختار من برامجنا القرآنية' : 'Selected Quranic pathway'}</span>
                   <strong>{isRTL ? activeProgram.titleAr : activeProgram.titleEn}</strong>
                   <p>{isRTL ? activeProgram.noteAr : activeProgram.noteEn}</p>
                 </div>
@@ -906,14 +909,14 @@ export default function PlansPage() {
                         ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
                     }}
                   >
-                    <span>{isRTL ? 'الباقة المرشّحة' : 'View recommended plan'}</span>
+                    <span>{isArabic ? 'الباقة المرشّحة' : 'View recommended plan'}</span>
                     <ArrowIcon size={15} aria-hidden="true" />
                   </button>
                   <button
                     type="button"
                     className="wn-plans-program-banner__close"
                     onClick={clearProgramContext}
-                    aria-label={isRTL ? 'إخفاء تخصيص المسار' : 'Clear selected pathway'}
+                    aria-label={isArabic ? 'إخفاء تخصيص المسار' : 'Clear selected pathway'}
                   >
                     <X size={16} aria-hidden="true" />
                   </button>
@@ -942,7 +945,7 @@ export default function PlansPage() {
                 >
                   <Users size={18} aria-hidden="true" />
                   <span>
-                    <strong>{isRTL ? 'قسم الرجال والأطفال' : copy.menTitle}</strong>
+                    <strong>{isArabic ? 'قسم الرجال والأطفال' : copy.menTitle}</strong>
                     <small>{copy.menDesc}</small>
                   </span>
                 </button>
@@ -960,7 +963,7 @@ export default function PlansPage() {
                 >
                   <Heart size={18} aria-hidden="true" />
                   <span>
-                    <strong>{isRTL ? 'قسم السيدات' : copy.womenTitle}</strong>
+                    <strong>{isArabic ? 'قسم السيدات' : copy.womenTitle}</strong>
                     <small>{copy.womenDesc}</small>
                   </span>
                 </button>
@@ -994,9 +997,9 @@ export default function PlansPage() {
               <aside className="wn-plans-selection" role="status">
                 <BadgeCheck size={22} aria-hidden="true" />
                 <div>
-                  <strong>{isRTL ? 'تجديد سريع لنفس الحلقة' : 'Fast renewal for the same circle'}</strong>
+                  <strong>{isArabic ? 'تجديد سريع لنفس الحلقة' : 'Fast renewal for the same circle'}</strong>
                   <p>
-                    {isRTL
+                    {isArabic
                       ? 'الخطة والمعلم والجروب ثابتون. اختر فقط عدد الحصص الجديدة ثم أكمل التحويل.'
                       : 'Plan, tutor, and group stay the same. Choose only the new session count, then complete the transfer.'}
                   </p>
@@ -1008,9 +1011,9 @@ export default function PlansPage() {
               <aside className="wn-plans-selection" role="status">
                 <BadgeCheck size={22} aria-hidden="true" />
                 <div>
-                  <strong>{isRTL ? 'تم حفظ اختيار الباقة' : 'Package selection saved'}</strong>
+                  <strong>{isArabic ? 'تم حفظ اختيار الباقة' : 'Package selection saved'}</strong>
                   <p>
-                    {isRTL
+                    {isArabic
                       ? `${selection.sessionCount} حصة · الإجمالي ${formatRegionalMoney(selection.totalAmountMinor, selection.currency || billingCurrency, locale)} · لم يتم الدفع بعد`
                       : `${selection.sessionCount} sessions · total ${formatRegionalMoney(selection.totalAmountMinor, selection.currency || billingCurrency, locale)} · payment not completed`}
                   </p>
@@ -1022,9 +1025,9 @@ export default function PlansPage() {
               <aside className="wn-plans-women-banner">
                 <div className="wn-plans-women-banner__icon"><Heart size={24} aria-hidden="true" /></div>
                 <div>
-                  <span>{isRTL ? 'قسم السيدات' : copy.womenTitle}</span>
-                  <h2>{isRTL ? 'نفس الخطط والأسعار — مع معلمات فقط' : 'Same plans and pricing — female tutors only'}</h2>
-                  <p>{isRTL ? 'يتم توزيع الطالبات حسب السن والمستوى، مع الحفاظ على الخصوصية وجودة المتابعة.' : 'Learners are grouped by age and level with privacy and consistent academic follow-up.'}</p>
+                  <span>{isArabic ? 'قسم السيدات' : copy.womenTitle}</span>
+                  <h2>{isArabic ? 'نفس الخطط والأسعار — مع معلمات فقط' : 'Same plans and pricing — female tutors only'}</h2>
+                  <p>{isArabic ? 'يتم توزيع الطالبات حسب السن والمستوى، مع الحفاظ على الخصوصية وجودة المتابعة.' : 'Learners are grouped by age and level with privacy and consistent academic follow-up.'}</p>
                 </div>
                 <img src="/images/plans/women-mini.jpg?v=2" alt="" aria-hidden="true" loading="lazy" decoding="async" />
               </aside>
@@ -1067,27 +1070,27 @@ export default function PlansPage() {
                   <div className="wn-plan-card__media">
                     <img
                       src={audience === 'women' ? plan.imageWomen : plan.image}
-                      alt={isRTL ? plan.nameAr : plan.nameEn}
+                      alt={resolvePlanText(plan, locale).name}
                       loading="lazy"
                       decoding="async"
                     />
                     <span className="wn-plan-card__badge">
                       {activeProgram && activeProgram.recommendedPlan === plan.id
-                        ? (isRTL ? 'الأنسب لمسارك' : 'Best fit for your track')
-                        : (isRTL ? plan.badgeAr : plan.badgeEn)}
+                        ? (copy.bestFitBadge || (isArabic ? 'الأنسب لمسارك' : 'Best fit for your track'))
+                        : resolvePlanText(plan, locale).badge}
                     </span>
                     <span className="wn-plan-card__live-tag">
                       <span className="wn-plan-card__live-dot" aria-hidden="true" />
                       <Video size={12} aria-hidden="true" />
-                      <span>{LIVE_ONLINE_LABEL[locale] || (isRTL ? LIVE_ONLINE_LABEL.ar : LIVE_ONLINE_LABEL.en)}</span>
+                      <span>{LIVE_ONLINE_LABEL[locale] || (isArabic ? LIVE_ONLINE_LABEL.ar : LIVE_ONLINE_LABEL.en)}</span>
                     </span>
                   </div>
 
                   <div className="wn-plan-card__body">
                     <div className="wn-plan-card__title">
                       <div>
-                        <span>{isRTL ? plan.studentsAr : plan.studentsEn}</span>
-                        <h3>{isRTL ? plan.nameAr : plan.nameEn}</h3>
+                        <span>{resolvePlanText(plan, locale).students}</span>
+                        <h3>{resolvePlanText(plan, locale).name}</h3>
                       </div>
                       {plan.featured ? <Crown size={22} aria-hidden="true" /> : <BadgeCheck size={21} aria-hidden="true" />}
                     </div>
@@ -1095,7 +1098,7 @@ export default function PlansPage() {
                     <div className="wn-plan-card__duration">
                       <Clock3 size={15} aria-hidden="true" />
                       <span>{copy.durationLabel}</span>
-                      <strong>{isRTL ? plan.durationAr : plan.durationEn}</strong>
+                      <strong>{resolvePlanText(plan, locale).duration}</strong>
                     </div>
 
                     {plan.savingsPercent > 0 ? (
@@ -1105,7 +1108,7 @@ export default function PlansPage() {
                           {plan.anchorDisplay} {currencyLabels.short}
                         </del>
                         <span className="wn-plan-card__save-pill">
-                          {isRTL ? `وفّر ${plan.savingsPercent}%` : `Save ${plan.savingsPercent}%`}
+                          {copy.savePct ? copy.savePct(plan.savingsPercent) : (isArabic ? `وفّر ${plan.savingsPercent}%` : `Save ${plan.savingsPercent}%`)}
                         </span>
                       </div>
                     ) : null}
@@ -1137,14 +1140,16 @@ export default function PlansPage() {
                     </div>
                     {plan.totalSavingsMinor > 0 ? (
                       <div className="wn-plan-card__saved-note">
-                        {isRTL
-                          ? `وفّرت ${formatRegionalMoney(plan.totalSavingsMinor, billingCurrency, locale)} في هذه الباقة`
-                          : `You save ${formatRegionalMoney(plan.totalSavingsMinor, billingCurrency, locale)} on this pack`}
+                        {copy.youSavePack
+                          ? copy.youSavePack(formatRegionalMoney(plan.totalSavingsMinor, billingCurrency, locale))
+                          : isArabic
+                            ? `وفّرت ${formatRegionalMoney(plan.totalSavingsMinor, billingCurrency, locale)} في هذه الباقة`
+                            : `You save ${formatRegionalMoney(plan.totalSavingsMinor, billingCurrency, locale)} on this pack`}
                       </div>
                     ) : null}
 
                     <ul>
-                      {(isRTL ? plan.featuresAr : plan.featuresEn).map((feature) => (
+                      {resolvePlanText(plan, locale).features.map((feature) => (
                         <li key={feature}><Check size={15} aria-hidden="true" /> {feature}</li>
                       ))}
                     </ul>
@@ -1174,26 +1179,26 @@ export default function PlansPage() {
             </div>
 
             {!renewalSource && (
-              <div className="wn-plans-guarantees" aria-label={isRTL ? 'ضمانات أكاديمية وحي ونماء' : 'Academy guarantees'}>
+              <div className="wn-plans-guarantees" aria-label={isArabic ? 'ضمانات أكاديمية وحي ونماء' : 'Academy guarantees'}>
                 <div className="wn-plans-guarantee-item">
                   <ShieldCheck size={20} aria-hidden="true" />
                   <div>
-                    <strong>{isRTL ? 'حصة تقييم مجانية أولاً' : 'Free trial assessment first'}</strong>
-                    <p>{isRTL ? 'جرّب مستوى المعلم وجودة التلاوة مجاناً قبل دفع أي اشتراك.' : 'Experience your tutor and class quality free before paying.'}</p>
+                    <strong>{isArabic ? 'حصة تقييم مجانية أولاً' : 'Free trial assessment first'}</strong>
+                    <p>{isArabic ? 'جرّب مستوى المعلم وجودة التلاوة مجاناً قبل دفع أي اشتراك.' : 'Experience your tutor and class quality free before paying.'}</p>
                   </div>
                 </div>
                 <div className="wn-plans-guarantee-item">
                   <BadgeCheck size={20} aria-hidden="true" />
                   <div>
-                    <strong>{isRTL ? 'ضمان استبدال المعلم مجاناً' : 'Free tutor switch guarantee'}</strong>
-                    <p>{isRTL ? 'يمكنك طلب تغيير المعلم أو الموعد في أي وقت دون أي رسوم إضافية.' : 'Switch your tutor or schedule anytime at zero extra cost.'}</p>
+                    <strong>{isArabic ? 'ضمان استبدال المعلم مجاناً' : 'Free tutor switch guarantee'}</strong>
+                    <p>{isArabic ? 'يمكنك طلب تغيير المعلم أو الموعد في أي وقت دون أي رسوم إضافية.' : 'Switch your tutor or schedule anytime at zero extra cost.'}</p>
                   </div>
                 </div>
                 <div className="wn-plans-guarantee-item">
                   <BookOpenCheck size={20} aria-hidden="true" />
                   <div>
-                    <strong>{isRTL ? 'بدون رسوم تسجيل أو مصاريف خفية' : 'Zero registration or hidden fees'}</strong>
-                    <p>{isRTL ? 'تدفع قيمة حصصك فقط، ولا تُخصم الحصة عند الاعتذار المسبق.' : 'Pay strictly for your sessions; excused absences are preserved.'}</p>
+                    <strong>{isArabic ? 'بدون رسوم تسجيل أو مصاريف خفية' : 'Zero registration or hidden fees'}</strong>
+                    <p>{isArabic ? 'تدفع قيمة حصصك فقط، ولا تُخصم الحصة عند الاعتذار المسبق.' : 'Pay strictly for your sessions; excused absences are preserved.'}</p>
                   </div>
                 </div>
               </div>
@@ -1217,16 +1222,18 @@ export default function PlansPage() {
                       </tr>
                     </thead>
                     <tbody>
-                      {visiblePlans.map((plan) => (
-                        <tr key={plan.id} className={plan.featured ? 'is-featured' : ''}>
-                          <td>
-                            <div className="wn-plans-compare__plan-name">
-                              <span>{isRTL ? plan.nameAr : plan.nameEn}</span>
-                              <span className="wn-plans-compare__tag">{isRTL ? plan.badgeAr : plan.badgeEn}</span>
-                            </div>
-                          </td>
-                          <td>{isRTL ? plan.studentsAr : plan.studentsEn}</td>
-                          <td>{isRTL ? plan.durationAr : plan.durationEn}</td>
+                      {visiblePlans.map((plan) => {
+                        const pt = resolvePlanText(plan, locale);
+                        return (
+                          <tr key={plan.id} className={plan.featured ? 'is-featured' : ''}>
+                            <td>
+                              <div className="wn-plans-compare__plan-name">
+                                <span>{pt.name}</span>
+                                <span className="wn-plans-compare__tag">{pt.badge}</span>
+                              </div>
+                            </td>
+                            <td>{pt.students}</td>
+                            <td>{pt.duration}</td>
                           <td>
                             <strong>
                               {plan.from ? copy.fromWord : ''}
@@ -1245,9 +1252,10 @@ export default function PlansPage() {
                               </div>
                             ) : null}
                             {plan.packageLocalHint ? <div className="wn-plans-compare__hint">{plan.packageLocalHint}</div> : null}
-                          </td>
-                        </tr>
-                      ))}
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -1257,9 +1265,9 @@ export default function PlansPage() {
             <div className="wn-plans-note">
               <UserRound size={21} aria-hidden="true" />
               <div>
-                <strong>{isRTL ? 'بداية فورية للفردي والإخوة وتسكين سريع للمجموعات المركّزة' : 'Instant start for Private & Siblings, fast placement for Focused Groups'}</strong>
+                <strong>{isArabic ? 'بداية فورية للفردي والإخوة وتسكين سريع للمجموعات المركّزة' : 'Instant start for Private & Siblings, fast placement for Focused Groups'}</strong>
                 <p>
-                  {isRTL
+                  {isArabic
                     ? `الحصص الفردية وحلقات الإخوة تبدأ مباشرة مع المعلم المختار بدون انتظار. الحلقة الجماعية المركّزة (3 إلى 5 طلاب، تبدأ من ${minFormattedPrice}) تنطلق فور اكتمال 3 طلاب في نفس المستوى.`
                     : `Private 1-on-1 and Siblings circles start immediately with your chosen tutor. Focused Group circles (3–5 learners, from ${minFormattedPrice}) launch as soon as 3 matched learners enroll.`}
                 </p>
@@ -1270,10 +1278,10 @@ export default function PlansPage() {
                 <div>
                   <span className="wn-plans-courses-upsell__eyebrow">
                     <Sparkles size={14} aria-hidden="true" />
-                    {isRTL ? 'دورات تأسيسية وتخصصية مسجّلة' : 'Structured Self-Paced Courses'}
+                    {isArabic ? 'دورات تأسيسية وتخصصية مسجّلة' : 'Structured Self-Paced Courses'}
                   </span>
                   <h3>
-                    {isRTL
+                    {isArabic
                       ? 'تبحث عن دورة تأسيس أو تجويد أو تحفة الأطفال والجزريّة بدفعة واحدة؟'
                       : 'Looking for one-time Tajweed, Noor Al-Bayan, or Jazariyyah courses?'}
                   </h3>
@@ -1286,7 +1294,7 @@ export default function PlansPage() {
                   </p>
                 </div>
                 <LocalizedLink to="/courses" locale={locale} className="wn-plans-courses-upsell__cta">
-                  <span>{isRTL ? 'تصفّح الدورات والأسعار' : 'Explore Courses'}</span>
+                  <span>{isArabic ? 'تصفّح الدورات والأسعار' : 'Explore Courses'}</span>
                   <ArrowIcon size={16} aria-hidden="true" />
                 </LocalizedLink>
               </aside>

@@ -30,6 +30,7 @@ import { useSEO } from '../../hooks/useSEO';
 import { useI18n } from '../../i18n';
 import { localizedPath, DEFAULT_LOCALE } from '../../lib/locale';
 import { SOCIAL_LINKS } from '../../config/social';
+import { getVisitorIdentity, trackGuardianDraft, trackIntent } from '../../lib/analytics';
 import api from '../../lib/api';
 import '../../styles/public-experience.css';
 
@@ -681,7 +682,9 @@ export default function FreeTrial() {
       customDate: formData.customDate || undefined,
       notes: formData.notes.trim() || undefined,
       locale: activeLocale,
-      createdAt: new Date().toISOString()
+      createdAt: new Date().toISOString(),
+      // Visitor identity → backend links this lead to the ad campaign at confidence 1.0.
+      ...getVisitorIdentity(),
     };
 
     try {
@@ -751,7 +754,7 @@ export default function FreeTrial() {
       }} />
       <GlobalHeader />
 
-      <main className="relative overflow-hidden bg-[var(--wn-bg)] pt-8 pb-16 flex-1">
+      <main id="main-content" tabIndex={-1} className="relative overflow-hidden bg-[var(--wn-bg)] pt-8 pb-16 flex-1">
         <div className="absolute inset-0 azhar-star-pattern opacity-40 pointer-events-none" aria-hidden="true" />
         <div className="absolute -top-24 end-1/4 w-96 h-96 rounded-full bg-[var(--wn-gold)]/10 blur-3xl pointer-events-none" aria-hidden="true" />
         <div className="absolute top-1/3 start-10 w-80 h-80 rounded-full bg-[var(--wn-emerald-soft)]/60 blur-2xl pointer-events-none" aria-hidden="true" />
@@ -1148,7 +1151,21 @@ export default function FreeTrial() {
                             type="tel"
                             inputMode="tel"
                             value={formData.whatsapp}
-                            onChange={(e) => setFormData({ ...formData, whatsapp: e.target.value })}
+                            onChange={(e) => {
+                              const nextWhatsapp = e.target.value;
+                              setFormData({ ...formData, whatsapp: nextWhatsapp });
+                              // Draft capture: adult contact only — a parent who types
+                              // their number and stops is a hot lead, not lost traffic.
+                              trackGuardianDraft({
+                                form: 'free-trial',
+                                phone: nextWhatsapp,
+                                whatsapp: `${formData.countryCode}${String(nextWhatsapp).replace(/^0+/, '')}`,
+                                countryCode: formData.countryCode,
+                                step: 4,
+                                hasChildAge: Boolean(formData.age),
+                                hasName: Boolean(formData.studentName),
+                              });
+                            }}
                             placeholder={text.whatsappPlaceholder}
                             aria-invalid={Boolean(errors.whatsapp)}
                             aria-describedby={errors.whatsapp ? 'err-whatsapp trial-whatsapp-hint' : 'trial-whatsapp-hint'}
@@ -1446,6 +1463,7 @@ export default function FreeTrial() {
                   {SOCIAL_LINKS.whatsapp ? (
                     <a
                       href={getWhatsAppConfirmationUrl()}
+                      onClick={() => trackIntent('whatsapp_click', { pathname: '/free-trial' })}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="min-h-[44px] w-full inline-flex items-center justify-center gap-3 rounded-xl py-3.5 px-6 font-bold text-white text-base shadow-lg transition hover:brightness-110"

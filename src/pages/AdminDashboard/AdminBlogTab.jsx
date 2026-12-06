@@ -7,6 +7,8 @@ import { localizedValue } from './adminFormat';
 
 export default function AdminBlogTab({
   blogPosts,
+  // L-11: a failed load must not be presented as "no posts yet".
+  error = '',
   blogForm,
   setBlogForm,
   creatingBlog,
@@ -204,7 +206,7 @@ export default function AdminBlogTab({
           </div>
 
           {filteredPosts.length === 0 ? (
-            <EmptyState icon={MessageSquare} title={tb.empty} />
+            error ? null : <EmptyState icon={MessageSquare} title={tb.empty} />
           ) : (
             filteredPosts.map((p) => {
               const postTitle = localizedValue(p.title, locale) || p.slug;

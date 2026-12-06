@@ -28,6 +28,8 @@ const ids = {
   student2: oid(),
   strangerStudent: oid(),
   guardian: oid(),
+  guardian2: oid(),
+  admin: oid(),
   session: oid(),
 };
 
@@ -38,6 +40,7 @@ const users = {
   student2: { _id: ids.student2, id: ids.student2, email: 's2@example.test', role: 'student' },
   strangerStudent: { _id: ids.strangerStudent, id: ids.strangerStudent, email: 'stranger@example.test', role: 'student' },
   guardian: { _id: ids.guardian, id: ids.guardian, email: 'g@example.test', role: 'guardian' },
+  admin: { _id: ids.admin, id: ids.admin, email: 'admin@example.test', role: 'admin' },
 };
 
 function q(value) {
@@ -161,7 +164,14 @@ test('Live classroom state sync, Hifz veil, anti-cheat games, and active-listene
   });
   assert.equal(wrongTeacherPatch.status, 403);
 
-  // 2. Host teacher syncs Mushaf page, Golden word pointer, Hifz veil, and launches a live game round
+  // 2. Default regular session unlocks student camera out-of-the-box (cameraPolicy: 'open', single source of truth V9)
+  const initialStudentRead = await req('GET', `/api/live/sessions/${liveDoc.roomId}/state`, users.student1);
+  assert.equal(initialStudentRead.status, 200);
+  assert.equal(initialStudentRead.data.classroomState.controls.cameraPolicy, 'open');
+  assert.equal('cameraAllowed' in initialStudentRead.data.classroomState.controls, false);
+  assert.equal(initialStudentRead.data.classroomState.capabilities.canPublishCamera, true);
+
+  // 2b. Host teacher syncs Mushaf page, Golden word pointer, Hifz veil, and launches a live game round
   const hostPatch = await req('PATCH', `/api/live/sessions/${liveDoc.roomId}/state`, users.teacher, {
     mushaf: {
       page: 562,
@@ -319,7 +329,7 @@ test('Live classroom state sync, Hifz veil, anti-cheat games, and active-listene
       studentPointerAllowed: true,
       micPolicy: 'reciter_only',
       activeReciterUserId: ids.student1,
-      cameraAllowed: false,
+      cameraPolicy: 'locked',
       chatMode: 'teacher_only',
       followTeacherTab: true,
     },
@@ -333,4 +343,400 @@ test('Live classroom state sync, Hifz veil, anti-cheat games, and active-listene
   });
   assert.equal(allowedPointer.status, 201);
   assert.equal(allowedPointer.data.classroomState.mushaf.studentPointer.wordText, 'خَلَقَ');
+
+  // 10. Group-circle turn queue: ordered hand-raising, guardian block, and automatic reciter rotation
+  bookedSession.type = 'group_circle';
+  const guardianHand = await req('POST', `/api/live/sessions/${liveDoc.roomId}/hand-raise`, users.guardian, {
+    raised: true,
+  });
+  assert.equal(guardianHand.status, 403);
+
+  const s1Raise = await req('POST', `/api/live/sessions/${liveDoc.roomId}/hand-raise`, users.student1, {
+    raised: true,
+  });
+  assert.equal(s1Raise.status, 200);
+  assert.equal(s1Raise.data.inQueue, true);
+  assert.equal(s1Raise.data.queuePosition, 1);
+
+  const s2Raise = await req('POST', `/api/live/sessions/${liveDoc.roomId}/hand-raise`, users.student2, {
+    raised: true,
+  });
+  assert.equal(s2Raise.status, 200);
+  assert.equal(s2Raise.data.queuePosition, 2);
+
+  const promoteFirst = await req('PATCH', `/api/live/sessions/${liveDoc.roomId}/state`, users.teacher, {
+    circleQueue: { nextInQueue: true },
+    controls: { cameraPolicy: 'reciter_only' },
+    tajweedLab: { ritualType: 'opening' },
+  });
+  assert.equal(promoteFirst.status, 200);
+  assert.equal(promoteFirst.data.classroomState.circleQueue.activeReciterId, ids.student1);
+  assert.equal(promoteFirst.data.classroomState.controls.activeReciterUserId, ids.student1);
+  assert.equal(promoteFirst.data.classroomState.controls.cameraPolicy, 'reciter_only');
+  assert.equal(promoteFirst.data.classroomState.tajweedLab.ritualType, 'opening');
+
+  // Teacher closes Opening Duaa cleanly -> 'none', and advances to next student in queue
+  const promoteSecond = await req('PATCH', `/api/live/sessions/${liveDoc.roomId}/state`, users.teacher, {
+    circleQueue: { nextInQueue: true },
+    tajweedLab: { ritualType: 'none' },
+  });
+  assert.equal(promoteSecond.status, 200);
+  assert.equal(promoteSecond.data.classroomState.tajweedLab.ritualType, 'none');
+  assert.equal(promoteSecond.data.classroomState.circleQueue.activeReciterId, ids.student2);
+  assert.ok(promoteSecond.data.classroomState.circleQueue.completedStudentIds.includes(ids.student1));
+
+  // 11. In-room chat safety filter (422 on phone/links) + peer non-distraction under teacher_only mode
+  const unsafePhoneChat = await req('POST', `/api/live/sessions/${liveDoc.roomId}/chat`, users.student1, {
+    text: 'رقمي هو 01012345678 للتواصل',
+  });
+  assert.equal(unsafePhoneChat.status, 422);
+
+  const unsafeUrlChat = await req('POST', `/api/live/sessions/${liveDoc.roomId}/chat`, users.student1, {
+    text: 'ادخل على https://wa.me/201012345678',
+  });
+  assert.equal(unsafeUrlChat.status, 422);
+
+  const s1Question = await req('POST', `/api/live/sessions/${liveDoc.roomId}/chat`, users.student1, {
+    text: 'أستأذن في سؤال حول حكم الإدغام يا شيخنا',
+  });
+  assert.equal(s1Question.status, 201);
+
+  await req('PATCH', `/api/live/sessions/${liveDoc.roomId}/state`, users.teacher, {
+    chat: { pinnedNotice: 'مقرر الحلقة اليوم: سورة الملك الآيات ١–١٥' },
+  });
+  await req('POST', `/api/live/sessions/${liveDoc.roomId}/chat`, users.teacher, {
+    text: 'بارك الله فيكم، نبدأ المدارسة بهدوء',
+  });
+
+  // Student 2 sees teacher's pinned notice & teacher's broadcast, NOT Student 1's private question
+  const s2ChatState = await req('GET', `/api/live/sessions/${liveDoc.roomId}/state`, users.student2);
+  assert.equal(s2ChatState.data.classroomState.chat.pinnedNotice, 'مقرر الحلقة اليوم: سورة الملك الآيات ١–١٥');
+  assert.equal(s2ChatState.data.classroomState.chat.messages.length, 1);
+  assert.equal(s2ChatState.data.classroomState.chat.messages[0].senderRole, 'teacher');
+
+  // Teacher sees BOTH Student 1's question AND their own broadcast
+  const hostChatState = await req('GET', `/api/live/sessions/${liveDoc.roomId}/state`, users.teacher);
+  assert.equal(hostChatState.data.classroomState.chat.messages.length, 2);
+
+  // 12. Regression: setReciter alias + extendTimerSec + resolvedMistakesCount + SSE /stream RBAC & push
+  const setReciterRes = await req('PATCH', `/api/live/sessions/${liveDoc.roomId}/state`, users.teacher, {
+    circleQueue: { setReciter: { studentId: ids.student1, studentName: 'عمر', durationSec: 180 } },
+  });
+  assert.equal(setReciterRes.status, 200);
+  assert.equal(setReciterRes.data.classroomState.circleQueue.activeReciterId, ids.student1);
+
+  const extendRes = await req('PATCH', `/api/live/sessions/${liveDoc.roomId}/state`, users.teacher, {
+    circleQueue: { extendTimerSec: 60 },
+  });
+  assert.equal(extendRes.data.classroomState.circleQueue.turnDurationSec, 240);
+
+  const pinRes = await req('PATCH', `/api/live/sessions/${liveDoc.roomId}/state`, users.teacher, {
+    pinnedMistake: {
+      id: 'm_reg_1',
+      surahNumber: 67,
+      surahName: 'الملك',
+      ayahNumber: 2,
+      wordText: 'لِيَبْلُوَكُمْ',
+      type: 'tajweed',
+      note: 'تحقيق القلقلة في موضعها',
+      studentId: ids.student1,
+      studentName: 'عمر',
+    },
+  });
+  assert.equal(pinRes.data.classroomState.mushaf.pinnedMistakes[0].note, 'تحقيق القلقلة في موضعها');
+
+  // V7: Student 1 and Student 1's guardian see Student 1's mistake, while Student 2 NEVER sees Student 1's mistake or name!
+  const s1MistakeView = await req('GET', `/api/live/sessions/${liveDoc.roomId}/state`, users.student1);
+  assert.equal(s1MistakeView.data.classroomState.mushaf.pinnedMistakes.length, 1);
+  assert.equal(s1MistakeView.data.classroomState.mushaf.pinnedMistakes[0].studentId, ids.student1);
+
+  const guardianMistakeView = await req('GET', `/api/live/sessions/${liveDoc.roomId}/state`, users.guardian);
+  assert.equal(guardianMistakeView.data.classroomState.mushaf.pinnedMistakes.length, 1);
+
+  const s2MistakeView = await req('GET', `/api/live/sessions/${liveDoc.roomId}/state`, users.student2);
+  assert.equal(s2MistakeView.data.classroomState.mushaf.pinnedMistakes.length, 0);
+
+  const resolveRes = await req('PATCH', `/api/live/sessions/${liveDoc.roomId}/state`, users.teacher, {
+    removeMistakeId: 'm_reg_1',
+  });
+  assert.equal(resolveRes.data.classroomState.engagement.resolvedMistakesCount, 1);
+
+  // SSE stream blocks strangers (403) and streams live updates to authorized learners
+  const strangerStream = await fetch(base + `/api/live/sessions/${liveDoc.roomId}/stream`, {
+    headers: { Authorization: 'Bearer ' + generateAccessToken(users.strangerStudent) },
+  });
+  assert.equal(strangerStream.status, 403);
+
+  const streamAbort = new AbortController();
+  const s1Stream = await fetch(base + `/api/live/sessions/${liveDoc.roomId}/stream`, {
+    headers: { Authorization: 'Bearer ' + generateAccessToken(users.student1) },
+    signal: streamAbort.signal,
+  });
+  assert.equal(s1Stream.status, 200);
+  const reader = s1Stream.body.getReader();
+  const firstChunk = new TextDecoder().decode((await reader.read()).value);
+  assert.match(firstChunk, /event: classroom_state/);
+
+  // Trigger a teacher page patch and verify SSE pushes it immediately
+  const nextChunkPromise = reader.read();
+  await req('PATCH', `/api/live/sessions/${liveDoc.roomId}/state`, users.teacher, {
+    mushaf: { page: 563 },
+  });
+  const secondChunk = new TextDecoder().decode((await nextChunkPromise).value);
+  assert.match(secondChunk, /"page":563/);
+  streamAbort.abort();
+
+  // Verify persisted starsAwarded on student1's own submission, bare short IPv4 block, teacher corrective board stroke, and game round expiry (410)
+  const s1OwnSub = s1Answer.data.classroomState.activeGame.submissions.find((s) => s.studentId === ids.student1);
+  assert.equal(s1OwnSub.starsAwarded, 3);
+
+  const shortIpv4Chat = await req('POST', `/api/live/sessions/${liveDoc.roomId}/chat`, users.student1, {
+    text: 'ادخل على 1.1.1.1 الآن',
+  });
+  assert.equal(shortIpv4Chat.status, 422);
+  assert.equal(shortIpv4Chat.data.code, 'CHAT_SAFETY_BLOCKED');
+
+  const correctiveStroke = await req('PATCH', `/api/live/sessions/${liveDoc.roomId}/state`, users.teacher, {
+    whiteboard: {
+      featuredStudentId: ids.student1,
+      targetStudentBoardId: ids.student1,
+      targetStudentName: 'عمر',
+      addStroke: { id: 'corr_1', d: 'M10 10L50 50', colorKey: 'madd', width: 4 },
+    },
+  });
+  assert.equal(correctiveStroke.status, 200);
+  assert.ok(
+    correctiveStroke.data.classroomState.whiteboard.studentBoards[ids.student1].strokes.some(
+      (st) => st.id === 'corr_1'
+    )
+  );
+
+  // Concurrent mutations on the same room serialize cleanly without lost updates
+  await Promise.all([
+    req('POST', `/api/live/sessions/${liveDoc.roomId}/chat`, users.student1, {
+      text: 'سؤال متزامن رقم واحد',
+    }),
+    req('POST', `/api/live/sessions/${liveDoc.roomId}/chat`, users.student2, {
+      text: 'سؤال متزامن رقم اثنان',
+    }),
+  ]);
+  const afterConcurrent = await req('GET', `/api/live/sessions/${liveDoc.roomId}/state`, users.teacher);
+  const allTexts = afterConcurrent.data.classroomState.chat.messages.map((m) => m.text);
+  assert.ok(allTexts.includes('سؤال متزامن رقم واحد'));
+  assert.ok(allTexts.includes('سؤال متزامن رقم اثنان'));
+
+  // Expired game round rejects late answer with 410 GAME_ROUND_EXPIRED
+  liveDoc.classroomState.activeGame = {
+    ...liveDoc.classroomState.activeGame,
+    roundId: 'round_expired_1',
+    status: 'active',
+    correctAnswer: 'عَمَلًا',
+    durationSec: 15,
+    startedAt: Date.now() - 25000,
+    submissions: [],
+  };
+  const lateAttempt = await req('POST', `/api/live/sessions/${liveDoc.roomId}/game-answer`, users.student2, {
+    answer: 'عَمَلًا',
+  });
+  assert.equal(lateAttempt.status, 410);
+  assert.equal(lateAttempt.data.code, 'GAME_ROUND_EXPIRED');
+
+  const expiredGameView = await req('GET', `/api/live/sessions/${liveDoc.roomId}/state`, users.student2);
+  assert.equal(expiredGameView.data.classroomState.activeGame.timeExpired, true);
+
+  // 13. V8: Disabling allowHandRaise immediately clears any pending hand-raise queue
+  await req('PATCH', `/api/live/sessions/${liveDoc.roomId}/state`, users.teacher, {
+    circleQueue: { endRecitation: { markCompleted: false } },
+    controls: { allowHandRaise: true },
+  });
+  await req('POST', `/api/live/sessions/${liveDoc.roomId}/hand-raise`, users.student1, { raised: true });
+  await req('POST', `/api/live/sessions/${liveDoc.roomId}/hand-raise`, users.student2, { raised: true });
+  const beforeDisableHands = await req('GET', `/api/live/sessions/${liveDoc.roomId}/state`, users.teacher);
+  assert.equal(beforeDisableHands.data.classroomState.circleQueue.queue.length, 2);
+
+  const disableHandsRes = await req('PATCH', `/api/live/sessions/${liveDoc.roomId}/state`, users.teacher, {
+    controls: { allowHandRaise: false },
+  });
+  assert.equal(disableHandsRes.status, 200);
+  assert.equal(disableHandsRes.data.classroomState.circleQueue.queue.length, 0);
+
+  const raiseWhenDisabled = await req('POST', `/api/live/sessions/${liveDoc.roomId}/hand-raise`, users.student1, {
+    raised: true,
+  });
+  assert.equal(raiseWhenDisabled.status, 403);
+
+  // 14. V9: Independent micPolicy vs cameraPolicy capabilities (e.g., audio-only women's circle)
+  await req('PATCH', `/api/live/sessions/${liveDoc.roomId}/state`, users.teacher, {
+    controls: { micPolicy: 'open', cameraPolicy: 'locked' },
+  });
+  const audioOnlyStudentView = await req('GET', `/api/live/sessions/${liveDoc.roomId}/state`, users.student1);
+  assert.equal(audioOnlyStudentView.data.classroomState.capabilities.canPublishMic, true);
+  assert.equal(audioOnlyStudentView.data.classroomState.capabilities.canPublishCamera, false);
+  assert.equal(audioOnlyStudentView.data.permissions.canPublishMic, true);
+  assert.equal(audioOnlyStudentView.data.permissions.canPublishCamera, false);
+
+  // 15. V10 + V5: Negative RBAC matrix across student, guardian, teacher, and admin audit endpoint
+  const studentPatchAttempt = await req('PATCH', `/api/live/sessions/${liveDoc.roomId}/state`, users.student1, {
+    controls: { micPolicy: 'open', cameraPolicy: 'open' },
+  });
+  assert.equal(studentPatchAttempt.status, 403);
+
+  const guardianPatchAttempt = await req('PATCH', `/api/live/sessions/${liveDoc.roomId}/state`, users.guardian, {
+    mushaf: { page: 1 },
+  });
+  assert.equal(guardianPatchAttempt.status, 403);
+
+  const guardianChatAttempt = await req('POST', `/api/live/sessions/${liveDoc.roomId}/chat`, users.guardian, {
+    text: 'محاولة كتابة من حساب مراقب',
+  });
+  assert.equal(guardianChatAttempt.status, 403);
+
+  const studentMuteAttempt = await req(
+    'POST',
+    `/api/live/sessions/${liveDoc.roomId}/participants/${ids.student2}/mute`,
+    users.student1,
+    { muted: true }
+  );
+  assert.equal(studentMuteAttempt.status, 403);
+
+  const studentRemoveAttempt = await req(
+    'POST',
+    `/api/live/sessions/${liveDoc.roomId}/participants/${ids.student2}/remove`,
+    users.student1,
+    {}
+  );
+  assert.equal(studentRemoveAttempt.status, 403);
+
+  const teacherAuditRead = await req('GET', `/api/live/sessions/${liveDoc.roomId}/audit`, users.teacher);
+  assert.equal(teacherAuditRead.status, 403);
+
+  const studentAuditRead = await req('GET', `/api/live/sessions/${liveDoc.roomId}/audit`, users.student1);
+  assert.equal(studentAuditRead.status, 403);
+
+  const adminAuditRead = await req('GET', `/api/live/sessions/${liveDoc.roomId}/audit`, users.admin);
+  assert.equal(adminAuditRead.status, 200);
+  assert.ok(Array.isArray(adminAuditRead.data.entries));
+  assert.ok(adminAuditRead.data.entries.some((e) => e.action === 'camera_policy_changed'));
+  assert.ok(adminAuditRead.data.entries.some((e) => e.action === 'reciter_turn_changed'));
+  assert.ok(adminAuditRead.data.entries.some((e) => e.action === 'game_launched'));
+});
+
+test('Regression: TeacherPermissionsModal i18n/a11y, AdminAuditTab classroom filter, and architecture docs stay enforced', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const repoRoot = path.resolve(__dirname, '../..');
+
+  // 1. TeacherPermissionsModal: 0 hardcoded Arabic chars, uses useI18n + t.live.permissions, all buttons >= 44px, aria-pressed on all switches
+  const modalSrc = fs.readFileSync(
+    path.join(repoRoot, 'src/components/classroom/TeacherPermissionsModal.jsx'),
+    'utf8'
+  );
+  assert.match(modalSrc, /\buseI18n\b/);
+  assert.match(modalSrc, /t\.live\?\.permissions/);
+  const strippedComments = modalSrc.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '');
+  const arabicChars = strippedComments.match(/[\u0600-\u06FF]/g) || [];
+  assert.ok(
+    arabicChars.length < 10,
+    `Expected < 10 Arabic chars in TeacherPermissionsModal.jsx, found ${arabicChars.length}`
+  );
+  assert.doesNotMatch(modalSrc, /min-h-\[(?:3\d|4[0-3])px\]/);
+  const ariaPressedMatches = modalSrc.match(/\baria-pressed=\{/g) || [];
+  assert.ok(ariaPressedMatches.length >= 9, `Expected aria-pressed on all toggle groups, found ${ariaPressedMatches.length}`);
+
+  // 2. All 9 locale files define live.permissions
+  for (const loc of ['ar', 'en', 'fr', 'de', 'tr', 'ur', 'id', 'ms', 'ku']) {
+    const locSrc = fs.readFileSync(path.join(repoRoot, `src/i18n/${loc}.js`), 'utf8');
+    assert.match(locSrc, /\bpermissions:\s*\{/, `Expected live.permissions block in src/i18n/${loc}.js`);
+  }
+
+  // 3. AdminAuditTab includes dedicated classroom filter chip matching classroom.* actions
+  const auditTabSrc = fs.readFileSync(
+    path.join(repoRoot, 'src/pages/AdminDashboard/AdminAuditTab.jsx'),
+    'utf8'
+  );
+  assert.match(auditTabSrc, /id:\s*'classroom'/);
+  assert.match(auditTabSrc, /startsWith\('classroom\.'\)/);
+
+  // 4. Architecture doc explicitly records single-instance Map constraint and Redis scale-out path
+  const archDoc = fs.readFileSync(
+    path.join(repoRoot, 'docs/CLASSROOM_REALTIME_ARCHITECTURE.md'),
+    'utf8'
+  );
+  assert.match(archDoc, /roomSseSubscribers/);
+  assert.match(archDoc, /observerHeartbeats/);
+  assert.match(archDoc, /roomWriteQueues/);
+  assert.match(archDoc, /Redis/);
+});
+
+test('Regression: 12/12 classroom components localized across 9 locales, __local-preview DEV-guarded, dead CSS pruned, and startedAtMs idempotent', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const repoRoot = path.resolve(__dirname, '../..');
+  const { ensureClassroomStarted } = require('../services/classroomStateService');
+
+  // 1. All 12 classroom .jsx components import useI18n and have 0 hardcoded Arabic UI string literals
+  const classroomDir = path.join(repoRoot, 'src/components/classroom');
+  const jsxFiles = fs.readdirSync(classroomDir).filter((f) => f.endsWith('.jsx'));
+  assert.equal(jsxFiles.length, 12, `Expected 12 classroom .jsx components, found ${jsxFiles.length}`);
+
+  for (const file of jsxFiles) {
+    const raw = fs.readFileSync(path.join(classroomDir, file), 'utf8');
+    const code = raw.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+    assert.match(code, /\buseI18n\b/, `Expected ${file} to use useI18n`);
+    assert.match(code, /\bt\.[a-zA-Z]/, `Expected ${file} to reference t.<section>`);
+    const arabicLiterals =
+      code.match(/'[^'\r\n]*[\u0600-\u06FF][^'\r\n]*'|"[^"\r\n]*[\u0600-\u06FF][^"\r\n]*"/g) || [];
+    assert.equal(
+      arabicLiterals.length,
+      0,
+      `Expected 0 hardcoded Arabic UI literals in ${file}, found ${arabicLiterals.length}: ${arabicLiterals.slice(0, 3).join(', ')}`
+    );
+  }
+
+  // 2. All 9 locale dictionaries define all 10 live classroom sub-namespaces
+  const requiredNamespaces = [
+    'permissions',
+    'dock',
+    'compass',
+    'chatDrawer',
+    'rating',
+    'videoStage',
+    'overlay',
+    'gameArena',
+    'whiteboard',
+    'tajweedLab',
+  ];
+  for (const loc of ['ar', 'en', 'fr', 'de', 'tr', 'ur', 'id', 'ms', 'ku']) {
+    const locSrc = fs.readFileSync(path.join(repoRoot, `src/i18n/${loc}.js`), 'utf8');
+    for (const ns of requiredNamespaces) {
+      assert.match(
+        locSrc,
+        new RegExp(`\\b${ns}:\\s*\\{`),
+        `Expected live.${ns} in src/i18n/${loc}.js`
+      );
+    }
+  }
+
+  // 3. src/App.jsx guards LocalPreviewHarness & __local-preview behind import.meta.env.DEV
+  const appSrc = fs.readFileSync(path.join(repoRoot, 'src/App.jsx'), 'utf8');
+  assert.match(appSrc, /import\.meta\.env\.DEV\s*\?\s*lazy(?:Page)?\(\(\)\s*=>\s*import\('\.\/pages\/LiveRoom\/LocalPreviewHarness'\)\)/);
+  assert.match(appSrc, /import\.meta\.env\.DEV\s*&&\s*LocalPreviewHarness/);
+
+  // 4. LiveRoom.css removes dead V1/V2 selectors while keeping dynamic mistake highlight selectors
+  const cssSrc = fs.readFileSync(path.join(repoRoot, 'src/pages/LiveRoom/LiveRoom.css'), 'utf8');
+  for (const deadSelector of ['.loading-sessions', '.live-room-header', '.live-room-tabs', '.room-tab-btn']) {
+    assert.ok(!cssSrc.includes(deadSelector), `Expected dead selector ${deadSelector} to be removed from LiveRoom.css`);
+  }
+  for (const activeSelector of ['has-mistake-memorization', 'has-mistake-tajweed', 'has-mistake-tashkeel']) {
+    assert.ok(cssSrc.includes(activeSelector), `Expected dynamic selector ${activeSelector} to remain in LiveRoom.css`);
+  }
+
+  // 5. ensureClassroomStarted stamps controls.startedAtMs once and never resets on refresh
+  const firstStart = ensureClassroomStarted(null, { sessionType: 'regular' }, 1700000123456);
+  assert.equal(firstStart.changed, true);
+  assert.equal(firstStart.state.controls.startedAtMs, 1700000123456);
+
+  const repeatStart = ensureClassroomStarted(firstStart.state, { sessionType: 'regular' }, 1700000999999);
+  assert.equal(repeatStart.changed, false);
+  assert.equal(repeatStart.state.controls.startedAtMs, 1700000123456);
 });

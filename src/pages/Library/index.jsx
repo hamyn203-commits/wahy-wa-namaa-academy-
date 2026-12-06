@@ -540,7 +540,7 @@ export default function LibraryPage() {
       />
       <GlobalHeader />
 
-      <main className="wn-library-shell" dir={dir}>
+      <main id="main-content" tabIndex={-1} className="wn-library-shell" dir={dir}>
         {/* Header Section */}
         <section className="wn-library-hero">
           <div className="page-container wn-library-hero__inner">

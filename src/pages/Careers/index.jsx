@@ -248,7 +248,7 @@ export default function Careers() {
     <>
       <SEOHead page={{ url: '/careers', title: copy.seoTitle, description: copy.seoDesc }} />
       <GlobalHeader />
-      <main className="wn-public-shell" dir={dir}>
+      <main id="main-content" tabIndex={-1} className="wn-public-shell" dir={dir}>
         <section className="wn-public-hero">
           <div className="page-container wn-public-hero__inner">
             <div>

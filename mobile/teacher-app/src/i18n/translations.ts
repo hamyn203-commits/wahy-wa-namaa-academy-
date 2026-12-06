@@ -25,6 +25,7 @@ export const translations = {
     tabs: {
       home: 'الرئيسية',
       sessions: 'الحصص',
+      messages: 'المحادثات',
       students: 'الطلاب',
       homework: 'الواجبات',
       more: 'المزيد',
@@ -318,6 +319,7 @@ export const translations = {
     tabs: {
       home: 'Home',
       sessions: 'Sessions',
+      messages: 'Chats',
       students: 'Students',
       homework: 'Homework',
       more: 'More',

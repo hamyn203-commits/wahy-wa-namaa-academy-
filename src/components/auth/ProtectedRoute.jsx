@@ -8,13 +8,37 @@ import {
 import BrandLogo from '../BrandLogo';
 import SEOHead from '../SEOHead';
 
-function GuardLoader() {
+const GUARD_LOADING_COPY = {
+  ar: 'جاري التحقق من الجلسة...',
+  en: 'Verifying your session...',
+  fr: 'Vérification de votre session...',
+  de: 'Sitzung wird überprüft...',
+  tr: 'Oturumunuz doğrulanıyor...',
+  ur: 'آپ کے سیشن کی تصدیق کی جا رہی ہے...',
+  id: 'Memverifikasi sesi Anda...',
+  ms: 'Mengesahkan sesi anda...',
+  ku: 'پشکنینی دانیشتنەکەت دەکرێت...',
+};
+
+const PORTAL_TITLES = {
+  ar: 'بوابة الأعضاء',
+  en: 'Member Portal',
+  fr: 'Portail des membres',
+  de: 'Mitgliederportal',
+  tr: 'Üye Portalı',
+  ur: 'ممبر پورٹل',
+  id: 'Portal Anggota',
+  ms: 'Portal Ahli',
+  ku: 'دەروازەی ئەندامان',
+};
+
+function GuardLoader({ label }) {
   return (
     <div className="loading-overlay" role="status" aria-live="polite">
       <BrandLogo size={58} />
       <div className="spinner spinner-lg" />
-      <span style={{ color: 'var(--text-secondary)', fontWeight: 600, fontSize: '0.9rem' }}>
-        جاري التحقق من الجلسة...
+      <span style={{ color: 'var(--wn-text-secondary)', fontWeight: 600, fontSize: '0.9rem' }}>
+        {label}
       </span>
     </div>
   );
@@ -22,14 +46,16 @@ function GuardLoader() {
 
 export default function ProtectedRoute({ children, roles = [] }) {
   const { user, isAuthenticated, isLoading } = useAuth();
-  const { locale: uiLocale } = useI18n();
+  const { locale: uiLocale, t } = useI18n();
   const location = useLocation();
   const { locale: paramLocale } = useParams();
-  const activeLocale = paramLocale || uiLocale;
+  const activeLocale = paramLocale || uiLocale || 'ar';
+  const loadingLabel =
+    t?.common?.checkingSession || GUARD_LOADING_COPY[activeLocale] || GUARD_LOADING_COPY.en;
   const noindexHead = (
     <SEOHead
       page={{
-        title: activeLocale === 'ar' ? 'بوابة الأعضاء' : 'Member Portal',
+        title: PORTAL_TITLES[activeLocale] || PORTAL_TITLES.en,
         url: location.pathname,
         noindex: true,
         canonical: false,
@@ -37,7 +63,7 @@ export default function ProtectedRoute({ children, roles = [] }) {
     />
   );
 
-  if (isLoading) return <>{noindexHead}<GuardLoader /></>;
+  if (isLoading) return <>{noindexHead}<GuardLoader label={loadingLabel} /></>;
 
   if (!isAuthenticated || !user) {
     const redirect = encodeURIComponent(`${location.pathname}${location.search}${location.hash}`);

@@ -29,6 +29,42 @@ function amount(payment) {
   return (Number(payment.amountMinor || 0) / 100).toFixed(2) + ' ' + payment.currency;
 }
 
+/**
+ * F02: what the server will compare the paid amount against when it settles.
+ * Returning it to the reviewer prevents an approval from being rejected later
+ * with a raw English error the admin cannot act on.
+ */
+function expectedPayment(payment) {
+  const subscription = payment?.subscription;
+  if (payment?.kind === 'subscription' && subscription && Number.isFinite(Number(subscription.totalAmountMinor))) {
+    return {
+      minor: Number(subscription.totalAmountMinor),
+      currency: subscription.currency || payment.currency,
+      source: 'subscription',
+    };
+  }
+  const course = payment?.course;
+  if (payment?.kind === 'course_enrollment' && course && Number.isFinite(Number(course.price))) {
+    return {
+      minor: Math.round(Number(course.price) * 100),
+      currency: course.currency || payment.currency,
+      source: 'course',
+    };
+  }
+  return null;
+}
+
+function paymentAmountCheck(payment) {
+  const expected = expectedPayment(payment);
+  if (!expected) return null;
+  const paid = Number(payment.amountMinor || 0);
+  return { ...expected, paid, diff: paid - expected.minor };
+}
+
+function formatMinor(minor, currency) {
+  return (Number(minor || 0) / 100).toFixed(2) + ' ' + String(currency || '');
+}
+
 function formatMinorPair(pair = {}) {
   const egp = (Number(pair.EGP || 0) / 100).toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 2 });
   const usd = Number(pair.USD || 0) / 100;
@@ -59,6 +95,7 @@ export default function AdminPayments() {
   const intlLocale = resolveIntlLocale(locale);
   const rejectReasonId = useId();
   const proofNoteId = useId();
+  const approveNoteId = useId();
   const dossierRef = useRef(null);
   const showLoadError = toast.error;
 
@@ -74,23 +111,28 @@ export default function AdminPayments() {
     byMethod: { instapay: 0, mobile_wallet: 0, bank_transfer: 0 },
   });
   const [loading, setLoading] = useState(true);
+  // F19: the queue badge must not shrink when a filter is applied.
+  const [globalCounts, setGlobalCounts] = useState(null);
   const [loadError, setLoadError] = useState('');
   const [working, setWorking] = useState('');
   const [loadingProofId, setLoadingProofId] = useState('');
   const [copiedId, setCopiedId] = useState('');
   const [rejectModal, setRejectModal] = useState(null);
+  const [approveModal, setApproveModal] = useState(null);
   const [proofModal, setProofModal] = useState(null);
 
   const closeProofModal = () => {
-    setProofModal((current) => {
-      if (current?.url) URL.revokeObjectURL(current.url);
-      return null;
-    });
+    // The blob URL is released by the effect below when it actually goes away.
+    setProofModal(null);
   };
 
+  // F21: the cleanup must depend on the blob URL itself, not on the whole modal state.
+  // Keying it on `proofModal` revoked the image on every interaction (zoom, rotate,
+  // typing a note, the first confirm click) while the modal was still open.
+  const proofUrl = proofModal?.url;
   useEffect(() => () => {
-    if (proofModal?.url) URL.revokeObjectURL(proofModal.url);
-  }, [proofModal]);
+    if (proofUrl) URL.revokeObjectURL(proofUrl);
+  }, [proofUrl]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -105,6 +147,7 @@ export default function AdminPayments() {
       const result = await api.get('/api/payments/admin/manual?' + params.toString(), { auth: true });
       setPayments(result.payments || []);
       if (result.summary) setSummary(result.summary);
+      if (result.globalCounts) setGlobalCounts(result.globalCounts);
     } catch (error) {
       const message = error.message || pa.toasts.loadError;
       setLoadError(message);
@@ -187,6 +230,8 @@ export default function AdminPayments() {
             zoom: 1,
             rotate: 0,
             note: payment.manual?.reviewNote || '',
+            confirmApprove: false,
+            rejectError: '',
           };
         });
         return;
@@ -305,14 +350,18 @@ export default function AdminPayments() {
       onChange={handleTabChange}
       onNavigate={handleAdminRoute}
       onLogout={logout}
-      badges={{ payments: summary.counts?.pending || 0 }}
+      badges={{ payments: Number.isFinite(Number(globalCounts?.pending)) ? Number(globalCounts.pending) : (summary.counts?.pending || 0) }}
       search={<AdminQuickDossierHost ref={dossierRef} onChanged={load} />}
     >
       <SEOHead page={{ title: pa.seoTitle, description: pa.seoDesc, noindex: true, canonical: false }} />
       <div className="wn-admin-payment-readable space-y-5">
         <AdminFinanceNavStrip
           active="payments"
-          pendingPaymentsCount={summary.counts?.pending || 0}
+          pendingPaymentsCount={
+            Number.isFinite(Number(globalCounts?.pending))
+              ? Number(globalCounts.pending)
+              : (summary.counts?.pending || 0)
+          }
         />
 
         <div className="flex flex-wrap justify-between items-center gap-3">
@@ -364,10 +413,14 @@ export default function AdminPayments() {
               <Clock3 size={17} className="text-[var(--wn-text-gold)]" aria-hidden="true" />
             </div>
             <strong className="block text-2xl font-extrabold text-[var(--wn-heading)] tabular-nums">
-              {summary.counts?.pending ?? 0}
+              {Number.isFinite(Number(globalCounts?.pending)) ? Number(globalCounts.pending) : (summary.counts?.pending ?? 0)}
             </strong>
             <small className="block text-xs text-[var(--wn-text-secondary)] mt-1 tabular-nums">
-              {formatMinorPair(summary.amountsMinor?.pending)}
+              {hasActiveFilters
+                ? (isRTL
+                    ? `داخل الفلتر الحالي: ${summary.counts?.pending ?? 0}`
+                    : `In current filter: ${summary.counts?.pending ?? 0}`)
+                : formatMinorPair(summary.amountsMinor?.pending)}
             </small>
           </button>
 
@@ -596,6 +649,31 @@ export default function AdminPayments() {
                         </p>
                       ) : null}
 
+                      {/* F02: surface the amount the server will compare against. */}
+                      {(() => {
+                        const check = paymentAmountCheck(payment);
+                        if (!check) return null;
+                        if (check.diff === 0) {
+                          return (
+                            <p className="text-xs text-[var(--wn-text-secondary)]">
+                              {isRTL ? 'المبلغ مطابق للمتوقع: ' : 'Matches expected amount: '}
+                              <strong className="tabular-nums">{formatMinor(check.minor, check.currency)}</strong>
+                            </p>
+                          );
+                        }
+                        return (
+                          <p
+                            role="status"
+                            className="text-xs rounded-lg border border-[var(--wn-status-warn-border)] bg-[var(--wn-status-warn-bg)] text-[var(--wn-status-warn-text)] px-2.5 py-1 font-semibold"
+                          >
+                            <AlertTriangle size={13} className="inline align-[-2px] me-1" aria-hidden="true" />
+                            {isRTL
+                              ? `المبلغ المدفوع ${formatMinor(check.paid, payment.currency)} يخالف المتوقع ${formatMinor(check.minor, check.currency)} — فرق ${formatMinor(check.diff, check.currency)}`
+                              : `Paid ${formatMinor(check.paid, payment.currency)} differs from expected ${formatMinor(check.minor, check.currency)} by ${formatMinor(check.diff, check.currency)}`}
+                          </p>
+                        );
+                      })()}
+
                       <p className="text-sm font-semibold text-[var(--wn-text-primary)]">
                         {payment.kind === 'subscription'
                           ? (subPlanName || payment.subscription?.planKey || pa.card.subDefault)
@@ -720,7 +798,7 @@ export default function AdminPayments() {
                           <button
                             type="button"
                             disabled={Boolean(working)}
-                            onClick={() => review(payment, 'approve')}
+                            onClick={() => setApproveModal({ payment, note: '' })}
                             className="wn-btn wn-btn--primary min-h-[44px] disabled:opacity-50"
                           >
                             {isBusy ? <Loader2 size={16} className="animate-spin" aria-hidden="true" /> : <CheckCircle size={16} aria-hidden="true" />}
@@ -799,6 +877,109 @@ export default function AdminPayments() {
             </div>
           </div>
         ) : null}
+      </Modal>
+
+      {/* F01/A3: approval is a money-moving action — never a single unconfirmed click. */}
+      <Modal
+        isOpen={Boolean(approveModal)}
+        onClose={() => { if (!working) setApproveModal(null); }}
+        title={isRTL ? 'تأكيد اعتماد الدفعة' : 'Confirm Payment Approval'}
+        disableClose={Boolean(working)}
+      >
+        {approveModal ? (() => {
+          const pendingPayment = approveModal.payment;
+          const check = paymentAmountCheck(pendingPayment);
+          return (
+            <div className="space-y-4 text-sm text-[var(--wn-text-secondary)]">
+              <div
+                role="alert"
+                className="rounded-xl border border-[var(--wn-status-warn-border)] bg-[var(--wn-status-warn-bg)] text-[var(--wn-status-warn-text)] p-3 font-semibold"
+              >
+                <AlertTriangle size={16} className="inline align-[-3px] me-1.5" aria-hidden="true" />
+                {isRTL
+                  ? 'إجراء مالي نهائي: سيتم تفعيل الاشتراك/الدورة وتسجيل الإيراد، ولا يمكن التراجع من هذه الشاشة.'
+                  : 'Final financial action: the subscription/course will be activated and revenue recorded. It cannot be undone from this screen.'}
+              </div>
+
+              <dl className="grid grid-cols-1 sm:grid-cols-2 gap-2 rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface)] p-3 text-xs">
+                <div>
+                  <dt className="text-[var(--wn-text-tertiary)]">{isRTL ? 'الطالب' : 'Student'}</dt>
+                  <dd className="font-bold text-[var(--wn-heading)]">{pendingPayment.student?.name || pa.card.studentFallback}</dd>
+                </div>
+                <div>
+                  <dt className="text-[var(--wn-text-tertiary)]">{isRTL ? 'المبلغ المدفوع' : 'Paid amount'}</dt>
+                  <dd className="font-bold text-[var(--wn-emerald)] tabular-nums">{amount(pendingPayment)}</dd>
+                </div>
+                <div>
+                  <dt className="text-[var(--wn-text-tertiary)]">{isRTL ? 'نوع الدفع' : 'Kind'}</dt>
+                  <dd className="font-bold text-[var(--wn-heading)]">
+                    {pendingPayment.kind === 'subscription'
+                      ? (isRTL ? 'اشتراك باقة' : 'Subscription')
+                      : (isRTL ? 'دورة مسجلة' : 'Course')}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[var(--wn-text-tertiary)]">{isRTL ? 'مرجع التحويل' : 'Transfer reference'}</dt>
+                  <dd className="font-mono font-bold text-[var(--wn-heading)]">
+                    {pendingPayment.manual?.transferReference || t.adminPortal.common.dash}
+                  </dd>
+                </div>
+                {check ? (
+                  <div className="sm:col-span-2">
+                    <dt className="text-[var(--wn-text-tertiary)]">{isRTL ? 'المبلغ المتوقع على الخادم' : 'Server-expected amount'}</dt>
+                    <dd className={check.diff === 0 ? 'font-bold text-[var(--wn-heading)] tabular-nums' : 'font-bold text-[var(--wn-status-danger-text)] tabular-nums'}>
+                      {formatMinor(check.minor, check.currency)}
+                      {check.diff === 0
+                        ? (isRTL ? ' — مطابق' : ' — matches')
+                        : (isRTL
+                            ? ` — فرق ${formatMinor(check.diff, check.currency)} (سيُرفض الاعتماد)`
+                            : ` — differs by ${formatMinor(check.diff, check.currency)} (approval will be rejected)`)}
+                    </dd>
+                  </div>
+                ) : null}
+              </dl>
+
+              <div>
+                <label htmlFor={approveNoteId} className="block text-xs font-semibold text-[var(--wn-heading)] mb-1">
+                  {isRTL ? 'ملاحظة المراجعة (اختياري، تُحفظ في سجل التدقيق)' : 'Review note (optional, stored in the audit log)'}
+                </label>
+                <textarea
+                  id={approveNoteId}
+                  rows={2}
+                  value={approveModal.note || ''}
+                  disabled={Boolean(working)}
+                  onChange={(e) => setApproveModal((prev) => (prev ? { ...prev, note: e.target.value } : prev))}
+                  placeholder={isRTL ? 'مثال: مطابق لكشف InstaPay بتاريخ…' : 'e.g. Matched against the InstaPay statement…'}
+                  className="w-full border border-[var(--wn-border-strong)] bg-[var(--wn-surface-soft)] text-[var(--wn-text-primary)] rounded-lg p-2.5 text-sm"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-[var(--wn-border)]">
+                <button
+                  type="button"
+                  disabled={Boolean(working)}
+                  onClick={() => setApproveModal(null)}
+                  className="min-h-[44px] px-4 py-2 text-sm text-[var(--wn-text-secondary)] border border-[var(--wn-border)] rounded-lg disabled:opacity-50"
+                >
+                  {t.adminPortal.common.cancel}
+                </button>
+                <button
+                  type="button"
+                  disabled={Boolean(working)}
+                  onClick={async () => {
+                    const { payment, note } = approveModal;
+                    const ok = await review(payment, 'approve', String(note || '').trim());
+                    if (ok) setApproveModal(null);
+                  }}
+                  className="wn-btn wn-btn--primary min-h-[44px] disabled:opacity-50"
+                >
+                  {working ? <Loader2 size={16} className="animate-spin" aria-hidden="true" /> : <CheckCircle size={16} aria-hidden="true" />}
+                  <span>{isRTL ? 'تأكيد الاعتماد النهائي' : 'Confirm Final Approval'}</span>
+                </button>
+              </div>
+            </div>
+          );
+        })() : null}
       </Modal>
 
       {/* Side-by-Side Interactive Proof Verification & Settlement Modal */}
@@ -892,6 +1073,18 @@ export default function AdminPayments() {
                   <p className="text-2xl font-extrabold text-[var(--wn-emerald)] mt-1 tabular-nums">
                     {amount(proofModal.payment)}
                   </p>
+                  {/* F02: same expected-amount check as the approve dialog. */}
+                  {(() => {
+                    const check = paymentAmountCheck(proofModal.payment);
+                    if (!check || check.diff === 0) return null;
+                    return (
+                      <p role="status" className="mt-1 text-xs font-semibold text-[var(--wn-status-danger-text)] tabular-nums">
+                        {isRTL
+                          ? `المتوقع ${formatMinor(check.minor, check.currency)} — فرق ${formatMinor(check.diff, check.currency)} (سيُرفض الاعتماد)`
+                          : `Expected ${formatMinor(check.minor, check.currency)} — differs by ${formatMinor(check.diff, check.currency)} (approval will be rejected)`}
+                      </p>
+                    );
+                  })()}
                 </div>
 
                 <div className="space-y-2 rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface)] p-3 text-xs">
@@ -936,42 +1129,88 @@ export default function AdminPayments() {
                       rows={2}
                       value={proofModal.note || ''}
                       disabled={isProofWorking}
-                      onChange={(e) => setProofModal((p) => (p ? { ...p, note: e.target.value } : p))}
-                      placeholder={isRTL ? 'مثال: تمت مطابقة التحويل في كشف InstaPay...' : 'e.g. Verified in bank/InstaPay statement...'}
+                      onChange={(e) => setProofModal((p) => (p ? { ...p, note: e.target.value, rejectError: '' } : p))}
+                      placeholder={isRTL ? 'مثال: تمت مطابقة التحويل في كشف InstaPay... (إلزامي عند الرفض)' : 'e.g. Verified in bank/InstaPay statement... (required for rejection)'}
                       className="w-full rounded-lg border border-[var(--wn-border-strong)] bg-[var(--wn-surface)] p-2 text-xs text-[var(--wn-text-primary)]"
                     />
+                    {proofModal.rejectError ? (
+                      <p role="alert" className="text-xs font-semibold text-[var(--wn-status-danger-text)]">
+                        {proofModal.rejectError}
+                      </p>
+                    ) : null}
                   </div>
                 ) : null}
               </div>
 
               <div className="space-y-2 pt-3 border-t border-[var(--wn-border)]">
                 {proofModal.payment?.status === 'pending' ? (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      disabled={isProofWorking}
-                      onClick={async () => {
-                        const ok = await review(proofModal.payment, 'approve', String(proofModal.note || '').trim());
-                        if (ok) closeProofModal();
-                      }}
-                      className="wn-btn wn-btn--primary min-h-[44px] text-xs justify-center disabled:opacity-50"
+                  proofModal.confirmApprove ? (
+                    <div
+                      role="alert"
+                      className="rounded-xl border border-[var(--wn-status-warn-border)] bg-[var(--wn-status-warn-bg)] p-3 space-y-2.5"
                     >
-                      {isProofWorking ? <Loader2 size={15} className="animate-spin" aria-hidden="true" /> : <CheckCircle size={15} aria-hidden="true" />}
-                      <span>{isRTL ? 'اعتماد التحويل الآن' : 'Approve Transfer'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isProofWorking}
-                      onClick={async () => {
-                        const ok = await review(proofModal.payment, 'reject', String(proofModal.note || '').trim());
-                        if (ok) closeProofModal();
-                      }}
-                      className="min-h-[44px] px-3 py-2 rounded-lg bg-[var(--wn-danger)] text-[var(--wn-text-inverse)] text-xs font-bold inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
-                    >
-                      <XCircle size={15} aria-hidden="true" />
-                      <span>{pa.card.reject}</span>
-                    </button>
-                  </div>
+                      <p className="text-xs font-bold text-[var(--wn-status-warn-text)]">
+                        {isRTL
+                          ? `تأكيد الاعتماد النهائي لتحويل ${proofModal.studentName} بمبلغ ${amount(proofModal.payment)}؟ لا يمكن التراجع بعد التسوية.`
+                          : `Confirm final approval of ${amount(proofModal.payment)} for ${proofModal.studentName}? Settlement cannot be undone.`}
+                      </p>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          disabled={isProofWorking}
+                          onClick={async () => {
+                            const ok = await review(proofModal.payment, 'approve', String(proofModal.note || '').trim());
+                            if (ok) closeProofModal();
+                          }}
+                          className="wn-btn wn-btn--primary min-h-[44px] text-xs justify-center disabled:opacity-50"
+                        >
+                          {isProofWorking ? <Loader2 size={15} className="animate-spin" aria-hidden="true" /> : <CheckCircle size={15} aria-hidden="true" />}
+                          <span>{isRTL ? 'تأكيد الاعتماد النهائي' : 'Confirm Final Approval'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isProofWorking}
+                          onClick={() => setProofModal((p) => (p ? { ...p, confirmApprove: false } : p))}
+                          className="wn-btn wn-btn--secondary min-h-[44px] text-xs justify-center disabled:opacity-50"
+                        >
+                          {isRTL ? 'تراجع' : 'Cancel'}
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        disabled={isProofWorking}
+                        onClick={() => setProofModal((p) => (p ? { ...p, confirmApprove: true, rejectError: '' } : p))}
+                        className="wn-btn wn-btn--primary min-h-[44px] text-xs justify-center disabled:opacity-50"
+                      >
+                        <CheckCircle size={15} aria-hidden="true" />
+                        <span>{isRTL ? 'اعتماد التحويل الآن' : 'Approve Transfer'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isProofWorking}
+                        onClick={async () => {
+                          const trimmedNote = String(proofModal.note || '').trim();
+                          if (!trimmedNote) {
+                            const msg = isRTL
+                              ? 'يجب كتابة سبب الرفض في حقل الملاحظة قبل رفض الإيصال.'
+                              : 'Please enter a rejection reason in the note field before rejecting.';
+                            setProofModal((p) => (p ? { ...p, rejectError: msg } : p));
+                            toast.error(msg);
+                            return;
+                          }
+                          const ok = await review(proofModal.payment, 'reject', trimmedNote);
+                          if (ok) closeProofModal();
+                        }}
+                        className="min-h-[44px] px-3 py-2 rounded-lg bg-[var(--wn-danger)] text-[var(--wn-text-inverse)] text-xs font-bold inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
+                      >
+                        <XCircle size={15} aria-hidden="true" />
+                        <span>{pa.card.reject}</span>
+                      </button>
+                    </div>
+                  )
                 ) : null}
 
                 <div className="flex justify-end">

@@ -1,4 +1,4 @@
-import { Eye, RefreshCw, ShieldCheck } from 'lucide-react';
+import { AlertTriangle, Eye, RefreshCw, ShieldCheck } from 'lucide-react';
 import EmptyState from '../../components/shared/EmptyState';
 import Skeleton from '../../components/shared/Skeleton';
 import { useI18n } from '../../i18n';
@@ -8,6 +8,7 @@ import { formatMsg } from './adminFormat';
 export default function TeacherReviewQueue({
   teachers = [],
   loading = false,
+  error = '',
   onRefresh,
   onOpenDossier,
   compact = false,
@@ -59,10 +60,40 @@ export default function TeacherReviewQueue({
           <Skeleton className={compact ? 'h-16 w-full rounded-xl' : 'h-24 w-full rounded-xl'} />
           <Skeleton className={compact ? 'h-16 w-full rounded-xl' : 'h-24 w-full rounded-xl'} />
         </div>
+      ) : error && teachers.length === 0 ? (
+        <div
+          role="alert"
+          className="rounded-xl border border-[var(--wn-status-danger-border)] bg-[var(--wn-status-danger-bg)] text-[var(--wn-status-danger-text)] p-4 flex flex-wrap items-center justify-between gap-3"
+        >
+          <span className="inline-flex items-center gap-2 text-xs font-bold">
+            <AlertTriangle size={16} className="shrink-0" aria-hidden="true" />
+            <span>{error}</span>
+          </span>
+          {onRefresh ? (
+            <button
+              type="button"
+              onClick={onRefresh}
+              disabled={loading}
+              className="min-h-[38px] px-3 py-1.5 rounded-lg bg-[var(--wn-surface)] text-[var(--wn-text-primary)] border border-[var(--wn-border-strong)] text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-50"
+            >
+              <RefreshCw size={13} className={loading ? 'animate-spin' : ''} aria-hidden="true" />
+              <span>{rq.refresh}</span>
+            </button>
+          ) : null}
+        </div>
       ) : teachers.length === 0 ? (
         <EmptyState icon={ShieldCheck} title={rq.emptyTitle} description={rq.emptyDesc} />
       ) : (
         <div className="space-y-3">
+          {error ? (
+            <div
+              role="alert"
+              className="rounded-xl border border-[var(--wn-status-warn-border)] bg-[var(--wn-status-warn-bg)] text-[var(--wn-status-warn-text)] px-3 py-2 text-xs font-semibold flex items-center gap-2"
+            >
+              <AlertTriangle size={14} className="shrink-0" aria-hidden="true" />
+              <span>{error}</span>
+            </div>
+          ) : null}
           {teachers.map((teacher) => (
             <article key={teacher._id} className="border border-[var(--wn-border)] rounded-xl p-4 bg-[var(--wn-surface-soft)]">
               <div className="flex flex-wrap justify-between items-start gap-4">

@@ -5,10 +5,12 @@ const router = express.Router();
 const ContactMessage = require('../models/ContactMessage');
 const { protect, authorize } = require('../middleware/auth');
 const { logAdminAction } = require('../services/adminAudit');
+const { sendEmail, escapeHtml } = require('../services/notificationDispatcher');
+const { linkVisitToLead } = require('../services/analyticsIntel');
 
 router.post('/', async (req, res) => {
   try {
-    const { name, email, phone, subject, message } = req.body;
+    const { name, email, phone, subject, message, visitorId, sessionId } = req.body;
     const cleanName = String(name || '').trim();
     const cleanEmail = String(email || '').trim().toLowerCase();
     const cleanPhone = String(phone || '').trim();
@@ -35,6 +37,21 @@ router.post('/', async (req, res) => {
       subject: cleanSubject,
       message: cleanMessage,
     });
+    try {
+      await linkVisitToLead({
+        visitorId,
+        sessionId,
+        leadType: 'contact',
+        leadId: msg._id,
+        phone: cleanPhone,
+        email: cleanEmail,
+        name: cleanName,
+        req,
+      });
+    } catch (linkError) {
+      console.warn('[analytics] contact identity link failed:', linkError?.message || linkError);
+    }
+
     res.status(201).json({ success: true, message: 'تم إرسال رسالتك بنجاح', id: msg._id });
   } catch (error) {
     res.status(400).json({ error: safeErrorMessage(error, 400) });
@@ -121,14 +138,63 @@ router.put('/:id/reply', protect, authorize('admin'), async (req, res) => {
       { new: true, runValidators: true }
     );
     if (!msg) return res.status(404).json({ error: 'الرسالة غير موجودة' });
-    await logAdminAction({
-      req,
-      action: 'contact_message.replied',
-      entityType: 'contact_message',
-      entityId: msg._id,
-      reason: cleanReply.slice(0, 180),
-    }).catch(() => {});
-    res.json(msg);
+
+    // MSG-01: the reply must actually reach the person who wrote to us. Delivery is
+    // attempted for real and the outcome is reported honestly — never "sent" when
+    // no transport was available.
+    const delivery = { attempted: false, sent: false, provider: 'none' };
+    if (msg.email) {
+      delivery.attempted = true;
+      try {
+        const safeSubject = `رد على رسالتك: ${msg.subject}`;
+        const html = [
+          '<div dir="rtl" style="font-family:Tahoma,Arial,sans-serif;line-height:1.8;color:#14181f">',
+          `<p>السلام عليكم ${escapeHtml(msg.name || '')}،</p>`,
+          '<p>ردّنا على رسالتكم:</p>',
+          `<blockquote style="border-inline-start:3px solid #0f3d2e;padding-inline-start:12px;color:#24443a">${escapeHtml(cleanReply).replace(/\r?\n/g, '<br>')}</blockquote>`,
+          `<p style="color:#6b7280;font-size:12px">رسالتكم الأصلية: ${escapeHtml(msg.subject)}</p>`,
+          '<p>أكاديمية وَحْيٌ وَنَمَاء</p>',
+          '</div>',
+        ].join('');
+        const text = `السلام عليكم ${msg.name || ''},\n\n${cleanReply}\n\n— أكاديمية وَحْيٌ وَنَمَاء`;
+
+        const result = await sendEmail({ to: msg.email, subject: safeSubject, html, text });
+        delivery.sent = Boolean(result?.sent);
+        delivery.provider = String(result?.provider || 'unknown');
+      } catch (mailError) {
+        delivery.sent = false;
+        delivery.provider = 'error';
+        delivery.error = String(mailError?.message || mailError).slice(0, 300);
+      }
+    }
+
+    const deliveryPatch = {
+      replyDeliveryStatus: !delivery.attempted ? 'not_attempted' : (delivery.sent ? 'sent' : 'failed'),
+      replyDeliveryProvider: delivery.provider,
+      replyDeliveryError: delivery.error || '',
+      replyDeliveredAt: delivery.sent ? new Date() : null,
+    };
+    const updated = await ContactMessage.findByIdAndUpdate(msg._id, deliveryPatch, { new: true });
+
+    try {
+      await logAdminAction({
+        req,
+        action: 'contact_message.replied',
+        entityType: 'contact_message',
+        entityId: msg._id,
+        reason: cleanReply.slice(0, 180),
+        metadata: {
+          deliveryStatus: deliveryPatch.replyDeliveryStatus,
+          deliveryProvider: delivery.provider,
+          emailAttempted: delivery.attempted,
+        },
+      });
+    } catch (auditError) {
+      // The reply is already stored; a failed audit must be visible, not silent.
+      console.error('[contact] reply audit write failed:', auditError?.message || auditError);
+    }
+
+    res.json({ ...(updated || msg).toObject(), delivery });
   } catch (error) {
     res.status(400).json({ error: safeErrorMessage(error, 400) });
   }

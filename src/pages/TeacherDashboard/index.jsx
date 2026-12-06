@@ -15,6 +15,8 @@ import { uploadFileDirect } from '../../lib/fileUpload';
 import { apiUrl } from '../../config';
 import { TASK_TYPES } from '../TeacherRegistration/constants';
 import SessionChatModal from '../../components/session/SessionChatModal';
+import AcademyMessenger from '../../components/messenger/AcademyMessenger';
+import { useUnreadChatCount } from '../../components/messenger/MessengerHeaderPill';
 import Modal from '../../components/shared/Modal';
 import EmptyState from '../../components/shared/EmptyState';
 import Skeleton from '../../components/shared/Skeleton';
@@ -34,6 +36,7 @@ import TeacherSchedulePanel from './TeacherSchedulePanel';
 import TeacherAnalyticsPanel from './TeacherAnalyticsPanel';
 import TeacherProfileTab from './TeacherProfileTab';
 import TeacherHomeworkPanel from './TeacherHomeworkPanel';
+import { extractClassroomHarvestSummary } from '../../lib/classroomHarvest';
 
 const SESSION_RATE = 50;
 const WEEK_DAYS = [
@@ -59,6 +62,14 @@ const emptyEval = {
 };
 const emptyHomework = { type: 'memorization', description: '', dueDate: '' };
 
+function fetchLiveClassroomHarvest(sessionId) {
+  if (!sessionId) return Promise.resolve(null);
+  return api
+    .get(`/api/live/sessions/session_${encodeURIComponent(sessionId)}/state`, { auth: true })
+    .then((res) => extractClassroomHarvestSummary(res?.classroomState))
+    .catch(() => null);
+}
+
 function formatMsg(template, vars = {}) {
   return Object.entries(vars).reduce(
     (acc, [k, v]) => acc.replaceAll(`{${k}}`, String(v ?? '')),
@@ -79,6 +90,8 @@ export default function TeacherDashboard() {
   const ForwardChevron = isRTL ? ChevronLeft : ChevronRight;
 
   const [tab, setTab] = useState('overview');
+  const { unreadCount: unreadChatCount } = useUnreadChatCount(Boolean(user));
+  const [messengerTargetId, setMessengerTargetId] = useState('');
   const [profile, setProfile] = useState(null);
   const [stats, setStats] = useState({});
   const [trials, setTrials] = useState([]);
@@ -466,6 +479,17 @@ export default function TeacherDashboard() {
     setEvalModal(session);
     setEvaluation(emptyEval);
     setEvalAyahError('');
+    if (session?._id) {
+      fetchLiveClassroomHarvest(session._id).then((harvest) => {
+        if (!harvest) return;
+        setEvaluation((prev) => ({
+          ...prev,
+          surahRecited: prev.surahRecited || harvest.surahRecited || '',
+          overallNotes: prev.overallNotes || harvest.overallNotes || '',
+          nextHomework: prev.nextHomework || harvest.nextHomework || '',
+        }));
+      });
+    }
     if (session?.type === 'trial' && session?._id) {
       api.get(`/api/trials/by-session/${session._id}`, { auth: true })
         .then((res) => {
@@ -541,7 +565,7 @@ export default function TeacherDashboard() {
 
   useEffect(() => {
     const requestedTab = searchParams.get('tab');
-    const allowedTabs = ['overview', 'requests', 'sessions', 'students', 'homework', 'updates', 'schedule', 'wallet', 'analytics', 'reviews', 'account'];
+    const allowedTabs = ['overview', 'requests', 'sessions', 'messages', 'students', 'homework', 'updates', 'schedule', 'wallet', 'analytics', 'reviews', 'account'];
     if (requestedTab && allowedTabs.includes(requestedTab)) {
       setTab(requestedTab);
     }
@@ -577,6 +601,17 @@ export default function TeacherDashboard() {
           setEvaluation(emptyEval);
           setEvalAyahError('');
           setHomeworkList([]);
+          if (foundEval._id) {
+            fetchLiveClassroomHarvest(foundEval._id).then((harvest) => {
+              if (!harvest) return;
+              setEvaluation((prev) => ({
+                ...prev,
+                surahRecited: prev.surahRecited || harvest.surahRecited || '',
+                overallNotes: prev.overallNotes || harvest.overallNotes || '',
+                nextHomework: prev.nextHomework || harvest.nextHomework || '',
+              }));
+            });
+          }
           if (foundEval.type === 'trial' && foundEval._id) {
             api.get(`/api/trials/by-session/${foundEval._id}`, { auth: true })
               .then((res) => {
@@ -1236,6 +1271,7 @@ export default function TeacherDashboard() {
     { id: 'overview', label: tabsDict.overview || 'الرئيسية', icon: Sparkles },
     { id: 'requests', label: tabsDict.requests || 'الطلبات', icon: ClipboardList, badge: trials.length + pendingRegular.length },
     { id: 'sessions', label: tabsDict.sessions || 'حصصي', icon: Calendar, badge: sessions.length },
+    { id: 'messages', label: tabsDict.messages || (locale === 'ar' ? 'المحادثات' : 'Messages'), icon: MessageSquare, badge: unreadChatCount },
     { id: 'students', label: tabsDict.students || 'طلابي', icon: Users, badge: activeStudents.length },
     { id: 'homework', label: tabsDict.homework || 'الواجبات', icon: BookOpen, badge: tasks.filter((task) => task.status === 'submitted').length },
   ];
@@ -1468,6 +1504,12 @@ export default function TeacherDashboard() {
               isRTL={isRTL}
               t={t}
             />
+
+            {tab === 'messages' && (
+              <div className="mt-4">
+                <AcademyMessenger user={user} initialConversationId={messengerTargetId || searchParams.get('c') || ''} />
+              </div>
+            )}
 
             {tab === 'overview' && (
               <div className="wn-teacher-overview">
@@ -2307,9 +2349,26 @@ export default function TeacherDashboard() {
                           </div>
                         ) : null}
 
-                        <button type="button" onClick={() => openStudent(student)} className="wn-teacher-student-card__open min-h-[44px]">
-                          {st.openProfileBtn || 'فتح الملف التعليمي'} <ForwardChevron size={16} aria-hidden="true" />
-                        </button>
+                        <div className="flex flex-wrap items-center gap-2 mt-2">
+                          <button type="button" onClick={() => openStudent(student)} className="wn-teacher-student-card__open min-h-[44px] flex-1">
+                            {st.openProfileBtn || 'فتح الملف التعليمي'} <ForwardChevron size={16} aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const r = await api.post('/api/chat/conversations/open', {
+                                type: 'direct',
+                                studentId: student._id,
+                              }, { auth: true }).catch(() => null);
+                              if (r?.conversationId) setMessengerTargetId(r.conversationId);
+                              setTab('messages');
+                            }}
+                            className="min-h-[44px] px-3.5 rounded-xl border border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)] text-[var(--wn-badge-emerald-text)] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <MessageSquare size={14} aria-hidden="true" />
+                            <span>{locale === 'ar' ? 'مراسلة' : 'Chat'}</span>
+                          </button>
+                        </div>
                       </article>
                     ))}
                   </div>
@@ -2319,6 +2378,20 @@ export default function TeacherDashboard() {
 
             {tab === 'updates' && (
               <div className="wn-teacher-updates">
+                <div className="mb-3 rounded-2xl border border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)] p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-semibold text-[var(--wn-heading)]">
+                    {locale === 'ar'
+                      ? '💡 نصيحة: يمكنك أيضاً النشر الفوري بالصوت والآيات والـ PDF عبر «قناتك الإرشادية» داخل المحادثات.'
+                      : '💡 Tip: You can also broadcast voice notes, Ayah cards & PDFs in your Messenger Channel.'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setTab('messages')}
+                    className="px-3 py-1.5 rounded-full bg-[var(--wn-emerald)] text-[var(--wn-white)] font-bold cursor-pointer"
+                  >
+                    {locale === 'ar' ? 'فتح المحادثات وقناتي' : 'Open Messenger'}
+                  </button>
+                </div>
                 <div className="wn-teacher-updates__intro">
                   <div>
                     <span>{up.eyebrow || 'رسائل لطلابي'}</span>
@@ -2581,6 +2654,14 @@ export default function TeacherDashboard() {
                 reviewingTaskId={reviewingTaskId}
                 reviewTask={reviewTask}
                 onOpenNewTask={() => setTaskModal(true)}
+                onMessageStudent={async (studentId) => {
+                  const r = await api.post('/api/chat/conversations/open', {
+                    type: 'direct',
+                    studentId,
+                  }, { auth: true }).catch(() => null);
+                  if (r?.conversationId) setMessengerTargetId(r.conversationId);
+                  setTab('messages');
+                }}
                 locale={locale}
                 t={t}
               />

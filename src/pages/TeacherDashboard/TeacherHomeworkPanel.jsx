@@ -23,6 +23,7 @@ export default function TeacherHomeworkPanel({
   reviewingTaskId,
   reviewTask,
   onOpenNewTask,
+  onMessageStudent,
   locale,
   t,
 }) {
@@ -87,6 +88,19 @@ export default function TeacherHomeworkPanel({
                         : (hw.statusPending || 'بانتظار الطالب')}
                   </span>
                 </div>
+
+                {onMessageStudent && task.student?._id ? (
+                  <div className="mt-2">
+                    <button
+                      type="button"
+                      onClick={() => onMessageStudent(task.student._id)}
+                      className="min-h-[38px] px-3 py-1.5 rounded-lg border border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)] text-[var(--wn-badge-emerald-text)] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <MessageSquare size={14} aria-hidden="true" />
+                      <span>{locale === 'ar' ? 'مراسلة الطالب' : 'Message Student'}</span>
+                    </button>
+                  </div>
+                ) : null}
 
                 {task.description ? <p className="wn-teacher-homework-card__description">{task.description}</p> : null}
 

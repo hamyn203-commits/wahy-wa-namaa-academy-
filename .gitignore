@@ -85,6 +85,24 @@ mobile/**/ios/
 *.jks
 *.keystore
 
+# Local audit reports, review artifacts & offline media studios
+.env-check.txt
+audit-reports/
+.taste-skill/
+.ui-review/
+promo-3d/
+marketing/cinema-production-kit/
+marketing/cinema-v2-ramadan-edition/
+marketing/egypt-campaign/
+marketing/master-campaign-egypt/
+marketing/remotion-studio/
+marketing/teachers/
+scripts/build-admin-audit-report.mjs
+scripts/build-findings-index.mjs
+scripts/render-admin-audit-pdf.mjs
+scripts/validate-report-layout.mjs
+
+
 
 
 

@@ -566,19 +566,25 @@ router.put('/admin/payouts/:id/process', protect, authorize('admin'), async (req
     const cleanReceiptUrl = validateHttpsReceiptUrl(receiptUrl);
 
     if (shouldUseMockFinance()) {
-      await logAdminAction({
-        req,
-        action: 'payout_processed',
-        entityType: 'TeacherLedger',
-        entityId: req.params.id,
-        reason: String(notes || '').trim().slice(0, 500) || `معالجة سحب أرباح (${targetStatus})`,
-        metadata: {
-          status: targetStatus,
-          referenceNumber: String(referenceNumber || '').trim().slice(0, 160),
-          receiptUrl: cleanReceiptUrl || '',
-          notes: String(notes || '').trim().slice(0, 500),
-        },
-      }).catch(() => {});
+      try {
+        await logAdminAction({
+          req,
+          action: 'payout_processed',
+          entityType: 'TeacherLedger',
+          entityId: req.params.id,
+          reason: String(notes || '').trim().slice(0, 500) || `معالجة سحب أرباح (${targetStatus})`,
+          metadata: {
+            status: targetStatus,
+            referenceNumber: String(referenceNumber || '').trim().slice(0, 160),
+            receiptUrl: cleanReceiptUrl || '',
+            notes: String(notes || '').trim().slice(0, 500),
+          },
+        });
+      } catch (mockAuditError) {
+        // Mock/demo mode only runs while MongoDB is disconnected, so there is no
+        // ledger to protect — but the failure is surfaced instead of swallowed.
+        console.warn('[finance] mock payout audit write failed:', mockAuditError?.message || mockAuditError);
+      }
 
       return res.json({
         success: true,
@@ -601,23 +607,11 @@ router.put('/admin/payouts/:id/process', protect, authorize('admin'), async (req
       referenceNumber,
       receiptUrl: cleanReceiptUrl,
       notes,
+      req,
     });
 
-    await logAdminAction({
-      req,
-      action: 'payout_processed',
-      entityType: 'TeacherLedger',
-      entityId: payout._id,
-      reason: String(notes || '').trim().slice(0, 500) || `معالجة سحب أرباح (${targetStatus})`,
-      metadata: {
-        status: targetStatus,
-        amount: payout.amount,
-        currency: payout.currency,
-        teacherId: payout.teacher?._id || payout.teacher,
-        payoutMethod: payout.payoutMethod,
-        referenceNumber: payout.referenceNumber,
-      },
-    }).catch(() => {});
+    // The audit record is now written inside the payout transaction (fail-closed),
+    // so no post-commit audit call is needed here.
 
     if (mongoose.connection.readyState === 1) {
       const teacherUserId = payout.teacher?.user?._id || payout.teacher?.user;

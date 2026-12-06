@@ -1,28 +1,40 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" fill="none">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" fill="none">
   <defs>
-    <linearGradient id="wnFavGreen" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#14533e" />
-      <stop offset="55%" stop-color="#0e382b" />
-      <stop offset="100%" stop-color="#08231b" />
+    <radialGradient id="wnBg" cx="50%" cy="40%" r="65%">
+      <stop offset="0%" stop-color="#0E4E3B" />
+      <stop offset="100%" stop-color="#052118" />
+    </radialGradient>
+    <linearGradient id="wnGold" x1="24" y1="14" x2="136" y2="146" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFF2C2" />
+      <stop offset="50%" stop-color="#E4BF6D" />
+      <stop offset="100%" stop-color="#B8862E" />
     </linearGradient>
-    <linearGradient id="wnFavGold" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#dfbe75" />
-      <stop offset="50%" stop-color="#c5a059" />
-      <stop offset="100%" stop-color="#967432" />
+    <linearGradient id="wnLeaf" x1="48" y1="50" x2="112" y2="110" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7AF0DA" />
+      <stop offset="100%" stop-color="#24947C" />
+    </linearGradient>
+    <linearGradient id="wnBook" x1="20" y1="100" x2="140" y2="144" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="100%" stop-color="#E8DFC8" />
     </linearGradient>
   </defs>
-  <!-- Background Shield -->
-  <rect x="2" y="2" width="96" height="96" rx="26" fill="#f7f4ed" stroke="url(#wnFavGold)" stroke-width="2" />
-  
-  <!-- Top 4-point Diamond ✦ -->
-  <path d="M50 8 L53.5 15 L50 22 L46.5 15 Z" fill="url(#wnFavGold)" />
-  
-  <!-- Left Arch (Noon Bowl) -->
-  <path d="M50 28 C45 34 31 47 27 63 C22 79 30 92 46 97 C36 93 30 85 33 73 C35 63 43 51 50 41 Z" fill="url(#wnFavGreen)" />
-  
-  <!-- Right Arch (Waw Loop) -->
-  <path d="M50 28 C55 34 69 47 73 63 C78 79 70 92 54 97 C64 93 70 85 67 73 C65 63 57 51 50 41 Z" fill="url(#wnFavGreen)" />
-  
-  <!-- Interlocking Sprout Core -->
-  <path d="M50 44 C45 49 42 56 43 63 C44 70 49 75 56 74 C63 72 66 66 65 59 C64 53 60 48 54 46 Z M51 52 C54 53 57 56 57 60 C57 64 55 66 52 67 C49 68 46 65 46 62 C46 58 49 54 51 52 Z" fill="url(#wnFavGreen)" />
+
+  <rect x="4" y="4" width="152" height="152" rx="36" fill="url(#wnBg)" stroke="url(#wnGold)" stroke-width="4" />
+
+  <g transform="translate(14 14) scale(0.825)">
+    <path d="M30 98V70C30 47 45 31 80 12C115 31 130 47 130 70V98" stroke="url(#wnGold)" stroke-width="9" stroke-linecap="round" stroke-linejoin="round" />
+    <path d="M39 95V72C39 53 51 40 80 23C109 40 121 53 121 72V95" stroke="#D4AF6B" stroke-opacity="0.7" stroke-width="2.4" stroke-linecap="round" />
+
+    <path d="M80 27L83.8 36L92.8 39.8L83.8 43.6L80 52.6L76.2 43.6L67.2 39.8L76.2 36L80 27Z" fill="url(#wnGold)" />
+
+    <path d="M80 116V62" stroke="url(#wnGold)" stroke-width="5.2" stroke-linecap="round" />
+    <path d="M78 96C58 94 46 82 44 65C63 66 75 77 78 96Z" fill="url(#wnLeaf)" />
+    <path d="M82 101C102 99 114 87 116 70C97 71 85 82 82 101Z" fill="url(#wnLeaf)" />
+    <path d="M79 79C69 75 64 66 66 55C75 59 80 68 79 79Z" fill="url(#wnGold)" opacity="0.95" />
+    <path d="M81 79C91 75 96 66 94 55C85 59 80 68 81 79Z" fill="url(#wnGold)" opacity="0.95" />
+
+    <path d="M22 102C43 99 61 105 80 119C99 105 117 99 138 102V114C117 112 99 118 80 132C61 118 43 112 22 114V102Z" fill="#D4AF6B" opacity="0.9" />
+    <path d="M16 109C39 106 59 113 80 128C101 113 121 106 144 109V127C121 125 101 132 80 148C59 132 39 125 16 127V109Z" fill="url(#wnBook)" />
+    <path d="M80 128V146" stroke="#073528" stroke-width="3.6" stroke-linecap="round" />
+  </g>
 </svg>

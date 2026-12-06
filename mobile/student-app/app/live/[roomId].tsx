@@ -1,7 +1,8 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
+  PermissionsAndroid,
   Platform,
   Pressable,
   ScrollView,
@@ -16,6 +17,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { WebView, WebViewMessageEvent } from 'react-native-webview';
 import { useKeepAwake } from 'expo-keep-awake';
 import { Audio } from 'expo-av';
+import * as ImagePicker from 'expo-image-picker';
 import * as Haptics from 'expo-haptics';
 import { Bell, BookOpen, CheckCircle, PhoneOff, Radio, Sparkles, Star, Trophy } from 'lucide-react-native';
 import { useI18n } from '../../src/i18n/I18nProvider';
@@ -121,7 +123,18 @@ export default function LiveClassroomScreen() {
     let active = true;
     void (async () => {
       try {
-        await Audio.requestPermissionsAsync();
+        await Promise.allSettled([
+          Audio.requestPermissionsAsync(),
+          ImagePicker.requestCameraPermissionsAsync(),
+          ...(Platform.OS === 'android'
+            ? [
+                PermissionsAndroid.requestMultiple([
+                  PermissionsAndroid.PERMISSIONS.CAMERA,
+                  PermissionsAndroid.PERMISSIONS.RECORD_AUDIO,
+                ]),
+              ]
+            : []),
+        ]);
       } catch {
         // non-blocking
       }
@@ -314,7 +327,20 @@ export default function LiveClassroomScreen() {
     }
   };
 
-  const classroomUrl = `${SITE_URL}/${locale}/live/${cleanRoom}`;
+  const allowedOrigins = useMemo(() => {
+    const list = ['https://wahywanamaa.com', 'https://*.wahywanamaa.com', 'about:blank'];
+    try {
+      const parsed = new URL(SITE_URL);
+      if (parsed.origin && !list.includes(parsed.origin)) {
+        list.push(parsed.origin);
+      }
+    } catch {
+      // ignore
+    }
+    return list;
+  }, []);
+
+  const classroomUrl = `${SITE_URL}/${locale}/live/${cleanRoom}?embed=mobile`;
   const injectedAuthJs = token
     ? `try { window.sessionStorage.setItem('wwn_mobile_token', ${JSON.stringify(token)}); } catch (e) {} true;`
     : 'true;';
@@ -559,7 +585,7 @@ export default function LiveClassroomScreen() {
             mediaPlaybackRequiresUserAction={false}
             mediaCapturePermissionGrantType="grantIfSameHostElsePrompt"
             allowsFullscreenVideo
-            originWhitelist={['https://wahywanamaa.com', 'https://*.wahywanamaa.com']}
+            originWhitelist={allowedOrigins}
             onMessage={handleWebViewMessage}
             onError={() => setLoadFailed(true)}
             startInLoadingState

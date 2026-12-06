@@ -51,11 +51,23 @@ app.use(helmet({
   crossOriginResourcePolicy: { policy: 'same-site' },
 }));
 
+/**
+ * Tracking beacons must not consume the page's general request budget.
+ * `/analytics/visit` and `/analytics/event` are guarded by `analyticsIngestLimiter` alone.
+ */
+const isAnalyticsIngestPath = (req) => (
+  req.method === 'POST'
+  && (req.path === '/analytics/visit' || req.path === '/analytics/event')
+);
+
 const generalLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: Number(process.env.RATE_LIMIT_MAX || 450),
   keyGenerator: (req) => `general:${resolveClientIp(req)}`,
-  skip: (req) => req.path === '/health' || req.path === '/readiness' || req.path === '/launch-readiness',
+  skip: (req) => req.path === '/health'
+    || req.path === '/readiness'
+    || req.path === '/launch-readiness'
+    || isAnalyticsIngestPath(req),
   message: { error: 'Too many requests, please try again later.' },
   standardHeaders: true,
   legacyHeaders: false,
@@ -163,7 +175,9 @@ const aiLimiter = rateLimit({
 
 const analyticsIngestLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: Number(process.env.ANALYTICS_INGEST_RATE_LIMIT_MAX || 120),
+  // 600/15min per IP, paired with client-side batching (`POST /analytics/event`).
+  // A single NAT'd office must be able to report normal browsing without drops.
+  max: Number(process.env.ANALYTICS_INGEST_RATE_LIMIT_MAX || 600),
   keyGenerator: (req) => `analytics:${resolveClientIp(req)}`,
   message: { error: 'Too many analytics events.' },
   standardHeaders: true,
@@ -465,6 +479,7 @@ app.use('/api/teachers', require('./routes/teachers'));
 app.use('/api/translate', require('./routes/translate'));
 app.use('/api/sessions', require('./routes/sessions'));
 app.use('/api/sessions/:id/translate', require('./routes/sessionTranslate'));
+app.use('/api/chat', require('./routes/chat'));
 app.use('/api/assessments', require('./routes/assessments'));
 app.use('/api/reviews', require('./routes/reviews'));
 app.use('/api/homework', require('./routes/homework'));

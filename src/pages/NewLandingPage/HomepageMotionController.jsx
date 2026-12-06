@@ -17,6 +17,11 @@ export default function HomepageMotionController() {
       return undefined;
     }
 
+    const hashId = window.location.hash ? decodeURIComponent(window.location.hash.slice(1)) : '';
+    const hashTarget = hashId ? document.getElementById(hashId) : null;
+    const hashSection = hashTarget?.closest?.('.wn-approved-home > section') || null;
+    const hashIndex = hashSection ? sections.indexOf(hashSection) : -1;
+
     const revealObserver = new IntersectionObserver(
       (entries) => {
         entries.forEach((entry) => {
@@ -26,13 +31,28 @@ export default function HomepageMotionController() {
           }
         });
       },
-      { threshold: 0.12, rootMargin: '0px 0px -8% 0px' },
+      { threshold: 0.06, rootMargin: '0px 0px -4% 0px' },
     );
 
+    const initialCutoff = window.innerHeight * 1.08;
     sections.forEach((section, index) => {
-      if (index === 0) section.classList.add('is-visible');
-      else revealObserver.observe(section);
+      const rect = section.getBoundingClientRect();
+      if (index === 0 || rect.top < initialCutoff || (hashIndex >= 0 && index <= hashIndex)) {
+        section.classList.add('is-visible');
+      } else {
+        revealObserver.observe(section);
+      }
     });
+
+    // Ensure keyboard focus (Tab) never lands on an unrevealed section
+    const onFocusIn = (event) => {
+      const focusedSection = event.target?.closest?.('.wn-approved-home > section.wn-motion-ready');
+      if (focusedSection && !focusedSection.classList.contains('is-visible')) {
+        focusedSection.classList.add('is-visible');
+        revealObserver.unobserve(focusedSection);
+      }
+    };
+    root.addEventListener('focusin', onFocusIn);
 
     let rafId = 0;
     const onScroll = () => {
@@ -93,6 +113,7 @@ export default function HomepageMotionController() {
 
     return () => {
       revealObserver.disconnect();
+      root.removeEventListener('focusin', onFocusIn);
       window.removeEventListener('scroll', onScroll);
       cancelAnimationFrame(rafId);
 

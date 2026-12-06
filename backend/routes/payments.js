@@ -32,7 +32,6 @@ const {
   teacherLockedResponse,
 } = require('../utils/studentTeacherLock');
 const { notifyCourseEnrollment, notifyAdmins, notifyUser } = require('../utils/notify');
-const { logAdminAction } = require('../services/adminAudit');
 
 const SUPPORTED_LOCALES = new Set(['ar', 'en', 'fr', 'de', 'tr', 'ur', 'id', 'ms', 'ku']);
 
@@ -51,6 +50,10 @@ function paymentPublicConfig() {
 
 function cleanText(value, max = 180) {
   return String(value || '').trim().slice(0, max);
+}
+
+function escapeRegex(value) {
+  return String(value || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 function normalizeTransferReference(value) {
@@ -420,6 +423,24 @@ router.post('/course/:slug/manual', protect, authorize('student'), async (req, r
       });
     }
 
+    // Analytics bridge: an authenticated payer is an identity at confidence 1.0.
+    try {
+      const { linkVisitToLead } = require('../services/analyticsIntel');
+      await linkVisitToLead({
+        visitorId: req.body?.visitorId,
+        sessionId: req.body?.sessionId,
+        leadType: 'student',
+        leadId: req.user.id,
+        userId: req.user.id,
+        phone: req.user.phone,
+        email: req.user.email,
+        name: req.user.name,
+        req,
+      });
+    } catch (linkError) {
+      console.warn('[analytics] payment identity link failed:', linkError?.message || linkError);
+    }
+
     const course = await Course.findOne({
       slug: req.params.slug,
       status: 'published',
@@ -610,6 +631,24 @@ router.post('/subscription/:id/manual', protect, authorize('student', 'guardian'
         error: 'Manual payment is not configured yet',
         code: 'MANUAL_PAYMENT_NOT_CONFIGURED',
       });
+    }
+
+    // Analytics bridge: an authenticated payer is an identity at confidence 1.0.
+    try {
+      const { linkVisitToLead } = require('../services/analyticsIntel');
+      await linkVisitToLead({
+        visitorId: req.body?.visitorId,
+        sessionId: req.body?.sessionId,
+        leadType: 'student',
+        leadId: req.user.id,
+        userId: req.user.id,
+        phone: req.user.phone,
+        email: req.user.email,
+        name: req.user.name,
+        req,
+      });
+    } catch (linkError) {
+      console.warn('[analytics] payment identity link failed:', linkError?.message || linkError);
     }
 
     const method = manualPayments.getMethod(req.body?.method);
@@ -957,21 +996,87 @@ router.get('/admin/manual', protect, authorize('admin'), async (req, res) => {
 
     const rawQ = String(req.query.q || '').trim().slice(0, 120);
 
-    const query = {
+    const summaryMatch = {
       provider: 'manual',
       kind: kindFilter === 'all' ? { $in: ['course_enrollment', 'subscription'] } : kindFilter,
     };
-    if (status !== 'all') query.status = status;
-    if (methodFilter !== 'all') query['manual.method'] = methodFilter;
+    if (methodFilter !== 'all') summaryMatch['manual.method'] = methodFilter;
 
-    let payments = await Payment.find(query)
+    if (rawQ) {
+      const rx = new RegExp(escapeRegex(rawQ), 'i');
+      const searchOr = [
+        { 'manual.transferReference': rx },
+        { 'manual.method': rx },
+      ];
+      if (mongoose.Types.ObjectId.isValid(rawQ)) {
+        searchOr.push({ _id: new mongoose.Types.ObjectId(rawQ) });
+      }
+
+      const canLookupRefs = mongoose.connection.readyState === 1;
+      const [matchedUsers, matchedCourses, matchedSubs] = await Promise.all([
+        (canLookupRefs || User.find !== mongoose.Model.find)
+          ? User.find({
+              $or: [
+                { name: rx },
+                { email: rx },
+                { phone: rx },
+                { whatsappPhone: rx },
+              ],
+            }).select('_id').limit(250).lean()
+          : [],
+        (canLookupRefs || Course.find !== mongoose.Model.find)
+          ? Course.find({
+              $or: [
+                { slug: rx },
+                { 'title.ar': rx },
+                { 'title.en': rx },
+              ],
+            }).select('_id').limit(250).lean()
+          : [],
+        (canLookupRefs || StudentSubscription.find !== mongoose.Model.find)
+          ? StudentSubscription.find({
+              $or: [
+                { 'pricingSnapshot.nameAr': rx },
+                { 'pricingSnapshot.nameEn': rx },
+                { planKey: rx },
+              ],
+            }).select('_id').limit(250).lean()
+          : [],
+      ]);
+
+      const userIds = (matchedUsers || []).map((doc) => doc._id).filter(Boolean);
+      const courseIds = (matchedCourses || []).map((doc) => doc._id).filter(Boolean);
+      const subIds = (matchedSubs || []).map((doc) => doc._id).filter(Boolean);
+
+      if (userIds.length > 0) {
+        searchOr.push({ student: { $in: userIds } });
+        searchOr.push({ 'manual.submittedBy': { $in: userIds } });
+      }
+      if (courseIds.length > 0) {
+        searchOr.push({ course: { $in: courseIds } });
+      }
+      if (subIds.length > 0) {
+        searchOr.push({ subscription: { $in: subIds } });
+      }
+
+      summaryMatch.$or = searchOr;
+    }
+
+    const query = {
+      ...summaryMatch,
+      ...(status !== 'all' ? { status } : {}),
+    };
+
+    const payments = await Payment.find(query)
       .sort({ createdAt: -1 })
       .limit(150)
       .populate('student', 'name email phone whatsappPhone')
       .populate('course', 'title slug price currency')
       .populate({
         path: 'subscription',
-        select: 'planKey section sessionCount sessionsRemaining status preferredTeacher renewalOf circle pricingSnapshot isScholarship',
+        // F02: the expected subscription amount must be visible to the reviewer so the
+        // proof can be compared against what the server will actually enforce.
+        select: 'planKey section sessionCount sessionsRemaining status preferredTeacher renewalOf circle pricingSnapshot isScholarship totalAmountMinor currency',
         populate: {
           path: 'preferredTeacher',
           select: 'personalInfo user',
@@ -982,28 +1087,6 @@ router.get('/admin/manual', protect, authorize('admin'), async (req, res) => {
       .populate('manual.reviewedBy', 'name email')
       .select('+manual.proofReference');
 
-    if (rawQ) {
-      const needle = rawQ.toLowerCase();
-      payments = payments.filter((p) => {
-        const hay = [
-          p.manual?.transferReference,
-          p.manual?.method,
-          p.student?.name,
-          p.student?.email,
-          p.student?.phone,
-          p.student?.whatsappPhone,
-          p.manual?.submittedBy?.name,
-          p.manual?.submittedBy?.email,
-          p.course?.slug,
-          p.course?.title?.ar,
-          p.course?.title?.en,
-          p.subscription?.pricingSnapshot?.nameAr,
-          p.subscription?.pricingSnapshot?.nameEn,
-        ].filter(Boolean).join(' ').toLowerCase();
-        return hay.includes(needle);
-      });
-    }
-
     const summary = {
       counts: { pending: 0, succeeded: 0, failed: 0, total: 0 },
       amountsMinor: {
@@ -1013,15 +1096,13 @@ router.get('/admin/manual', protect, authorize('admin'), async (req, res) => {
       byMethod: { instapay: 0, mobile_wallet: 0, bank_transfer: 0 },
     };
 
-    const canAggregate = mongoose.connection.readyState === 1 && typeof Payment.aggregate === 'function';
+    const canAggregate = (
+      mongoose.connection.readyState === 1
+      || Payment.aggregate !== mongoose.Model.aggregate
+    ) && typeof Payment.aggregate === 'function';
     if (canAggregate) {
       const agg = await Payment.aggregate([
-        {
-          $match: {
-            provider: 'manual',
-            kind: { $in: ['course_enrollment', 'subscription'] },
-          },
-        },
+        { $match: summaryMatch },
         {
           $group: {
             _id: {
@@ -1070,8 +1151,43 @@ router.get('/admin/manual', protect, authorize('admin'), async (req, res) => {
       }
     }
 
+    // F19: `summary` follows the active filters (required by the H1 server-side search
+    // contract), so the sidebar badge must not read it. `globalCounts` is the
+    // filter-independent queue size and is what the navigation badge uses.
+    const globalMatch = {
+      provider: 'manual',
+      kind: { $in: ['course_enrollment', 'subscription'] },
+    };
+    let globalCounts = { pending: 0, succeeded: 0, failed: 0, total: 0 };
+    const canCountGlobal = (
+      mongoose.connection.readyState === 1
+      || Payment.countDocuments !== mongoose.Model.countDocuments
+    ) && typeof Payment.countDocuments === 'function';
+    if (canCountGlobal) {
+      try {
+        const [gPending, gSucceeded, gFailed, gTotal] = await Promise.all([
+          Payment.countDocuments({ ...globalMatch, status: 'pending' }),
+          Payment.countDocuments({ ...globalMatch, status: 'succeeded' }),
+          Payment.countDocuments({ ...globalMatch, status: 'failed' }),
+          Payment.countDocuments(globalMatch),
+        ]);
+        globalCounts = {
+          pending: Number(gPending) || 0,
+          succeeded: Number(gSucceeded) || 0,
+          failed: Number(gFailed) || 0,
+          total: Number(gTotal) || 0,
+        };
+      } catch (globalCountsError) {
+        // Degraded rather than silently zero: callers can detect the failure.
+        globalCounts = { pending: null, succeeded: null, failed: null, total: null, degraded: true };
+      }
+    } else {
+      globalCounts = { ...summary.counts };
+    }
+
     return res.json({
       summary,
+      globalCounts,
       payments: payments.map((payment) => ({
         id: String(payment._id),
         kind: payment.kind,
@@ -1137,21 +1253,8 @@ router.patch('/admin/manual/:id/review', protect, authorize('admin'), async (req
       adminId: req.user.id,
       action: req.body?.action,
       note: req.body?.note,
-    });
-
-    await logAdminAction({
       req,
-      action: result.paymentStatus === 'succeeded' ? 'payment.manual.approved' : 'payment.manual.rejected',
-      entityType: 'payment',
-      entityId: result.paymentId || req.params.id,
-      reason: String(req.body?.note || '').trim() || (result.paymentStatus === 'succeeded' ? 'اعتماد تحويل يدوي' : 'رفض تحويل يدوي'),
-      metadata: {
-        paymentStatus: result.paymentStatus,
-        studentId: result.studentId ? String(result.studentId) : undefined,
-        subscriptionId: result.subscriptionId ? String(result.subscriptionId) : undefined,
-        courseId: result.courseId ? String(result.courseId) : undefined,
-      },
-    }).catch(() => {});
+    });
 
     let autoPlacement = null;
     if (
@@ -1266,6 +1369,19 @@ router.patch('/admin/manual/:id/review', protect, authorize('admin'), async (req
     }
     if (error.code === 'INVALID_REVIEW_ACTION') {
       return res.status(400).json({ error: safeErrorMessage(error, 400), code: error.code });
+    }
+    if (error.code === 'AUDIT_LOG_REQUIRED') {
+      return res.status(500).json({
+        error: 'Unable to record audit log for manual payment review',
+        code: error.code,
+      });
+    }
+    if (error?.name === 'MongoServerError' || error?.name === 'ValidationError' || error?.status >= 500) {
+      console.error('Manual payment review server failure:', error.message);
+      return res.status(500).json({
+        error: 'Unable to review manual payment',
+        code: error.code || 'MANUAL_PAYMENT_REVIEW_FAILED',
+      });
     }
 
     console.error('Manual payment review failed:', error.message);

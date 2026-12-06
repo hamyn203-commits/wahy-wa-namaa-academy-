@@ -49,7 +49,7 @@ export interface DirectUploadResult {
 }
 
 async function uploadPrivateBlobDirect(params: {
-  purpose: 'payment-proof' | 'support-media';
+  purpose: 'payment-proof' | 'support-media' | 'chat-audio' | 'chat-media';
   uri: string;
   ownerId: string;
   filename: string;
@@ -187,6 +187,63 @@ export async function uploadSupportMediaDirect(params: {
     fileSize: params.fileSize,
     maxBytes: 25 * 1024 * 1024,
     sizeErrorAr: 'حجم الصورة أو الفيديو يجب أن يكون أقل من 25 ميجابايت.',
+  });
+  return { ...uploaded, kind };
+}
+
+export async function uploadChatAudioDirect(params: {
+  uri: string;
+  ownerId: string;
+  mimeType?: string | null;
+  fileSize?: number | null;
+}): Promise<DirectUploadResult> {
+  return uploadPrivateBlobDirect({
+    purpose: 'chat-audio',
+    uri: params.uri,
+    ownerId: params.ownerId,
+    filename: `chat-voice-${Date.now()}.m4a`,
+    mime: 'audio/mp4',
+    ext: '.m4a',
+    fileSize: params.fileSize,
+    maxBytes: 15 * 1024 * 1024,
+    sizeErrorAr: 'حجم الرسالة الصوتية يجب أن يكون أقل من 15 ميجابايت.',
+  });
+}
+
+export async function uploadChatMediaDirect(params: {
+  uri: string;
+  ownerId: string;
+  filename?: string | null;
+  mimeType?: string | null;
+  fileSize?: number | null;
+}): Promise<DirectUploadResult & { kind: 'image' | 'video' | 'pdf' }> {
+  const lowerMime = String(params.mimeType || '').toLowerCase();
+  const lowerUri = params.uri.toLowerCase();
+  if (lowerMime === 'application/pdf' || lowerUri.endsWith('.pdf')) {
+    const uploaded = await uploadPrivateBlobDirect({
+      purpose: 'chat-media',
+      uri: params.uri,
+      ownerId: params.ownerId,
+      filename: params.filename || `doc-${Date.now()}.pdf`,
+      mime: 'application/pdf',
+      ext: '.pdf',
+      fileSize: params.fileSize,
+      maxBytes: 25 * 1024 * 1024,
+      sizeErrorAr: 'حجم ملف PDF يجب أن يكون أقل من 25 ميجابايت.',
+    });
+    return { ...uploaded, kind: 'pdf' };
+  }
+  const { mime, ext, kind } = normalizeSupportMediaMime(params.uri, params.mimeType);
+  const uploaded = await uploadPrivateBlobDirect({
+    purpose: 'chat-media',
+    uri: params.uri,
+    ownerId: params.ownerId,
+    filename: params.filename || `chat-${kind}-${Date.now()}${ext}`,
+    mime,
+    ext,
+    fileSize: params.fileSize,
+    maxBytes: 25 * 1024 * 1024,
+    sizeErrorAr: 'حجم المرفق يجب أن يكون أقل من 25 ميجابايت.',
   });
   return { ...uploaded, kind };
 }

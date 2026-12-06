@@ -5,7 +5,9 @@ const mongoose = require('mongoose');
 const Course = require('../models/Course');
 const Lesson = require('../models/Lesson');
 const Enrollment = require('../models/Enrollment');
+const Payment = require('../models/Payment');
 const objectStorage = require('../services/objectStorage');
+const { logAdminAction } = require('../services/adminAudit');
 const { protect, authorize, attachTeacherProfile } = require('../middleware/auth');
 const { detectCountryFromRequest } = require('../config/geoPricing');
 const { resolveCoursePricing } = require('../config/coursePricing');
@@ -395,13 +397,59 @@ router.put('/:id', protect, attachTeacherProfile, authorize('admin', 'teacher'),
 // @access  Private (Admin)
 router.delete('/:id', protect, authorize('admin'), async (req, res) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ error: 'معرف الدورة غير صالح', code: 'INVALID_COURSE_ID' });
+    }
+
     const course = await Course.findById(req.params.id);
 
     if (!course) {
       return res.status(404).json({ error: 'Course not found' });
     }
 
-    await course.deleteOne();
+    // H-7: this endpoint used to hard-delete a course regardless of the students
+    // enrolled in it, bypassing the guarded admin route. Enrolled students must
+    // never lose their course through this path — archive or unpublish instead.
+    const [enrollmentCount, activePaymentCount] = await Promise.all([
+      Enrollment.countDocuments({ course: course._id, status: { $ne: 'cancelled' } }),
+      Payment.countDocuments({ course: course._id, status: { $in: ['pending', 'succeeded'] } }),
+    ]);
+
+    if (enrollmentCount > 0) {
+      return res.status(409).json({
+        error: 'لا يمكن حذف دورة عليها طلاب مسجّلون. استخدم الأرشفة أو إلغاء النشر بدلاً من الحذف.',
+        code: 'COURSE_HAS_ENROLLMENTS',
+        enrollments: enrollmentCount,
+      });
+    }
+
+    if (activePaymentCount > 0) {
+      return res.status(409).json({
+        error: 'لا يمكن حذف دورة عليها مدفوعات مرتبطة. استخدم الأرشفة أو إلغاء النشر بدلاً من الحذف.',
+        code: 'COURSE_HAS_PAYMENTS',
+        payments: activePaymentCount,
+      });
+    }
+
+    // Fail-closed: never delete content without a durable audit record.
+    await logAdminAction({
+      req,
+      action: 'course.deleted',
+      entityType: 'course',
+      entityId: String(course._id),
+      reason: 'حذف دورة عبر /api/courses',
+      metadata: { slug: course.slug, lessonsRemoved: await Lesson.countDocuments({ course: course._id }) },
+      before: {
+        title: course.title,
+        slug: course.slug,
+        status: course.status,
+        price: course.price,
+        currency: course.currency,
+      },
+    });
+
+    await Lesson.deleteMany({ course: course._id });
+    await Course.findByIdAndDelete(course._id);
 
     res.json({ message: 'Course deleted successfully' });
   } catch (error) {

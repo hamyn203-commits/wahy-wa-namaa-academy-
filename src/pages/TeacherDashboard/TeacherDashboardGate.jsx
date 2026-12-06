@@ -13,7 +13,7 @@ export default function TeacherDashboardGate() {
 
   if (!ready) {
     return (
-      <main
+      <main id="main-content" tabIndex={-1}
         className="min-h-screen bg-[var(--wn-bg)] p-4 sm:p-6 flex items-center justify-center"
         dir={dir}
         role="status"
@@ -51,7 +51,7 @@ export default function TeacherDashboardGate() {
         : (gate.statusPending || 'قيد انتظار مراجعة الإدارة');
 
   return (
-    <main className="min-h-screen bg-[var(--wn-bg)] p-4 sm:p-6 flex items-center justify-center" dir={dir}>
+    <main id="main-content" tabIndex={-1} className="min-h-screen bg-[var(--wn-bg)] p-4 sm:p-6 flex items-center justify-center" dir={dir}>
       <section className="max-w-xl w-full bg-[var(--wn-surface)] rounded-2xl shadow-sm border border-[var(--wn-border)] p-5 sm:p-8">
         <div className="flex items-center gap-3 mb-4">
           {status === 'under-review' || status === 'rejected' ? (

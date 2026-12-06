@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useI18n } from '../../i18n';
+import { getVisitorIdentity } from '../../lib/analytics';
 import { motion } from 'framer-motion';
 import {
   Send,
@@ -573,7 +574,7 @@ export default function Contact() {
     setSubmitError('');
 
     try {
-      await api.post('/api/contact', formData);
+      await api.post('/api/contact', { ...formData, ...getVisitorIdentity() });
       setIsSubmitted(true);
       toast.success(copy.toastSuccess);
       setFormData({ name: '', email: '', phone: '', subject: '', message: '' });
@@ -614,7 +615,7 @@ export default function Contact() {
       />
       <GlobalHeader />
 
-      <main className="wn-public-shell" dir={dir}>
+      <main id="main-content" tabIndex={-1} className="wn-public-shell" dir={dir}>
         <section className="wn-public-hero">
           <div className="page-container wn-public-hero__inner">
             <div>

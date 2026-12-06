@@ -2453,6 +2453,7 @@ router.put('/admin/:id/review', protect, authorize('admin'), async (req, res) =>
       });
     }
 
+    const previousStatus = teacher.status || null;
     teacher.status = statusMap[action];
     teacher.isVerified = action === 'approve';
     teacher.reviewNotes.push({
@@ -2471,7 +2472,7 @@ router.put('/admin/:id/review', protect, authorize('admin'), async (req, res) =>
       entityId: teacher._id,
       reason: note,
       metadata: {
-        previousStatus: req.body.previousStatus || null,
+        previousStatus,
         newStatus: teacher.status,
         readiness: gate.readiness,
       },

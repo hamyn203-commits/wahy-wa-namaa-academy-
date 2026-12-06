@@ -25,6 +25,7 @@ import TeacherAvatar from '../../components/shared/TeacherAvatar';
 import { useI18n } from '../../i18n';
 import { useSEO } from '../../hooks/useSEO';
 import { localizedPath, resolveIntlLocale } from '../../lib/locale';
+import { trackIntent } from '../../lib/analytics';
 import { teacherPublicAudio, teacherPublicImage, teacherPublicVideo } from '../../lib/teacherMedia';
 import { fetchTeacherBundle, getCachedTeacherBundle } from '../../lib/teacherProfileCache';
 import { useAuth } from '../../hooks/useAuth.jsx';
@@ -90,6 +91,7 @@ export default function TeacherProfile() {
         setReviews(bundle.reviews);
         setAvailability(bundle.availability);
         setFetchError(false);
+        trackIntent('teacher_view', { targetId: String(id || '') });
       })
       .catch(() => {
         if (!cancelled) {
@@ -115,6 +117,7 @@ export default function TeacherProfile() {
     : localizedPath('/teachers', locale);
 
   const handleBookTrial = ({ date = '', time = '' } = {}) => {
+    trackIntent('trial_cta', { targetId: `teacher:${String(id || '')}` });
     const query = new URLSearchParams();
     if (date) query.set('date', date);
     if (time) query.set('time', time);
@@ -158,7 +161,7 @@ export default function TeacherProfile() {
     return (
       <>
         <GlobalHeader />
-        <main className="wn-tp-shell py-6 md:py-8" dir={dir} role="status" aria-live="polite">
+        <main id="main-content" tabIndex={-1} className="wn-tp-shell py-6 md:py-8" dir={dir} role="status" aria-live="polite">
           <span className="sr-only">{copy.loadingProfile}</span>
           <div className="page-container space-y-6">
             <Skeleton className="h-5 w-40 rounded-lg" />
@@ -192,7 +195,7 @@ export default function TeacherProfile() {
     return (
       <>
         <GlobalHeader />
-        <main className="wn-tp-shell min-h-[70vh] grid place-items-center px-4" dir={dir}>
+        <main id="main-content" tabIndex={-1} className="wn-tp-shell min-h-[70vh] grid place-items-center px-4" dir={dir}>
           <div className="wn-tp-card max-w-xl w-full p-6 sm:p-8 text-center space-y-3" role="alert">
             <AlertTriangle size={44} className="mx-auto text-[var(--wn-warning)]" aria-hidden="true" />
             <h1 className="text-xl font-black text-[var(--wn-heading)]">{copy.loadErrorTitle}</h1>
@@ -222,7 +225,7 @@ export default function TeacherProfile() {
     return (
       <>
         <GlobalHeader />
-        <main className="wn-tp-shell min-h-[70vh] grid place-items-center px-4" dir={dir}>
+        <main id="main-content" tabIndex={-1} className="wn-tp-shell min-h-[70vh] grid place-items-center px-4" dir={dir}>
           <div className="wn-tp-card max-w-xl w-full p-6 sm:p-8 text-center space-y-3">
             <GraduationCap size={44} className="mx-auto text-[var(--wn-emerald)]" aria-hidden="true" />
             <h1 className="text-xl font-black text-[var(--wn-heading)]">{copy.profileUnavailable}</h1>
@@ -302,7 +305,7 @@ export default function TeacherProfile() {
       }} />
       <GlobalHeader />
 
-      <main className="wn-tp-shell py-5 md:py-8" dir={dir}>
+      <main id="main-content" tabIndex={-1} className="wn-tp-shell py-5 md:py-8" dir={dir}>
         <div className="page-container space-y-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <Link

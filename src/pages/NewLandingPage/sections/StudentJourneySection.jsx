@@ -27,11 +27,11 @@ export default function StudentJourneySection() {
   const currentStage = stages.find((item) => item.step === activeStep) || stages[0];
 
   return (
-    <section className="wn-home-section wn-home-section--ivory" id="journey">
+    <section aria-labelledby="wn-heading-journey" className="wn-home-section wn-home-section--ivory" id="journey">
       <div className="page-container">
         <div className="wn-approved-section-heading">
           <span className="wn-approved-eyebrow">{copy.eyebrow}</span>
-          <h2>{copy.title}</h2>
+          <h2 id="wn-heading-journey">{copy.title}</h2>
           <p>{copy.subtitle}</p>
         </div>
 

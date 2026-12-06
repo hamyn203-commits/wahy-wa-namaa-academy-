@@ -389,7 +389,7 @@ export default function TracksPage() {
       />
       <GlobalHeader />
 
-      <main className="wn-program-shell" dir={dir}>
+      <main id="main-content" tabIndex={-1} className="wn-program-shell" dir={dir}>
         {/* ═══ Hero Section ═══ */}
         <section className="wn-public-hero">
           <div className="absolute inset-0 opacity-10 pointer-events-none" />

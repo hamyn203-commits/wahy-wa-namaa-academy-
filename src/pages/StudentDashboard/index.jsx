@@ -4,7 +4,7 @@ import {
   Calendar, CheckCircle, FileText, Star, Trophy, BookOpen,
   Upload, Clock, Users, X, Award, Video, Gift, Copy, CreditCard,
   Mic, Square, RotateCcw, Send, Sparkles, MoreHorizontal, UserRound, Megaphone,
-  Loader2, RefreshCw
+  Loader2, RefreshCw, MessageCircle
 } from 'lucide-react';
 import { Link as RouterLink } from 'react-router-dom';
 import DashboardLayout, { StatCard } from '../../components/dashboard/DashboardLayout';
@@ -20,6 +20,8 @@ import { localizeInternalHref } from '../../lib/navigation';
 import { apiUrl } from '../../config';
 import StudentTeacherMarketplace from './TeacherMarketplace';
 import SessionChatModal from '../../components/session/SessionChatModal';
+import AcademyMessenger from '../../components/messenger/AcademyMessenger';
+import { useUnreadChatCount } from '../../components/messenger/MessengerHeaderPill';
 import SupportChat, { SupportLauncher } from '../../components/support/SupportChat';
 import EmptyState from '../../components/shared/EmptyState';
 import Modal from '../../components/shared/Modal';
@@ -30,6 +32,7 @@ import { teacherLockFromSubscriptions } from '../../lib/studentTeacherLock';
 import PostTrialRecommendationCard from './PostTrialRecommendationCard';
 import QuranProgressSummary from '../../components/dashboard/QuranProgressSummary';
 import { StudentVoiceFeedbackPlayer } from '../../components/homework/VoiceFeedbackControls';
+import { isSessionRatedLocally } from '../../lib/classroomHarvest';
 
 const emptyReview = { rating: 5, comment: '', wouldContinue: true };
 const emptyBook = { date: '', time: '', notes: '' };
@@ -221,6 +224,9 @@ export default function StudentDashboard() {
   const intlLocale = resolveIntlLocale(locale);
 
   const [requestedTab, setTab] = useState('overview');
+  const { unreadCount: unreadChatCount } = useUnreadChatCount(Boolean(user));
+  const [messengerTargetId, setMessengerTargetId] = useState('');
+  const [messengerDraftPrompt, setMessengerDraftPrompt] = useState('');
   const [profile, setProfile] = useState(null);
   const [stats, setStats] = useState({});
   const [trials, setTrials] = useState([]);
@@ -552,7 +558,7 @@ export default function StudentDashboard() {
 
   useEffect(() => {
     const requestedTab = searchParams.get('tab');
-    const allowedTabs = ['overview', 'discover', 'trials', 'sessions', 'homework', 'teacher-updates', 'evaluations', 'recordings', 'certificates', 'achievements', 'referral', 'account', 'support'];
+    const allowedTabs = ['overview', 'discover', 'trials', 'sessions', 'messages', 'homework', 'teacher-updates', 'evaluations', 'recordings', 'certificates', 'achievements', 'referral', 'account', 'support'];
     if (requestedTab && allowedTabs.includes(requestedTab)) {
       setTab(requestedTab);
     }
@@ -1092,7 +1098,9 @@ export default function StudentDashboard() {
 
   const hasReviewed = (sessionId, sessionObj = null) =>
     Boolean(sessionObj?.myFeedback) ||
-    reviews.some((r) => String(r.session?._id || r.session || '') === String(sessionId));
+    Boolean(sessionObj?.studentFeedback?.rating) ||
+    isSessionRatedLocally(sessionId) ||
+    reviews.some((r) => String(r.session?._id || r.session || r.sessionId || '') === String(sessionId));
 
   const bookingTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const bookingDateKey = (value) => {
@@ -1117,6 +1125,7 @@ export default function StudentDashboard() {
     { id: 'discover', label: tabsT.discover || 'Discover Tutors', icon: BookOpen },
     { id: 'trials', label: tabsT.trials || 'Trial Sessions', icon: Clock, badge: pendingTrials.length + upcomingTrials.length },
     { id: 'sessions', label: tabsT.sessions || 'Sessions', icon: Calendar, badge: upcomingSessions.length + pendingSessions.length },
+    { id: 'messages', label: tabsT.messages || (locale === 'ar' ? 'المحادثات' : 'Messages'), icon: MessageCircle, badge: unreadChatCount },
     { id: 'homework', label: tabsT.homework || 'Homework', icon: FileText, badge: stats.homeworkPending || 0 },
   ].filter((item) => !(teacherLock && item.id === 'discover'));
 
@@ -1532,6 +1541,15 @@ export default function StudentDashboard() {
             />
 
             {tab === 'support' && <SupportChat />}
+            {tab === 'messages' && (
+              <div className="mt-4">
+                <AcademyMessenger
+                  user={user}
+                  initialConversationId={messengerTargetId || searchParams.get('c') || ''}
+                  initialDraftPrompt={messengerDraftPrompt}
+                />
+              </div>
+            )}
 
             {tab === 'overview' && subscriptionsLoaded && (
               <div className="wn-student-overview">
@@ -2293,6 +2311,27 @@ export default function StudentDashboard() {
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
                         <span className={`text-xs px-2.5 py-1 rounded font-semibold ${hwSt.cls}`}>{hwSt.label}</span>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const promptText = locale === 'ar'
+                              ? `السلام عليكم يا شيخنا، لدي استفسار بخصوص واجب: «${hw.title}»`
+                              : `Assalamu Alaikum Ustadh, I have a question regarding homework: "${hw.title}"`;
+                            setMessengerDraftPrompt(promptText);
+                            if (hw.teacherId || hw.teacher?._id) {
+                              const r = await api.post('/api/chat/conversations/open', {
+                                type: 'direct',
+                                teacherId: hw.teacherId || hw.teacher?._id,
+                              }, { auth: true }).catch(() => null);
+                              if (r?.conversationId) setMessengerTargetId(r.conversationId);
+                            }
+                            setTab('messages');
+                          }}
+                          className="min-h-[44px] inline-flex items-center gap-1.5 text-xs px-3 py-2 rounded-lg border border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)] text-[var(--wn-badge-emerald-text)] font-semibold cursor-pointer"
+                        >
+                          <MessageCircle size={13} aria-hidden="true" />
+                          <span>{locale === 'ar' ? 'اسأل معلمك' : 'Ask Tutor'}</span>
+                        </button>
                         {hw.status === 'submitted' && (
                           <button
                             type="button"
@@ -3257,7 +3296,13 @@ function SessionCard({
   const scT = sd.sessionCard || {};
   const intlLocale = resolveIntlLocale(locale);
 
-  const teacherName = session.teacher?.user?.name || session.teacher?.personalInfo?.fullName || scT.tutorFallback || 'Quran Tutor';
+  const teacherName =
+    session.teacher?.user?.name ||
+    session.teacher?.personalInfo?.fullName ||
+    session.teacher?.name ||
+    session.teacherName ||
+    scT.tutorFallback ||
+    'Quran Tutor';
   const isTrial = session.type === 'trial';
   const isGroup = session.type === 'group_circle';
   const isBusy = busySessionId === session._id;

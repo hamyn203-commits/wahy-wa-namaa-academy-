@@ -141,6 +141,36 @@ export function createClientStrokeId(prefix = 'st') {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
 }
 
+function resolveCssVarsInValue(rawValue, rootStyles) {
+  if (!rawValue || typeof rawValue !== 'string' || !rawValue.includes('var(')) {
+    return rawValue;
+  }
+  return rawValue.replace(/var\(\s*(--[a-zA-Z0-9-_]+)\s*(?:,\s*([^)]+))?\)/g, (_, varName, fallback) => {
+    const resolved = rootStyles.getPropertyValue(varName).trim();
+    if (resolved) return resolved;
+    return fallback ? fallback.trim() : 'currentColor';
+  });
+}
+
+function inlineComputedTokensOnSvgClone(clonedSvg) {
+  if (typeof window === 'undefined' || !clonedSvg) return;
+  const rootStyles = getComputedStyle(document.documentElement);
+  const attrsToResolve = ['stroke', 'fill', 'color', 'stop-color'];
+  const nodes = [clonedSvg, ...Array.from(clonedSvg.querySelectorAll('*'))];
+  for (const node of nodes) {
+    for (const attr of attrsToResolve) {
+      const val = node.getAttribute?.(attr);
+      if (val && val.includes('var(')) {
+        node.setAttribute(attr, resolveCssVarsInValue(val, rootStyles));
+      }
+    }
+    const styleAttr = node.getAttribute?.('style');
+    if (styleAttr && styleAttr.includes('var(')) {
+      node.setAttribute('style', resolveCssVarsInValue(styleAttr, rootStyles));
+    }
+  }
+}
+
 /**
  * تصدير لوح السبورة الحالي كصورة PNG نظيفة للمراجعة دون أي مكتبة خارجية
  */
@@ -151,6 +181,7 @@ export function exportSvgBoardAsPng(svgElement, filename = 'wahy-whiteboard.png'
     const cloned = svgElement.cloneNode(true);
     cloned.setAttribute('width', '1000');
     cloned.setAttribute('height', '600');
+    inlineComputedTokensOnSvgClone(cloned);
     const svgString = serializer.serializeToString(cloned);
     const blob = new Blob([svgString], { type: 'image/svg+xml;charset=utf-8' });
     const url = URL.createObjectURL(blob);

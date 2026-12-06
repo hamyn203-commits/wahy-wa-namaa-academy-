@@ -15,7 +15,6 @@ export default function Session360Drawer({
   onOpenTeacher,
   onMessageStudent,
   onTriggerStatusModal,
-  onQuickCompleteGroup,
   onNudgeTeacher,
   onCopyText,
   busyId = '',
@@ -269,7 +268,9 @@ export default function Session360Drawer({
                     <button
                       type="button"
                       disabled={isBusy}
-                      onClick={() => onQuickCompleteGroup?.(session._id, 'attended')}
+                      // OPS-07: closing a session settles money and burns student credits.
+                      // It must pass through the confirmation modal, never fire directly.
+                      onClick={() => onTriggerStatusModal?.(session, 'completed', { resolvePendingAttendanceAs: 'attended' })}
                       className="min-h-[40px] px-3 py-1.5 rounded-lg bg-[var(--wn-emerald)] text-[var(--wn-text-inverse)] text-xs font-bold cursor-pointer disabled:opacity-50"
                     >
                       {dr.resolveAsAttended}
@@ -277,7 +278,7 @@ export default function Session360Drawer({
                     <button
                       type="button"
                       disabled={isBusy}
-                      onClick={() => onQuickCompleteGroup?.(session._id, 'absent')}
+                      onClick={() => onTriggerStatusModal?.(session, 'completed', { resolvePendingAttendanceAs: 'absent' })}
                       className="min-h-[40px] px-3 py-1.5 rounded-lg border border-[var(--wn-border-strong)] bg-[var(--wn-surface)] text-[var(--wn-text-primary)] text-xs font-bold cursor-pointer disabled:opacity-50"
                     >
                       {dr.resolveAsAbsent}

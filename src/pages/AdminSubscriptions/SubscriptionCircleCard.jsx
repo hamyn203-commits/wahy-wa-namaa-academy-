@@ -404,9 +404,21 @@ export default function SubscriptionCircleCard({
                       item.student?.name || ps.awaitingCard.studentFallback
                     )}
                   </td>
-                  <td className="p-2 whitespace-nowrap">{item.sessionCount} {psc.table.sessionUnit}</td>
-                  <td className="p-2 whitespace-nowrap">{item.sessionsUsed}</td>
-                  <td className="p-2 whitespace-nowrap">{item.sessionsRemaining}</td>
+                  {/* F13: a student placed directly in the circle has no subscription
+                      record. Showing "8 / 8" invented a balance that does not exist. */}
+                  {item.hasSubscription === false ? (
+                    <td colSpan={3} className="p-2">
+                      <span className="inline-flex items-center gap-1 rounded-full border border-[var(--wn-status-warn-border)] bg-[var(--wn-status-warn-bg)] px-2 py-0.5 text-xs font-semibold text-[var(--wn-status-warn-text)]">
+                        {isRTL ? 'بدون اشتراك مرتبط' : 'No linked subscription'}
+                      </span>
+                    </td>
+                  ) : (
+                    <>
+                      <td className="p-2 whitespace-nowrap">{item.sessionCount} {psc.table.sessionUnit}</td>
+                      <td className="p-2 whitespace-nowrap">{item.sessionsUsed}</td>
+                      <td className="p-2 whitespace-nowrap">{item.sessionsRemaining}</td>
+                    </>
+                  )}
                   <td className="p-2 whitespace-nowrap">
                     {item.status === 'active' ? psc.table.statusActive : item.status === 'paused' ? psc.table.statusPaused : psc.table.statusWaiting}
                     {circle.roster.some((renewal) => renewal.renewalOf === item._id && renewal.status === 'renewal_queued') ? ` · ${psc.table.renewalPaid}` : ''}

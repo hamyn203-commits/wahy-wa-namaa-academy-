@@ -247,7 +247,7 @@ export default function ResetPassword() {
   };
 
   return (
-    <main className="wn-public-shell min-h-screen grid place-items-center p-4" dir={dir}>
+    <main id="main-content" tabIndex={-1} className="wn-public-shell min-h-screen grid place-items-center p-4" dir={dir}>
       <SEOHead page={{ title: copy.seoTitle, url: '/reset-password', noindex: true }} />
       <div className="wn-public-form-card">
         <div className="wn-public-form-card__header">

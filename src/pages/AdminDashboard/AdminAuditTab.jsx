@@ -29,10 +29,30 @@ const ACTION_LABELS_AR = {
   'contact_message.replied': 'الرد على رسالة تواصل',
   'session-control.viewed': 'استعراض مركز الحصص',
   'session-control.nudge-teacher': 'إرسال تذكير فوري لمعلم',
+  'classroom.room_locked': 'قفل باب غرفة الحلقة',
+  'classroom.room_unlocked': 'فتح باب غرفة الحلقة',
+  'classroom.student_muted': 'كتم فردي لطالب في الحلقة',
+  'classroom.student_unmuted': 'فك الكتم الفردي لطالب',
+  'classroom.student_removed': 'إخراج طالب من الحلقة',
+  'classroom.student_restored': 'إعادة طالب إلى الحلقة',
+  'classroom.mic_policy_changed': 'تغيير سياسة ميكروفون الحلقة',
+  'classroom.camera_policy_changed': 'تغيير سياسة كاميرا الحلقة',
+  'classroom.reciter_turn_changed': 'تغيير دور القارئ في الحلقة',
+  'classroom.whiteboard_delegated': 'تعديل تفويض سبورة الحلقة',
+  'classroom.game_launched': 'إطلاق تحدٍ تفاعلي في الحلقة',
+  'classroom.session_ended': 'إنهاء بث الحلقة المباشرة',
 };
 
 const ENTITY_GROUPS = [
   { id: 'all', ar: 'الكل', en: 'All', match: () => true },
+  {
+    id: 'classroom',
+    ar: 'غرف الحلقات المباشرة',
+    en: 'Live Classrooms',
+    match: (_haystack, entry) =>
+      String(entry?.action || '').startsWith('classroom.') ||
+      String(entry?.entityType || '') === 'live_session',
+  },
   { id: 'teachers', ar: 'المعلمون', en: 'Teachers', match: (t) => String(t).includes('teacher') },
   { id: 'people', ar: 'الطلاب والأسر', en: 'Students & Families', match: (t) => ['student', 'user', 'guardian'].some((k) => String(t).includes(k)) },
   { id: 'finance', ar: 'المالية والاشتراكات', en: 'Finance & Subscriptions', match: (t) => ['payment', 'payout', 'finance', 'subscription', 'circle'].some((k) => String(t).includes(k)) },
@@ -41,7 +61,7 @@ const ENTITY_GROUPS = [
   { id: 'comms', ar: 'الرسائل والتوظيف', en: 'Messages & Careers', match: (t) => ['contact', 'support', 'job', 'donation'].some((k) => String(t).includes(k)) },
 ];
 
-export default function AdminAuditTab({ auditEntries, loading, onRefresh }) {
+export default function AdminAuditTab({ auditEntries, auditTotal = 0, error = '', loading, onRefresh }) {
   const { locale, isRTL, t } = useI18n();
   const ta = t.adminPortal.tabs.audit;
   const intlLocale = resolveIntlLocale(locale);
@@ -53,7 +73,8 @@ export default function AdminAuditTab({ auditEntries, loading, onRefresh }) {
     const activeGroup = ENTITY_GROUPS.find((g) => g.id === entityGroup) || ENTITY_GROUPS[0];
     const term = searchQuery.trim().toLowerCase();
     return auditEntries.filter((entry) => {
-      if (!activeGroup.match(entry.entityType || entry.action || '')) return false;
+      const combinedTarget = `${entry.entityType || ''} ${entry.action || ''}`.trim().toLowerCase();
+      if (!activeGroup.match(combinedTarget, entry)) return false;
       if (!term) return true;
       const arabicLabel = ACTION_LABELS_AR[entry.action] || '';
       return [
@@ -103,9 +124,18 @@ export default function AdminAuditTab({ auditEntries, loading, onRefresh }) {
             <History size={18} aria-hidden="true" />
             <span>{ta.title}</span>
             <span className="text-xs px-2 py-0.5 rounded-full bg-[var(--wn-surface-soft)] border border-[var(--wn-border)] text-[var(--wn-text-secondary)]">
-              {filteredEntries.length}
+              {auditTotal > filteredEntries.length
+                ? `${filteredEntries.length} / ${auditTotal}`
+                : filteredEntries.length}
             </span>
           </h3>
+          {auditTotal > filteredEntries.length ? (
+            <p className="text-xs text-[var(--wn-text-secondary)] mt-1">
+              {isRTL
+                ? `تعرض هذه القائمة ${filteredEntries.length} سجلاً من أصل ${auditTotal} في السجل الكامل.`
+                : `Showing ${filteredEntries.length} of ${auditTotal} audit records.`}
+            </p>
+          ) : null}
           <p className="text-xs text-[var(--wn-text-secondary)] mt-1">{ta.desc}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -153,8 +183,9 @@ export default function AdminAuditTab({ auditEntries, loading, onRefresh }) {
             <button
               key={grp.id}
               type="button"
+              aria-pressed={entityGroup === grp.id}
               onClick={() => setEntityGroup(grp.id)}
-              className={`min-h-[36px] px-3 rounded-lg border text-xs font-bold transition ${
+              className={`min-h-[44px] px-3 rounded-lg border text-xs font-bold transition ${
                 entityGroup === grp.id
                   ? 'bg-[var(--wn-emerald)] text-[var(--wn-text-inverse)] border-[var(--wn-emerald)]'
                   : 'bg-[var(--wn-surface-soft)] text-[var(--wn-text-secondary)] border-[var(--wn-border)] hover:border-[var(--wn-border-strong)]'
@@ -167,13 +198,14 @@ export default function AdminAuditTab({ auditEntries, loading, onRefresh }) {
       </div>
 
       {filteredEntries.length === 0 ? (
-        <EmptyState icon={History} title={ta.empty} />
+        error ? null : <EmptyState icon={History} title={ta.empty} />
       ) : (
         <div className="wn-admin-audit-list">
           {filteredEntries.map((entry) => {
             const readableAction = isRTL && ACTION_LABELS_AR[entry.action]
               ? `${ACTION_LABELS_AR[entry.action]} (${entry.action})`
               : entry.action;
+            const hasDiff = entry.before || entry.after;
             return (
               <div key={entry._id}>
                 <span>
@@ -188,6 +220,20 @@ export default function AdminAuditTab({ auditEntries, loading, onRefresh }) {
                   <strong>{entry.reason || ta.noNote}</strong>
                   <small>{entry.request?.path || ''}</small>
                 </span>
+                {hasDiff ? (
+                  <span className="wn-admin-audit-list__diff">
+                    {entry.before ? (
+                      <small dir="ltr" className="font-mono">
+                        {isRTL ? 'قبل: ' : 'before: '}{JSON.stringify(entry.before).slice(0, 220)}
+                      </small>
+                    ) : null}
+                    {entry.after ? (
+                      <small dir="ltr" className="font-mono">
+                        {isRTL ? 'بعد: ' : 'after: '}{JSON.stringify(entry.after).slice(0, 220)}
+                      </small>
+                    ) : null}
+                  </span>
+                ) : null}
               </div>
             );
           })}

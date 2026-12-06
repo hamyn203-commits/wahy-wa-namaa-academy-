@@ -15,7 +15,7 @@ import {
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { Calendar, Clock, Star, Video, X } from 'lucide-react-native';
+import { Calendar, Clock, MessageCircle, Star, Video, X } from 'lucide-react-native';
 import { useAuth } from '../../src/context/AuthContext';
 import { useI18n } from '../../src/i18n/I18nProvider';
 import { api } from '../../src/lib/api';
@@ -100,6 +100,20 @@ export default function SessionsScreen() {
   const joinLive = (session: SessionItem) => {
     const room = session.roomId || session._id;
     router.push({ pathname: '/live/[roomId]', params: { roomId: room } });
+  };
+
+  const openSessionChat = async (session: SessionItem) => {
+    try {
+      const res = await api.get<{ conversationId?: string }>(
+        `/api/chat/conversations/by-session/${encodeURIComponent(session._id)}`,
+        { auth: true }
+      );
+      if (res.conversationId) {
+        router.push(`/chat/${encodeURIComponent(res.conversationId)}` as never);
+      }
+    } catch {
+      router.push('/(tabs)/messages' as never);
+    }
   };
 
   const openRateModal = (session: SessionItem) => {
@@ -276,6 +290,33 @@ export default function SessionsScreen() {
                   onPress={() => joinLive(item)}
                   style={styles.joinBtn}
                 />
+              ) : null}
+
+              {['accepted', 'scheduled', 'completed'].includes(item.status) ? (
+                <Pressable
+                  onPress={() => void openSessionChat(item)}
+                  style={({ pressed }) => [
+                    {
+                      marginTop: spacing.sm,
+                      minHeight: 42,
+                      borderRadius: radius.md,
+                      borderWidth: 1,
+                      borderColor: colors.borderMint,
+                      backgroundColor: colors.emeraldSoft,
+                      flexDirection: rowDir,
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: 6,
+                    },
+                    pressed && { opacity: 0.85 },
+                  ]}
+                  accessibilityRole="button"
+                >
+                  <MessageCircle size={16} color={colors.emeraldDark} />
+                  <Text style={{ fontFamily: fonts.bold, fontSize: 13, color: colors.emeraldDark }}>
+                    {locale === 'ar' ? 'محادثة المعلم والحلقة' : 'Chat with Tutor'}
+                  </Text>
+                </Pressable>
               ) : null}
 
               {!isGuardian && item.status === 'completed' ? (
