@@ -989,7 +989,7 @@ requireContains(
 requireContains(
   'backend/services/adminAudit.js',
   'admin audit metadata must filter obvious secret/reference fields',
-  /\['reference',\s*'url',\s*'token',\s*'password',\s*'secret'\]/
+  /SENSITIVE_KEY_FRAGMENTS\s*=\s*\[[\s\S]{0,300}'proofreference'[\s\S]{0,200}'token'[\s\S]{0,120}'password'[\s\S]{0,120}'secret'[\s\S]{0,600}normalized\s*===\s*'url'/
 );
 requireContains(
   'backend/services/teacherReview.js',
@@ -1191,7 +1191,7 @@ requireContains(
 requireContains(
   'backend/middleware/userRateLimit.js',
   'per-user rate limiter must key by authenticated actor or IP fallback',
-  /userRateLimiter[\s\S]{0,600}USER_RATE_LIMIT_EXCEEDED/
+  /userRateLimiter\s*=\s*rateLimit\([\s\S]{0,500}extractActorKey\(req\)[\s\S]{0,700}USER_RATE_LIMIT_EXCEEDED/
 );
 requireContains(
   'backend/middleware/correlationId.js',
@@ -1204,9 +1204,9 @@ requireContains(
   /function\s+maskPII\s*\(/
 );
 requireContains(
-  'backend/routes/payments.js',
-  'manual payment admin review must write an append-only audit log entry',
-  /payment\.manual\.approved[\s\S]{0,120}payment\.manual\.rejected/
+  'backend/services/manualPaymentSettlement.js',
+  'manual payment admin review must write an append-only transactional audit log entry',
+  /logAdminAction\(\{[\s\S]{0,260}payment\.manual\.approved[\s\S]{0,120}payment\.manual\.rejected[\s\S]{0,800}session/
 );
 
 // Backend Wave 2 (036, 050, 091, 092, 103, 158):
