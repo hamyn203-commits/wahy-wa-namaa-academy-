@@ -37,6 +37,8 @@ const {
   processTeacherPayout,
 } = require('../services/teacherFinance');
 const { settleSubscriptionUsageForSession } = require('../services/subscriptionUsage');
+const SubscriptionUsage = require('../models/SubscriptionUsage');
+const { overlaps } = require('../services/sessionScheduling');
 const { assertGenderAndAgeCompatibility } = require('../utils/safeguarding');
 const { normalizePhone, syntheticPhoneEmail } = require('../utils/phone');
 
@@ -158,6 +160,20 @@ function settleCount(promise) {
     })
   );
 }
+
+/**
+ * Proactive operational alerts for the command center strip.
+ * Read-only: the cron job is what persists/sends the daily digest.
+ */
+router.get('/ops-digest', protect, authorize('admin'), async (_req, res) => {
+  try {
+    const { buildOperationalDigest } = require('../services/opsDigest');
+    const digest = await buildOperationalDigest();
+    return res.json({ success: true, ...digest });
+  } catch (error) {
+    return res.status(500).json({ error: 'تعذر تحميل التنبيهات التشغيلية حالياً' });
+  }
+});
 
 router.get('/command-center', protect, authorize('admin'), async (req, res) => {
   if (isMockMode && !isDBConnected()) {
@@ -853,7 +869,7 @@ router.put('/session-control/:id/status', protect, authorize('admin'), async (re
         session.earnings.amount = (session.type === 'group_circle' && attendedCount === 0)
           ? 0
           : (session.earnings.amount || sessionRate);
-        session.earnings.status = session.earnings.status || 'pending';
+        session.earnings.status = session.earnings.status === 'paid' ? 'paid' : 'pending';
         if (typeof session.validate === 'function') {
           await session.validate();
         }
@@ -960,6 +976,420 @@ router.put('/session-control/:id/status', protect, authorize('admin'), async (re
   } catch (error) {
     console.error('Admin session-control status update error:', error);
     return res.status(400).json({ error: 'تعذر تحديث حالة الحصة حالياً' });
+  }
+});
+
+/**
+ * Runs `work` inside one Mongo transaction when available. Every sensitive admin
+ * action below writes its audit row FIRST inside this scope, so a failed audit
+ * leaves exactly zero modifications behind.
+ */
+function canStartAdminTransaction() {
+  if (typeof mongoose.startSession !== 'function') return false;
+  if (mongoose.startSession !== mongoose.Mongoose?.prototype?.startSession) return true;
+  return mongoose.connection?.readyState === 1;
+}
+
+function attachAdminSession(query, dbSession) {
+  if (dbSession && query && typeof query.session === 'function') {
+    return query.session(dbSession);
+  }
+  return query;
+}
+
+async function runAdminTransaction(work) {
+  if (!canStartAdminTransaction()) {
+    return work(null);
+  }
+  const session = await mongoose.startSession();
+  try {
+    let output;
+    await session.withTransaction(async () => {
+      output = await work(session);
+    });
+    return output;
+  } finally {
+    await session.endSession();
+  }
+}
+
+/**
+ * OPS-06 — administrative reschedule. Moves a pending/accepted session to a new
+ * future slot after checking the teacher's calendar, and resets its reminders.
+ */
+router.post('/session-control/:id/reschedule', protect, authorize('admin'), async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ error: 'معرّف الحصة غير صالح' });
+    }
+
+    const reason = String(req.body?.reason || '').trim();
+    if (reason.length < 10) {
+      return res.status(400).json({
+        error: 'سبب إعادة الجدولة إلزامي (10 أحرف على الأقل)',
+        code: 'RESCHEDULE_REASON_REQUIRED',
+      });
+    }
+
+    const nextStart = new Date(req.body?.scheduledAt);
+    if (Number.isNaN(nextStart.getTime()) || nextStart.getTime() <= Date.now()) {
+      return res.status(400).json({
+        error: 'الموعد الجديد يجب أن يكون تاريخاً صالحاً في المستقبل',
+        code: 'INVALID_SCHEDULE_TIME',
+      });
+    }
+
+    const requestedDuration = req.body?.duration === undefined
+      ? null
+      : Number(req.body.duration);
+    if (requestedDuration !== null && (!Number.isFinite(requestedDuration) || requestedDuration < 15 || requestedDuration > 180)) {
+      return res.status(400).json({
+        error: 'مدة الحصة يجب أن تكون بين 15 و180 دقيقة',
+        code: 'INVALID_SESSION_DURATION',
+      });
+    }
+
+    const session = await Session.findById(req.params.id);
+    if (!session) return res.status(404).json({ error: 'الحصة غير موجودة' });
+
+    if (!['pending', 'accepted'].includes(session.status)) {
+      return res.status(409).json({
+        error: 'لا يمكن إعادة جدولة إلا الحصص المعلقة أو المقبولة',
+        code: 'SESSION_NOT_RESCHEDULABLE',
+        currentStatus: session.status,
+      });
+    }
+
+    const nextDuration = requestedDuration !== null
+      ? Math.round(requestedDuration)
+      : Math.max(15, Number(session.duration) || 60);
+
+    // Teacher calendar conflict.
+    if (session.teacher) {
+      const candidates = await Session.find({
+        _id: { $ne: session._id },
+        teacher: session.teacher,
+        status: { $in: ['pending', 'accepted'] },
+        scheduledAt: {
+          $gte: new Date(nextStart.getTime() - 180 * 60 * 1000),
+          $lte: new Date(nextStart.getTime() + 180 * 60 * 1000),
+        },
+      }).select('_id scheduledAt duration').limit(20).lean();
+
+      const clash = candidates.find((row) => overlaps(
+        nextStart,
+        nextDuration,
+        row.scheduledAt,
+        row.duration
+      ));
+      if (clash) {
+        return res.status(409).json({
+          error: 'الموعد الجديد يتعارض مع حصة أخرى لنفس المعلم',
+          code: 'TEACHER_SLOT_CONFLICT',
+          conflictSessionId: String(clash._id),
+        });
+      }
+    }
+
+    const before = {
+      scheduledAt: session.scheduledAt,
+      duration: session.duration,
+      status: session.status,
+    };
+
+    const result = await runAdminTransaction(async (dbSession) => {
+      // FAIL-CLOSED: the audit row is the first write of the transaction.
+      let auditEntry;
+      try {
+        auditEntry = await logAdminAction({
+          req,
+          action: 'session-control.rescheduled',
+          entityType: 'session',
+          entityId: String(session._id),
+          reason,
+          metadata: {
+            teacherId: session.teacher ? String(session.teacher) : null,
+            studentId: session.student ? String(session.student) : null,
+          },
+          before,
+          after: { scheduledAt: nextStart, duration: nextDuration, status: session.status },
+          session: dbSession,
+        });
+      } catch (auditError) {
+        if (auditError && typeof auditError === 'object' && !auditError.code) {
+          auditError.code = 'AUDIT_LOG_REQUIRED';
+        }
+        throw auditError;
+      }
+      if (!auditEntry && mongoose.connection.readyState === 1) {
+        const err = new Error('Reschedule audit record could not be written');
+        err.code = 'AUDIT_LOG_REQUIRED';
+        throw err;
+      }
+
+      const update = {
+        $set: {
+          scheduledAt: nextStart,
+          duration: nextDuration,
+          // New slot → notifications must fire again.
+          'reminders.dayBeforeSent': false,
+          'reminders.halfHourSent': false,
+        },
+        $unset: {
+          'reminders.dayBeforeSentAt': 1,
+        },
+      };
+      await Session.updateOne({ _id: session._id }, update, dbSession ? { session: dbSession } : undefined);
+
+      return { scheduledAt: nextStart, duration: nextDuration };
+    });
+
+    return res.json({
+      success: true,
+      sessionId: String(session._id),
+      before,
+      after: { ...result, status: session.status },
+      remindersReset: true,
+    });
+  } catch (error) {
+    const status = error?.code === 'AUDIT_LOG_REQUIRED' ? 500 : 400;
+    return res.status(status).json({
+      error: error?.code === 'AUDIT_LOG_REQUIRED'
+        ? 'تعذر تسجيل إعادة الجدولة — لم يُطبَّق أي تغيير'
+        : safeErrorMessage(error, status),
+      ...(error?.code ? { code: error.code } : {}),
+    });
+  }
+});
+
+/**
+ * OPS-09 — reverse a session that was completed by mistake.
+ * Restores the student's credit and appends a reversing ledger entry (the original
+ * earning is never deleted: the ledger is append-only).
+ */
+router.post('/session-control/:id/reverse-completion', protect, authorize('admin'), async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ error: 'معرّف الحصة غير صالح' });
+    }
+
+    const targetStatus = String(req.body?.targetStatus || '').trim();
+    if (!['accepted', 'cancelled', 'no-show'].includes(targetStatus)) {
+      return res.status(400).json({
+        error: 'الحالة البديلة يجب أن تكون accepted أو cancelled أو no-show',
+        code: 'INVALID_TARGET_STATUS',
+      });
+    }
+
+    const reason = String(req.body?.reason || '').trim();
+    if (reason.length < 15) {
+      return res.status(400).json({
+        error: 'سبب عكس الإغلاق إلزامي (15 حرفاً على الأقل)',
+        code: 'REVERSE_REASON_REQUIRED',
+      });
+    }
+
+    if (String(req.body?.confirmationText || '').trim().toUpperCase() !== 'REVERSE') {
+      return res.status(400).json({
+        error: 'عكس الإغلاق يتطلب تأكيداً صريحاً بكتابة REVERSE',
+        code: 'REVERSE_CONFIRMATION_REQUIRED',
+      });
+    }
+
+    const session = await Session.findById(req.params.id);
+    if (!session) return res.status(404).json({ error: 'الحصة غير موجودة' });
+
+    if (session.status !== 'completed') {
+      return res.status(409).json({
+        error: 'لا يمكن عكس الإغلاق إلا لحصة مكتملة',
+        code: 'SESSION_NOT_COMPLETED',
+        currentStatus: session.status,
+      });
+    }
+
+    const now = new Date();
+    const before = {
+      status: session.status,
+      earningsAmount: Number(session.earnings?.amount || 0),
+      earningsStatus: session.earnings?.status || null,
+    };
+
+    const result = await runAdminTransaction(async (dbSession) => {
+      const opts = dbSession ? { session: dbSession } : undefined;
+
+      // FAIL-CLOSED: audit first.
+      let auditEntry;
+      try {
+        auditEntry = await logAdminAction({
+          req,
+          action: 'session-control.completion-reversed',
+          entityType: 'session',
+          entityId: String(session._id),
+          reason,
+          metadata: {
+            targetStatus,
+            teacherId: session.teacher ? String(session.teacher) : null,
+            studentId: session.student ? String(session.student) : null,
+          },
+          before,
+          after: { status: targetStatus, earningsStatus: 'cancelled' },
+          session: dbSession,
+        });
+      } catch (auditError) {
+        if (auditError && typeof auditError === 'object' && !auditError.code) {
+          auditError.code = 'AUDIT_LOG_REQUIRED';
+        }
+        throw auditError;
+      }
+      if (!auditEntry && mongoose.connection.readyState === 1) {
+        const err = new Error('Completion reversal audit record could not be written');
+        err.code = 'AUDIT_LOG_REQUIRED';
+        throw err;
+      }
+
+      // 1) Restore student credits for every usage row of this session.
+      const usages = await attachAdminSession(
+        SubscriptionUsage.find({
+          session: session._id,
+          outcome: { $ne: 'reversed' },
+        }).limit(200),
+        dbSession
+      );
+
+      let reversedSubscriptions = 0;
+      for (const usage of usages) {
+        if (usage.outcome === 'consumed') {
+          const subscription = await attachAdminSession(
+            StudentSubscription.findById(usage.subscription),
+            dbSession
+          );
+          if (subscription) {
+            const used = Math.max(0, Number(subscription.sessionsUsed || 0) - 1);
+            const remaining = Number(subscription.sessionsRemaining || 0) + 1;
+            const setFields = { sessionsUsed: used, sessionsRemaining: remaining };
+
+            const restoredCircleId = subscription.circle || usage.circle || null;
+            if (subscription.status === 'completed') {
+              const isPrivatePlan = String(subscription.planKey || '').startsWith('private');
+              setFields.status = (restoredCircleId || isPrivatePlan || subscription.startedAt)
+                ? 'active'
+                : 'awaiting_placement';
+              if (restoredCircleId && !subscription.circle) {
+                setFields.circle = restoredCircleId;
+              }
+            }
+            const update = { $set: setFields };
+            if (subscription.status === 'completed') update.$unset = { completedAt: 1 };
+
+            await StudentSubscription.updateOne({ _id: subscription._id }, update, opts);
+            const canRestoreCircleRoster = mongoose.connection?.readyState === 1
+              || GroupCircle.updateOne !== mongoose.Model?.updateOne;
+            if (subscription.status === 'completed' && restoredCircleId && subscription.student && canRestoreCircleRoster) {
+              await Promise.all([
+                GroupCircle.updateOne(
+                  { _id: restoredCircleId },
+                  { $addToSet: { students: subscription.student } },
+                  opts
+                ),
+                User.updateOne(
+                  { _id: subscription.student },
+                  { $set: { circle: restoredCircleId } },
+                  opts
+                ),
+              ]);
+            }
+            reversedSubscriptions += 1;
+          }
+        }
+
+        await SubscriptionUsage.updateOne(
+          { _id: usage._id },
+          {
+            $set: {
+              outcome: 'reversed',
+              reason: 'completion_reversed',
+              reversedAt: now,
+              reversedBy: req.user.id,
+            },
+          },
+          opts
+        );
+      }
+
+      // 2) Append-only financial reversal for the teacher (cycle-aware so a
+      // reopened session that is later taught for real can still earn cleanly).
+      let ledgerReversed = false;
+      const earningQuery = TeacherLedger.findOne({
+        session: session._id,
+        type: 'session_earning',
+        status: 'completed',
+      });
+      const earning = await attachAdminSession(
+        typeof earningQuery?.sort === 'function' ? earningQuery.sort({ createdAt: -1 }) : earningQuery,
+        dbSession
+      );
+
+      if (earning && Number(earning.amount) > 0) {
+        const cycleSuffix = earning.idempotencyKey && earning.idempotencyKey.includes(':r')
+          ? earning.idempotencyKey.slice(earning.idempotencyKey.indexOf(':r'))
+          : '';
+        const reversalKey = `reversal:session:${session._id}${cycleSuffix}`;
+        const existingReversal = await attachAdminSession(
+          TeacherLedger.findOne({ idempotencyKey: reversalKey }),
+          dbSession
+        );
+        if (!existingReversal) {
+          try {
+            await TeacherLedger.create([{
+              teacher: earning.teacher,
+              type: 'deduction',
+              amount: earning.amount,
+              currency: earning.currency,
+              status: 'completed',
+              session: session._id,
+              attendeesCount: earning.attendeesCount || 0,
+              notes: reason,
+              description: 'قيد عكسي لعكس إغلاق حصة مكتملة بالخطأ',
+              processedBy: req.user.id,
+              processedAt: now,
+              idempotencyKey: reversalKey,
+            }], dbSession ? { session: dbSession } : undefined);
+            ledgerReversed = true;
+          } catch (ledgerError) {
+            if (ledgerError?.code !== 11000) throw ledgerError;
+            // Concurrent reversal already wrote it — idempotent success.
+          }
+        }
+      }
+
+      // 3) Mark the session itself.
+      const sessionUpdate = {
+        $set: {
+          status: targetStatus,
+          'earnings.status': 'cancelled',
+          ...(targetStatus === 'cancelled' ? { cancellationReason: reason.slice(0, 500) } : {}),
+        },
+      };
+      await Session.updateOne({ _id: session._id }, sessionUpdate, opts);
+
+      return { reversedSubscriptions, ledgerReversed, usages: usages.length };
+    });
+
+    return res.json({
+      success: true,
+      sessionId: String(session._id),
+      before,
+      after: { status: targetStatus, earningsStatus: 'cancelled' },
+      ...result,
+    });
+  } catch (error) {
+    const status = error?.code === 'AUDIT_LOG_REQUIRED' ? 500 : 400;
+    return res.status(status).json({
+      error: error?.code === 'AUDIT_LOG_REQUIRED'
+        ? 'تعذر تسجيل عكس الإغلاق — لم يُطبَّق أي تغيير'
+        : safeErrorMessage(error, status),
+      ...(error?.code ? { code: error.code } : {}),
+    });
   }
 });
 
@@ -1119,7 +1549,11 @@ router.get('/stats', protect, authorize('admin'), async (req, res) => {
 
     // CMD-01: `totalEarnings` is the teachers' cost, not the academy's revenue.
     // Collected revenue is the money actually settled through Payment.
+    // F03 follow-up: a partially refunded payment still left real money in the
+    // treasury, so revenue must be GROSS − REFUNDED, never "succeeded only".
     const revenueByCurrency = { EGP: 0, USD: 0 };
+    const grossRevenueByCurrency = { EGP: 0, USD: 0 };
+    const refundedByCurrency = { EGP: 0, USD: 0 };
     const canAggregatePayments = (
       mongoose.connection.readyState === 1
       || Payment.aggregate !== mongoose.Model.aggregate
@@ -1127,17 +1561,34 @@ router.get('/stats', protect, authorize('admin'), async (req, res) => {
     if (canAggregatePayments) {
       try {
         const revenueAgg = await Payment.aggregate([
-          { $match: { status: 'succeeded' } },
-          { $group: { _id: '$currency', totalMinor: { $sum: '$amountMinor' } } },
+          { $match: { status: { $in: ['succeeded', 'partially_refunded', 'refunded'] } } },
+          {
+            $group: {
+              _id: '$currency',
+              grossMinor: { $sum: '$amountMinor' },
+              refundedMinor: { $sum: { $ifNull: ['$refundedAmountMinor', 0] } },
+              netMinor: {
+                $sum: {
+                  $max: [0, { $subtract: ['$amountMinor', { $ifNull: ['$refundedAmountMinor', 0] }] }],
+                },
+              },
+            },
+          },
         ]);
         for (const row of revenueAgg || []) {
           const currency = row?._id === 'USD' ? 'USD' : 'EGP';
-          revenueByCurrency[currency] = Math.round(Number(row?.totalMinor) || 0) / 100;
+          grossRevenueByCurrency[currency] = Math.round(Number(row?.grossMinor) || 0) / 100;
+          refundedByCurrency[currency] = Math.round(Number(row?.refundedMinor) || 0) / 100;
+          revenueByCurrency[currency] = Math.round(Number(row?.netMinor) || 0) / 100;
         }
       } catch (revenueError) {
         // Degraded: expose null rather than a fake zero.
         revenueByCurrency.EGP = null;
         revenueByCurrency.USD = null;
+        grossRevenueByCurrency.EGP = null;
+        grossRevenueByCurrency.USD = null;
+        refundedByCurrency.EGP = null;
+        refundedByCurrency.USD = null;
       }
     }
 
@@ -1154,6 +1605,8 @@ router.get('/stats', protect, authorize('admin'), async (req, res) => {
       totalEarnings: completedAgg[0]?.totalEarnings || 0,
       totalTeacherEarnings: completedAgg[0]?.totalEarnings || 0,
       revenueByCurrency,
+      grossRevenueByCurrency,
+      refundedByCurrency,
     });
   } catch (error) {
     res.status(500).json({ error: safeErrorMessage(error, 500) });

@@ -372,7 +372,17 @@ async function ensureSessionEarning({
 
   await ensureLegacyOpeningEntries(teacherId);
 
-  const idempotencyKey = `session:${sessionId}:earning`;
+  let priorReversals = 0;
+  if (mongoose.connection?.readyState === 1 && Boolean(mongoose.connection?.db) && typeof TeacherLedger.countDocuments === 'function') {
+    priorReversals = await TeacherLedger.countDocuments({
+      session: sessionId,
+      type: 'deduction',
+      idempotencyKey: { $regex: `^reversal:session:${String(sessionId)}` },
+    });
+  }
+  const idempotencyKey = priorReversals > 0
+    ? `session:${sessionId}:earning:r${priorReversals}`
+    : `session:${sessionId}:earning`;
 
   try {
     return await TeacherLedger.findOneAndUpdate(

@@ -6,6 +6,8 @@ const Teacher = require('../models/Teacher');
 const Session = require('../models/Session');
 const User = require('../models/User');
 const Payment = require('../models/Payment');
+const StudentSubscription = require('../models/StudentSubscription');
+const Enrollment = require('../models/Enrollment');
 const { SUPPORTED_CURRENCIES } = require('../utils/paymentIntegrity');
 const { logAdminAction } = require('../services/adminAudit');
 const { notifyUser } = require('../utils/notify');
@@ -342,31 +344,50 @@ router.get('/admin/overview', protect, authorize('admin'), async (req, res) => {
       else expatriateAttendees += row.count || 0;
     }
 
-    // Calculate collected revenue from total successful payments for subscriptions and courses (Payment with status 'succeeded')
+    // Collected revenue = money that actually entered the treasury.
+    // F03 follow-up: `partially_refunded` / `refunded` payments still carry the
+    // un-refunded remainder, so the honest figure is gross − refunded.
     const paymentAgg = await Payment.aggregate([
       {
         $match: {
-          status: 'succeeded',
+          status: { $in: ['succeeded', 'partially_refunded', 'refunded'] },
           kind: { $in: ['subscription', 'course_enrollment'] },
         },
       },
       {
         $group: {
           _id: '$currency',
-          totalMinor: { $sum: '$amountMinor' },
+          grossMinor: { $sum: '$amountMinor' },
+          refundedMinor: { $sum: { $ifNull: ['$refundedAmountMinor', 0] } },
+          netMinor: {
+            $sum: {
+              $max: [0, { $subtract: ['$amountMinor', { $ifNull: ['$refundedAmountMinor', 0] }] }],
+            },
+          },
         },
       },
     ]);
 
     const revenueMinor = Object.fromEntries(SUPPORTED_CURRENCIES.map((c) => [c, 0]));
+    const grossMinorByCurrency = Object.fromEntries(SUPPORTED_CURRENCIES.map((c) => [c, 0]));
+    const refundedMinorByCurrency = Object.fromEntries(SUPPORTED_CURRENCIES.map((c) => [c, 0]));
     for (const item of paymentAgg) {
       const curr = item._id ? String(item._id).toUpperCase() : 'EGP';
-      revenueMinor[curr] = (revenueMinor[curr] || 0) + (Number(item.totalMinor) || 0);
+      revenueMinor[curr] = (revenueMinor[curr] || 0) + (Number(item.netMinor) || 0);
+      grossMinorByCurrency[curr] = (grossMinorByCurrency[curr] || 0) + (Number(item.grossMinor) || 0);
+      refundedMinorByCurrency[curr] = (refundedMinorByCurrency[curr] || 0) + (Number(item.refundedMinor) || 0);
     }
     const revenue = Object.fromEntries(
       Object.entries(revenueMinor).map(([curr, minor]) => [curr, fromMinor(minor)])
     );
+    const grossCollected = Object.fromEntries(
+      Object.entries(grossMinorByCurrency).map(([curr, minor]) => [curr, fromMinor(minor)])
+    );
+    const totalRefunded = Object.fromEntries(
+      Object.entries(refundedMinorByCurrency).map(([curr, minor]) => [curr, fromMinor(minor)])
+    );
 
+    // These two feed netIncome; they must be the NET figures.
     const grossRevenueEGP = revenue.EGP || 0;
     const grossRevenueUSD = revenue.USD || 0;
 
@@ -475,6 +496,13 @@ router.get('/admin/overview', protect, authorize('admin'), async (req, res) => {
         totalCompletedSessions,
       },
       revenue,
+      // Back-compat name kept truthful: `revenue` is now NET of refunds.
+      grossCollected,
+      totalRefunded,
+      netCollected: {
+        EGP: revenue.EGP || 0,
+        USD: revenue.USD || 0,
+      },
       teacherDues,
       netIncome: {
         EGP: netIncomeEGP,
@@ -824,6 +852,220 @@ router.post('/admin/deduction', protect, authorize('admin'), async (req, res) =>
       ...(error?.code ? { code: error.code } : {}),
       ...(error?.details ? { details: error.details } : {}),
     });
+  }
+});
+
+/**
+ * Financial reconciliation — the answer to "does the money in the treasury equal
+ * what we owe teachers, and if not, where exactly is the gap?".
+ * Every number is in MINOR units, per currency, never summed across currencies.
+ */
+router.get('/admin/reconciliation', protect, authorize('admin'), async (req, res) => {
+  try {
+    const canAggregate = (Model) => (
+      mongoose.connection.readyState === 1
+      || Model.aggregate !== mongoose.Model.aggregate
+    ) && typeof Model.aggregate === 'function';
+
+    const [paymentAgg, ledgerAgg] = await Promise.all([
+      canAggregate(Payment)
+        ? Payment.aggregate([
+          { $match: { status: { $in: ['succeeded', 'partially_refunded', 'refunded'] } } },
+          {
+            $group: {
+              _id: '$currency',
+              grossMinor: { $sum: '$amountMinor' },
+              refundedMinor: { $sum: { $ifNull: ['$refundedAmountMinor', 0] } },
+              count: { $sum: 1 },
+            },
+          },
+        ]).catch(() => [])
+        : [],
+      canAggregate(TeacherLedger)
+        ? TeacherLedger.aggregate([
+          {
+            $group: {
+              _id: { currency: '$currency', type: '$type', status: '$status', teacher: '$teacher' },
+              totalMinor: { $sum: { $round: [{ $multiply: ['$amount', 100] }, 0] } },
+            },
+          },
+        ]).catch(() => [])
+        : [],
+    ]);
+
+    const empty = () => ({
+      payments: { grossMinor: 0, refundedMinor: 0, netCollectedMinor: 0, count: 0 },
+      teacherLedger: {
+        sessionEarningsMinor: 0,
+        bonusesMinor: 0,
+        adjustmentsMinor: 0,
+        deductionsMinor: 0,
+        netTeacherLiabilityMinor: 0,
+        payoutsCompletedMinor: 0,
+        payoutsPendingMinor: 0,
+        unpaidAvailableMinor: 0,
+      },
+      platformNetMarginMinor: 0,
+    });
+
+    const byCurrency = { EGP: empty(), USD: empty() };
+
+    for (const row of paymentAgg) {
+      const curr = row._id === 'USD' ? 'USD' : 'EGP';
+      const gross = Number(row.grossMinor) || 0;
+      const refunded = Number(row.refundedMinor) || 0;
+      byCurrency[curr].payments.grossMinor += gross;
+      byCurrency[curr].payments.refundedMinor += refunded;
+      byCurrency[curr].payments.netCollectedMinor += Math.max(0, gross - refunded);
+      byCurrency[curr].payments.count += Number(row.count) || 0;
+    }
+
+    // Per-teacher buckets keep one teacher's debt from hiding another's surplus.
+    const perTeacher = new Map();
+    for (const row of ledgerAgg) {
+      const curr = row._id?.currency === 'USD' ? 'USD' : 'EGP';
+      const type = row._id?.type;
+      const status = row._id?.status;
+      const teacher = String(row._id?.teacher || 'unassigned');
+      const minor = Number(row.totalMinor) || 0;
+      const key = `${teacher}:${curr}`;
+      if (!perTeacher.has(key)) perTeacher.set(key, { teacherId: teacher, curr, earned: 0, deducted: 0, withdrawn: 0, pending: 0 });
+      const bucket = perTeacher.get(key);
+      if (['session_earning', 'bonus', 'adjustment'].includes(type) && status === 'completed') bucket.earned += minor;
+      if (type === 'deduction' && status === 'completed') bucket.deducted += minor;
+      if (type === 'payout' && status === 'completed') bucket.withdrawn += minor;
+      if (type === 'payout' && (status === 'pending' || status === 'processing')) bucket.pending += minor;
+
+      const ledger = byCurrency[curr].teacherLedger;
+      if (type === 'session_earning' && status === 'completed') ledger.sessionEarningsMinor += minor;
+      if (type === 'bonus' && status === 'completed') ledger.bonusesMinor += minor;
+      if (type === 'adjustment' && status === 'completed') ledger.adjustmentsMinor += minor;
+      if (type === 'deduction' && status === 'completed') ledger.deductionsMinor += minor;
+      if (type === 'payout' && status === 'completed') ledger.payoutsCompletedMinor += minor;
+      if (type === 'payout' && (status === 'pending' || status === 'processing')) ledger.payoutsPendingMinor += minor;
+    }
+
+    for (const bucket of perTeacher.values()) {
+      const ledger = byCurrency[bucket.curr].teacherLedger;
+      const net = bucket.earned - bucket.deducted;
+      ledger.netTeacherLiabilityMinor += net;
+      // Clamped per teacher: an overdrawn wallet never cancels a positive one.
+      ledger.unpaidAvailableMinor += Math.max(0, net - bucket.withdrawn - bucket.pending);
+    }
+
+    for (const curr of Object.keys(byCurrency)) {
+      const entry = byCurrency[curr];
+      entry.platformNetMarginMinor = entry.payments.netCollectedMinor - entry.teacherLedger.netTeacherLiabilityMinor;
+    }
+
+    /* ------------------------------ discrepancy detectors ------------------ */
+
+    const discrepancies = {
+      completedSessionsWithoutEarning: { count: 0, items: [] },
+      refundedPaymentsWithActiveAccess: { count: 0, items: [] },
+      negativeTeacherWallets: { count: 0, items: [] },
+    };
+
+    const canQuery = (Model, method = 'find') => (
+      mongoose.connection.readyState === 1
+      || Model[method] !== mongoose.Model[method]
+    ) && typeof Model[method] === 'function';
+
+    // 1) Completed sessions that should have paid a teacher but have no ledger row.
+    if (canQuery(Session, 'find')) {
+      try {
+        const candidates = await Session.find({
+          type: { $in: ['regular', 'group_circle'] },
+          status: 'completed',
+          'earnings.amount': { $gt: 0 },
+          'earnings.status': { $ne: 'cancelled' },
+        }).select('_id teacher earnings scheduledAt type').limit(500).lean();
+
+        if (candidates.length) {
+          const paidSessionIds = await TeacherLedger.distinct('session', {
+            session: { $in: candidates.map((row) => row._id) },
+            type: 'session_earning',
+          });
+          const paid = new Set(paidSessionIds.map(String));
+          const missing = candidates.filter((row) => !paid.has(String(row._id)));
+          discrepancies.completedSessionsWithoutEarning.count = missing.length;
+          discrepancies.completedSessionsWithoutEarning.items = missing.slice(0, 10).map((row) => ({
+            sessionId: String(row._id),
+            type: row.type,
+            scheduledAt: row.scheduledAt,
+            earningsAmount: Number(row.earnings?.amount || 0),
+          }));
+        }
+      } catch (error) {
+        discrepancies.completedSessionsWithoutEarning.degraded = true;
+      }
+    }
+
+    // 2) Fully refunded payments whose subscription/enrollment is still active.
+    if (canQuery(Payment, 'find')) {
+      try {
+        const refunded = await Payment.find({ status: 'refunded' })
+          .select('student subscription course refunds refundedAt currency')
+          .limit(300)
+          .lean();
+        const activeSubs = refunded.filter((p) => p.subscription).map((p) => p.subscription);
+        const activeCourses = refunded.filter((p) => p.course).map((p) => p.course);
+        const [liveSubs, liveEnrollments] = await Promise.all([
+          activeSubs.length
+            ? StudentSubscription.find({ _id: { $in: activeSubs }, status: { $in: ['active', 'placed', 'paused'] } }).select('_id').lean()
+            : [],
+          activeCourses.length
+            ? Enrollment.find({ course: { $in: activeCourses }, status: 'active' }).select('_id course student').lean()
+            : [],
+        ]);
+        const liveSubIds = new Set(liveSubs.map((row) => String(row._id)));
+        const liveCourseIds = new Set(liveEnrollments.map((row) => String(row.course)));
+        const offenders = refunded.filter((p) => (
+          (p.subscription && liveSubIds.has(String(p.subscription)))
+          || (p.course && liveCourseIds.has(String(p.course)))
+        ));
+        discrepancies.refundedPaymentsWithActiveAccess.count = offenders.length;
+        discrepancies.refundedPaymentsWithActiveAccess.items = offenders.slice(0, 10).map((p) => ({
+          paymentId: String(p._id),
+          currency: p.currency,
+          refundedAt: p.refundedAt,
+          subscriptionId: p.subscription ? String(p.subscription) : null,
+          courseId: p.course ? String(p.course) : null,
+        }));
+      } catch (error) {
+        discrepancies.refundedPaymentsWithActiveAccess.degraded = true;
+      }
+    }
+
+    // 3) Teachers whose wallet is overdrawn (deductions beyond earnings).
+    for (const bucket of perTeacher.values()) {
+      const net = bucket.earned - bucket.deducted;
+      const available = net - bucket.withdrawn - bucket.pending;
+      if (available < 0) {
+        discrepancies.negativeTeacherWallets.count += 1;
+        if (discrepancies.negativeTeacherWallets.items.length < 10) {
+          discrepancies.negativeTeacherWallets.items.push({
+            teacherId: String(bucket.teacherId || ''),
+            currency: bucket.curr,
+            availableMinor: available,
+          });
+        }
+      }
+    }
+
+    const totalDiscrepancies = Object.values(discrepancies)
+      .reduce((sum, entry) => sum + (Number(entry.count) || 0), 0);
+
+    return res.json({
+      success: true,
+      generatedAt: new Date().toISOString(),
+      currency: byCurrency,
+      discrepancies,
+      totalDiscrepancies,
+      status: totalDiscrepancies === 0 ? 'matched' : 'attention_required',
+    });
+  } catch (error) {
+    return res.status(500).json({ error: 'تعذر تحميل المطابقة المالية حالياً' });
   }
 });
 

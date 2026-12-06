@@ -983,7 +983,7 @@ router.post('/subscription/:id/manual', protect, authorize('student', 'guardian'
 router.get('/admin/manual', protect, authorize('admin'), async (req, res) => {
   try {
     const requestedStatus = String(req.query.status || 'pending').trim().toLowerCase();
-    const allowedStatuses = new Set(['pending', 'succeeded', 'failed', 'all']);
+    const allowedStatuses = new Set(['pending', 'succeeded', 'failed', 'refunded', 'partially_refunded', 'all']);
     const status = allowedStatuses.has(requestedStatus) ? requestedStatus : 'pending';
 
     const requestedMethod = String(req.query.method || 'all').trim().toLowerCase();
@@ -1088,10 +1088,13 @@ router.get('/admin/manual', protect, authorize('admin'), async (req, res) => {
       .select('+manual.proofReference');
 
     const summary = {
-      counts: { pending: 0, succeeded: 0, failed: 0, total: 0 },
+      counts: { pending: 0, succeeded: 0, failed: 0, refunded: 0, partially_refunded: 0, total: 0 },
       amountsMinor: {
         pending: { EGP: 0, USD: 0 },
         succeeded: { EGP: 0, USD: 0 },
+        // F03 follow-up: never lose the un-refunded remainder of a payment.
+        netCollected: { EGP: 0, USD: 0 },
+        refunded: { EGP: 0, USD: 0 },
       },
       byMethod: { instapay: 0, mobile_wallet: 0, bank_transfer: 0 },
     };
@@ -1112,6 +1115,7 @@ router.get('/admin/manual', protect, authorize('admin'), async (req, res) => {
             },
             count: { $sum: 1 },
             totalMinor: { $sum: '$amountMinor' },
+            refundedMinor: { $sum: { $ifNull: ['$refundedAmountMinor', 0] } },
           },
         },
       ]).catch(() => []);
@@ -1122,12 +1126,19 @@ router.get('/admin/manual', protect, authorize('admin'), async (req, res) => {
         const m = row._id?.method;
         const cnt = Number(row.count) || 0;
         const minor = Number(row.totalMinor) || 0;
-        if (st === 'pending' || st === 'succeeded' || st === 'failed') {
+        const refundedMinor = Number(row.refundedMinor) || 0;
+        if (['pending', 'succeeded', 'failed', 'refunded', 'partially_refunded'].includes(st)) {
           summary.counts[st] += cnt;
           summary.counts.total += cnt;
         }
-        if (st === 'pending' || st === 'succeeded') {
-          summary.amountsMinor[st][curr] = (summary.amountsMinor[st][curr] || 0) + minor;
+        if (st === 'pending') {
+          summary.amountsMinor.pending[curr] = (summary.amountsMinor.pending[curr] || 0) + minor;
+        }
+        if (['succeeded', 'partially_refunded', 'refunded'].includes(st)) {
+          const netMinor = Math.max(0, minor - refundedMinor);
+          summary.amountsMinor.succeeded[curr] = (summary.amountsMinor.succeeded[curr] || 0) + netMinor;
+          summary.amountsMinor.netCollected[curr] = (summary.amountsMinor.netCollected[curr] || 0) + netMinor;
+          summary.amountsMinor.refunded[curr] = (summary.amountsMinor.refunded[curr] || 0) + refundedMinor;
         }
         if (m && summary.byMethod[m] !== undefined && st === 'pending') {
           summary.byMethod[m] += cnt;
@@ -1138,12 +1149,20 @@ router.get('/admin/manual', protect, authorize('admin'), async (req, res) => {
         const st = p.status;
         const curr = p.currency === 'USD' ? 'USD' : 'EGP';
         const m = p.manual?.method;
-        if (st === 'pending' || st === 'succeeded' || st === 'failed') {
+        if (['pending', 'succeeded', 'failed', 'refunded', 'partially_refunded'].includes(st)) {
           summary.counts[st] += 1;
           summary.counts.total += 1;
         }
-        if (st === 'pending' || st === 'succeeded') {
-          summary.amountsMinor[st][curr] += Number(p.amountMinor) || 0;
+        if (st === 'pending') {
+          summary.amountsMinor.pending[curr] += Number(p.amountMinor) || 0;
+        }
+        if (['succeeded', 'partially_refunded', 'refunded'].includes(st)) {
+          const grossMinor = Number(p.amountMinor) || 0;
+          const refundedMinor = Math.max(0, Number(p.refundedAmountMinor) || 0);
+          const netMinor = Math.max(0, grossMinor - refundedMinor);
+          summary.amountsMinor.succeeded[curr] += netMinor;
+          summary.amountsMinor.netCollected[curr] += netMinor;
+          summary.amountsMinor.refunded[curr] += refundedMinor;
         }
         if (m && summary.byMethod[m] !== undefined && st === 'pending') {
           summary.byMethod[m] += 1;
@@ -1158,28 +1177,40 @@ router.get('/admin/manual', protect, authorize('admin'), async (req, res) => {
       provider: 'manual',
       kind: { $in: ['course_enrollment', 'subscription'] },
     };
-    let globalCounts = { pending: 0, succeeded: 0, failed: 0, total: 0 };
+    let globalCounts = { pending: 0, succeeded: 0, failed: 0, refunded: 0, partially_refunded: 0, total: 0 };
     const canCountGlobal = (
       mongoose.connection.readyState === 1
       || Payment.countDocuments !== mongoose.Model.countDocuments
     ) && typeof Payment.countDocuments === 'function';
     if (canCountGlobal) {
       try {
-        const [gPending, gSucceeded, gFailed, gTotal] = await Promise.all([
+        const [gPending, gSucceeded, gFailed, gRefunded, gPartially, gTotal] = await Promise.all([
           Payment.countDocuments({ ...globalMatch, status: 'pending' }),
           Payment.countDocuments({ ...globalMatch, status: 'succeeded' }),
           Payment.countDocuments({ ...globalMatch, status: 'failed' }),
+          Payment.countDocuments({ ...globalMatch, status: 'refunded' }),
+          Payment.countDocuments({ ...globalMatch, status: 'partially_refunded' }),
           Payment.countDocuments(globalMatch),
         ]);
         globalCounts = {
           pending: Number(gPending) || 0,
           succeeded: Number(gSucceeded) || 0,
           failed: Number(gFailed) || 0,
+          refunded: Number(gRefunded) || 0,
+          partially_refunded: Number(gPartially) || 0,
           total: Number(gTotal) || 0,
         };
       } catch (globalCountsError) {
         // Degraded rather than silently zero: callers can detect the failure.
-        globalCounts = { pending: null, succeeded: null, failed: null, total: null, degraded: true };
+        globalCounts = {
+          pending: null,
+          succeeded: null,
+          failed: null,
+          refunded: null,
+          partially_refunded: null,
+          total: null,
+          degraded: true,
+        };
       }
     } else {
       globalCounts = { ...summary.counts };
@@ -1194,6 +1225,10 @@ router.get('/admin/manual', protect, authorize('admin'), async (req, res) => {
         status: payment.status,
         amountMinor: payment.amountMinor,
         currency: payment.currency,
+        // F03 — refund visibility is part of the payment contract, not a guess.
+        refundedAmountMinor: Number(payment.refundedAmountMinor) || 0,
+        refundedAt: payment.refundedAt || null,
+        refundCount: Array.isArray(payment.refunds) ? payment.refunds.length : 0,
         provider: payment.provider,
         createdAt: payment.createdAt,
         settledAt: payment.settledAt || null,
@@ -1392,6 +1427,40 @@ router.patch('/admin/manual/:id/review', protect, authorize('admin'), async (req
   }
 });
 
+/**
+ * F03 — administrative refund / reversal.
+ * Full or partial, always audited first inside one transaction.
+ */
+router.post('/admin/:id/refund', protect, authorize('admin'), async (req, res) => {
+  try {
+    const { processPaymentRefund } = require('../services/paymentRefund');
+    const { amount, refundReference, reason, revokeAccess } = req.body || {};
+
+    const result = await processPaymentRefund({
+      paymentId: req.params.id,
+      amount,
+      refundReference,
+      reason,
+      revokeAccess: revokeAccess === undefined || revokeAccess === null
+        ? null
+        : Boolean(revokeAccess),
+      adminUserId: req.user.id,
+      req,
+    });
+
+    return res.status(201).json({ success: true, refund: result });
+  } catch (error) {
+    const status = error?.code === 'AUDIT_LOG_REQUIRED' ? 500 : (error?.status || 400);
+    return res.status(status).json({
+      error: error?.code === 'AUDIT_LOG_REQUIRED'
+        ? 'تعذر تسجيل الاسترداد في سجل التدقيق — لم يُطبَّق أي تغيير'
+        : (error?.publicMessage || safeErrorMessage(error, status)),
+      ...(error?.code ? { code: error.code } : {}),
+      ...(error?.details ? { details: error.details } : {}),
+    });
+  }
+});
+
 router.post('/paymob/webhook', async (req, res) => {
   try {
     if (!paymob.isConfigured()) {
@@ -1457,6 +1526,98 @@ router.post('/paymob/webhook', async (req, res) => {
       error: 'Payment callback persistence failed',
       code: 'PAYMENT_WEBHOOK_PERSISTENCE_FAILED',
     });
+  }
+});
+
+/**
+ * Official printable receipt / refund statement.
+ * Access: the admin, the paying student, or a guardian formally linked to that
+ * student. Everything else is a hard 403.
+ * The payload is deliberately clean: no `proofReference`, no internal notes.
+ */
+router.get('/:id/receipt', protect, async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ error: 'معرّف الدفعة غير صالح' });
+    }
+
+    const payment = await Payment.findById(req.params.id)
+      .populate('student', 'name email')
+      .populate('course', 'title slug')
+      .populate('subscription', 'planKey section sessionCount');
+
+    if (!payment) return res.status(404).json({ error: 'الدفعة غير موجودة' });
+
+    const role = String(req.user?.role || '');
+    const userId = String(req.user?.id || req.user?._id || '');
+    const ownerId = payment.student?._id ? String(payment.student._id) : String(payment.student || '');
+
+    let allowed = role === 'admin' || (ownerId && ownerId === userId);
+
+    if (!allowed && role === 'guardian' && ownerId) {
+      const link = await Guardian.findOne({
+        user: userId,
+        isActive: { $ne: false },
+        'children.student': payment.student._id || payment.student,
+      }).select('_id').lean();
+      allowed = Boolean(link);
+    }
+
+    if (!allowed) {
+      return res.status(403).json({ error: 'لا تملك صلاحية الوصول إلى هذا البيان' });
+    }
+
+    const { getPlan } = require('../config/subscriptionPlans');
+    const plan = payment.subscription?.planKey ? getPlan(payment.subscription.planKey) : null;
+
+    const totalMinor = Number(payment.amountMinor) || 0;
+    const refundedMinor = Math.max(0, Number(payment.refundedAmountMinor) || 0);
+    const netMinor = Math.max(0, totalMinor - refundedMinor);
+
+    const issuedAt = payment.settledAt
+      || payment.manual?.reviewedAt
+      || payment.updatedAt
+      || payment.createdAt;
+
+    const receiptNumber = `WN-RCPT-${String(payment._id).slice(-8).toUpperCase()}-${new Date(issuedAt || Date.now())
+      .toISOString()
+      .slice(0, 10)
+      .replace(/-/g, '')}`;
+
+    const refunds = (Array.isArray(payment.refunds) ? payment.refunds : []).map((row) => ({
+      amountMinor: Number(row.amountMinor) || 0,
+      refundReference: row.refundReference || '',
+      refundedAt: row.refundedAt || null,
+    }));
+
+    return res.json({
+      receiptNumber,
+      academyName: 'أكاديمية وَحْيٌ وَنَمَاء',
+      academyNameEn: 'Wahy Wa Namaa Academy',
+      issuedAt,
+      status: payment.status,
+      student: { name: payment.student?.name || '', email: payment.student?.email || '' },
+      item: payment.kind === 'course_enrollment'
+        ? { type: 'course', title: payment.course?.title?.ar || payment.course?.title?.en || payment.course?.slug || '' }
+        : {
+          type: 'subscription',
+          title: plan?.name?.ar || plan?.name?.en || payment.subscription?.planKey || '',
+          planKey: payment.subscription?.planKey || '',
+          sessionCount: Number(payment.subscription?.sessionCount) || 0,
+        },
+      currency: payment.currency,
+      totalMinor,
+      total: totalMinor / 100,
+      refundedMinor,
+      refunded: refundedMinor / 100,
+      netMinor,
+      net: netMinor / 100,
+      method: payment.manual?.method || payment.provider || '',
+      transferReference: payment.manual?.transferReference || '',
+      refunds,
+    });
+  } catch (error) {
+    return res.status(500).json({ error: 'تعذر إصدار البيان حالياً' });
   }
 });
 

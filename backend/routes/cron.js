@@ -41,6 +41,40 @@ router.get('/session-reminders', handleRemindersCron);
 router.post('/session-reminders', handleRemindersCron);
 
 /**
+ * Daily operational digest — the four conditions that must never wait for a
+ * human to open a screen by chance. Idempotent per calendar day.
+ */
+async function handleDailyOpsDigest(req, res) {
+  const secret = process.env.CRON_SECRET;
+  const supplied = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+
+  if (process.env.NODE_ENV === 'production' && isWeakProductionSecret(secret)) {
+    return res.status(503).json({ error: 'Scheduler secret is not securely configured' });
+  }
+
+  if (!secret || !supplied || !safeEqual(secret, supplied)) {
+    return res.status(401).json({ error: 'Unauthorized' });
+  }
+
+  try {
+    const connected = await connectDB();
+    if (!connected) return res.status(503).json({ error: 'Database unavailable' });
+
+    const dryRun = String(req.query.dryRun || '').toLowerCase() === 'true';
+    const { sendDailyDigest } = require('../services/opsDigest');
+    const result = await sendDailyDigest({ dryRun });
+
+    return res.json({ success: true, ranAt: new Date().toISOString(), ...result });
+  } catch (error) {
+    console.error('Daily ops digest failed:', error.message);
+    return res.status(500).json({ error: 'Daily ops digest failed' });
+  }
+}
+
+router.get('/daily-ops-digest', handleDailyOpsDigest);
+router.post('/daily-ops-digest', handleDailyOpsDigest);
+
+/**
  * Analytics retention (approved policy).
  *  - IP hashes are scrubbed after 30 days while the aggregate row is kept.
  *  - Personal identity is detached from the visitor profile after 180 days,

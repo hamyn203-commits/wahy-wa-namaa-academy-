@@ -69,7 +69,7 @@ async function settleRegularSessionSubscriptionUsage(sessionDoc) {
       student: studentId,
       session: sessionDoc._id,
     }), activeSession);
-    if (existingUsage) {
+    if (existingUsage && existingUsage.outcome !== 'reversed') {
       result = {
         studentId,
         subscriptionId: String(existingUsage.subscription),
@@ -112,7 +112,23 @@ async function settleRegularSessionSubscriptionUsage(sessionDoc) {
       reason: 'attended',
       processedAt: now,
     };
-    if (activeSession) {
+    if (existingUsage) {
+      await SubscriptionUsage.updateOne(
+        { _id: existingUsage._id },
+        {
+          $set: {
+            subscription: subscription._id,
+            circle: subscription.circle || null,
+            outcome: 'consumed',
+            reason: 'attended',
+            processedAt: now,
+            reversedAt: null,
+            reversedBy: null,
+          },
+        },
+        activeSession ? { session: activeSession } : undefined
+      );
+    } else if (activeSession) {
       await SubscriptionUsage.create([usagePayload], { session: activeSession });
     } else {
       await SubscriptionUsage.create(usagePayload);
@@ -277,7 +293,7 @@ async function settleSubscriptionUsageForSession(sessionDoc) {
         const existingUsage = await SubscriptionUsage.findOne({
           student: studentId, session: sessionDoc._id,
         }).session(dbSession);
-        if (existingUsage) {
+        if (existingUsage && existingUsage.outcome !== 'reversed') {
           result = { studentId, subscriptionId: String(existingUsage.subscription),
             outcome: existingUsage.outcome, alreadyProcessed: true };
           return;
@@ -292,15 +308,33 @@ async function settleSubscriptionUsageForSession(sessionDoc) {
 
         const decision = attendanceDecision(attendanceByStudent.get(studentId));
 
-        await SubscriptionUsage.create([{
-          subscription: subscription._id,
-          student: studentId,
-          session: sessionDoc._id,
-          circle: circleId,
-          outcome: decision.outcome,
-          reason: decision.reason,
-          processedAt: now,
-        }], { session: dbSession });
+        if (existingUsage) {
+          await SubscriptionUsage.updateOne(
+            { _id: existingUsage._id },
+            {
+              $set: {
+                subscription: subscription._id,
+                circle: circleId,
+                outcome: decision.outcome,
+                reason: decision.reason,
+                processedAt: now,
+                reversedAt: null,
+                reversedBy: null,
+              },
+            },
+            { session: dbSession }
+          );
+        } else {
+          await SubscriptionUsage.create([{
+            subscription: subscription._id,
+            student: studentId,
+            session: sessionDoc._id,
+            circle: circleId,
+            outcome: decision.outcome,
+            reason: decision.reason,
+            processedAt: now,
+          }], { session: dbSession });
+        }
 
         if (decision.outcome === 'compensated') {
           result = {

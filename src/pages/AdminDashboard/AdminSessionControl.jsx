@@ -702,6 +702,7 @@ export default function AdminSessionControl({
         onTriggerStatusModal={(sess, st, extra) => openConfirmModal(sess, st, extra)}
         onNudgeTeacher={nudgeTeacher}
         onCopyText={copyText}
+        onRefresh={load}
         busyId={updatingSessionId}
       />
 

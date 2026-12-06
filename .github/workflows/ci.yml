@@ -103,6 +103,9 @@ jobs:
       - name: Concurrent subscription settlement regression
         run: node backend/scripts/check-subscription-settlement.cjs
 
+      - name: Stage-2 transaction rollback and concurrency proof
+        run: node backend/scripts/check-stage2-transactions.cjs
+
       - name: Upload Playwright report
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4

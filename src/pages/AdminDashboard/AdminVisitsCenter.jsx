@@ -580,6 +580,22 @@ function VisitorsPanel({ isRTL, intlLocale }) {
 
 /* ------------------------------------------------------------- campaigns --- */
 
+function formatMinorMoney(minor, currency) {
+  const value = Number(minor || 0) / 100;
+  return `${value.toFixed(2)} ${currency || 'EGP'}`;
+}
+
+function roasReasonLabel(reason, isRTL) {
+  const map = {
+    no_spend: isRTL ? 'لم تُدخل ميزانية لهذه الحملة بعد' : 'No budget entered for this campaign',
+    no_revenue: isRTL ? 'لا يوجد إيراد محصّل من زوار هذه الحملة' : 'No collected revenue from this campaign',
+    multiple_revenue_currencies: isRTL ? 'الإيراد بأكثر من عملة — لا يمكن جمعها في رقم واحد' : 'Revenue spans multiple currencies — not combinable',
+    currency_mismatch: isRTL ? 'عملة الإنفاق تختلف عن عملة الإيراد' : 'Spend currency differs from revenue currency',
+    zero_spend: isRTL ? 'الميزانية صفر' : 'Budget is zero',
+  };
+  return map[reason] || '';
+}
+
 function CampaignsPanel({ isRTL }) {
   const toast = useToast();
   const [data, setData] = useState(null);
@@ -588,6 +604,9 @@ function CampaignsPanel({ isRTL }) {
   const [days, setDays] = useState(30);
   const [reason, setReason] = useState('');
   const [exporting, setExporting] = useState(false);
+  // Third batch — campaign budget (CPL/CAC/ROAS).
+  const [spendModal, setSpendModal] = useState(null);
+  const [savingSpend, setSavingSpend] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -635,12 +654,37 @@ function CampaignsPanel({ isRTL }) {
   const rows = data?.rows || [];
   const totals = data?.totals || {};
 
+  const submitSpend = async () => {
+    if (!spendModal || savingSpend) return;
+    const amount = Number(spendModal.amount);
+    if (!Number.isFinite(amount) || amount < 0) {
+      toast.error(isRTL ? 'أدخل مبلغاً صحيحاً غير سالب' : 'Enter a valid non-negative amount');
+      return;
+    }
+    setSavingSpend(true);
+    try {
+      await api.put('/api/analytics/admin/campaigns/spend', {
+        campaignKey: spendModal.campaignKey,
+        amount,
+        currency: spendModal.currency,
+        notes: spendModal.notes,
+      }, { auth: true });
+      toast.success(isRTL ? 'تم حفظ ميزانية الحملة وتسجيلها في سجل التدقيق' : 'Campaign budget saved and audited');
+      setSpendModal(null);
+      await load();
+    } catch (err) {
+      toast.error(err?.message || (isRTL ? 'تعذر حفظ الميزانية' : 'Failed to save the budget'));
+    } finally {
+      setSavingSpend(false);
+    }
+  };
+
   return (
     <div className="space-y-4">
       <div className="rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] p-3 text-xs text-[var(--wn-text-secondary)]">
         {isRTL
-          ? 'لا نملك بيانات تكلفة الإعلان، لذلك نعرض التحويلات ونسبها فقط — لا ROAS. الأرقام لزوار جُدد اكتُسبوا خلال المدة.'
-          : 'Ad spend is not available, so we show conversions and rates only — no ROAS. Numbers cover new visitors acquired in the window.'}
+          ? 'أدخل ميزانية كل حملة لتحصل على تكلفة العميل (CPL) وتكلفة المشترك (CAC). يُحسب ROAS فقط عندما تتطابق عملة الإنفاق مع العملة الوحيدة للإيراد، والإيراد صافٍ بعد الاسترداد. الأرقام لزوار جُدد اكتُسبوا خلال المدة.'
+          : 'Enter a budget per campaign to compute CPL and CAC. ROAS is shown only when the spend currency matches the single revenue currency, net of refunds. Numbers cover new visitors acquired in the window.'}
       </div>
 
       <div className="wn-dashboard-surface flex flex-wrap items-end gap-2">
@@ -697,6 +741,10 @@ function CampaignsPanel({ isRTL }) {
                 <th className="p-2 text-start">{isRTL ? 'تجارب' : 'Trials'}</th>
                 <th className="p-2 text-start">{isRTL ? 'مدفوع' : 'Paid'}</th>
                 <th className="p-2 text-start">{isRTL ? 'نسبة العميل' : 'Lead rate'}</th>
+                <th className="p-2 text-start">{isRTL ? 'الإنفاق' : 'Spend'}</th>
+                <th className="p-2 text-start">{isRTL ? 'تكلفة العميل (CPL)' : 'CPL'}</th>
+                <th className="p-2 text-start">{isRTL ? 'تكلفة المشترك (CAC)' : 'CAC'}</th>
+                <th className="p-2 text-start">{isRTL ? 'العائد (ROAS)' : 'ROAS'}</th>
                 <th className="p-2 text-start">{isRTL ? 'بوت' : 'Bots'}</th>
               </tr>
             </thead>
@@ -711,6 +759,36 @@ function CampaignsPanel({ isRTL }) {
                   <td className="p-2 tabular-nums">{row.trials}</td>
                   <td className="p-2 tabular-nums">{row.paid}</td>
                   <td className="p-2 tabular-nums">{row.rates.leadRate}%</td>
+                  <td className="p-2 tabular-nums whitespace-nowrap">
+                    {row.spend ? (
+                      <span className="font-semibold">{formatMinorMoney(row.spend.amountMinor, row.spend.currency)}</span>
+                    ) : (
+                      <span className="text-[var(--wn-text-tertiary)]">{isRTL ? 'غير مُدخل' : 'Not set'}</span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setSpendModal({
+                        campaignKey: row.campaignKey,
+                        amount: row.spend ? (row.spend.amountMinor / 100).toFixed(2) : '',
+                        currency: row.spend?.currency || 'EGP',
+                        notes: row.spend?.notes || '',
+                      })}
+                      className="ms-2 min-h-[28px] px-2 rounded-md border border-[var(--wn-border)] bg-[var(--wn-surface)] text-[11px] font-bold text-[var(--wn-emerald-dark)]"
+                    >
+                      {isRTL ? 'تعديل' : 'Edit'}
+                    </button>
+                  </td>
+                  <td className="p-2 tabular-nums">{row.cplMinor != null ? formatMinorMoney(row.cplMinor, row.spend?.currency) : '—'}</td>
+                  <td className="p-2 tabular-nums">{row.cacMinor != null ? formatMinorMoney(row.cacMinor, row.spend?.currency) : '—'}</td>
+                  <td className="p-2 tabular-nums" title={row.roasUnavailableReason ? roasReasonLabel(row.roasUnavailableReason, isRTL) : ''}>
+                    {row.roas != null ? (
+                      <span className={row.roas >= 1 ? 'font-bold text-[var(--wn-status-success-text)]' : 'font-bold text-[var(--wn-status-danger-text)]'}>
+                        {row.roas}×
+                      </span>
+                    ) : (
+                      <span className="text-[var(--wn-text-tertiary)]" aria-label={roasReasonLabel(row.roasUnavailableReason, isRTL)}>—</span>
+                    )}
+                  </td>
                   <td className="p-2 tabular-nums">
                     <span className={row.quality.botShare >= 20 ? 'text-[var(--wn-status-danger-text)] font-bold' : 'text-[var(--wn-text-secondary)]'}>
                       {row.quality.botShare}%
@@ -722,6 +800,64 @@ function CampaignsPanel({ isRTL }) {
           </table>
         )}
       </div>
+
+      {/* Campaign budget quick-edit (z-[110]: above header and dossier drawers) */}
+      {spendModal ? (
+        <div className="fixed inset-0 z-[110] flex items-center justify-center bg-black/55 p-4" role="dialog" aria-modal="true">
+          <div className="w-full max-w-md rounded-2xl border border-[var(--wn-border)] bg-[var(--wn-surface)] p-4 space-y-3">
+            <h3 className="font-bold text-[var(--wn-heading)]">{isRTL ? 'ميزانية الحملة' : 'Campaign budget'}</h3>
+            <p className="font-mono text-[11px] text-[var(--wn-text-secondary)] break-all">{spendModal.campaignKey}</p>
+            <div className="grid grid-cols-3 gap-2">
+              <label className="col-span-2 block text-xs font-bold text-[var(--wn-heading)] space-y-1">
+                <span>{isRTL ? 'المبلغ المنفَق' : 'Amount spent'}</span>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={spendModal.amount}
+                  disabled={savingSpend}
+                  onChange={(e) => setSpendModal((p) => ({ ...p, amount: e.target.value }))}
+                  className="w-full min-h-[42px] rounded-lg border border-[var(--wn-border-strong)] bg-[var(--wn-surface)] px-2 text-sm tabular-nums"
+                />
+              </label>
+              <label className="block text-xs font-bold text-[var(--wn-heading)] space-y-1">
+                <span>{isRTL ? 'العملة' : 'Currency'}</span>
+                <select
+                  value={spendModal.currency}
+                  disabled={savingSpend}
+                  onChange={(e) => setSpendModal((p) => ({ ...p, currency: e.target.value }))}
+                  className="w-full min-h-[42px] rounded-lg border border-[var(--wn-border-strong)] bg-[var(--wn-surface)] px-2 text-sm"
+                >
+                  {['EGP', 'USD', 'EUR', 'GBP', 'SAR', 'AED'].map((c) => <option key={c} value={c}>{c}</option>)}
+                </select>
+              </label>
+            </div>
+            <label className="block text-xs font-bold text-[var(--wn-heading)] space-y-1">
+              <span>{isRTL ? 'ملاحظات (اختياري)' : 'Notes (optional)'}</span>
+              <input
+                type="text"
+                value={spendModal.notes}
+                disabled={savingSpend}
+                onChange={(e) => setSpendModal((p) => ({ ...p, notes: e.target.value }))}
+                className="w-full min-h-[42px] rounded-lg border border-[var(--wn-border-strong)] bg-[var(--wn-surface)] px-2 text-sm"
+              />
+            </label>
+            <p className="text-[11px] text-[var(--wn-text-tertiary)]">
+              {isRTL
+                ? 'يُحسب ROAS فقط عندما تتطابق عملة الإنفاق مع العملة الوحيدة للإيراد، والإيراد صافٍ بعد الاسترداد.'
+                : 'ROAS appears only when the spend currency matches the single revenue currency, net of refunds.'}
+            </p>
+            <div className="flex justify-end gap-2 pt-2 border-t border-[var(--wn-border)]">
+              <button type="button" disabled={savingSpend} onClick={() => setSpendModal(null)} className="min-h-[42px] px-3 rounded-lg border border-[var(--wn-border)] text-xs font-bold disabled:opacity-50">
+                {isRTL ? 'تراجع' : 'Cancel'}
+              </button>
+              <button type="button" disabled={savingSpend} onClick={submitSpend} className="min-h-[42px] px-3 rounded-lg bg-[var(--wn-emerald)] text-[var(--wn-text-inverse)] text-xs font-bold disabled:opacity-50">
+                {savingSpend ? (isRTL ? 'جارٍ الحفظ…' : 'Saving…') : (isRTL ? 'حفظ الميزانية' : 'Save budget')}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

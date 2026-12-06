@@ -146,6 +146,27 @@ const PaymentSchema = new mongoose.Schema({
   failedAt: Date,
   cancelledAt: Date,
   refundedAt: Date,
+  /**
+   * F03 — immutable audit trail of every refund applied to this payment.
+   * Declared explicitly here so Mongoose (strict: true) never drops it.
+   */
+  refunds: {
+    type: [new mongoose.Schema({
+      amountMinor: {
+        type: Number,
+        required: true,
+        min: 1,
+        validate: { validator: Number.isSafeInteger, message: 'Refund amount must be a safe integer' },
+      },
+      refundReference: { type: String, trim: true, maxlength: 160, required: true },
+      reason: { type: String, trim: true, maxlength: 500, required: true },
+      refundedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+      refundedAt: { type: Date, default: Date.now },
+      revokedAccess: { type: Boolean, default: false },
+      statusAfter: { type: String, trim: true, maxlength: 32 },
+    }, { _id: false })],
+    default: [],
+  },
   failureCode: {
     type: String,
     trim: true,

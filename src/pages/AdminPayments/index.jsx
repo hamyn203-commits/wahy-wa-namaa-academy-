@@ -120,6 +120,11 @@ export default function AdminPayments() {
   const [rejectModal, setRejectModal] = useState(null);
   const [approveModal, setApproveModal] = useState(null);
   const [proofModal, setProofModal] = useState(null);
+  // F03 — refund / reversal dialog state.
+  const [refundModal, setRefundModal] = useState(null);
+  const [refunding, setRefunding] = useState(false);
+  // Official receipt / refund statement.
+  const [receiptModal, setReceiptModal] = useState(null);
 
   const closeProofModal = () => {
     // The blob URL is released by the effect below when it actually goes away.
@@ -171,6 +176,134 @@ export default function AdminPayments() {
       window.setTimeout(() => setCopiedId((curr) => (curr === key ? '' : curr)), 2000);
     } catch {
       toast.error(isRTL ? 'تعذر النسخ التلقائي' : 'Copy failed');
+    }
+  };
+
+  const openReceipt = async (payment) => {
+    setReceiptModal({ loading: true, data: null, payment });
+    try {
+      const data = await api.get(`/api/payments/${payment.id}/receipt`, { auth: true });
+      setReceiptModal({ loading: false, data, payment });
+    } catch (error) {
+      toast.error(error?.message || (isRTL ? 'تعذر إصدار البيان' : 'Failed to issue the receipt'));
+      setReceiptModal(null);
+    }
+  };
+
+  const receiptSummaryText = (data) => {
+    if (!data) return '';
+    const lines = [
+      `${data.academyName} — ${isRTL ? 'بيان رسمي' : 'Receipt'} ${data.receiptNumber}`,
+      `${isRTL ? 'الطالب' : 'Student'}: ${data.student?.name || ''}`,
+      `${isRTL ? 'البند' : 'Item'}: ${data.item?.title || ''}`,
+      `${isRTL ? 'الإجمالي' : 'Total'}: ${data.total} ${data.currency}`,
+      ...(data.refundedMinor ? [`${isRTL ? 'المسترد' : 'Refunded'}: ${data.refunded} ${data.currency}`] : []),
+      `${isRTL ? 'الصافي المدفوع' : 'Net paid'}: ${data.net} ${data.currency}`,
+    ];
+    return lines.join('\n');
+  };
+
+  const printReceipt = () => {
+    const data = receiptModal?.data;
+    if (!data) return;
+    const win = window.open('', '_blank', 'width=640,height=860');
+    if (!win) {
+      toast.error(isRTL ? 'اسمح بالنوافذ المنبثقة للطباعة' : 'Allow pop-ups to print');
+      return;
+    }
+    const rows = [
+      [isRTL ? 'رقم البيان' : 'Receipt no.', data.receiptNumber],
+      [isRTL ? 'الطالب' : 'Student', data.student?.name || ''],
+      [isRTL ? 'البند' : 'Item', data.item?.title || ''],
+      [isRTL ? 'تاريخ الاعتماد' : 'Approved at', data.issuedAt ? new Date(data.issuedAt).toLocaleString() : ''],
+      [isRTL ? 'طريقة التحويل' : 'Method', data.method || ''],
+      [isRTL ? 'الإجمالي' : 'Total', `${data.total} ${data.currency}`],
+      [isRTL ? 'المسترد' : 'Refunded', `${data.refunded} ${data.currency}`],
+      [isRTL ? 'الصافي المدفوع' : 'Net paid', `${data.net} ${data.currency}`],
+    ];
+    const html = `<html dir="${isRTL ? 'rtl' : 'ltr'}"><head><meta charset="utf-8"><title>${data.receiptNumber}</title>`
+      + '<style>body{font-family:system-ui,"Segoe UI",Tahoma;margin:24px;color:black;background:white}'
+      + 'table{width:100%;border-collapse:collapse;margin-top:12px}'
+      + 'td,th{border:1px solid gray;padding:8px;text-align:start}'
+      + 'h1{margin:0 0 4px 0}small{color:dimgray}</style></head><body>'
+      + `<h1>${data.academyName}</h1><small>${data.academyNameEn}</small>`
+      + '<table><tbody>'
+      + rows.map(([label, value]) => `<tr><th>${label}</th><td>${String(value ?? '')}</td></tr>`).join('')
+      + '</tbody></table>'
+      + (data.refunds?.length
+        ? '<table><thead><tr><th>المسترد</th><th>المرجع</th><th>التاريخ</th></tr></thead><tbody>'
+          + data.refunds.map((row) => `<tr><td>${row.amountMinor / 100} ${data.currency}</td><td>${row.refundReference || ''}</td><td>${row.refundedAt ? new Date(row.refundedAt).toLocaleDateString() : ''}</td></tr>`).join('')
+          + '</tbody></table>'
+        : '')
+      + '</body></html>';
+    win.document.write(html);
+    win.document.close();
+    win.focus();
+    win.print();
+  };
+
+  const openRefund = (payment) => {
+    const totalMinor = Number(payment.amountMinor || 0);
+    const alreadyMinor = Number(payment.refundedAmountMinor || 0);
+    const remainingMinor = Math.max(0, totalMinor - alreadyMinor);
+    setRefundModal({
+      payment,
+      amount: (remainingMinor / 100).toFixed(2),
+      reference: '',
+      reason: '',
+      // Default access removal only for a full refund.
+      revokeAccess: remainingMinor >= totalMinor,
+      confirmText: '',
+    });
+  };
+
+  const submitRefund = async () => {
+    if (!refundModal || refunding) return;
+    const { payment } = refundModal;
+    const amount = Number(refundModal.amount);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      toast.error(isRTL ? 'أدخل مبلغ استرداد صحيحاً أكبر من الصفر' : 'Enter a valid refund amount greater than zero');
+      return;
+    }
+    if (String(refundModal.reference).trim().length < 4) {
+      toast.error(isRTL ? 'مرجع التحويل العكسي إلزامي (4 أحرف على الأقل)' : 'Reversal reference is required (min 4 characters)');
+      return;
+    }
+    if (String(refundModal.reason).trim().length < 10) {
+      toast.error(isRTL ? 'سبب الاسترداد إلزامي (10 أحرف على الأقل)' : 'Refund reason is required (min 10 characters)');
+      return;
+    }
+    if (String(refundModal.confirmText).trim().toUpperCase() !== 'REFUND') {
+      toast.error(isRTL ? 'اكتب REFUND لتأكيد الاسترداد' : 'Type REFUND to confirm');
+      return;
+    }
+
+    setRefunding(true);
+    try {
+      const result = await api.post(`/api/payments/admin/${payment.id}/refund`, {
+        amount,
+        refundReference: String(refundModal.reference).trim(),
+        reason: String(refundModal.reason).trim(),
+        revokeAccess: refundModal.revokeAccess,
+      }, { auth: true });
+
+      const refund = result?.refund || {};
+      toast.success(refund.status === 'refunded'
+        ? (isRTL ? 'تم الاسترداد الكامل وإلغاء الوصول' : 'Full refund completed and access revoked')
+        : (isRTL ? 'تم تسجيل الاسترداد الجزئي' : 'Partial refund recorded'));
+
+      setRefundModal(null);
+      await load();
+    } catch (error) {
+      if (error?.code === 'REFUND_EXCEEDS_REMAINING_AMOUNT') {
+        toast.error(isRTL
+          ? `المبلغ يتجاوز المتبقي القابل للاسترداد (${((error?.details?.remainingMinor ?? 0) / 100).toFixed(2)})`
+          : `Amount exceeds the refundable remainder (${((error?.details?.remainingMinor ?? 0) / 100).toFixed(2)})`);
+      } else {
+        toast.error(error?.message || (isRTL ? 'تعذر تنفيذ الاسترداد' : 'Refund failed'));
+      }
+    } finally {
+      setRefunding(false);
     }
   };
 
@@ -443,7 +576,11 @@ export default function AdminPayments() {
               {summary.counts?.succeeded ?? 0}
             </strong>
             <small className="block text-xs text-[var(--wn-text-secondary)] mt-1 tabular-nums">
-              {formatMinorPair(summary.amountsMinor?.succeeded)}
+              {isRTL ? 'الصافي: ' : 'Net: '}
+              <strong className="text-[var(--wn-emerald)]">{formatMinorPair(summary.amountsMinor?.netCollected || summary.amountsMinor?.succeeded)}</strong>
+              {' · '}
+              {isRTL ? 'المسترد: ' : 'Refunded: '}
+              <strong className="text-[var(--wn-status-danger-text)]">{formatMinorPair(summary.amountsMinor?.refunded)}</strong>
             </small>
           </button>
 
@@ -501,6 +638,34 @@ export default function AdminPayments() {
               ))}
             </div>
           </div>
+        </div>
+
+        {/* F03 — refund filters (full / partial) */}
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setFilter(filter === 'refunded' ? 'all' : 'refunded')}
+            aria-pressed={filter === 'refunded'}
+            className={`rounded-lg border px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
+              filter === 'refunded'
+                ? 'border-[var(--wn-emerald)] bg-[var(--wn-emerald-soft)] text-[var(--wn-emerald-dark)]'
+                : 'border-[var(--wn-border)] bg-[var(--wn-surface-soft)] text-[var(--wn-text-primary)]'
+            }`}
+          >
+            {isRTL ? 'مسترد كلياً' : 'Fully refunded'}: {summary.counts?.refunded ?? 0}
+          </button>
+          <button
+            type="button"
+            onClick={() => setFilter(filter === 'partially_refunded' ? 'all' : 'partially_refunded')}
+            aria-pressed={filter === 'partially_refunded'}
+            className={`rounded-lg border px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
+              filter === 'partially_refunded'
+                ? 'border-[var(--wn-emerald)] bg-[var(--wn-emerald-soft)] text-[var(--wn-emerald-dark)]'
+                : 'border-[var(--wn-border)] bg-[var(--wn-surface-soft)] text-[var(--wn-text-primary)]'
+            }`}
+          >
+            {isRTL ? 'مسترد جزئياً' : 'Partially refunded'}: {summary.counts?.partially_refunded ?? 0}
+          </button>
         </div>
 
         {/* Search & Multi-Dimensional Filters */}
@@ -755,10 +920,32 @@ export default function AdminPayments() {
                           ? 'bg-[var(--wn-status-success-bg)] text-[var(--wn-status-success-text)]'
                           : payment.status === 'failed'
                             ? 'bg-[var(--wn-status-danger-bg)] text-[var(--wn-status-danger-text)]'
-                            : 'bg-[var(--wn-status-warn-bg)] text-[var(--wn-status-warn-text)]')
+                            : payment.status === 'refunded'
+                              ? 'bg-[var(--wn-surface-soft)] text-[var(--wn-text-secondary)] border border-[var(--wn-border)]'
+                              : payment.status === 'partially_refunded'
+                                ? 'bg-[var(--wn-status-warn-bg)] text-[var(--wn-status-warn-text)]'
+                                : 'bg-[var(--wn-status-warn-bg)] text-[var(--wn-status-warn-text)]')
                       }>
-                        {payment.status === 'succeeded' ? pa.status.succeeded : payment.status === 'failed' ? pa.status.failed : pa.status.pending}
+                        {payment.status === 'succeeded'
+                          ? pa.status.succeeded
+                          : payment.status === 'failed'
+                            ? pa.status.failed
+                            : payment.status === 'refunded'
+                              ? (isRTL ? 'مسترد كلياً' : 'Refunded')
+                              : payment.status === 'partially_refunded'
+                                ? (isRTL ? 'مسترد جزئياً' : 'Partially refunded')
+                                : pa.status.pending}
                       </span>
+
+                      {payment.status === 'refunded' || payment.status === 'partially_refunded' ? (
+                        <span className="text-xs text-[var(--wn-text-secondary)] tabular-nums">
+                          {isRTL ? 'المسترد: ' : 'Refunded: '}
+                          <strong>{formatMinorPair({ [payment.currency]: Number(payment.refundedAmountMinor || 0) })}</strong>
+                          {' · '}
+                          {isRTL ? 'المتبقي: ' : 'Remaining: '}
+                          <strong>{formatMinorPair({ [payment.currency]: Math.max(0, Number(payment.amountMinor || 0) - Number(payment.refundedAmountMinor || 0)) })}</strong>
+                        </span>
+                      ) : null}
 
                       <div className="flex flex-wrap items-center justify-end gap-2">
                         {waUrl ? (
@@ -783,6 +970,28 @@ export default function AdminPayments() {
                           >
                             {isProofLoading ? <Loader2 size={16} className="animate-spin" aria-hidden="true" /> : <Eye size={16} aria-hidden="true" />}
                             {isProofLoading ? pa.card.loadingProof : pa.card.viewProof}
+                          </button>
+                        ) : null}
+
+                        {['succeeded', 'partially_refunded', 'refunded'].includes(payment.status) ? (
+                          <button
+                            type="button"
+                            onClick={() => openReceipt(payment)}
+                            className="min-h-[44px] px-3 rounded-lg border border-[var(--wn-border-strong)] bg-[var(--wn-surface-soft)] text-[var(--wn-text-primary)] text-xs font-bold inline-flex items-center gap-1.5"
+                          >
+                            <FileText size={15} aria-hidden="true" />
+                            {isRTL ? 'بيان رسمي' : 'Receipt'}
+                          </button>
+                        ) : null}
+
+                        {['succeeded', 'partially_refunded'].includes(payment.status) ? (
+                          <button
+                            type="button"
+                            onClick={() => openRefund(payment)}
+                            className="min-h-[44px] px-3 rounded-lg border border-[var(--wn-status-danger-border)] bg-[var(--wn-status-danger-bg)] text-[var(--wn-status-danger-text)] text-xs font-bold inline-flex items-center gap-1.5"
+                          >
+                            <RotateCw size={15} aria-hidden="true" />
+                            {isRTL ? 'استرداد مالي' : 'Refund'}
                           </button>
                         ) : null}
                       </div>
@@ -1223,6 +1432,228 @@ export default function AdminPayments() {
           </div>
         ) : null}
       </Modal>
+
+      {/* Official printable receipt / refund statement (z-[110]) */}
+      {receiptModal ? (
+        <div className="fixed inset-0 z-[110] flex items-center justify-center bg-black/55 p-4" role="dialog" aria-modal="true" aria-labelledby="receipt-title">
+          <div className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-2xl border border-[var(--wn-border)] bg-[var(--wn-surface)] p-4 space-y-3">
+            <div className="flex items-start justify-between gap-2">
+              <h3 id="receipt-title" className="font-bold text-[var(--wn-heading)]">
+                {isRTL ? 'بيان رسمي / إيصال' : 'Official receipt'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setReceiptModal(null)}
+                aria-label={isRTL ? 'إغلاق' : 'Close'}
+                className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg border border-[var(--wn-border)]"
+              >
+                <XCircle size={16} aria-hidden="true" />
+              </button>
+            </div>
+
+            {receiptModal.loading ? (
+              <p role="status" className="text-sm text-[var(--wn-text-secondary)]">
+                <Loader2 size={16} className="animate-spin inline me-2" aria-hidden="true" />
+                {isRTL ? 'جارٍ إصدار البيان…' : 'Issuing receipt…'}
+              </p>
+            ) : receiptModal.data ? (
+              <>
+                <div className="rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] p-3 text-xs space-y-1.5">
+                  <p className="font-bold text-[var(--wn-heading)]">{receiptModal.data.academyName}</p>
+                  <p className="font-mono text-[var(--wn-text-secondary)]" dir="ltr">{receiptModal.data.receiptNumber}</p>
+                  <p><strong>{isRTL ? 'الطالب: ' : 'Student: '}</strong>{receiptModal.data.student?.name}</p>
+                  <p><strong>{isRTL ? 'البند: ' : 'Item: '}</strong>{receiptModal.data.item?.title}</p>
+                  <p><strong>{isRTL ? 'تاريخ الاعتماد: ' : 'Approved: '}</strong>
+                    {receiptModal.data.issuedAt ? new Date(receiptModal.data.issuedAt).toLocaleString(intlLocale) : '—'}
+                  </p>
+                  <p><strong>{isRTL ? 'طريقة التحويل: ' : 'Method: '}</strong>{receiptModal.data.method || '—'}</p>
+                  <p className="tabular-nums"><strong>{isRTL ? 'الإجمالي: ' : 'Total: '}</strong>{receiptModal.data.total} {receiptModal.data.currency}</p>
+                  <p className="tabular-nums text-[var(--wn-status-danger-text)]"><strong>{isRTL ? 'المسترد: ' : 'Refunded: '}</strong>{receiptModal.data.refunded} {receiptModal.data.currency}</p>
+                  <p className="tabular-nums font-bold text-[var(--wn-emerald)]"><strong>{isRTL ? 'الصافي المدفوع: ' : 'Net paid: '}</strong>{receiptModal.data.net} {receiptModal.data.currency}</p>
+                </div>
+
+                {receiptModal.data.refunds?.length ? (
+                  <div className="rounded-xl border border-[var(--wn-border)] p-3 text-xs">
+                    <p className="font-bold mb-1">{isRTL ? 'عمليات الاسترداد' : 'Refunds'}</p>
+                    <ul className="space-y-1">
+                      {receiptModal.data.refunds.map((row, index) => (
+                        <li key={`${row.refundReference}-${index}`} className="flex justify-between gap-2 tabular-nums">
+                          <span>{row.amountMinor / 100} {receiptModal.data.currency}</span>
+                          <span className="font-mono" dir="ltr">{row.refundReference}</span>
+                          <span>{row.refundedAt ? new Date(row.refundedAt).toLocaleDateString(intlLocale) : ''}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null}
+
+                <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-[var(--wn-border)]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const text = receiptSummaryText(receiptModal.data);
+                      if (navigator.clipboard?.writeText) {
+                        navigator.clipboard.writeText(text)
+                          .then(() => toast.success(isRTL ? 'تم نسخ ملخص البيان' : 'Receipt summary copied'))
+                          .catch(() => toast.error(isRTL ? 'تعذر النسخ' : 'Copy failed'));
+                      }
+                    }}
+                    className="min-h-[42px] px-3 rounded-lg border border-[var(--wn-border)] text-xs font-bold"
+                  >
+                    {isRTL ? 'نسخ الملخص' : 'Copy summary'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={printReceipt}
+                    className="min-h-[42px] px-3 rounded-lg border border-[var(--wn-border-strong)] bg-[var(--wn-surface-soft)] text-xs font-bold"
+                  >
+                    {isRTL ? 'طباعة' : 'Print'}
+                  </button>
+                  {(() => {
+                    const rawPhone = String(
+                      receiptModal.payment?.student?.whatsappPhone || receiptModal.payment?.student?.phone || ''
+                    ).replace(/\D/g, '');
+                    const digits = rawPhone.startsWith('0') && rawPhone.length === 11 ? `2${rawPhone}` : rawPhone;
+                    if (!digits) return null;
+                    return (
+                      <a
+                        href={`https://wa.me/${digits}?text=${encodeURIComponent(receiptSummaryText(receiptModal.data))}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="min-h-[42px] px-3 rounded-lg bg-[var(--wn-emerald)] text-[var(--wn-text-inverse)] text-xs font-bold inline-flex items-center gap-1.5"
+                      >
+                        <MessageCircle size={14} aria-hidden="true" />
+                        {isRTL ? 'إرسال عبر واتساب' : 'Send via WhatsApp'}
+                      </a>
+                    );
+                  })()}
+                </div>
+              </>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+
+      {/* F03 — two-step refund dialog: reference, reason, access revocation, typed REFUND */}
+      {refundModal ? (
+        <div
+          className="fixed inset-0 z-[110] flex items-center justify-center bg-black/55 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="refund-dialog-title"
+        >
+          <div className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-2xl border border-[var(--wn-border)] bg-[var(--wn-surface)] p-4 space-y-3">
+            <div className="flex items-start justify-between gap-2">
+              <h3 id="refund-dialog-title" className="font-bold text-[var(--wn-heading)]">
+                {isRTL ? 'استرداد مالي (خطوتان)' : 'Refund (two steps)'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => { if (!refunding) setRefundModal(null); }}
+                aria-label={isRTL ? 'إغلاق' : 'Close'}
+                className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg border border-[var(--wn-border)]"
+              >
+                <XCircle size={16} aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] p-3 text-xs space-y-1">
+              <p><strong>{isRTL ? 'الطالب: ' : 'Student: '}</strong>{refundModal.payment.studentName || refundModal.payment.student?.name || '—'}</p>
+              <p>
+                <strong>{isRTL ? 'المبلغ الأصلي: ' : 'Original: '}</strong>
+                {formatMinorPair({ [refundModal.payment.currency || 'EGP']: Number(refundModal.payment.amountMinor || 0) })}
+              </p>
+              <p>
+                <strong>{isRTL ? 'المسترد سابقاً: ' : 'Already refunded: '}</strong>
+                {formatMinorPair({ [refundModal.payment.currency || 'EGP']: Number(refundModal.payment.refundedAmountMinor || 0) })}
+              </p>
+            </div>
+
+            <label className="block text-xs font-bold text-[var(--wn-heading)] space-y-1">
+              <span>{isRTL ? 'المبلغ المراد استرداده' : 'Amount to refund'}</span>
+              <input
+                type="number"
+                step="0.01"
+                min="0.01"
+                value={refundModal.amount}
+                disabled={refunding}
+                onChange={(e) => setRefundModal((p) => ({ ...p, amount: e.target.value }))}
+                className="w-full min-h-[44px] rounded-lg border border-[var(--wn-border-strong)] bg-[var(--wn-surface)] px-3 py-2 text-sm tabular-nums"
+              />
+            </label>
+
+            <label className="block text-xs font-bold text-[var(--wn-heading)] space-y-1">
+              <span>{isRTL ? 'مرجع التحويل العكسي (بنك/إنستاباي)' : 'Reversal reference (bank/InstaPay)'}</span>
+              <input
+                type="text"
+                value={refundModal.reference}
+                disabled={refunding}
+                onChange={(e) => setRefundModal((p) => ({ ...p, reference: e.target.value }))}
+                placeholder={isRTL ? 'مثال: TRX-REF-88213' : 'e.g. TRX-REF-88213'}
+                className="w-full min-h-[44px] rounded-lg border border-[var(--wn-border-strong)] bg-[var(--wn-surface)] px-3 py-2 text-sm"
+              />
+            </label>
+
+            <label className="flex items-start gap-2 rounded-lg border border-[var(--wn-status-danger-border)] bg-[var(--wn-status-danger-bg)] p-2.5 text-xs">
+              <input
+                type="checkbox"
+                checked={refundModal.revokeAccess}
+                disabled={refunding}
+                onChange={(e) => setRefundModal((p) => ({ ...p, revokeAccess: e.target.checked }))}
+                className="mt-0.5"
+              />
+              <span className="text-[var(--wn-status-danger-text)] font-semibold">
+                {isRTL
+                  ? 'إيقاف اشتراك الطالب/تسجيله في الدورة مع هذا الاسترداد'
+                  : 'Revoke the student subscription / course enrollment with this refund'}
+              </span>
+            </label>
+
+            <label className="block text-xs font-bold text-[var(--wn-heading)] space-y-1">
+              <span>{isRTL ? 'سبب الاسترداد (إلزامي، 10 أحرف على الأقل)' : 'Refund reason (required, min 10 characters)'}</span>
+              <textarea
+                rows={3}
+                value={refundModal.reason}
+                disabled={refunding}
+                onChange={(e) => setRefundModal((p) => ({ ...p, reason: e.target.value }))}
+                placeholder={isRTL ? 'مثال: طلب ولي الأمر استرداد الرسوم قبل بدء الحلقة.' : 'e.g. Guardian requested a refund before the circle started.'}
+                className="w-full rounded-lg border border-[var(--wn-border-strong)] bg-[var(--wn-surface)] p-2 text-sm"
+              />
+            </label>
+
+            <label className="block text-xs font-bold text-[var(--wn-heading)] space-y-1">
+              <span>{isRTL ? 'اكتب REFUND للتأكيد النهائي' : 'Type REFUND to confirm'}</span>
+              <input
+                type="text"
+                value={refundModal.confirmText}
+                disabled={refunding}
+                onChange={(e) => setRefundModal((p) => ({ ...p, confirmText: e.target.value }))}
+                className="w-full min-h-[44px] rounded-lg border border-[var(--wn-status-danger-border)] bg-[var(--wn-surface)] px-3 font-mono text-sm"
+              />
+            </label>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-[var(--wn-border)]">
+              <button
+                type="button"
+                disabled={refunding}
+                onClick={() => setRefundModal(null)}
+                className="min-h-[44px] px-4 rounded-lg border border-[var(--wn-border)] text-xs font-bold text-[var(--wn-text-secondary)] disabled:opacity-50"
+              >
+                {isRTL ? 'تراجع' : 'Cancel'}
+              </button>
+              <button
+                type="button"
+                disabled={refunding}
+                onClick={submitRefund}
+                className="min-h-[44px] px-4 rounded-lg bg-[var(--wn-danger)] text-[var(--wn-text-inverse)] text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-50"
+              >
+                {refunding ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : <RotateCw size={14} aria-hidden="true" />}
+                {isRTL ? 'تنفيذ الاسترداد' : 'Execute refund'}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </AdminDashboardShell>
   );
 }

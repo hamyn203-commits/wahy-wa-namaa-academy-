@@ -414,8 +414,20 @@ describe('Visits intelligence — batches 1-3', () => {
   /* ---------------------------------------------------------------- batch 3 */
 
   describe('Batch 3 — campaigns, IP explorer, export and scoring', () => {
+    // Stage 2 added spend + revenue enrichment to the campaign board; without
+    // these stubs the endpoint would wait on Mongo and time out.
+    function stubCampaignEnrichment() {
+      const CampaignSpend = require('../models/CampaignSpend');
+      const IdentityLink = require('../models/IdentityLink');
+      const Payment = require('../models/Payment');
+      patch(CampaignSpend, 'find', () => chainable([]));
+      patch(IdentityLink, 'aggregate', async () => []);
+      patch(Payment, 'aggregate', async () => []);
+    }
+
     it('builds the campaign board from visitor profiles', async () => {
       stubAdminUser();
+      stubCampaignEnrichment();
       patch(VisitorProfile, 'aggregate', async () => [
         { _id: 'facebook|paid|ramadan|video', visitors: 100, returning: 20, pricing: 30, leadStarted: 12, leads: 8, trials: 5, paid: 2, bots: 4 },
         { _id: 'google|cpc|brand|', visitors: 50, returning: 5, pricing: 10, leadStarted: 3, leads: 2, trials: 1, paid: 0, bots: 0 },
@@ -433,6 +445,7 @@ describe('Visits intelligence — batches 1-3', () => {
 
     it('requires a reason for CSV export and audits it', async () => {
       stubAdminUser();
+      stubCampaignEnrichment();
       patch(VisitorProfile, 'aggregate', async () => [
         { _id: 'facebook|paid|ramadan|', visitors: 10, returning: 1, pricing: 2, leadStarted: 1, leads: 1, trials: 0, paid: 0, bots: 0 },
       ]);

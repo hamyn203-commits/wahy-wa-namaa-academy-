@@ -73,6 +73,29 @@ export default function AdminWithdrawalsTab({
   const [teacherBalance, setTeacherBalance] = useState(null);
   const [balanceLoading, setBalanceLoading] = useState(false);
   const [allowNegativeBalance, setAllowNegativeBalance] = useState(false);
+  // Reconciliation panel (2A).
+  const [reconOpen, setReconOpen] = useState(false);
+  const [reconciliation, setReconciliation] = useState(null);
+  const [reconLoading, setReconLoading] = useState(false);
+  const [reconError, setReconError] = useState('');
+
+  useEffect(() => {
+    if (!reconOpen || reconciliation || reconLoading) return undefined;
+    let cancelled = false;
+    setReconLoading(true);
+    setReconError('');
+    (async () => {
+      try {
+        const result = await api.get('/api/finance/admin/reconciliation', { auth: true });
+        if (!cancelled) setReconciliation(result);
+      } catch (error) {
+        if (!cancelled) setReconError(error?.message || 'reconciliation_failed');
+      } finally {
+        if (!cancelled) setReconLoading(false);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [reconOpen, reconciliation, reconLoading]);
 
   const loadOverview = useCallback(async () => {
     setLoadingOverview(true);
@@ -374,9 +397,16 @@ export default function AdminWithdrawalsTab({
               <TrendingUp size={17} className="text-[var(--wn-emerald)]" aria-hidden="true" />
             </div>
             <strong className="block text-xl font-extrabold text-[var(--wn-heading)] tabular-nums">
-              {formatMoneyPair(overview.revenue?.EGP, overview.revenue?.USD)}
+              {formatMoneyPair(overview.grossCollected?.EGP, overview.grossCollected?.USD)}
             </strong>
-            <small className="block text-xs text-[var(--wn-text-secondary)] mt-1">
+            <small className="block text-xs text-[var(--wn-text-secondary)] mt-1 tabular-nums">
+              {isRTL ? 'المسترد: ' : 'Refunded: '}
+              <strong className="text-[var(--wn-status-danger-text)]">{formatMoneyPair(overview.totalRefunded?.EGP, overview.totalRefunded?.USD)}</strong>
+              {' · '}
+              {isRTL ? 'الصافي الفعلي: ' : 'Net: '}
+              <strong className="text-[var(--wn-emerald)]">{formatMoneyPair(overview.revenue?.EGP, overview.revenue?.USD)}</strong>
+            </small>
+            <small className="block text-xs text-[var(--wn-text-tertiary)] mt-1">
               {isRTL
                 ? `${overview.studentsBreakdown?.totalCompletedSessions ?? 0} حصة مكتملة مسجلة`
                 : `${overview.studentsBreakdown?.totalCompletedSessions ?? 0} completed sessions`}
@@ -438,6 +468,72 @@ export default function AdminWithdrawalsTab({
             </small>
           </button>
         </div>
+      ) : null}
+
+      {/* Financial reconciliation — does the treasury equal what we owe teachers? */}
+      {overview ? (
+        <section className="rounded-2xl border border-[var(--wn-border)] bg-[var(--wn-surface)]">
+          <button
+            type="button"
+            onClick={() => setReconOpen((prev) => !prev)}
+            aria-expanded={reconOpen}
+            className="w-full flex flex-wrap items-center justify-between gap-2 p-4 text-start"
+          >
+            <span className="flex items-center gap-2 font-bold text-[var(--wn-heading)]">
+              <ShieldCheck size={17} className="text-[var(--wn-emerald)]" aria-hidden="true" />
+              {isRTL ? 'المطابقة المحاسبية وكشف الفروق' : 'Accounting reconciliation & discrepancies'}
+            </span>
+            <span className="flex items-center gap-2 text-xs font-bold">
+              {reconLoading ? (
+                <span className="text-[var(--wn-text-secondary)]">{isRTL ? 'جارٍ الفحص…' : 'Checking…'}</span>
+              ) : reconError ? (
+                <span className="text-[var(--wn-status-danger-text)]">{isRTL ? 'تعذر تحميل المطابقة' : 'Reconciliation unavailable'}</span>
+              ) : reconciliation?.status === 'matched' ? (
+                <span className="rounded-full bg-[var(--wn-status-success-bg)] text-[var(--wn-status-success-text)] px-2.5 py-0.5">
+                  {isRTL ? 'متطابق ✓' : 'Matched ✓'}
+                </span>
+              ) : (
+                <span className="rounded-full bg-[var(--wn-status-warn-bg)] text-[var(--wn-status-warn-text)] px-2.5 py-0.5">
+                  {isRTL
+                    ? `${reconciliation?.totalDiscrepancies ?? 0} فرق يحتاج مراجعة`
+                    : `${reconciliation?.totalDiscrepancies ?? 0} discrepancies`}
+                </span>
+              )}
+              <Clock3 size={14} className={`transition ${reconOpen ? 'rotate-180' : ''}`} aria-hidden="true" />
+            </span>
+          </button>
+
+          {reconOpen && reconciliation ? (
+            <div className="border-t border-[var(--wn-border)] p-4 space-y-3 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                {['EGP', 'USD'].map((currency) => {
+                  const entry = reconciliation.currency?.[currency];
+                  if (!entry) return null;
+                  return (
+                    <div key={currency} className="rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] p-3 space-y-1 tabular-nums">
+                      <p className="font-bold text-[var(--wn-heading)]">{currency}</p>
+                      <p>{isRTL ? 'صافي المحصّل: ' : 'Net collected: '}<strong>{formatMoneyPair(currency === 'EGP' ? entry.payments.netCollectedMinor / 100 : undefined, currency === 'USD' ? entry.payments.netCollectedMinor / 100 : undefined)}</strong></p>
+                      <p>{isRTL ? 'مستحق المعلمين: ' : 'Teacher liability: '}<strong>{formatMoneyPair(currency === 'EGP' ? entry.teacherLedger.netTeacherLiabilityMinor / 100 : undefined, currency === 'USD' ? entry.teacherLedger.netTeacherLiabilityMinor / 100 : undefined)}</strong></p>
+                      <p>{isRTL ? 'هامش المنصة: ' : 'Platform margin: '}<strong>{formatMoneyPair(currency === 'EGP' ? entry.platformNetMarginMinor / 100 : undefined, currency === 'USD' ? entry.platformNetMarginMinor / 100 : undefined)}</strong></p>
+                      <p className="text-[var(--wn-text-tertiary)]">{isRTL ? 'غير مدفوع متاح: ' : 'Unpaid available: '}{entry.teacherLedger.unpaidAvailableMinor / 100}</p>
+                    </div>
+                  );
+                })}
+                <div className="rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] p-3 space-y-1">
+                  <p className="font-bold text-[var(--wn-heading)]">{isRTL ? 'الفروق المكتشفة' : 'Detected discrepancies'}</p>
+                  <p>{isRTL ? 'حصص مكتملة بلا مستحقات: ' : 'Completed w/o earning: '}<strong>{reconciliation.discrepancies?.completedSessionsWithoutEarning?.count ?? 0}</strong></p>
+                  <p>{isRTL ? 'استرداد مع وصول نشط: ' : 'Refunded w/ active access: '}<strong>{reconciliation.discrepancies?.refundedPaymentsWithActiveAccess?.count ?? 0}</strong></p>
+                  <p>{isRTL ? 'محافظ سالبة: ' : 'Negative wallets: '}<strong>{reconciliation.discrepancies?.negativeTeacherWallets?.count ?? 0}</strong></p>
+                </div>
+              </div>
+              <p className="text-[var(--wn-text-tertiary)]">
+                {isRTL
+                  ? 'المطابقة تعمل بالوحدات الصغرى لكل عملة على حدة، ولا تجمع EGP مع USD في رقم واحد.'
+                  : 'Reconciliation works in minor units per currency and never mixes EGP with USD.'}
+              </p>
+            </div>
+          ) : null}
+        </section>
       ) : null}
 
       {/* Search & Filter Controls */}

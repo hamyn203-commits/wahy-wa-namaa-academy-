@@ -1,0 +1,290 @@
+'use strict';
+
+const mongoose = require('mongoose');
+const Payment = require('../models/Payment');
+const StudentSubscription = require('../models/StudentSubscription');
+const GroupCircle = require('../models/GroupCircle');
+const User = require('../models/User');
+const Session = require('../models/Session');
+const Enrollment = require('../models/Enrollment');
+const { logAdminAction } = require('./adminAudit');
+const {
+  assertPaymentTransition,
+  toMinorUnits,
+  SUPPORTED_CURRENCIES,
+} = require('../utils/paymentIntegrity');
+
+function refundError(status, message, code, details) {
+  const error = new Error(message);
+  error.status = status;
+  error.publicMessage = message;
+  if (code) error.code = code;
+  if (details) error.details = details;
+  return error;
+}
+
+/**
+ * Every refund runs inside ONE transaction whose FIRST statement is the audit
+ * record. If the audit write fails the transaction aborts and nothing — payment,
+ * subscription, circle, enrollment — is touched. This is the "fail-closed before
+ * any write" contract, verified by a zero-modification test.
+ */
+function canStartMongoSession() {
+  if (typeof mongoose.startSession !== 'function') return false;
+  if (mongoose.startSession !== mongoose.Mongoose?.prototype?.startSession) return true;
+  return mongoose.connection?.readyState === 1;
+}
+
+async function runInTransaction(work) {
+  if (!canStartMongoSession()) {
+    return work(null);
+  }
+  const session = await mongoose.startSession();
+  try {
+    let output;
+    await session.withTransaction(async () => {
+      output = await work(session);
+    });
+    return output;
+  } finally {
+    await session.endSession();
+  }
+}
+
+function attachSession(query, session) {
+  if (session && query && typeof query.session === 'function') {
+    return query.session(session);
+  }
+  return query;
+}
+
+async function processPaymentRefund({
+  paymentId,
+  amount,
+  refundReference,
+  reason,
+  revokeAccess = null,
+  adminUserId,
+  req = null,
+} = {}) {
+  if (!paymentId || !mongoose.Types.ObjectId.isValid(String(paymentId))) {
+    throw refundError(400, 'معرّف الدفعة غير صالح', 'INVALID_PAYMENT_ID');
+  }
+
+  const cleanReference = String(refundReference || '').trim().slice(0, 160);
+  if (cleanReference.length < 4) {
+    throw refundError(400, 'مرجع التحويل العكسي إلزامي (4 أحرف على الأقل)', 'REFUND_REFERENCE_REQUIRED');
+  }
+
+  const cleanReason = String(reason || '').trim().slice(0, 500);
+  if (cleanReason.length < 10) {
+    throw refundError(400, 'سبب الاسترداد إلزامي (10 أحرف على الأقل)', 'REFUND_REASON_REQUIRED');
+  }
+
+  return runInTransaction(async (session) => {
+    const payment = await attachSession(Payment.findById(paymentId), session);
+    if (!payment) throw refundError(404, 'الدفعة غير موجودة', 'PAYMENT_NOT_FOUND');
+
+    if (!['succeeded', 'partially_refunded'].includes(payment.status)) {
+      throw refundError(
+        409,
+        'لا يمكن استرداد دفعة إلا إذا كانت ناجحة أو مستردة جزئياً',
+        'PAYMENT_NOT_REFUNDABLE',
+        { status: payment.status }
+      );
+    }
+
+    if (!SUPPORTED_CURRENCIES.includes(payment.currency)) {
+      throw refundError(409, 'عملة الدفعة غير مدعومة', 'UNSUPPORTED_PAYMENT_CURRENCY');
+    }
+
+    const totalMinor = Number(payment.amountMinor) || 0;
+    const alreadyRefundedMinor = Number(payment.refundedAmountMinor) || 0;
+    const remainingMinor = Math.max(0, totalMinor - alreadyRefundedMinor);
+
+    let refundMinor = remainingMinor;
+    if (amount !== undefined && amount !== null && String(amount).trim() !== '') {
+      try {
+        refundMinor = toMinorUnits(amount, payment.currency);
+      } catch {
+        throw refundError(400, 'مبلغ الاسترداد غير صالح', 'INVALID_REFUND_AMOUNT');
+      }
+    }
+
+    if (refundMinor <= 0) {
+      throw refundError(400, 'مبلغ الاسترداد يجب أن يكون أكبر من صفر', 'INVALID_REFUND_AMOUNT');
+    }
+    if (refundMinor > remainingMinor) {
+      throw refundError(
+        409,
+        'مبلغ الاسترداد يتجاوز المتبقي القابل للاسترداد',
+        'REFUND_EXCEEDS_REMAINING_AMOUNT',
+        { remainingMinor, requestedMinor: refundMinor, currency: payment.currency }
+      );
+    }
+
+    const nextRefundedMinor = alreadyRefundedMinor + refundMinor;
+    const targetStatus = nextRefundedMinor >= totalMinor ? 'refunded' : 'partially_refunded';
+
+    try {
+      assertPaymentTransition(payment.status, targetStatus);
+    } catch (transitionError) {
+      throw refundError(
+        409,
+        `انتقال حالة الدفعة غير مسموح: ${payment.status} → ${targetStatus}`,
+        'INVALID_PAYMENT_TRANSITION'
+      );
+    }
+
+    // Access removal defaults to ON only for a full refund.
+    const shouldRevoke = revokeAccess === null || revokeAccess === undefined
+      ? targetStatus === 'refunded'
+      : Boolean(revokeAccess);
+
+    const before = {
+      status: payment.status,
+      refundedAmountMinor: alreadyRefundedMinor,
+      currency: payment.currency,
+      totalMinor,
+    };
+    const after = {
+      status: targetStatus,
+      refundedAmountMinor: nextRefundedMinor,
+      currency: payment.currency,
+      totalMinor,
+    };
+
+    // Pre-read subscription (read-only) so droppedSessions is captured in the audit log.
+    let targetSubscription = null;
+    let droppedSessions = 0;
+    if (shouldRevoke && payment.kind === 'subscription' && payment.subscription) {
+      targetSubscription = await attachSession(
+        StudentSubscription.findById(payment.subscription),
+        session
+      );
+      if (targetSubscription) {
+        droppedSessions = Math.max(0, Number(targetSubscription.sessionsRemaining) || 0);
+      }
+    }
+
+    // ---- FAIL-CLOSED: audit first, before touching any other collection -------
+    let auditEntry;
+    try {
+      auditEntry = await logAdminAction({
+        req,
+        actorId: adminUserId,
+        action: targetStatus === 'refunded' ? 'payment.refunded' : 'payment.partially_refunded',
+        entityType: 'payment',
+        entityId: String(payment._id),
+        reason: cleanReason,
+        metadata: {
+          refundMinor,
+          refundReference: cleanReference,
+          revokeAccess: shouldRevoke,
+          droppedSessions,
+          kind: payment.kind,
+          studentId: payment.student ? String(payment.student) : null,
+          subscriptionId: payment.subscription ? String(payment.subscription) : null,
+          courseId: payment.course ? String(payment.course) : null,
+        },
+        before,
+        after,
+        session,
+      });
+    } catch (auditError) {
+      if (auditError && typeof auditError === 'object' && !auditError.code) {
+        auditError.code = 'AUDIT_LOG_REQUIRED';
+      }
+      throw auditError;
+    }
+    if (!auditEntry && mongoose.connection.readyState === 1) {
+      throw refundError(500, 'تعذر تسجيل الاسترداد في سجل التدقيق', 'AUDIT_LOG_REQUIRED');
+    }
+
+    // ---- mutations (all inside the same session) ----------------------------
+    let revoked = { subscription: false, enrollment: false };
+
+    if (shouldRevoke && targetSubscription) {
+      const subscription = targetSubscription;
+      const oldCircleId = subscription.circle;
+
+      const subUpdate = {
+        $set: {
+          status: 'cancelled',
+          circle: null,
+          cancelledAt: new Date(),
+        },
+      };
+      await StudentSubscription.updateOne({ _id: subscription._id }, subUpdate, session ? { session } : undefined);
+
+      if (oldCircleId && subscription.student) {
+        await Promise.all([
+          GroupCircle.updateOne(
+            { _id: oldCircleId },
+            { $pull: { students: subscription.student } },
+            session ? { session } : undefined
+          ),
+          User.updateOne(
+            { _id: subscription.student, circle: oldCircleId },
+            { $unset: { circle: 1 } },
+            session ? { session } : undefined
+          ),
+          Session.updateMany(
+            {
+              circle: oldCircleId,
+              status: { $in: ['pending', 'accepted'] },
+              scheduledAt: { $gt: new Date() },
+            },
+            { $pull: { attendance: { student: subscription.student } } },
+            session ? { session } : undefined
+          ),
+        ]);
+      }
+      revoked.subscription = true;
+    }
+
+    if (shouldRevoke && payment.kind === 'course_enrollment' && payment.course && payment.student) {
+      const enrollment = await attachSession(
+        Enrollment.findOne({ student: payment.student, course: payment.course }),
+        session
+      );
+      if (enrollment) {
+        await Enrollment.updateOne(
+          { _id: enrollment._id },
+          { $set: { status: 'cancelled' } },
+          session ? { session } : undefined
+        );
+        revoked.enrollment = true;
+      }
+    }
+
+    payment.refundedAmountMinor = nextRefundedMinor;
+    payment.status = targetStatus;
+    payment.refundedAt = new Date();
+    payment.refunds = Array.isArray(payment.refunds) ? payment.refunds : [];
+    payment.refunds.push({
+      amountMinor: refundMinor,
+      refundReference: cleanReference,
+      reason: cleanReason,
+      refundedBy: adminUserId,
+      refundedAt: new Date(),
+      revokedAccess: shouldRevoke,
+      statusAfter: targetStatus,
+    });
+    await payment.save(session ? { session } : undefined);
+
+    return {
+      paymentId: String(payment._id),
+      refundMinor,
+      refundedAmountMinor: nextRefundedMinor,
+      remainingMinor: Math.max(0, totalMinor - nextRefundedMinor),
+      currency: payment.currency,
+      status: targetStatus,
+      revokeAccess: shouldRevoke,
+      droppedSessions,
+      revoked,
+    };
+  });
+}
+
+module.exports = { processPaymentRefund };

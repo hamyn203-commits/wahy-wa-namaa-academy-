@@ -195,6 +195,15 @@ async function applyVisitToProfile(event = {}) {
       },
       $setOnInsert: setOnInsert,
       $max: max,
+      // S7 needs a short country trail; capped so the document stays small.
+      ...(event.country ? {
+        $push: {
+          recentCountries: {
+            $each: [{ country: cleanString(event.country, 2).toUpperCase(), at: now }],
+            $slice: -10,
+          },
+        },
+      } : {}),
     },
     { upsert: true, new: true, setDefaultsOnInsert: true }
   );
@@ -211,7 +220,28 @@ async function applyVisitToProfile(event = {}) {
   // Traffic-quality scoring: recomputed only when it changes, so steady-state
   // browsing costs one write per event, not two.
   if (updated) {
-    const score = scoreProfile(updated);
+    // S6 — only paid traffic carries a click id, so this query runs on a small
+    // slice of events. It answers "is this click id shared by many visitors?".
+    let clickIdReplayVisitors = 0;
+    if (event.clickIdHash) {
+      try {
+        const SiteVisit = require('../models/SiteVisit');
+        const canQueryDistinct = mongoose.connection?.readyState === 1
+          || SiteVisit.distinct !== mongoose.Model?.distinct;
+        if (canQueryDistinct) {
+          const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
+          const visitorIds = await SiteVisit.distinct('visitorId', {
+            clickIdHash: String(event.clickIdHash),
+            createdAt: { $gte: since },
+          });
+          clickIdReplayVisitors = Array.isArray(visitorIds) ? visitorIds.length : 0;
+        }
+      } catch (replayError) {
+        console.warn('[analytics] click-id replay check failed:', replayError?.message || replayError);
+      }
+    }
+
+    const score = scoreProfile(updated, { clickIdReplayVisitors });
     const previous = updated.flags || {};
     if (previous.botScore !== score.botScore || previous.isBot !== score.isBot
       || String(previous.reasons || []) !== String(score.reasons)) {
@@ -368,7 +398,7 @@ function uaFamily(rawUa) {
  * admin always sees the reasons — a traffic-quality decision must never be a
  * black box, and we NEVER delete a visitor from the data.
  */
-function scoreProfile(profile) {
+function scoreProfile(profile, signals = {}) {
   if (!profile) return { botScore: 0, isBot: false, reasons: [] };
   const reasons = [];
   let score = 0;
@@ -407,6 +437,30 @@ function scoreProfile(profile) {
   if (sessions >= 6 && firstSeen && lastSeen && (lastSeen - firstSeen) <= 60 * 60 * 1000) {
     score += 25;
     reasons.push('S1:burst_sessions_per_ip');
+  }
+
+  // S6 — the same ad click id seen for several distinct visitors: click injection /
+  // click-spam on a paid campaign.
+  if (Number(signals.clickIdReplayVisitors || 0) >= 3) {
+    score += 30;
+    reasons.push('S6:click_id_replay');
+  }
+
+  // S7 — one visitor jumping across three or more countries within an hour.
+  const recentCountries = Array.isArray(profile.recentCountries) ? profile.recentCountries : [];
+  if (recentCountries.length > 0) {
+    const cutoff = Date.now() - 60 * 60 * 1000;
+    const distinctCountries = new Set(
+      recentCountries
+        .filter((row) => row && row.country && new Date(row.at).getTime() >= cutoff)
+        .map((row) => String(row.country).toUpperCase())
+    );
+    if (distinctCountries.size >= 3) {
+      score += 15;
+      reasons.push('S7:rapid_geo_hop');
+      // Requirement: a geo-hop visitor is at least "suspicious".
+      score = Math.max(score, 35);
+    }
   }
 
   const botScore = Math.max(0, Math.min(100, score));

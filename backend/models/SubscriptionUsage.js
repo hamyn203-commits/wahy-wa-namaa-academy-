@@ -28,17 +28,27 @@ const SubscriptionUsageSchema = new mongoose.Schema({
   },
   outcome: {
     type: String,
-    enum: ['consumed', 'compensated'],
+    enum: ['consumed', 'compensated', 'reversed'],
     required: true,
   },
   reason: {
     type: String,
-    enum: ['attended', 'confirmed', 'pending', 'absent', 'late_excuse', 'eligible_excuse'],
+    enum: ['attended', 'confirmed', 'pending', 'absent', 'late_excuse', 'eligible_excuse', 'completion_reversed'],
     required: true,
   },
   processedAt: {
     type: Date,
     default: Date.now,
+  },
+  /** OPS-09 — set when an admin reverses a wrongly completed session. */
+  reversedAt: {
+    type: Date,
+    default: null,
+  },
+  reversedBy: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'User',
+    default: null,
   },
 }, { timestamps: true });
 

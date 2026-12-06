@@ -80,6 +80,18 @@ const VisitorProfileSchema = new mongoose.Schema({
   scoreVersion: { type: String, default: 'v1' },
 
   mergedInto: { type: String, default: '' },
+
+  /**
+   * S7 (rapid_geo_hop) — the last few countries seen for this visitor, capped at
+   * 10 so the document cannot grow without bound. Scoring looks at the last hour.
+   */
+  recentCountries: {
+    type: [new mongoose.Schema({
+      country: { type: String, trim: true, uppercase: true, maxlength: 2 },
+      at: { type: Date, default: Date.now },
+    }, { _id: false })],
+    default: [],
+  },
 }, { versionKey: false, minimize: false });
 
 VisitorProfileSchema.index({ lastSeenAt: -1 });

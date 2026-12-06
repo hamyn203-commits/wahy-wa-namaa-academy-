@@ -7,12 +7,16 @@ const TeacherFunnelSession = require('../models/TeacherFunnelSession');
 const VisitorProfile = require('../models/VisitorProfile');
 const IdentityLink = require('../models/IdentityLink');
 const GuardianDraft = require('../models/GuardianDraft');
+const CampaignSpend = require('../models/CampaignSpend');
+const Payment = require('../models/Payment');
 const TrialRequest = require('../models/TrialRequest');
 const StudentSubscription = require('../models/StudentSubscription');
 const { protect, authorize, readAccessTokenIfValid } = require('../middleware/auth');
 const { resolveClientIp } = require('../middleware/userRateLimit');
 const { safeErrorMessage } = require('../utils/safeError');
 const { detectCountryFromRequest } = require('../config/geoPricing');
+const { logAdminAction } = require('../services/adminAudit');
+const { SUPPORTED_CURRENCIES } = require('../utils/paymentIntegrity');
 const {
   isIntelEnabled,
   maskIp,
@@ -1364,10 +1368,144 @@ async function buildCampaignRows(days) {
   });
 }
 
+/**
+ * Campaign spend + honest unit economics.
+ *
+ * Money is kept in minor units. Revenue is gross minus refunds, and ROAS is only
+ * computed when the spend currency equals the single revenue currency of that
+ * campaign — mixing EGP and USD into one ratio would be a lie.
+ */
+async function enrichCampaignRows(days, rows) {
+  if (!rows.length) return { rows, spendCurrencyMismatch: [] };
+
+  const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+  const keys = rows.map((row) => row.campaignKey);
+
+  const spends = await CampaignSpend.find({ campaignKey: { $in: keys } }).lean();
+  const spendByKey = new Map(spends.map((row) => [row.campaignKey, row]));
+
+  // visitorId → studentId per campaign (only converted visitors).
+  let links = [];
+  try {
+    links = await IdentityLink.aggregate([
+      { $match: { leadType: 'student' } },
+      {
+        $lookup: {
+          from: 'visitorprofiles',
+          localField: 'visitorId',
+          foreignField: 'visitorId',
+          as: 'profile',
+        },
+      },
+      { $unwind: '$profile' },
+      { $match: { 'profile.firstSeenAt': { $gte: since }, 'profile.mergedInto': '' } },
+      { $group: { _id: { campaignKey: '$profile.campaignKey', studentId: '$leadId' } } },
+    ]);
+  } catch (linkError) {
+    console.warn('[analytics] campaign revenue join failed:', linkError?.message || linkError);
+  }
+
+  const studentToCampaign = new Map();
+  for (const row of links) {
+    const studentId = row?._id?.studentId ? String(row._id.studentId) : '';
+    const campaignKey = row?._id?.campaignKey || 'direct|||';
+    if (studentId && mongoose.Types.ObjectId.isValid(studentId)) {
+      studentToCampaign.set(studentId, campaignKey);
+    }
+  }
+
+  const revenueByCampaign = new Map(); // campaignKey -> { EGP: minor, USD: minor }
+  if (studentToCampaign.size > 0) {
+    try {
+      const payments = await Payment.aggregate([
+        {
+          $match: {
+            student: { $in: [...studentToCampaign.keys()].map((id) => new mongoose.Types.ObjectId(id)) },
+            status: { $in: ['succeeded', 'partially_refunded', 'refunded'] },
+          },
+        },
+        {
+          $group: {
+            _id: { student: '$student', currency: '$currency' },
+            grossMinor: { $sum: '$amountMinor' },
+            refundedMinor: { $sum: { $ifNull: ['$refundedAmountMinor', 0] } },
+          },
+        },
+      ]);
+
+      for (const row of payments) {
+        const campaignKey = studentToCampaign.get(String(row._id.student));
+        if (!campaignKey) continue;
+        const currency = row._id.currency === 'USD' ? 'USD' : row._id.currency;
+        const net = Math.max(0, (Number(row.grossMinor) || 0) - (Number(row.refundedMinor) || 0));
+        if (!revenueByCampaign.has(campaignKey)) revenueByCampaign.set(campaignKey, {});
+        const bucket = revenueByCampaign.get(campaignKey);
+        bucket[currency] = (bucket[currency] || 0) + net;
+      }
+    } catch (paymentError) {
+      console.warn('[analytics] campaign revenue aggregate failed:', paymentError?.message || paymentError);
+    }
+  }
+
+  const spendCurrencyMismatch = [];
+  const enriched = rows.map((row) => {
+    const spend = spendByKey.get(row.campaignKey);
+    const revenueByCurrency = revenueByCampaign.get(row.campaignKey) || {};
+
+    const spendMinor = spend ? Number(spend.amountMinor) || 0 : null;
+    const spendCurrency = spend ? spend.currency : null;
+
+    const cplMinor = spend && spendMinor !== null && row.leads > 0
+      ? Math.round(spendMinor / row.leads)
+      : null;
+    const cacMinor = spend && spendMinor !== null && row.paid > 0
+      ? Math.round(spendMinor / row.paid)
+      : null;
+
+    const revenueCurrencies = Object.entries(revenueByCurrency)
+      .filter(([, minor]) => Number(minor) > 0)
+      .map(([currency]) => currency);
+
+    let roas = null;
+    let roasUnavailableReason = null;
+    if (!spend) {
+      roasUnavailableReason = 'no_spend';
+    } else if (revenueCurrencies.length === 0) {
+      roasUnavailableReason = 'no_revenue';
+    } else if (revenueCurrencies.length > 1) {
+      roasUnavailableReason = 'multiple_revenue_currencies';
+    } else if (revenueCurrencies[0] !== spendCurrency) {
+      roasUnavailableReason = 'currency_mismatch';
+      spendCurrencyMismatch.push({
+        campaignKey: row.campaignKey,
+        spendCurrency,
+        revenueCurrency: revenueCurrencies[0],
+      });
+    } else if (spendMinor > 0) {
+      roas = Math.round((Number(revenueByCurrency[revenueCurrencies[0]]) / spendMinor) * 100) / 100;
+    } else {
+      roasUnavailableReason = 'zero_spend';
+    }
+
+    return {
+      ...row,
+      spend: spend ? { amountMinor: spendMinor, currency: spendCurrency, notes: spend.notes || '' } : null,
+      cplMinor,
+      cacMinor,
+      revenueByCurrency,
+      roas,
+      roasUnavailableReason,
+    };
+  });
+
+  return { rows: enriched, spendCurrencyMismatch };
+}
+
 router.get('/admin/campaigns', protect, authorize('admin'), requireIntelEnabled, async (req, res) => {
   try {
     const days = parseDaysWindow(req.query.days, 30);
-    const rows = await buildCampaignRows(days);
+    const baseRows = await buildCampaignRows(days);
+    const { rows, spendCurrencyMismatch } = await enrichCampaignRows(days, baseRows);
     const totals = rows.reduce((acc, row) => ({
       visitors: acc.visitors + row.visitors,
       leads: acc.leads + row.leads,
@@ -1375,9 +1513,103 @@ router.get('/admin/campaigns', protect, authorize('admin'), requireIntelEnabled,
       paid: acc.paid + row.paid,
     }), { visitors: 0, leads: 0, trials: 0, paid: 0 });
 
-    return res.json({ days, rows, totals, degraded: false });
+    return res.json({ days, rows, totals, spendCurrencyMismatch, degraded: false });
   } catch (error) {
     return res.status(500).json({ error: safeErrorMessage(error, 'Failed to load campaigns') });
+  }
+});
+
+/**
+ * Campaign budget entry. Audited first inside one transaction (fail-closed).
+ */
+router.put('/admin/campaigns/spend', protect, authorize('admin'), requireIntelEnabled, async (req, res) => {
+  try {
+    const campaignKey = cleanString(String(req.body?.campaignKey || ''), 240);
+    if (!campaignKey) {
+      return res.status(400).json({ error: 'مفتاح الحملة مطلوب', code: 'CAMPAIGN_KEY_REQUIRED' });
+    }
+
+    const rawAmount = Number(req.body?.amount);
+    if (!Number.isFinite(rawAmount) || rawAmount < 0) {
+      return res.status(400).json({ error: 'المبلغ يجب أن يكون رقماً غير سالب', code: 'INVALID_SPEND_AMOUNT' });
+    }
+    const amountMinor = Math.round(rawAmount * 100);
+    if (!Number.isSafeInteger(amountMinor)) {
+      return res.status(400).json({ error: 'المبلغ خارج النطاق المدعوم', code: 'INVALID_SPEND_AMOUNT' });
+    }
+
+    const currency = String(req.body?.currency || 'EGP').trim().toUpperCase();
+    if (!SUPPORTED_CURRENCIES.includes(currency)) {
+      return res.status(400).json({ error: 'العملة غير مدعومة', code: 'INVALID_SPEND_CURRENCY' });
+    }
+
+    const notes = cleanString(String(req.body?.notes || ''), 500);
+    const reason = cleanString(String(req.body?.reason || 'تحديث ميزانية الحملة الإعلانية'), 200);
+
+    const existing = await CampaignSpend.findOne({ campaignKey });
+    const before = existing
+      ? { amountMinor: existing.amountMinor, currency: existing.currency, notes: existing.notes || '' }
+      : null;
+    const after = { amountMinor, currency, notes };
+
+    const canStartSession = typeof mongoose.startSession === 'function'
+      && (mongoose.startSession !== mongoose.Mongoose?.prototype?.startSession || mongoose.connection?.readyState === 1);
+    const session = canStartSession ? await mongoose.startSession() : null;
+    try {
+      const run = async (dbSession) => {
+        let auditEntry;
+        try {
+          auditEntry = await logAdminAction({
+            req,
+            action: 'analytics.campaign_spend.updated',
+            entityType: 'campaign-spend',
+            entityId: String(campaignKey),
+            reason,
+            metadata: { campaignKey },
+            before,
+            after,
+            session: dbSession,
+          });
+        } catch (auditError) {
+          if (auditError && typeof auditError === 'object' && !auditError.code) {
+            auditError.code = 'AUDIT_LOG_REQUIRED';
+          }
+          throw auditError;
+        }
+        if (!auditEntry && mongoose.connection.readyState === 1) {
+          const err = new Error('Campaign spend audit record could not be written');
+          err.code = 'AUDIT_LOG_REQUIRED';
+          throw err;
+        }
+
+        await CampaignSpend.updateOne(
+          { campaignKey },
+          {
+            $set: { amountMinor, currency, notes, updatedBy: req.user.id },
+            $setOnInsert: { campaignKey },
+          },
+          { upsert: true, ...(dbSession ? { session: dbSession } : {}) }
+        );
+      };
+
+      if (session) {
+        await session.withTransaction(() => run(session));
+      } else {
+        await run(null);
+      }
+    } finally {
+      if (session) await session.endSession();
+    }
+
+    return res.json({ success: true, campaignKey, before, after });
+  } catch (error) {
+    const status = error?.code === 'AUDIT_LOG_REQUIRED' ? 500 : 400;
+    return res.status(status).json({
+      error: error?.code === 'AUDIT_LOG_REQUIRED'
+        ? 'تعذر تسجيل تحديث الميزانية — لم يُطبَّق أي تغيير'
+        : safeErrorMessage(error, status),
+      ...(error?.code ? { code: error.code } : {}),
+    });
   }
 });
 
@@ -1394,14 +1626,20 @@ router.get('/admin/campaigns/export.csv', protect, authorize('admin'), requireIn
     }
 
     const days = parseDaysWindow(req.query.days, 30);
-    const rows = await buildCampaignRows(days);
+    const baseRows = await buildCampaignRows(days);
+    const { rows } = await enrichCampaignRows(days, baseRows);
 
     const csvEscape = (value) => `"${String(value ?? '').replace(/"/g, '""')}"`;
-    const headers = ['campaignKey', 'source', 'medium', 'campaign', 'content', 'visitors', 'returning', 'pricing', 'leads', 'trials', 'paid', 'leadRate', 'trialRate', 'paidRate', 'botShare'];
+    const headers = ['campaignKey', 'source', 'medium', 'campaign', 'content', 'visitors', 'returning', 'pricing', 'leads', 'trials', 'paid', 'leadRate', 'trialRate', 'paidRate', 'botShare', 'spendMinor', 'spendCurrency', 'cplMinor', 'cacMinor', 'roas'];
     const lines = rows.map((row) => [
       row.campaignKey, row.source, row.medium, row.campaign, row.content,
       row.visitors, row.returning, row.pricing, row.leads, row.trials, row.paid,
       row.rates.leadRate, row.rates.trialRate, row.rates.paidRate, row.quality.botShare,
+      row.spend ? row.spend.amountMinor : '',
+      row.spend ? row.spend.currency : '',
+      row.cplMinor === null ? '' : row.cplMinor,
+      row.cacMinor === null ? '' : row.cacMinor,
+      row.roas === null ? '' : row.roas,
     ].map(csvEscape).join(','));
 
     const { logAdminAction } = require('../services/adminAudit');

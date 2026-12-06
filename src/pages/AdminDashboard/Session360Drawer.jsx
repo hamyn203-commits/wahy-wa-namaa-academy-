@@ -1,12 +1,22 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Award, BellRing, BookOpen, CalendarClock, CheckCircle2, Copy, Eye,
-  GraduationCap, Loader2, MessageSquare, Radio, Star, UserRound, Users, X, XCircle,
+  GraduationCap, Loader2, MessageSquare, Radio, RotateCcw, Star, Undo2, UserRound, Users, X, XCircle,
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { localizedPath } from '../../lib/locale';
 import { formatSessionDateTime, sessionTimeZone } from '../../lib/sessionTime';
 import { formatMsg } from './adminFormat';
+import api from '../../lib/api';
+import { useToast } from '../../context/ToastProvider';
+
+function toLocalInputValue(value) {
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
 
 export default function Session360Drawer({
   session,
@@ -17,12 +27,93 @@ export default function Session360Drawer({
   onTriggerStatusModal,
   onNudgeTeacher,
   onCopyText,
+  onRefresh,
   busyId = '',
 }) {
-  const { locale, dir, t } = useI18n();
+  const { locale, dir, isRTL, t } = useI18n();
+  const toast = useToast();
   const sc = t.adminPortal.sessionControl;
   const dr = sc.drawer || {};
   const dash = t.adminPortal.common.dash;
+
+  /* OPS-06 — reschedule dialog */
+  const [rescheduleOpen, setRescheduleOpen] = useState(false);
+  const [rescheduleAt, setRescheduleAt] = useState('');
+  const [rescheduleDuration, setRescheduleDuration] = useState('');
+  const [rescheduleReason, setRescheduleReason] = useState('');
+  const [rescheduling, setRescheduling] = useState(false);
+
+  /* OPS-09 — reverse a wrong completion */
+  const [reverseOpen, setReverseOpen] = useState(false);
+  const [reverseTarget, setReverseTarget] = useState('accepted');
+  const [reverseReason, setReverseReason] = useState('');
+  const [reverseConfirm, setReverseConfirm] = useState('');
+  const [reversing, setReversing] = useState(false);
+
+  const openReschedule = () => {
+    setRescheduleAt(toLocalInputValue(session?.scheduledAt));
+    setRescheduleDuration(String(session?.duration || 60));
+    setRescheduleReason('');
+    setRescheduleOpen(true);
+  };
+
+  const submitReschedule = async () => {
+    if (!session || rescheduling) return;
+    if (!rescheduleAt) {
+      toast.error(t.common.required);
+      return;
+    }
+    if (String(rescheduleReason).trim().length < 10) {
+      toast.error('سبب إعادة الجدولة إلزامي (10 أحرف على الأقل)');
+      return;
+    }
+    setRescheduling(true);
+    try {
+      await api.post(`/api/admin/session-control/${session._id}/reschedule`, {
+        scheduledAt: new Date(rescheduleAt).toISOString(),
+        duration: rescheduleDuration ? Number(rescheduleDuration) : undefined,
+        reason: String(rescheduleReason).trim(),
+      }, { auth: true });
+      toast.success('تمت إعادة جدولة الحصة وتُصفَّر التذكيرات للموعد الجديد');
+      setRescheduleOpen(false);
+      onRefresh?.();
+    } catch (error) {
+      toast.error(error?.code === 'TEACHER_SLOT_CONFLICT'
+        ? 'الموعد الجديد يتعارض مع حصة أخرى لنفس المعلم'
+        : (error?.message || 'تعذر إعادة جدولة الحصة'));
+    } finally {
+      setRescheduling(false);
+    }
+  };
+
+  const submitReverse = async () => {
+    if (!session || reversing) return;
+    if (String(reverseReason).trim().length < 15) {
+      toast.error('سبب عكس الإغلاق إلزامي (15 حرفاً على الأقل)');
+      return;
+    }
+    if (String(reverseConfirm).trim().toUpperCase() !== 'REVERSE') {
+      toast.error('اكتب REVERSE لتأكيد عكس الإغلاق');
+      return;
+    }
+    setReversing(true);
+    try {
+      const result = await api.post(`/api/admin/session-control/${session._id}/reverse-completion`, {
+        targetStatus: reverseTarget,
+        reason: String(reverseReason).trim(),
+        confirmationText: 'REVERSE',
+      }, { auth: true });
+      toast.success(result?.ledgerReversed
+        ? 'أُعيد الرصيد للطالب وسُجّل قيد عكسي على محفظة المعلم'
+        : 'أُعيد الرصيد للطالب (لا يوجد قيد مالي لعكسه)');
+      setReverseOpen(false);
+      onRefresh?.();
+    } catch (error) {
+      toast.error(error?.message || 'تعذر عكس إغلاق الحصة');
+    } finally {
+      setReversing(false);
+    }
+  };
 
   useEffect(() => {
     if (!session) return undefined;
@@ -401,8 +492,147 @@ export default function Session360Drawer({
                 <span>{sc.actions.cancel}</span>
               </button>
             ) : null}
+
+            {/* OPS-06 — reschedule a pending/accepted session */}
+            {['pending', 'accepted'].includes(session.status) ? (
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={openReschedule}
+                className="min-h-[42px] px-3 py-2 rounded-xl border border-[var(--wn-border-strong)] bg-[var(--wn-surface-soft)] text-[var(--wn-text-primary)] text-xs font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+              >
+                <CalendarClock size={14} aria-hidden="true" />
+                <span>{isRTL ? 'إعادة جدولة' : 'Reschedule'}</span>
+              </button>
+            ) : null}
+
+            {/* OPS-09 — reverse a session completed by mistake */}
+            {session.status === 'completed' ? (
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => {
+                  setReverseTarget('accepted');
+                  setReverseReason('');
+                  setReverseConfirm('');
+                  setReverseOpen(true);
+                }}
+                className="min-h-[42px] px-3 py-2 rounded-xl bg-[var(--wn-status-danger-bg)] text-[var(--wn-status-danger-text)] border border-[var(--wn-status-danger-border)] text-xs font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+              >
+                <Undo2 size={14} aria-hidden="true" />
+                <span>{isRTL ? 'عكس إغلاق الحصة' : 'Reverse completion'}</span>
+              </button>
+            ) : null}
           </div>
         </footer>
+
+        {rescheduleOpen ? (
+          <div className="fixed inset-0 z-[110] flex items-center justify-center bg-black/55 p-4" role="dialog" aria-modal="true">
+            <div className="w-full max-w-md rounded-2xl border border-[var(--wn-border)] bg-[var(--wn-surface)] p-4 space-y-3">
+              <h3 className="font-bold text-[var(--wn-heading)]">{isRTL ? 'إعادة جدولة الحصة' : 'Reschedule session'}</h3>
+              <p className="text-xs text-[var(--wn-text-secondary)]">
+                {isRTL ? 'الموعد الحالي: ' : 'Current: '}
+                {formatSessionDateTime(session.scheduledAt, locale, sessionTimeZone(session), dash)}
+              </p>
+              <label className="block text-xs font-bold text-[var(--wn-heading)] space-y-1">
+                <span>{isRTL ? 'الموعد الجديد' : 'New date & time'}</span>
+                <input
+                  type="datetime-local"
+                  value={rescheduleAt}
+                  disabled={rescheduling}
+                  onChange={(e) => setRescheduleAt(e.target.value)}
+                  className="w-full min-h-[42px] rounded-lg border border-[var(--wn-border-strong)] bg-[var(--wn-surface)] px-2 text-sm"
+                />
+              </label>
+              <label className="block text-xs font-bold text-[var(--wn-heading)] space-y-1">
+                <span>{isRTL ? 'المدة (دقيقة، اختياري)' : 'Duration (min, optional)'}</span>
+                <input
+                  type="number"
+                  min="15"
+                  max="180"
+                  value={rescheduleDuration}
+                  disabled={rescheduling}
+                  onChange={(e) => setRescheduleDuration(e.target.value)}
+                  className="w-full min-h-[42px] rounded-lg border border-[var(--wn-border-strong)] bg-[var(--wn-surface)] px-2 text-sm tabular-nums"
+                />
+              </label>
+              <label className="block text-xs font-bold text-[var(--wn-heading)] space-y-1">
+                <span>{isRTL ? 'سبب إعادة الجدولة (≥ 10 أحرف)' : 'Reason (min 10 chars)'}</span>
+                <textarea
+                  rows={2}
+                  value={rescheduleReason}
+                  disabled={rescheduling}
+                  onChange={(e) => setRescheduleReason(e.target.value)}
+                  className="w-full rounded-lg border border-[var(--wn-border-strong)] bg-[var(--wn-surface)] p-2 text-sm"
+                />
+              </label>
+              <div className="flex justify-end gap-2 pt-2 border-t border-[var(--wn-border)]">
+                <button type="button" disabled={rescheduling} onClick={() => setRescheduleOpen(false)} className="min-h-[42px] px-3 rounded-lg border border-[var(--wn-border)] text-xs font-bold disabled:opacity-50">
+                  {isRTL ? 'تراجع' : 'Cancel'}
+                </button>
+                <button type="button" disabled={rescheduling} onClick={submitReschedule} className="min-h-[42px] px-3 rounded-lg bg-[var(--wn-emerald)] text-[var(--wn-text-inverse)] text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-50">
+                  {rescheduling ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : <RotateCcw size={14} aria-hidden="true" />}
+                  {isRTL ? 'تأكيد الجدولة' : 'Confirm'}
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : null}
+
+        {reverseOpen ? (
+          <div className="fixed inset-0 z-[110] flex items-center justify-center bg-black/55 p-4" role="dialog" aria-modal="true">
+            <div className="w-full max-w-md rounded-2xl border border-[var(--wn-border)] bg-[var(--wn-surface)] p-4 space-y-3">
+              <h3 className="font-bold text-[var(--wn-status-danger-text)]">{isRTL ? 'عكس إغلاق حصة مكتملة' : 'Reverse a completed session'}</h3>
+              <p className="rounded-lg border border-[var(--wn-status-danger-border)] bg-[var(--wn-status-danger-bg)] text-[var(--wn-status-danger-text)] p-2.5 text-xs font-semibold">
+                {isRTL
+                  ? 'سيُعاد الرصيد إلى باقة الطالب، ويُسجَّل قيد عكسي (خصم) على محفظة المعلم. لا يُحذف أي سجل من دفتر المعلم.'
+                  : 'The student credit is restored and a reversing deduction is appended to the teacher ledger. No ledger row is deleted.'}
+              </p>
+              <label className="block text-xs font-bold text-[var(--wn-heading)] space-y-1">
+                <span>{isRTL ? 'الحالة البديلة' : 'Target status'}</span>
+                <select
+                  value={reverseTarget}
+                  disabled={reversing}
+                  onChange={(e) => setReverseTarget(e.target.value)}
+                  className="w-full min-h-[42px] rounded-lg border border-[var(--wn-border-strong)] bg-[var(--wn-surface)] px-2 text-sm"
+                >
+                  <option value="accepted">{isRTL ? 'مقبولة (سيعود للموعد)' : 'Accepted (scheduled)'}</option>
+                  <option value="cancelled">{isRTL ? 'ملغاة' : 'Cancelled'}</option>
+                  <option value="no-show">{isRTL ? 'لم يحضر الطالب' : 'No-show'}</option>
+                </select>
+              </label>
+              <label className="block text-xs font-bold text-[var(--wn-heading)] space-y-1">
+                <span>{isRTL ? 'السبب (≥ 15 حرفاً)' : 'Reason (min 15 chars)'}</span>
+                <textarea
+                  rows={3}
+                  value={reverseReason}
+                  disabled={reversing}
+                  onChange={(e) => setReverseReason(e.target.value)}
+                  className="w-full rounded-lg border border-[var(--wn-border-strong)] bg-[var(--wn-surface)] p-2 text-sm"
+                />
+              </label>
+              <label className="block text-xs font-bold text-[var(--wn-heading)] space-y-1">
+                <span>{isRTL ? 'اكتب REVERSE للتأكيد' : 'Type REVERSE to confirm'}</span>
+                <input
+                  type="text"
+                  value={reverseConfirm}
+                  disabled={reversing}
+                  onChange={(e) => setReverseConfirm(e.target.value)}
+                  className="w-full min-h-[42px] rounded-lg border border-[var(--wn-status-danger-border)] bg-[var(--wn-surface)] px-2 font-mono text-sm"
+                />
+              </label>
+              <div className="flex justify-end gap-2 pt-2 border-t border-[var(--wn-border)]">
+                <button type="button" disabled={reversing} onClick={() => setReverseOpen(false)} className="min-h-[42px] px-3 rounded-lg border border-[var(--wn-border)] text-xs font-bold disabled:opacity-50">
+                  {isRTL ? 'تراجع' : 'Cancel'}
+                </button>
+                <button type="button" disabled={reversing} onClick={submitReverse} className="min-h-[42px] px-3 rounded-lg bg-[var(--wn-danger)] text-[var(--wn-text-inverse)] text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-50">
+                  {reversing ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : <Undo2 size={14} aria-hidden="true" />}
+                  {isRTL ? 'تنفيذ العكس' : 'Reverse now'}
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : null}
       </aside>
     </div>
   );

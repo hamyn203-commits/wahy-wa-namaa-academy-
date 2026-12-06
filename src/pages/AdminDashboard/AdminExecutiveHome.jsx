@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import {
   Activity, AlertTriangle, ArrowLeft, ArrowRight, BookOpen, Calendar, CalendarClock, CheckCircle2,
   CreditCard, DollarSign, GraduationCap, History, MessageSquare, Radio, RefreshCw,
@@ -8,6 +9,7 @@ import { useI18n } from '../../i18n';
 import { resolveIntlLocale } from '../../lib/locale';
 import { formatMsg } from './adminFormat';
 import TeacherReviewQueue from './TeacherReviewQueue';
+import api from '../../lib/api';
 
 const ACTION_META = {
   'teacher-review': { icon: GraduationCap, tone: 'danger' },
@@ -75,6 +77,96 @@ function OverviewMetric({ icon: Icon, label, value, note, tone = 'emerald', badg
         <small>{note}</small>
       </div>
     </Tag>
+  );
+}
+
+/**
+ * Proactive operational alerts — the four conditions that must not wait for a
+ * human to open the right screen by chance.
+ */
+function OpsAlertsStrip({ isRTL, onNavigate }) {
+  const [digest, setDigest] = useState(null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const result = await api.get('/api/admin/ops-digest', { auth: true });
+        if (!cancelled) setDigest(result);
+      } catch {
+        if (!cancelled) setFailed(true);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, []);
+
+  if (failed || !digest) return null;
+
+  const total = Number(digest.totalAlerts || 0);
+  const items = [
+    {
+      key: 'payments',
+      count: Number(digest.stalePendingPayments?.count || 0),
+      label: isRTL ? 'دفعة معلّقة +48 ساعة' : 'Payments pending 48h+',
+      href: '/admin?tab=payments',
+    },
+    {
+      key: 'wallets',
+      count: Number(digest.negativeTeacherWallets?.count || 0),
+      label: isRTL ? 'محفظة معلم سالبة' : 'Negative teacher wallet',
+      href: '/admin?tab=withdrawals',
+    },
+    {
+      key: 'circles',
+      count: Number(digest.underfilledCirclesAndStalePlacement?.underfilledCircles?.count || 0)
+        + Number(digest.underfilledCirclesAndStalePlacement?.stalePlacements?.count || 0),
+      label: isRTL ? 'حلقة تحت الحد أو تسكين متأخر' : 'Underfilled circle / stale placement',
+      href: '/admin/subscriptions',
+    },
+    {
+      key: 'expiring',
+      count: Number(digest.expiringSubscriptions?.count || 0),
+      label: isRTL ? 'اشتراك على وشك الانتهاء' : 'Subscription expiring',
+      href: '/admin/subscriptions',
+    },
+  ].filter((item) => item.count > 0);
+
+  if (total === 0) {
+    return (
+      <div className="rounded-xl border border-[var(--wn-status-success-border)] bg-[var(--wn-status-success-bg)] text-[var(--wn-status-success-text)] px-3 py-2 text-xs font-semibold flex items-center gap-2">
+        <CheckCircle2 size={15} aria-hidden="true" />
+        <span>{isRTL ? 'لا توجد تنبيهات تشغيلية الآن — كل المؤشرات مستقرة.' : 'No operational alerts — all clear.'}</span>
+      </div>
+    );
+  }
+
+  return (
+    <section
+      aria-label={isRTL ? 'التنبيهات التشغيلية الاستباقية' : 'Proactive operational alerts'}
+      className="rounded-xl border border-[var(--wn-status-warn-border)] bg-[var(--wn-status-warn-bg)] p-3 space-y-2"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className="flex items-center gap-2 text-sm font-bold text-[var(--wn-status-warn-text)]">
+          <AlertTriangle size={16} aria-hidden="true" />
+          {isRTL ? 'التنبيهات التشغيلية الاستباقية' : 'Proactive operational alerts'}
+        </span>
+        <span className="text-xs font-bold text-[var(--wn-status-warn-text)] tabular-nums">{total}</span>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        {items.map((item) => (
+          <button
+            key={item.key}
+            type="button"
+            onClick={() => onNavigate?.(item.href)}
+            className="min-h-[38px] inline-flex items-center gap-2 rounded-lg border border-[var(--wn-status-warn-border)] bg-[var(--wn-surface)] px-3 text-xs font-bold text-[var(--wn-text-primary)]"
+          >
+            <span className="tabular-nums text-[var(--wn-status-warn-text)]">{item.count}</span>
+            <span>{item.label}</span>
+          </button>
+        ))}
+      </div>
+    </section>
   );
 }
 
@@ -208,6 +300,9 @@ export default function AdminExecutiveHome({
           </span>
         </div>
       ) : null}
+
+      {/* Proactive operational alerts (payments, wallets, circles, renewals) */}
+      <OpsAlertsStrip isRTL={isRTL} onNavigate={onNavigate} />
 
       {/* Live Daily Operations Pulse Strip */}
       <section
