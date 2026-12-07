@@ -20,7 +20,13 @@ const { addMockUser, findMockUserByEmail, findMockUserByPhone, findMockUserById,
 const { sendEmail } = require('../services/notificationDispatcher');
 const { getEmailProviderStatus } = require('../config/emailProvider');
 const { getTeacherAccessDecision } = require('../utils/teacherAccess');
-const { normalizePhone, syntheticPhoneEmail, allSyntheticPhoneEmails } = require('../utils/phone');
+const { normalizePhone, syntheticPhoneEmail, allSyntheticPhoneEmails, isManagedChildEmail } = require('../utils/phone');
+const { createDistributedRateLimiter } = require('../middleware/userRateLimit');
+const {
+  normalizeChildLoginCode,
+  verifyPin,
+  hashQrToken,
+} = require('../services/managedChildren');
 const { isSection } = require('../config/subscriptionPlans');
 const storage = require('../services/objectStorage');
 const { createGuardianInvitation } = require('../services/guardianInvitations');
@@ -35,6 +41,18 @@ const isDBConnected = () => mongoose.connection.readyState === 1;
 const hasRealMongoDriver = () => isDBConnected() && Boolean(mongoose.connection?.db);
 
 const MAX_PASSWORD_LENGTH = 128;
+const MAX_CHILD_PIN_ATTEMPTS = 5;
+const CHILD_PIN_LOCK_MS = Number(process.env.CHILD_PIN_LOCK_MS || 15 * 60 * 1000);
+
+const childLoginLimiter = createDistributedRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 25,
+  scope: 'auth-child-login',
+  message: {
+    error: 'تم تجاوز عدد محاولات دخول الأبناء المسموحة. حاول مجدداً بعد 15 دقيقة.',
+    code: 'CHILD_LOGIN_RATE_LIMITED',
+  },
+});
 const DUMMY_PASSWORD_HASH = '$2b$12$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy';
 const getRefreshCookieName = () => (process.env.NODE_ENV === 'production' ? '__Secure-wn_refresh' : 'wn_refresh');
 const MAX_FAILED_LOGIN_ATTEMPTS = Number(process.env.MAX_FAILED_LOGIN_ATTEMPTS || 5);
@@ -187,6 +205,12 @@ function sanitizeUserResponse(user) {
   delete obj.lockUntil;
   delete obj.sessionsRevokedAt;
   delete obj.guardianLinkCode;
+  delete obj.childLoginCode;
+  delete obj.childPinHash;
+  delete obj.childPinFailedAttempts;
+  delete obj.childPinLockUntil;
+  delete obj.childQrTokenHash;
+  delete obj.childQrTokenExpires;
   delete obj.pushToken;
   delete obj.telegramId;
   delete obj.passwordResetToken;
@@ -194,7 +218,52 @@ function sanitizeUserResponse(user) {
   delete obj.emailVerificationToken;
   delete obj.emailVerificationExpires;
   delete obj.__v;
+  // A managed child has no real inbox. Never leak the synthetic index address.
+  if (obj.email && isManagedChildEmail(obj.email)) {
+    delete obj.email;
+    obj.hasRealEmail = false;
+  }
   return obj;
+}
+
+function presentManagedChildSession(user) {
+  const id = user?._id || user?.id;
+  return {
+    id,
+    _id: id,
+    name: user?.name,
+    role: 'student',
+    avatar: user?.avatar || '',
+    age: user?.age,
+    gender: user?.gender,
+    enrollmentSection: user?.enrollmentSection,
+    preferredTrack: user?.preferredTrack,
+    currentLevel: user?.currentLevel,
+    memorizedJuz: user?.memorizedJuz,
+    isManagedChild: true,
+    hasRealEmail: false,
+    onboarding: { required: false, completed: true, trackSelected: true },
+  };
+}
+
+async function recordFailedChildPin(user, lockExpired) {
+  const lockValue = new Date(Date.now() + CHILD_PIN_LOCK_MS);
+  const updated = await Promise.resolve(User.findByIdAndUpdate(
+    user._id,
+    lockExpired
+      ? { $set: { childPinFailedAttempts: 1, childPinLockUntil: null } }
+      : { $inc: { childPinFailedAttempts: 1 } },
+    { new: true }
+  )).catch(() => null);
+  const attempts = Number(updated?.childPinFailedAttempts || 0);
+  if (attempts >= MAX_CHILD_PIN_ATTEMPTS) {
+    await Promise.resolve(User.updateOne(
+      { _id: user._id },
+      { $set: { childPinLockUntil: lockValue } }
+    )).catch(() => {});
+    return { attempts, lockedUntil: lockValue };
+  }
+  return { attempts, lockedUntil: null };
 }
 
 function sanitizePreferencesInput(raw) {
@@ -814,6 +883,164 @@ router.post('/login', async (req, res) => {
     res.status(500).json({ 
       error: 'Login failed' 
     });
+  }
+});
+
+/**
+ * @route   POST /api/auth/child-login
+ * @desc    دخول تابلت الطفل: كود عائلي + PIN من 4–6 أرقام، أو رمز QR لمرة واحدة (5 دقائق).
+ *          لا يحتاج الطفل إلى بريد أو هاتف، ولا يُكشف بريده الداخلي المولّد أبداً.
+ * @access  Public (rate-limited + PIN lockout)
+ */
+router.post('/child-login', childLoginLimiter, async (req, res) => {
+  try {
+    const rawCode = req.body?.childLoginCode ?? req.body?.code ?? req.body?.studentCode;
+    const childLoginCode = normalizeChildLoginCode(rawCode);
+    const rawPin = req.body?.pin;
+    const pin = rawPin == null ? '' : String(rawPin).trim();
+    const qrToken = String(req.body?.qrToken || '').trim();
+
+    if (!childLoginCode && !qrToken) {
+      return res.status(400).json({
+        error: 'كود دخول الطفل مطلوب',
+        code: 'CHILD_LOGIN_CODE_REQUIRED',
+      });
+    }
+    if (pin.length > 12) {
+      return res.status(400).json({ error: 'الرمز السري غير صحيح', code: 'CHILD_LOGIN_INVALID' });
+    }
+    if (!isDBConnected()) {
+      return res.status(503).json({ error: 'خدمة دخول الأبناء غير متاحة مؤقتاً' });
+    }
+
+    let user = null;
+    let viaQr = false;
+
+    if (qrToken) {
+      user = await User.findOne({
+        childQrTokenHash: hashQrToken(qrToken),
+        childQrTokenExpires: { $gt: new Date() },
+        role: 'student',
+        isManagedChild: true,
+        isActive: { $ne: false },
+      }).select(
+        '+childPinHash +childPinFailedAttempts +childPinLockUntil +childQrTokenHash +childQrTokenExpires'
+        + ' +refreshTokenVersion +failedLoginAttempts +lockUntil'
+      );
+      viaQr = Boolean(user);
+    }
+
+    if (!user && childLoginCode) {
+      user = await User.findOne({
+        childLoginCode,
+        role: 'student',
+        isManagedChild: true,
+      }).select(
+        '+childPinHash +childPinFailedAttempts +childPinLockUntil +childQrTokenHash +childQrTokenExpires'
+        + ' +refreshTokenVersion +failedLoginAttempts +lockUntil'
+      );
+    }
+
+    const invalidCredentials = () => res.status(401).json({
+      error: 'كود الدخول أو الرمز السري غير صحيح',
+      code: 'CHILD_LOGIN_INVALID',
+    });
+
+    if (!user) {
+      // Constant-ish work factor keeps failed lookups indistinguishable.
+      await bcrypt.compare(pin || '0000', DUMMY_PASSWORD_HASH).catch(() => {});
+      return invalidCredentials();
+    }
+    if (user.isActive === false) {
+      return res.status(403).json({
+        error: 'حساب الطفل غير مفعل. تواصل مع ولي الأمر.',
+        code: 'CHILD_ACCOUNT_INACTIVE',
+      });
+    }
+
+    const nowMs = Date.now();
+    if (user.lockUntil && new Date(user.lockUntil).getTime() > nowMs) {
+      const retryAfterSeconds = Math.ceil((new Date(user.lockUntil).getTime() - nowMs) / 1000);
+      res.setHeader('Retry-After', String(retryAfterSeconds));
+      return res.status(423).json({
+        error: 'الحساب مقفل مؤقتاً بعد محاولات دخول خاطئة متكررة.',
+        code: 'ACCOUNT_LOCKED',
+        retryAfterSeconds,
+      });
+    }
+    if (user.childPinLockUntil && new Date(user.childPinLockUntil).getTime() > nowMs) {
+      const retryAfterSeconds = Math.ceil((new Date(user.childPinLockUntil).getTime() - nowMs) / 1000);
+      res.setHeader('Retry-After', String(retryAfterSeconds));
+      return res.status(423).json({
+        error: 'الرمز السري مقفل مؤقتاً. اطلب من ولي الأمر إعادة ضبطه.',
+        code: 'CHILD_PIN_LOCKED',
+        retryAfterSeconds,
+      });
+    }
+
+    if (!viaQr) {
+      if (!pin) {
+        return res.status(400).json({
+          error: 'الرمز السري مطلوب لدخول الطفل',
+          code: 'CHILD_PIN_REQUIRED',
+        });
+      }
+      const pinValid = await verifyPin(pin, user.childPinHash);
+      if (!pinValid) {
+        const lockExpired = Boolean(
+          user.childPinLockUntil && new Date(user.childPinLockUntil).getTime() <= nowMs
+        );
+        const result = await recordFailedChildPin(user, lockExpired);
+        if (result.lockedUntil) {
+          return res.status(423).json({
+            error: 'تم قفل الرمز السري بعد 5 محاولات خاطئة. اطلب من ولي الأمر إعادة ضبطه.',
+            code: 'CHILD_PIN_LOCKED',
+          });
+        }
+        return invalidCredentials();
+      }
+    }
+
+    // A deactivated guardian cannot keep a child account usable.
+    const guardian = await Guardian.findOne({ user: user.managedByGuardian }).select('isActive').lean();
+    if (!guardian || guardian.isActive === false) {
+      return res.status(403).json({
+        error: 'حساب ولي الأمر موقوف من الإدارة. يرجى التواصل مع الدعم.',
+        code: 'GUARDIAN_DEACTIVATED',
+      });
+    }
+
+    const accessToken = generateAccessToken(user, { mobile: isNativeMobileClient(req) });
+    const mobileRefresh = attachRefreshSession(req, res, user);
+
+    const reset = {
+      lastLogin: new Date(),
+      failedLoginAttempts: 0,
+      lockUntil: null,
+      childPinFailedAttempts: 0,
+      childPinLockUntil: null,
+    };
+    if (viaQr) {
+      await Promise.resolve(User.updateOne(
+        { _id: user._id },
+        { $set: reset, $unset: { childQrTokenHash: 1, childQrTokenExpires: 1 } }
+      )).catch(() => {});
+    } else {
+      await Promise.resolve(User.updateOne(
+        { _id: user._id },
+        { $set: reset }
+      )).catch(() => {});
+    }
+
+    return res.json({
+      message: 'Child login successful',
+      user: presentManagedChildSession(user),
+      accessToken,
+      ...mobileRefresh,
+    });
+  } catch (error) {
+    console.error('Child login error:', error);
+    return res.status(500).json({ error: 'تعذر تسجيل دخول الطفل' });
   }
 });
 

@@ -7,7 +7,9 @@ const mongoose = require('mongoose');
  *
  * Purpose: a hot parent types their WhatsApp number and stops before submitting.
  * Today that lead is lost. We keep ONLY the adult contact so the admin can follow up.
- * No child name, no child age, no free-text: those fields are never read here.
+ * No child age, no free-text medical/behaviour notes: those are never read here.
+ * The first-step name is the only child field kept (the public form already
+ * collects it) so an abandoned step-1 can be followed up by the admin.
  *
  * TTL 30 days (approved) — short-lived by design, it is an operational queue, not a CRM.
  */
@@ -20,7 +22,16 @@ const GuardianDraftSchema = new mongoose.Schema({
   email: { type: String, default: '', maxlength: 160 },
   countryCode: { type: String, default: '', maxlength: 8 },
 
+  studentName: { type: String, default: '', maxlength: 100 },
+  section: { type: String, enum: ['', 'men_children', 'ladies'], default: '' },
   path: { type: String, default: '', maxlength: 60 },
+  utm: {
+    source: { type: String, default: '', maxlength: 120 },
+    medium: { type: String, default: '', maxlength: 120 },
+    campaign: { type: String, default: '', maxlength: 120 },
+    content: { type: String, default: '', maxlength: 120 },
+  },
+
   locale: { type: String, default: 'ar', maxlength: 12 },
   form: { type: String, enum: ['free-trial', 'start'], default: 'free-trial', index: true },
 

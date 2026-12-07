@@ -16,9 +16,20 @@ const StudentSubscription = require('../models/StudentSubscription');
 const { protect, authorize } = require('../middleware/auth');
 const { createScopedRateLimiter } = require('../middleware/userRateLimit');
 const { findChildAccess, hasChildPermission, requireActiveGuardianProfile } = require('../utils/guardianSafeguarding');
-const { normalizePhone, maskPhone } = require('../utils/phone');
+const { normalizePhone, maskPhone, isManagedChildEmail } = require('../utils/phone');
 const { linkGuardianToStudent, expireStaleInvitations } = require('../services/guardianInvitations');
 const { notifyUser } = require('../utils/notify');
+const TrialRequest = require('../models/TrialRequest');
+const {
+  createManagedChild,
+  updateManagedChildProfile,
+  issueKidAccess,
+  revokeKidAccess,
+  findManagedChildForGuardian,
+  presentManagedChild,
+  computeChildNextAction,
+  MAX_CHILDREN_PER_GUARDIAN,
+} = require('../services/managedChildren');
 
 const linkChildLimiter = createScopedRateLimiter({
   windowMs: 15 * 60 * 1000,
@@ -26,6 +37,36 @@ const linkChildLimiter = createScopedRateLimiter({
   scope: 'guardian-link-child',
   message: 'تم تجاوز عدد محاولات ربط الطالب المسموحة. حاول مجدداً بعد 15 دقيقة.',
 });
+
+const childCreateLimiter = createScopedRateLimiter({
+  windowMs: 60 * 60 * 1000,
+  max: 20,
+  scope: 'guardian-create-child',
+  message: 'تم تجاوز عدد محاولات إضافة الأبناء المسموحة. حاول مجدداً بعد ساعة.',
+});
+
+const childAccessLimiter = createScopedRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 30,
+  scope: 'guardian-kid-access',
+  message: 'تم تجاوز عدد محاولات إدارة دخول الطفل المسموحة. حاول مجدداً بعد 15 دقيقة.',
+});
+
+const childTrialLimiter = createScopedRateLimiter({
+  windowMs: 60 * 60 * 1000,
+  max: 8,
+  scope: 'guardian-child-trial',
+  message: 'تم تجاوز عدد طلبات الحصص التجريبية المسموحة. حاول مجدداً بعد ساعة.',
+});
+
+function respondManagedChildError(res, error, fallbackMessage) {
+  return res.status(error?.status || 400).json({
+    error: error?.message || fallbackMessage,
+    ...(error?.code ? { code: error.code } : {}),
+    ...(error?.details ? { details: error.details } : {}),
+  });
+}
+
 
 const isDBConnected = () => mongoose.connection.readyState === 1;
 const isValidObjectId = (id) => id && mongoose.Types.ObjectId.isValid(id);
@@ -113,7 +154,7 @@ async function getGuardianProfile(userId, { populateChildren = false } = {}) {
   if (populateChildren) {
     query = query.populate({
       path: 'children.student',
-      select: 'name email avatar circle currentLevel preferredTrack',
+      select: 'name email phone avatar circle currentLevel preferredTrack age gender enrollmentSection memorizedJuz avatarPreset isManagedChild managedByGuardian +childLoginCode',
     });
   }
 
@@ -148,7 +189,7 @@ async function getGuardianProfile(userId, { populateChildren = false } = {}) {
   if (populateChildren) {
     await guardian.populate({
       path: 'children.student',
-      select: 'name email avatar circle currentLevel preferredTrack',
+      select: 'name email phone avatar circle currentLevel preferredTrack age gender enrollmentSection memorizedJuz avatarPreset isManagedChild managedByGuardian +childLoginCode',
     });
   }
   return guardian;
@@ -164,12 +205,303 @@ function childMatchesSession(child, session) {
 }
 
 /**
+ * @route   POST /api/guardian/children
+ * @desc    إنشاء ملف طفل مُدار بالكامل من حساب ولي الأمر (بدون إيميل أو هاتف للطفل)
+ * @access  Private (Guardian)
+ */
+router.post('/children', protect, authorize('guardian'), requireActiveGuardianProfile, childCreateLimiter, async (req, res) => {
+  try {
+    if (!isDBConnected()) {
+      return res.status(503).json({ error: 'خدمة إدارة الأبناء غير متاحة مؤقتاً' });
+    }
+    const child = await createManagedChild({
+      guardianUserId: req.user.id,
+      rawProfile: req.body || {},
+    });
+    return res.status(201).json({
+      success: true,
+      child,
+      maxChildren: MAX_CHILDREN_PER_GUARDIAN,
+    });
+  } catch (error) {
+    return respondManagedChildError(res, error, 'تعذر إنشاء ملف الطفل، حاول مرة أخرى');
+  }
+});
+
+/**
+ * @route   PATCH /api/guardian/children/:studentId
+ * @desc    تعديل بيانات طفل أنشأه ولي الأمر (الاسم، العمر، النوع، المستوى، المسار، الصورة الرمزية)
+ * @access  Private (Guardian — owner only)
+ */
+router.patch('/children/:studentId', protect, authorize('guardian'), requireActiveGuardianProfile, childAccessLimiter, async (req, res) => {
+  try {
+    if (!isDBConnected()) {
+      return res.status(503).json({ error: 'خدمة إدارة الأبناء غير متاحة مؤقتاً' });
+    }
+    const child = await updateManagedChildProfile({
+      guardianUserId: req.user.id,
+      studentId: req.params.studentId,
+      rawProfile: req.body || {},
+    });
+    return res.json({ success: true, child });
+  } catch (error) {
+    return respondManagedChildError(res, error, 'تعذر تعديل بيانات الطفل');
+  }
+});
+
+/**
+ * @route   GET /api/guardian/children/:studentId/kid-access
+ * @desc    حالة دخول الطفل من جهازه (كود الدخول العائلي، هل يوجد PIN، هل يوجد QR)
+ * @access  Private (Guardian — owner only)
+ */
+router.get('/children/:studentId/kid-access', protect, authorize('guardian'), childAccessLimiter, async (req, res) => {
+  try {
+    if (!isDBConnected()) {
+      return res.status(503).json({ error: 'خدمة إدارة الأبناء غير متاحة مؤقتاً' });
+    }
+    const { child, ownsProfile } = await findManagedChildForGuardian({
+      guardianUserId: req.user.id,
+      studentId: req.params.studentId,
+    });
+    if (!ownsProfile) {
+      return res.status(403).json({
+        error: 'دخول الطفل من جهازه متاح فقط للأبناء الذين أنشأهم ولي الأمر',
+        code: 'CHILD_LOGIN_NOT_OWNED',
+      });
+    }
+    const withSecret = await User.findById(child._id)
+      .select('+childLoginCode childPinUpdatedAt childPinLockUntil');
+    const lockedUntil = withSecret?.childPinLockUntil && new Date(withSecret.childPinLockUntil) > new Date()
+      ? withSecret.childPinLockUntil
+      : null;
+    return res.json({
+      success: true,
+      child: presentManagedChild(withSecret || child, {
+        loginCode: withSecret?.childLoginCode || null,
+      }),
+      hasPin: Boolean(withSecret?.childPinUpdatedAt),
+      pinLockedUntil: lockedUntil,
+    });
+  } catch (error) {
+    return respondManagedChildError(res, error, 'تعذر قراءة إعدادات دخول الطفل');
+  }
+});
+
+/**
+ * @route   POST /api/guardian/children/:studentId/kid-access
+ * @desc    توليد/تدوير كود دخول الطفل و PIN من 4–6 أرقام ورمز QR لمرة واحدة (5 دقائق)
+ * @access  Private (Guardian — owner only)
+ */
+router.post('/children/:studentId/kid-access', protect, authorize('guardian'), requireActiveGuardianProfile, childAccessLimiter, async (req, res) => {
+  try {
+    if (!isDBConnected()) {
+      return res.status(503).json({ error: 'خدمة إدارة الأبناء غير متاحة مؤقتاً' });
+    }
+    const appOrigin = String(
+      process.env.PUBLIC_APP_URL
+      || process.env.APP_URL
+      || process.env.FRONTEND_URL
+      || process.env.SITE_URL
+      || process.env.CLIENT_URL
+      || req.headers.origin
+      || ''
+    ).replace(/\/+$/, '');
+    const result = await issueKidAccess({
+      guardianUserId: req.user.id,
+      studentId: req.params.studentId,
+      pin: req.body?.pin,
+      rotateCode: req.body?.rotateCode === true,
+      createQr: req.body?.createQr === true,
+      baseUrl: appOrigin,
+    });
+    let qrDataUrl = null;
+    if (result.qrLoginUrl && appOrigin) {
+      try {
+        const QRCode = require('qrcode');
+        qrDataUrl = await QRCode.toDataURL(result.qrLoginUrl, {
+          margin: 1,
+          width: 320,
+          errorCorrectionLevel: 'M',
+        });
+      } catch (qrError) {
+        console.warn('Kid access QR render warning:', qrError?.message || qrError);
+      }
+    }
+    return res.json({
+      success: true,
+      ...result,
+      qrDataUrl,
+      // Relative path only — the client composes it against the trusted app origin.
+      qrLoginPath: result.qrLoginUrl || null,
+    });
+  } catch (error) {
+    return respondManagedChildError(res, error, 'تعذر تجهيز دخول الطفل');
+  }
+});
+
+/**
+ * @route   DELETE /api/guardian/children/:studentId/kid-access
+ * @desc    إلغاء كود الدخول و PIN و QR نهائياً (مثلاً عند تغيير الجهاز)
+ * @access  Private (Guardian — owner only)
+ */
+router.delete('/children/:studentId/kid-access', protect, authorize('guardian'), requireActiveGuardianProfile, childAccessLimiter, async (req, res) => {
+  try {
+    if (!isDBConnected()) {
+      return res.status(503).json({ error: 'خدمة إدارة الأبناء غير متاحة مؤقتاً' });
+    }
+    const result = await revokeKidAccess({
+      guardianUserId: req.user.id,
+      studentId: req.params.studentId,
+    });
+    return res.json(result);
+  } catch (error) {
+    return respondManagedChildError(res, error, 'تعذر إلغاء دخول الطفل');
+  }
+});
+
+/**
+ * @route   POST /api/guardian/children/:studentId/trial
+ * @desc    حجز الحصة التجريبية للطفل بضغطة واحدة من لوحة ولي الأمر — بدون إعادة
+ *          كتابة الاسم أو العمر أو رقم الواتساب، وبنفس مسار التحقق المعتمد.
+ * @access  Private (Guardian — linked child, minor only)
+ */
+router.post('/children/:studentId/trial', protect, authorize('guardian'), requireActiveGuardianProfile, childTrialLimiter, async (req, res) => {
+  try {
+    if (!isDBConnected()) {
+      return res.status(503).json({ error: 'خدمة حجز الحصص التجريبية غير متاحة مؤقتاً' });
+    }
+    const { child } = await findManagedChildForGuardian({
+      guardianUserId: req.user.id,
+      studentId: req.params.studentId,
+    });
+
+    const age = Number(child.age);
+    const isMinor = child.isManagedChild === true
+      || (Number.isFinite(age) && age > 0 && age < 18);
+    if (!isMinor) {
+      return res.status(403).json({
+        error: 'حجز الحصة التجريبية من لوحة الأسرة مخصص للأبناء القُصّر. الطالب البالغ يحجز من حسابه.',
+        code: 'CHILD_TRIAL_ADULT_NOT_ALLOWED',
+      });
+    }
+
+    const guardianUser = await User.findById(req.user.id)
+      .select('name phone whatsappPhone email')
+      .lean();
+    const guardianWhatsapp = String(
+      guardianUser?.whatsappPhone || guardianUser?.phone || ''
+    ).trim();
+    if (!guardianWhatsapp) {
+      return res.status(400).json({
+        error: 'أضف رقم واتساب لولي الأمر أولاً لنتمكن من إرسال رابط الحصة.',
+        code: 'GUARDIAN_CONTACT_REQUIRED',
+      });
+    }
+    const guardianEmail = String(guardianUser?.email || '').trim();
+    const safeGuardianEmail = guardianEmail && !isManagedChildEmail(guardianEmail)
+      ? guardianEmail
+      : '';
+
+    const incoming = req.body && typeof req.body === 'object' ? req.body : {};
+    const trialsRouter = require('./trials');
+
+    let proxyStatus = 200;
+    let proxyPayload = null;
+    const proxyRes = {
+      status(code) { proxyStatus = code; return this; },
+      json(data) { proxyPayload = data; return this; },
+      setHeader() { return this; },
+      getHeader() { return undefined; },
+      end() { return this; },
+    };
+    const proxyReq = {
+      body: {
+        ...incoming,
+        studentName: child.name,
+        age: child.age,
+        gender: child.gender,
+        preferredTrack: child.preferredTrack,
+        currentLevel: child.currentLevel,
+        guardianName: guardianUser?.name || 'ولي الأمر',
+        phone: guardianWhatsapp,
+        whatsappPhone: guardianWhatsapp,
+        email: safeGuardianEmail,
+      },
+      user: req.user,
+      headers: req.headers,
+      ip: req.ip,
+      socket: req.socket,
+      get(name) { return req.get?.(name); },
+    };
+
+    await trialsRouter.createTrialRequest(proxyReq, proxyRes);
+
+    if (proxyStatus >= 200 && proxyStatus < 300 && proxyPayload?.trialId) {
+      const trialUpdate = {
+        studentUser: child._id,
+        submittedBy: req.user.id,
+      };
+      await TrialRequest.updateOne({ _id: proxyPayload.trialId }, { $set: trialUpdate });
+
+      const directSessionId = proxyPayload?.session?._id || proxyPayload?.trial?.scheduledSession;
+      if (directSessionId) {
+        // The shared pipeline only attaches `student` when the caller *is* the
+        // student; for a guardian booking we must seat the child explicitly.
+        const seatSession = await Session.findById(directSessionId).select('student').lean();
+        if (!seatSession?.student) {
+          await Session.updateOne(
+            { _id: directSessionId },
+            { $set: { student: child._id } },
+          ).catch(() => {});
+        }
+      }
+
+      const updatedTrial = await TrialRequest.findById(proxyPayload.trialId).lean();
+      proxyPayload = {
+        ...proxyPayload,
+        trial: updatedTrial || proxyPayload.trial,
+        child: presentManagedChild(child, { loginCode: null }),
+      };
+    }
+
+    return res.status(proxyStatus).json(proxyPayload || { error: 'فشل تسجيل طلب الحصة التجريبية' });
+  } catch (error) {
+    return respondManagedChildError(res, error, 'تعذر حجز الحصة التجريبية للطفل');
+  }
+});
+
+/**
  * @route   GET /api/guardian/children
  * @desc    جلب أبناء ولي الأمر المسجلين مع تفاصيل حلقاتهم ونسب الحضور وآخر التقييمات
  * @access  Private (Guardian, Admin)
  */
-router.get('/children', protect, authorize('guardian'), async (req, res) => {
+/**
+ * Law 151/2020 — a guardian (or the student themselves) downloads the child's
+ * data record. Any other guardian/user gets a hard 403.
+ */
+router.get('/children/:studentId/data-export', protect, authorize('guardian', 'student'), async (req, res) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.studentId)) {
+      return res.status(400).json({ error: 'معرّف الطالب غير صالح' });
+    }
+    const { buildStudentDataExport, canAccessStudentExport } = require('../services/minorDataExport');
+    const allowed = await canAccessStudentExport({ user: req.user, studentId: req.params.studentId });
+    if (!allowed) {
+      return res.status(403).json({
+        error: 'لا تملك صلاحية الوصول إلى بيانات هذا الطالب',
+        code: 'FORBIDDEN_CHILD_DATA_EXPORT',
+      });
+    }
+    return res.json(await buildStudentDataExport({ studentId: req.params.studentId }));
+  } catch (error) {
+    return res.status(error?.status || 400).json({
+      error: error?.message || safeErrorMessage(error, 400),
+      ...(error?.code ? { code: error.code } : {}),
+    });
+  }
+});
+
+router.get('/children', protect, authorize('guardian'), async (req, res) => {  try {
     if (!isDBConnected() || !isValidObjectId(req.user.id)) {
       return res.status(503).json({ error: 'Guardian data is temporarily unavailable' });
     }
@@ -177,7 +509,7 @@ router.get('/children', protect, authorize('guardian'), async (req, res) => {
     let guardian = await Guardian.findOne({ user: req.user.id })
       .populate({
         path: 'children.student',
-        select: 'name email phone avatar circle currentLevel preferredTrack'
+        select: 'name email phone avatar circle currentLevel preferredTrack age gender enrollmentSection memorizedJuz avatarPreset isManagedChild managedByGuardian +childLoginCode'
       });
 
     if (guardian && guardian.isActive === false) {
@@ -186,7 +518,7 @@ router.get('/children', protect, authorize('guardian'), async (req, res) => {
 
     // If guardian document doesn't exist yet, look up in User.children
     if (!guardian) {
-      const user = await User.findById(req.user.id).populate('children', 'name email phone avatar circle currentLevel preferredTrack');
+      const user = await User.findById(req.user.id).populate('children', 'name email phone avatar circle currentLevel preferredTrack age gender enrollmentSection memorizedJuz avatarPreset isManagedChild managedByGuardian +childLoginCode');
       if (user && user.children && user.children.length > 0) {
         guardian = new Guardian({
           user: req.user.id,
@@ -198,7 +530,7 @@ router.get('/children', protect, authorize('guardian'), async (req, res) => {
         await guardian.save();
         await guardian.populate({
           path: 'children.student',
-          select: 'name email phone avatar circle currentLevel preferredTrack'
+          select: 'name email phone avatar circle currentLevel preferredTrack age gender enrollmentSection memorizedJuz avatarPreset isManagedChild managedByGuardian +childLoginCode'
         });
       }
     }
@@ -318,14 +650,59 @@ router.get('/children', protect, authorize('guardian'), async (req, res) => {
           }).sort({ createdAt: -1 }).lean()
         : null;
 
+      const [latestTrial, nextSession, pendingHomeworkCount] = await Promise.all([
+        TrialRequest.findOne({ studentUser: studentId })
+          .select('status assessment preferredDate assignedTeacher scheduledSession createdAt')
+          .sort({ createdAt: -1 })
+          .lean(),
+        Session.findOne({
+          $or: [
+            { student: studentId },
+            { 'attendance.student': studentId },
+          ],
+          scheduledAt: { $gte: new Date(Date.now() - 2 * 60 * 60 * 1000) },
+          status: { $in: ['pending', 'accepted'] },
+        })
+          .select('_id scheduledAt duration type status circle attendance')
+          .sort({ scheduledAt: 1 })
+          .lean(),
+        TeacherTask.countDocuments({ student: studentId, status: 'pending' }),
+      ]);
+
+      const isManagedChild = studentUser.isManagedChild === true;
+      const ownsChild = isManagedChild
+        && String(studentUser.managedByGuardian || '') === String(req.user.id);
+      const childHasRealEmail = Boolean(
+        studentUser.email && !isManagedChildEmail(studentUser.email),
+      );
+
       return {
         studentId: studentUser._id,
         name: studentUser.name,
-        email: canViewOverview ? studentUser.email : undefined,
+        email: canViewOverview && childHasRealEmail ? studentUser.email : undefined,
+        hasRealEmail: childHasRealEmail,
         phone: canViewOverview ? studentUser.phone : undefined,
         avatar: studentUser.avatar,
+        avatarPreset: studentUser.avatarPreset || '',
+        age: studentUser.age,
+        gender: studentUser.gender,
+        isManagedChild,
+        canManageChild: ownsChild,
+        hasKidAccess: Boolean(studentUser.childLoginCode),
+        childLoginCode: ownsChild ? (studentUser.childLoginCode || null) : null,
+        preferredTrack: studentUser.preferredTrack,
+        currentLevel: studentUser.currentLevel,
+        memorizedJuz: studentUser.memorizedJuz,
         relationship: childItem.relationship,
         permissions,
+        nextAction: computeChildNextAction({
+          isManagedChild,
+          age: studentUser.age,
+          latestTrial,
+          latestSubscription,
+          nextSession,
+          pendingHomeworkCount,
+        }),
         circle: canViewOverview ? circleInfo : null,
         studentProfile: permissions.viewProgress ? {
           plan: studentProfile?.plan || 'حفظ القرآن الكريم',
@@ -401,7 +778,7 @@ router.get('/family-overview', protect, authorize('guardian'), async (req, res) 
     const circleIds = entries.map((entry) => entry.student.circle).filter(Boolean);
     const now = new Date();
 
-    const [futureSessions, tasks, recentCompleted] = await Promise.all([
+    const [futureSessions, tasks, recentCompleted, trialRequests, familySubscriptions] = await Promise.all([
       Session.find({
         $or: [
           { student: { $in: childIds } },
@@ -437,6 +814,14 @@ router.get('/family-overview', protect, authorize('guardian'), async (req, res) 
         .select('student scheduledAt attendance studentReports')
         .sort({ scheduledAt: -1 })
         .limit(200)
+        .lean(),
+      TrialRequest.find({ studentUser: { $in: childIds } })
+        .select('studentUser status assessment preferredDate assignedTeacher scheduledSession createdAt')
+        .sort({ createdAt: -1 })
+        .lean(),
+      StudentSubscription.find({ student: { $in: childIds } })
+        .select('student planKey section status sessionCount sessionsRemaining sessionsUsed currency totalAmountMinor pricePerSessionMinor expiresAt createdAt')
+        .sort({ createdAt: -1 })
         .lean(),
     ]);
 
@@ -495,10 +880,26 @@ router.get('/family-overview', protect, authorize('guardian'), async (req, res) 
         + (submittedHomework || 0)
         + (next?.status === 'pending' ? 1 : 0);
 
+      const latestTrial = trialRequests.find(
+        (trial) => String(trial.studentUser) === studentId,
+      ) || null;
+      const latestSubscription = familySubscriptions.find(
+        (subscription) => String(subscription.student) === studentId,
+      ) || null;
+
       return {
         studentId: student._id,
         name: student.name,
         avatar: student.avatar,
+        avatarPreset: student.avatarPreset || '',
+        age: student.age,
+        gender: student.gender,
+        isManagedChild: student.isManagedChild === true,
+        hasKidAccess: Boolean(student.childLoginCode),
+        childLoginCode: student.isManagedChild === true
+          && String(student.managedByGuardian || '') === String(req.user.id)
+          ? (student.childLoginCode || null)
+          : null,
         relationship: entry.relationship,
         permissions,
         level: student.currentLevel,
@@ -516,6 +917,23 @@ router.get('/family-overview', protect, authorize('guardian'), async (req, res) 
         submittedHomework,
         overdueHomework: permissions.viewProgress ? overdueHomework : null,
         latestReport,
+        latestTrial,
+        subscription: latestSubscription ? {
+          _id: latestSubscription._id,
+          planKey: latestSubscription.planKey,
+          status: latestSubscription.status,
+          sessionsRemaining: latestSubscription.sessionsRemaining,
+          expiresAt: latestSubscription.expiresAt,
+        } : null,
+        nextAction: computeChildNextAction({
+          isManagedChild: student.isManagedChild === true,
+          age: student.age,
+          latestTrial,
+          latestSubscription,
+          nextSession: next,
+          pendingHomeworkCount: pendingHomework || 0,
+          submittedHomeworkCount: submittedHomework || 0,
+        }),
         attentionCount,
       };
     });

@@ -26,6 +26,9 @@ const {
   stageName,
   applyVisitToProfile,
   uaFamily,
+  normalizeWaRef,
+  ensureWaRef,
+  waRefFor,
   scoreProfile,
 } = require('../services/analyticsIntel');
 
@@ -204,6 +207,8 @@ router.post('/visit', readAccessTokenIfValid, async (req, res) => {
     const intent = sanitizeIntent(body.intent);
     const targetId = cleanString(body.targetId, 64);
     const dwellMs = Math.max(0, Math.min(3600000, Number(body.dwellMs) || 0));
+    const waRef = normalizeWaRef(body.waRef || body.wa_ref);
+    const waSurface = cleanString(body.waSurface || body.surface, 24);
     const userId = req.user?.id && mongoose.Types.ObjectId.isValid(String(req.user.id)) ? req.user.id : null;
 
     const now = new Date();
@@ -233,6 +238,8 @@ router.post('/visit', readAccessTokenIfValid, async (req, res) => {
       country,
       ipMasked,
       userId,
+      waRef,
+      waSurface,
       userAgentFamily: uaFamily(req.get('user-agent')),
       hourLocal,
       dayOfWeek,
@@ -245,15 +252,28 @@ router.post('/visit', readAccessTokenIfValid, async (req, res) => {
 
     // The read model must never break ingestion: a profile failure is surfaced in
     // logs but the raw event is already durable.
+    let profile = null;
     if (isIntelEnabled()) {
       try {
-        await applyVisitToProfile(doc);
+        profile = await applyVisitToProfile(doc);
       } catch (profileError) {
         console.warn('[analytics] visitor profile update failed:', profileError?.message || profileError);
       }
     }
 
-    return res.status(202).json({ ok: true });
+    // Return the visitor's stable WhatsApp reference so the CTA can put it in the
+    // wa.me message BEFORE leaving the site (that is the whole attribution bridge).
+    let resolvedWaRef = waRef;
+    if (!resolvedWaRef && profile) {
+      try {
+        resolvedWaRef = await ensureWaRef(profile);
+      } catch {
+        resolvedWaRef = '';
+      }
+    }
+    if (!resolvedWaRef) resolvedWaRef = waRefFor(visitorId);
+
+    return res.status(202).json({ ok: true, waRef: resolvedWaRef });
   } catch (error) {
     return res.status(500).json({ error: safeErrorMessage(error, 'Failed to record visit') });
   }
@@ -317,6 +337,8 @@ router.post('/event', readAccessTokenIfValid, async (req, res) => {
         intent: type === 'intent' ? sanitizeIntent(raw.intent) : '',
         targetId: cleanString(raw.targetId, 64),
         dwellMs: Math.max(0, Math.min(3600000, Number(raw.dwellMs) || 0)),
+        waRef: normalizeWaRef(raw.waRef || body.waRef),
+        waSurface: cleanString(raw.waSurface || raw.surface || body.waSurface, 24),
         country,
         ipMasked,
         userId,
@@ -1045,6 +1067,8 @@ function serializeProfile(profile, { includeContact = true } = {}) {  const iden
     deviceType: profile?.deviceType || 'unknown',
     platform: profile?.platform || 'web',
     campaignKey: profile?.campaignKey || 'direct|||',
+    // WhatsApp attribution bridge: the short code the visitor carried into wa.me.
+    waRef: profile?.waRef || '',
     firstTouch: profile?.firstTouch || null,
     lastTouch: profile?.lastTouch || null,
     stage,
@@ -1118,6 +1142,9 @@ function buildVisitorFilter(query = {}) {
         { 'identity.phone': rx },
         { 'identity.whatsapp': rx },
         { 'identity.email': rx },
+        // The WhatsApp attribution reference: an admin pastes `WA-XXXXXX` from a
+        // chat message and lands on the visitor and its ad campaign immediately.
+        { waRef: rx },
       ],
     }];
   }
@@ -1414,6 +1441,43 @@ async function enrichCampaignRows(days, rows) {
     }
   }
 
+  // WhatsApp CTA clicks per campaign — the bridge that turns "ad → chat" into a
+  // measurable conversion instead of a blind wa.me jump.
+  //
+  // This is an optional enrichment on a shared admin read path: it must never
+  // touch the driver unless a real connection is open (no 10s offline buffering),
+  // and it must stay stub-able for the integration suites.
+  const canAggregateVisits = typeof SiteVisit?.aggregate === 'function'
+    && (
+      (mongoose.connection?.readyState === 1 && Boolean(mongoose.connection?.db))
+      || SiteVisit.aggregate !== mongoose.Model.aggregate
+    );
+  const clicksByCampaign = new Map();
+  if (canAggregateVisits) {
+    try {
+      const clickRows = await SiteVisit.aggregate([
+        { $match: { intent: 'whatsapp_cta_click', createdAt: { $gte: since } } },
+        { $group: { _id: '$visitorId', clicks: { $sum: 1 } } },
+        { $limit: 5000 },
+      ]);
+      const visitorIds = clickRows.map((row) => row._id).filter(Boolean);
+      if (visitorIds.length) {
+        const profiles = await VisitorProfile.find({ visitorId: { $in: visitorIds } })
+          .select('visitorId campaignKey')
+          .limit(5000)
+          .lean();
+        const keyByVisitor = new Map(profiles.map((row) => [row.visitorId, row.campaignKey]));
+        for (const row of clickRows) {
+          const key = keyByVisitor.get(row._id);
+          if (!key) continue;
+          clicksByCampaign.set(key, (clicksByCampaign.get(key) || 0) + (Number(row.clicks) || 0));
+        }
+      }
+    } catch (clickError) {
+      console.warn('[analytics] whatsapp click aggregate failed:', clickError?.message || clickError);
+    }
+  }
+
   const revenueByCampaign = new Map(); // campaignKey -> { EGP: minor, USD: minor }
   if (studentToCampaign.size > 0) {
     try {
@@ -1489,6 +1553,7 @@ async function enrichCampaignRows(days, rows) {
 
     return {
       ...row,
+      whatsappClicks: Number(clicksByCampaign.get(row.campaignKey) || 0),
       spend: spend ? { amountMinor: spendMinor, currency: spendCurrency, notes: spend.notes || '' } : null,
       cplMinor,
       cacMinor,

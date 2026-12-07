@@ -17,6 +17,7 @@
 | **T07.1** | Machine-readable public launch gate | ✅ مكتمل ومثبت على Production |
 | **T07.2** | Domain, Email, Manual Payments, LiveKit, WhatsApp and critical user-flow closure | 🟡 المرحلة النشطة |
 | **T07.3** | Final production smoke, runtime error scan and GO/NO-GO | ⏳ بعد T07.2 |
+| **T08** | Family-first guardian experience: managed child profiles, kid PIN/QR access, dual-mode lesson attendance, smart next-step compass | 🟡 implementation + automated tests ✅ / device + LiveKit E2E ⏳ |
 
 ## بوابة الإطلاق العام
 

@@ -178,6 +178,37 @@ export function AuthProvider({ children }) {
     }
   }, [saveAuthenticatedSession]);
 
+  const childLogin = useCallback(async ({ childLoginCode, pin, qrToken } = {}) => {
+    try {
+      const response = await fetch(`${API_BASE_URL}/api/auth/child-login`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ childLoginCode, pin, qrToken }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        return {
+          success: false,
+          error: data.error || 'Child login failed',
+          code: data.code || null,
+          retryAfterSeconds: data.retryAfterSeconds || null,
+        };
+      }
+      saveAuthenticatedSession(data);
+      return { success: true, user: data.user };
+    } catch (error) {
+      const isNetworkError = error instanceof TypeError || /failed to fetch|networkerror/i.test(String(error?.message || ''));
+      return {
+        success: false,
+        error: isNetworkError
+          ? 'تعذر الاتصال بالخادم حالياً. تأكد من الاتصال ثم حاول مرة أخرى.'
+          : error.message,
+        code: isNetworkError ? 'NETWORK_ERROR' : null,
+      };
+    }
+  }, [saveAuthenticatedSession]);
+
   const googleLogin = useCallback(async (credential, role = 'student', context = 'signin', enrollmentSection) => {
     try {
       const response = await fetch(`${API_BASE_URL}/api/auth/google`, {
@@ -344,6 +375,7 @@ export function AuthProvider({ children }) {
     isLoading,
     accessToken: getAccessToken(),
     login,
+    childLogin,
     googleLogin,
     register,
     logout,

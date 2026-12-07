@@ -30,7 +30,13 @@ import { useSEO } from '../../hooks/useSEO';
 import { useI18n } from '../../i18n';
 import { localizedPath, DEFAULT_LOCALE } from '../../lib/locale';
 import { SOCIAL_LINKS } from '../../config/social';
-import { getVisitorIdentity, trackGuardianDraft, trackIntent } from '../../lib/analytics';
+import {
+  getStoredAttribution,
+  getVisitorIdentity,
+  trackGuardianDraft,
+  trackIntent,
+} from '../../lib/analytics';
+import { openWhatsAppCta } from '../../lib/whatsapp';
 import api from '../../lib/api';
 import '../../styles/public-experience.css';
 
@@ -309,6 +315,246 @@ const LOCALE_CHROME = {
   },
 };
 
+/**
+ * The mobile funnel is deliberately two screens:
+ *   1) name + WhatsApp + section (≈15 seconds),
+ *   2) the rest of the trial details, then submit.
+ * These strings live outside the long-form copy above so the two-step wording
+ * stays together and cannot drift per locale.
+ */
+const QUICK_STEP_TEXT = {
+  ar: {
+    title: 'بيانات سريعة — 15 ثانية',
+    subtitle: 'اسم الطالب ورقم واتساب ولي الأمر والقسم فقط، ثم نكمل معك تحديد الموعد والمسار.',
+    studentNameLabel: 'اسم الطالب',
+    namePlaceholder: 'مثال: محمد أحمد / فاطمة الزهراء',
+    whatsappLabel: 'رقم واتساب ولي الأمر',
+    sectionLabel: 'القسم',
+    sectionMen: 'أبناء ورجال',
+    sectionMenDesc: 'معلمون متخصصون',
+    sectionLadies: 'نساء وفتيات',
+    sectionLadiesDesc: 'معلمات متخصصات',
+    sectionRequired: 'يرجى تحديد القسم للمتابعة',
+    next: 'المتابعة لتحديد الموعد والمسار',
+    detailsTitle: 'تفاصيل التجربة',
+    detailsSubtitle: 'خطوات بسيطة لاختيار المعلم المناسب وتحديد الموعد المفضل.',
+    back: 'رجوع لتعديل البيانات الأساسية',
+    contactWhatsapp: 'تواصل عبر واتساب',
+    contactMessage: 'السلام عليكم، أرغب في الاستفسار عن الحصة التجريبية المجانية',
+    step1: 'بياناتك الأساسية',
+    step1Desc: 'الاسم والواتساب والقسم',
+    step2: 'تفاصيل التجربة',
+    step2Desc: 'المسار والموعد',
+    phoneEdit: 'تعديل',
+    phoneLabel: 'رقم الواتساب',
+  },
+  en: {
+    title: 'Quick details — 15 seconds',
+    subtitle: 'The student name, your WhatsApp number and the section. We finish the slot and the track with you.',
+    studentNameLabel: 'Student name',
+    namePlaceholder: 'e.g. Mohamed Ahmed / Fatima Al-Zahra',
+    whatsappLabel: 'Guardian WhatsApp number',
+    sectionLabel: 'Section',
+    sectionMen: 'Boys & men',
+    sectionMenDesc: 'Specialist male teachers',
+    sectionLadies: 'Girls & women',
+    sectionLadiesDesc: 'Specialist female teachers',
+    sectionRequired: 'Please choose a section to continue',
+    next: 'Continue to pick the slot and track',
+    detailsTitle: 'Trial details',
+    detailsSubtitle: 'A few answers so we match the right teacher and time.',
+    back: 'Back to basic details',
+    contactWhatsapp: 'Chat on WhatsApp',
+    contactMessage: 'Assalamu Alaikum, I would like to ask about the free trial class',
+    step1: 'Basic details',
+    step1Desc: 'Name, WhatsApp, section',
+    step2: 'Trial details',
+    step2Desc: 'Track and slot',
+    phoneEdit: 'Edit',
+    phoneLabel: 'WhatsApp number',
+  },
+  fr: {
+    title: 'Informations rapides — 15 secondes',
+    subtitle: "Le nom de l'élève, votre numéro WhatsApp et la section. Nous finalisons le créneau et le parcours avec vous.",
+    studentNameLabel: "Nom de l'élève",
+    namePlaceholder: 'Ex. : Mohamed Ahmed / Fatima Al-Zahra',
+    whatsappLabel: 'Numéro WhatsApp du tuteur',
+    sectionLabel: 'Section',
+    sectionMen: 'Garçons et hommes',
+    sectionMenDesc: 'Enseignants spécialisés',
+    sectionLadies: 'Filles et femmes',
+    sectionLadiesDesc: 'Enseignantes spécialisées',
+    sectionRequired: 'Veuillez choisir une section pour continuer',
+    next: 'Continuer pour choisir le créneau et le parcours',
+    detailsTitle: "Détails de l'essai",
+    detailsSubtitle: 'Quelques réponses pour choisir le bon enseignant et le bon horaire.',
+    back: 'Revenir aux informations de base',
+    contactWhatsapp: 'Discuter sur WhatsApp',
+    contactMessage: "Assalamu Alaikum, je souhaite des informations sur le cours d'essai gratuit",
+    step1: 'Informations de base',
+    step1Desc: 'Nom, WhatsApp, section',
+    step2: "Détails de l'essai",
+    step2Desc: 'Parcours et créneau',
+    phoneEdit: 'Modifier',
+    phoneLabel: 'Numéro WhatsApp',
+  },
+  de: {
+    title: 'Kurzangaben — 15 Sekunden',
+    subtitle: 'Name des Schülers, Ihre WhatsApp-Nummer und der Bereich. Termin und Lernpfad klären wir mit Ihnen.',
+    studentNameLabel: 'Name des Schülers',
+    namePlaceholder: 'z. B. Mohamed Ahmed / Fatima Al-Zahra',
+    whatsappLabel: 'WhatsApp-Nummer des Erziehungsberechtigten',
+    sectionLabel: 'Bereich',
+    sectionMen: 'Jungen & Männer',
+    sectionMenDesc: 'Spezialisierte Lehrer',
+    sectionLadies: 'Mädchen & Frauen',
+    sectionLadiesDesc: 'Spezialisierte Lehrerinnen',
+    sectionRequired: 'Bitte wählen Sie einen Bereich, um fortzufahren',
+    next: 'Weiter zu Termin und Lernpfad',
+    detailsTitle: 'Details zur Probestunde',
+    detailsSubtitle: 'Ein paar Angaben, damit wir Lehrer und Uhrzeit passend wählen.',
+    back: 'Zurück zu den Basisdaten',
+    contactWhatsapp: 'Über WhatsApp schreiben',
+    contactMessage: 'Assalamu Alaikum, ich möchte mich nach der kostenlosen Probestunde erkundigen',
+    step1: 'Basisdaten',
+    step1Desc: 'Name, WhatsApp, Bereich',
+    step2: 'Details zur Probestunde',
+    step2Desc: 'Lernpfad und Termin',
+    phoneEdit: 'Ändern',
+    phoneLabel: 'WhatsApp-Nummer',
+  },
+  tr: {
+    title: 'Hızlı bilgiler — 15 saniye',
+    subtitle: 'Öğrenci adı, WhatsApp numaranız ve bölüm. Ders saatini ve programı birlikte belirliyoruz.',
+    studentNameLabel: 'Öğrenci adı',
+    namePlaceholder: 'Örn. Mohamed Ahmed / Fatima Al-Zahra',
+    whatsappLabel: 'Veli WhatsApp numarası',
+    sectionLabel: 'Bölüm',
+    sectionMen: 'Erkek öğrenciler',
+    sectionMenDesc: 'Uzman erkek hocalar',
+    sectionLadies: 'Kız öğrenciler',
+    sectionLadiesDesc: 'Uzman kadın hocalar',
+    sectionRequired: 'Devam etmek için bir bölüm seçin',
+    next: 'Saat ve program seçimine geç',
+    detailsTitle: 'Deneme dersi ayrıntıları',
+    detailsSubtitle: 'Doğru hocayı ve saati seçmemiz için birkaç bilgi.',
+    back: 'Temel bilgilere geri dön',
+    contactWhatsapp: "WhatsApp'tan yazın",
+    contactMessage: 'Selamün aleyküm, ücretsiz deneme dersi hakkında bilgi almak istiyorum',
+    step1: 'Temel bilgiler',
+    step1Desc: 'Ad, WhatsApp, bölüm',
+    step2: 'Deneme dersi ayrıntıları',
+    step2Desc: 'Program ve saat',
+    phoneEdit: 'Değiştir',
+    phoneLabel: 'WhatsApp numarası',
+  },
+  ur: {
+    title: 'مختصر معلومات — 15 سیکنڈ',
+    subtitle: 'طلبہ کا نام، آپ کا واٹس ایپ نمبر اور شعبہ۔ وقت اور مسار ہم آپ کے ساتھ طے کریں گے۔',
+    studentNameLabel: 'طلبہ کا نام',
+    namePlaceholder: 'مثال: محمد احمد / فاطمہ الزہرا',
+    whatsappLabel: 'سرپرست کا واٹس ایپ نمبر',
+    sectionLabel: 'شعبہ',
+    sectionMen: 'بچے اور مرد',
+    sectionMenDesc: 'ماہر اساتذہ',
+    sectionLadies: 'بچیاں اور خواتین',
+    sectionLadiesDesc: 'ماہر اساتذہ (خواتین)',
+    sectionRequired: 'جاری رکھنے کے لیے شعبہ منتخب کریں',
+    next: 'وقت اور مسار منتخب کرنے کے لیے آگے بڑھیں',
+    detailsTitle: 'ٹرائل کی تفصیلات',
+    detailsSubtitle: 'چند معلومات تاکہ ہم مناسب استاد اور وقت کا انتخاب کریں۔',
+    back: 'بنیادی معلومات میں واپس',
+    contactWhatsapp: 'واٹس ایپ پر رابطہ',
+    contactMessage: 'السلام علیکم، مجھے مفت ٹرائل حصہ کے بارے میں معلومات درکار ہیں',
+    step1: 'بنیادی معلومات',
+    step1Desc: 'نام، واٹس ایپ، شعبہ',
+    step2: 'ٹرائل کی تفصیلات',
+    step2Desc: 'مسار اور وقت',
+    phoneEdit: 'تبدیل کریں',
+    phoneLabel: 'واٹس ایپ نمبر',
+  },
+  id: {
+    title: 'Data singkat — 15 detik',
+    subtitle: 'Nama siswa, nomor WhatsApp Anda, dan bagian. Jadwal serta jalur belajar kami tuntaskan bersama Anda.',
+    studentNameLabel: 'Nama siswa',
+    namePlaceholder: 'Contoh: Mohamed Ahmed / Fatima Al-Zahra',
+    whatsappLabel: 'Nomor WhatsApp wali',
+    sectionLabel: 'Bagian',
+    sectionMen: 'Putra & pria',
+    sectionMenDesc: 'Pengajar pria khusus',
+    sectionLadies: 'Putri & wanita',
+    sectionLadiesDesc: 'Pengajar wanita khusus',
+    sectionRequired: 'Pilih bagian untuk melanjutkan',
+    next: 'Lanjut pilih jadwal dan jalur',
+    detailsTitle: 'Detail kelas percobaan',
+    detailsSubtitle: 'Beberapa jawaban agar kami memilih pengajar dan waktu yang tepat.',
+    back: 'Kembali ke data dasar',
+    contactWhatsapp: 'Chat via WhatsApp',
+    contactMessage: 'Assalamualaikum, saya ingin bertanya tentang kelas percobaan gratis',
+    step1: 'Data dasar',
+    step1Desc: 'Nama, WhatsApp, bagian',
+    step2: 'Detail kelas percobaan',
+    step2Desc: 'Jalur dan jadwal',
+    phoneEdit: 'Ubah',
+    phoneLabel: 'Nomor WhatsApp',
+  },
+  ms: {
+    title: 'Maklumat ringkas — 15 saat',
+    subtitle: 'Nama pelajar, nombor WhatsApp anda dan bahagian. Jadual serta laluan kami selesaikan bersama anda.',
+    studentNameLabel: 'Nama pelajar',
+    namePlaceholder: 'Contoh: Mohamed Ahmed / Fatima Al-Zahra',
+    whatsappLabel: 'Nombor WhatsApp penjaga',
+    sectionLabel: 'Bahagian',
+    sectionMen: 'Putera & lelaki',
+    sectionMenDesc: 'Guru lelaki khusus',
+    sectionLadies: 'Puteri & wanita',
+    sectionLadiesDesc: 'Guru wanita khusus',
+    sectionRequired: 'Sila pilih bahagian untuk meneruskan',
+    next: 'Teruskan pilih jadual dan laluan',
+    detailsTitle: 'Butiran kelas percubaan',
+    detailsSubtitle: 'Beberapa jawapan supaya kami memilih guru dan masa yang sesuai.',
+    back: 'Kembali ke maklumat asas',
+    contactWhatsapp: 'Sembang di WhatsApp',
+    contactMessage: 'Assalamualaikum, saya ingin bertanya tentang kelas percubaan percuma',
+    step1: 'Maklumat asas',
+    step1Desc: 'Nama, WhatsApp, bahagian',
+    step2: 'Butiran kelas percubaan',
+    step2Desc: 'Laluan dan jadual',
+    phoneEdit: 'Ubah',
+    phoneLabel: 'Nombor WhatsApp',
+  },
+  ku: {
+    title: 'زانیاری خێرا — 15 چرکە',
+    subtitle: 'ناوی خوێندکار، ژمارەی واتساپ و بەش. کات و ڕێڕەو لەگەڵت تەواو دەکەین.',
+    studentNameLabel: 'ناوی خوێندکار',
+    namePlaceholder: 'بۆ نموونە: محەمەد ئەحمەد / فاتیمە زەهرا',
+    whatsappLabel: 'ژمارەی واتساپی سەرپەرشتیار',
+    sectionLabel: 'بەش',
+    sectionMen: 'کوڕان و پیاوان',
+    sectionMenDesc: 'مامۆستای پسپۆڕ',
+    sectionLadies: 'کچان و ژنان',
+    sectionLadiesDesc: 'مامۆستای پسپۆڕی ژن',
+    sectionRequired: 'تکایە بەشێک هەڵبژێرە بۆ بەردەوامبوون',
+    next: 'بەردەوامبە بۆ دیاریکردنی کات و ڕێڕەو',
+    detailsTitle: 'وردەکاری تاقیکردنەوە',
+    detailsSubtitle: 'چەند وەڵامێک بۆ هەڵبژاردنی مامۆستا و کاتی گونجاو.',
+    back: 'گەڕانەوە بۆ زانیاری بنەڕەتی',
+    contactWhatsapp: 'پەیوەندی لە ڕێگەی واتساپ',
+    contactMessage: 'سڵاو، دەمەوێت دەربارەی وانەی تاقیکردنەوەی بێبەرامبەر زانیاری بزانم',
+    step1: 'زانیاری بنەڕەتی',
+    step1Desc: 'ناو، واتساپ، بەش',
+    step2: 'وردەکاری تاقیکردنەوە',
+    step2Desc: 'ڕێڕەو و کات',
+    phoneEdit: 'دەستکاری',
+    phoneLabel: 'ژمارەی واتساپ',
+  },
+};
+
+/** The public section selector is the only gender signal the funnel asks for. */
+function sectionGender(section) {
+  return section === 'ladies' ? 'female' : 'male';
+}
+
 export default function FreeTrial() {
   const { locale, isRTL, dir } = useI18n();
   const { locale: paramLocale } = useParams();
@@ -323,6 +569,8 @@ export default function FreeTrial() {
   const [formData, setFormData] = useState(() => ({
     track: 'memorization',
     studentName: '',
+    // Section is asked once, in step 1; the teacher-gender field is derived from it.
+    section: 'men_children',
     age: '',
     gender: 'male',
     currentLevel: 'beginner',
@@ -366,6 +614,19 @@ export default function FreeTrial() {
   const [copiedRef, setCopiedRef] = useState(false);
 
   const chrome = LOCALE_CHROME[activeLocale] || (isRTL ? LOCALE_CHROME.ar : LOCALE_CHROME.en);
+  const quickText = QUICK_STEP_TEXT[activeLocale] || (isRTL ? QUICK_STEP_TEXT.ar : QUICK_STEP_TEXT.en);
+
+  const wizardSteps = [
+    { num: 1, title: quickText.step1, desc: quickText.step1Desc },
+    { num: 2, title: quickText.step2, desc: quickText.step2Desc },
+  ];
+
+  useEffect(() => {
+    // The section is the only gender signal the parent gives; keep the payload honest.
+    setFormData((current) => (current.gender === sectionGender(current.section)
+      ? current
+      : { ...current, gender: sectionGender(current.section) }));
+  }, [formData.section]);
 
   useEffect(() => {
     document.title = chrome.docTitle;
@@ -617,37 +878,75 @@ export default function FreeTrial() {
 
   const text = strings[activeLocale] || (isRTL ? strings.ar : strings.en);
 
-  const validateStep = (stepNumber) => {
+  const validateQuickStep = () => {
     const errs = {};
-    if (stepNumber === 1) {
-      if (!formData.track) errs.track = chrome.errTrack;
-    } else if (stepNumber === 2) {
-      if (!formData.studentName.trim()) errs.studentName = chrome.errName;
-      if (!formData.age || isNaN(formData.age) || Number(formData.age) < 3 || Number(formData.age) > 99) {
-        errs.age = chrome.errAge;
-      }
-      if (!formData.gender) errs.gender = chrome.errGender;
-    } else if (stepNumber === 3) {
-      if (!formData.guardianName.trim()) errs.guardianName = chrome.errGuardian;
-      const cleanPhone = formData.whatsapp.replace(/\D/g, '');
-      if (!cleanPhone || cleanPhone.length < 6) errs.whatsapp = chrome.errWhatsapp;
-    } else if (stepNumber === 4) {
-      if (formData.preferredDay === 'custom' && !formData.customDate) {
-        errs.customDate = chrome.errCustomDate;
-      }
+    if (!formData.studentName.trim()) errs.studentName = chrome.errName;
+    const cleanPhone = formData.whatsapp.replace(/\D/g, '');
+    if (!cleanPhone || cleanPhone.length < 6) errs.whatsapp = chrome.errWhatsapp;
+    if (!['men_children', 'ladies'].includes(formData.section)) {
+      errs.section = quickText.sectionRequired;
     }
     setErrors(errs);
     return Object.keys(errs).length === 0;
   };
 
-  const handleNext = () => {
-    if (validateStep(step)) {
-      setStep((prev) => Math.min(prev + 1, 4));
+  const validateDetailsStep = () => {
+    const errs = {};
+    if (!formData.age || isNaN(formData.age) || Number(formData.age) < 3 || Number(formData.age) > 99) {
+      errs.age = chrome.errAge;
     }
+    if (!formData.guardianName.trim()) errs.guardianName = chrome.errGuardian;
+    if (formData.preferredDay === 'custom' && !formData.customDate) {
+      errs.customDate = chrome.errCustomDate;
+    }
+    setErrors(errs);
+    return Object.keys(errs).length === 0;
   };
 
-  const handlePrev = () => {
-    setStep((prev) => Math.max(prev - 1, 1));
+  const buildWhatsAppNumber = () =>
+    `${formData.countryCode}${formData.whatsapp.trim().replace(/^0+/, '')}`;
+
+  /**
+   * Step 1 → 2. The draft is stored *before* the second screen, so a parent who
+   * stops halfway still leaves a reachable lead (and analytics sees the drop-off).
+   */
+  const handleQuickNext = async (e) => {
+    if (e) e.preventDefault();
+    if (!validateQuickStep()) return;
+
+    trackIntent('trial_step1_completed', {
+      targetId: formData.section,
+      pathname: '/free-trial',
+    });
+
+    try {
+      const attribution = getStoredAttribution() || {};
+      const identity = getVisitorIdentity();
+      await api.post('/api/trials/draft', {
+        visitorId: identity.visitorId,
+        sessionId: identity.sessionId,
+        studentName: formData.studentName.trim(),
+        whatsappPhone: buildWhatsAppNumber(),
+        section: formData.section,
+        locale: activeLocale,
+        path: window.location.pathname,
+        hasChildAge: Boolean(formData.age),
+        utm: {
+          source: attribution.source || '',
+          medium: attribution.medium || '',
+          campaign: attribution.campaign || '',
+          content: attribution.content || '',
+        },
+      });
+    } catch { /* a draft that cannot be stored must never block the funnel */ }
+
+    setStep(2);
+  };
+
+  /** Back from step 2 to step 1 — every typed value stays in state. */
+  const handleBackToBasics = () => {
+    setErrors({});
+    setStep(1);
   };
 
   const generateReferenceNumber = () => {
@@ -658,7 +957,7 @@ export default function FreeTrial() {
   const handleSubmit = async (e) => {
     if (e) e.preventDefault();
     if (isSubmitting) return;
-    if (!validateStep(4)) return;
+    if (!validateDetailsStep()) return;
 
     setIsSubmitting(true);
 
@@ -670,12 +969,12 @@ export default function FreeTrial() {
       track: formData.track,
       studentName: formData.studentName.trim(),
       age: Number(formData.age),
-      gender: formData.gender,
+      gender: sectionGender(formData.section),
       currentLevel: formData.currentLevel,
       guardianName: formData.guardianName.trim(),
       teacherId: formData.teacherId || undefined,
       countryCode: formData.countryCode,
-      whatsapp: `${formData.countryCode}${formData.whatsapp.trim().replace(/^0+/, '')}`,
+      whatsapp: buildWhatsAppNumber(),
       email: formData.email.trim() || undefined,
       preferredPeriod: formData.preferredPeriod,
       preferredDay: formData.preferredDay,
@@ -701,9 +1000,12 @@ export default function FreeTrial() {
     }
   };
 
-  const getWhatsAppConfirmationUrl = () => {
-    const rawNumber = SOCIAL_LINKS.whatsapp.replace(/\D/g, '');
-    if (!rawNumber) return '';
+  const sectionLabel = formData.section === 'ladies' ? quickText.sectionLadies : quickText.sectionMen;
+
+  const buildWhatsAppMessage = () => {
+    if (!bookingRef) {
+      return `${quickText.contactMessage} (${sectionLabel}).`;
+    }
     const trackNames = chrome.trackNames;
     const periodNames = {
       morning: isRTL ? 'الفترة الصباحية' : 'Morning',
@@ -711,11 +1013,21 @@ export default function FreeTrial() {
       flexible: isRTL ? 'أي وقت مناسب' : 'Flexible'
     };
 
-    const message = isRTL
-      ? `السلام عليكم ورحمة الله وبركاته\nأكاديمية وَحْيٌ وَنَمَاء — أود تأكيد موعد الحصة التجريبية المجانية:\n• رقم الحجز: ${bookingRef}\n• اسم الطالب: ${formData.studentName}\n• السن: ${formData.age} ${chrome.ageYears} (${formData.gender === 'male' ? chrome.maleShort : chrome.femaleShort})\n• المسار: ${trackNames[formData.track]}\n• الفترة المفضلة: ${periodNames[formData.preferredPeriod]}\n• رقم التواصل: ${formData.countryCode} ${formData.whatsapp}\n\nأرجو تأكيد الموعد وإرسال رابط القاعة الافتراضية، جزاكم الله خيراً.`
-      : `Assalamu Alaikum,\nWahy Wa Namaa Academy — I would like to confirm my Free Trial Class:\n• Booking Ref: ${bookingRef}\n• Student Name: ${formData.studentName}\n• Age: ${formData.age} (${formData.gender})\n• Track: ${trackNames[formData.track]}\n• Preferred Time: ${periodNames[formData.preferredPeriod]}\n\nPlease confirm our slot and send the virtual class link. Jazakum Allah Khair.`;
+    return isRTL
+      ? `السلام عليكم ورحمة الله وبركاته\nأكاديمية وَحْيٌ وَنَمَاء — أود تأكيد موعد الحصة التجريبية المجانية:\n• رقم الحجز: ${bookingRef}\n• اسم الطالب: ${formData.studentName}\n• السن: ${formData.age} ${chrome.ageYears} (${formData.gender === 'male' ? chrome.maleShort : chrome.femaleShort})\n• القسم: ${sectionLabel}\n• المسار: ${trackNames[formData.track]}\n• الفترة المفضلة: ${periodNames[formData.preferredPeriod]}\n• رقم التواصل: ${formData.countryCode} ${formData.whatsapp}\n\nأرجو تأكيد الموعد وإرسال رابط القاعة الافتراضية، جزاكم الله خيراً.`
+      : `Assalamu Alaikum,\nWahy Wa Namaa Academy — I would like to confirm my Free Trial Class:\n• Booking Ref: ${bookingRef}\n• Student Name: ${formData.studentName}\n• Age: ${formData.age} (${formData.gender})\n• Section: ${sectionLabel}\n• Track: ${trackNames[formData.track]}\n• Preferred Time: ${periodNames[formData.preferredPeriod]}\n\nPlease confirm our slot and send the virtual class link. Jazakum Allah Khair.`;
+  };
 
-    return `https://wa.me/${rawNumber}?text=${encodeURIComponent(message)}`;
+  /**
+   * One WhatsApp hand-off for the whole page: the click is recorded with the
+   * visitor's `WA-…` reference, which is also written into the message.
+   */
+  const handleWhatsAppContact = () => {
+    openWhatsAppCta({
+      message: buildWhatsAppMessage(),
+      surface: 'free_trial',
+      target: bookingRef || formData.section,
+    });
   };
 
   const handleCopyRef = () => {
@@ -779,14 +1091,27 @@ export default function FreeTrial() {
               <ShieldCheck size={16} className="text-[var(--wn-link)] shrink-0" aria-hidden="true" />
               <span>{text.guarantee}</span>
             </div>
+
+            {SOCIAL_LINKS.whatsapp ? (
+              <div className="mt-4 flex justify-center">
+                <button
+                  type="button"
+                  onClick={handleWhatsAppContact}
+                  className="min-h-[44px] inline-flex items-center gap-2 rounded-full border border-[var(--wn-border-strong)] bg-[var(--wn-surface)] px-4 py-2 text-xs md:text-sm font-semibold text-[var(--wn-heading)] transition hover:bg-[var(--wn-surface-soft)]"
+                >
+                  <MessageCircle size={16} className="text-[var(--wn-link)]" aria-hidden="true" />
+                  <span>{quickText.contactWhatsapp}</span>
+                </button>
+              </div>
+            ) : null}
           </div>
 
           {/* Stepper */}
           {step !== 'success' && (
             <div className="max-w-4xl mx-auto mb-8">
               <div className="rounded-2xl bg-[var(--wn-surface)] p-3 md:p-5 border border-[var(--wn-border)] shadow-md">
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 md:gap-4 relative">
-                  {text.steps.map((s) => {
+                <div className="grid grid-cols-2 gap-2 md:gap-4 relative">
+                  {wizardSteps.map((s) => {
                     const isCompleted = step > s.num;
                     const isActive = step === s.num;
                     const canJump = s.num < step;
@@ -838,108 +1163,37 @@ export default function FreeTrial() {
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
-                  if (step < 4) handleNext();
+                  if (step === 1) handleQuickNext(e);
                   else handleSubmit(e);
                 }}
                 noValidate
                 className="rounded-3xl p-6 md:p-10 shadow-xl bg-[var(--wn-surface)] border border-[var(--wn-border)]"
               >
-                {/* Step 1: Track */}
+                {/* Step 1 — the 15-second card: student name, WhatsApp, section */}
                 {step === 1 && (
                   <div className="space-y-6">
                     <div className="border-b border-[var(--wn-border)] pb-4">
                       <h2 className="text-xl md:text-2xl font-bold font-amiri text-[var(--wn-heading)]">
-                        {text.step1Title}
+                        {quickText.title}
                       </h2>
                       <p className="text-sm text-[var(--wn-text-secondary)] mt-1">
-                        {text.step1Subtitle}
-                      </p>
-                    </div>
-
-                    <div className="grid grid-cols-1 gap-4" role="group" aria-label={text.step1Title}>
-                      {text.tracks.map((trackItem) => {
-                        const Icon = trackItem.icon;
-                        const isSelected = formData.track === trackItem.id;
-                        return (
-                          <button
-                            key={trackItem.id}
-                            type="button"
-                            aria-pressed={isSelected}
-                            onClick={() => setFormData({ ...formData, track: trackItem.id })}
-                            className={`w-full text-start relative rounded-2xl p-5 border-2 cursor-pointer transition-all duration-200 ${
-                              isSelected
-                                ? 'border-[var(--wn-emerald)] bg-[var(--wn-emerald-soft)] shadow-md ring-2 ring-[var(--wn-gold)]/50'
-                                : 'border-[var(--wn-border)] hover:border-[var(--wn-gold)] bg-[var(--wn-surface)] hover:bg-[var(--wn-surface-soft)]'
-                            }`}
-                          >
-                            <div className="flex items-start gap-4">
-                              <div
-                                className={`w-12 h-12 rounded-xl flex items-center justify-center flex-shrink-0 transition ${
-                                  isSelected
-                                    ? 'bg-[var(--wn-emerald)] text-[var(--wn-text-inverse)] shadow-md'
-                                    : 'bg-[var(--wn-gold-soft)] text-[var(--wn-text-gold)] border border-[var(--wn-border)]'
-                                }`}
-                              >
-                                <Icon size={24} aria-hidden="true" />
-                              </div>
-
-                              <div className="flex-1 min-w-0">
-                                <div className="flex items-center justify-between gap-2 flex-wrap mb-1">
-                                  <h3 className="font-bold text-lg text-[var(--wn-heading)]">
-                                    {trackItem.title}
-                                  </h3>
-                                  <span className="inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-0.5 rounded-full bg-[var(--wn-gold-soft)] text-[var(--wn-text-gold)] border border-[var(--wn-border)]">
-                                    <Star size={12} aria-hidden="true" />
-                                    {trackItem.badge}
-                                  </span>
-                                </div>
-                                <p className="text-sm text-[var(--wn-text-secondary)] leading-relaxed mb-3">
-                                  {trackItem.desc}
-                                </p>
-                                <div className="flex flex-wrap gap-2">
-                                  {trackItem.features.map((feat, i) => (
-                                    <span
-                                      key={i}
-                                      className="inline-flex items-center gap-1 text-xs text-[var(--wn-heading)] bg-[var(--wn-surface)] border border-[var(--wn-border-mint)] rounded-md px-2 py-0.5"
-                                    >
-                                      <CheckCircle2 size={12} className="text-[var(--wn-link)]" aria-hidden="true" />
-                                      {feat}
-                                    </span>
-                                  ))}
-                                </div>
-                              </div>
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-
-                {/* Step 2: Student Info */}
-                {step === 2 && (
-                  <div className="space-y-6">
-                    <div className="border-b border-[var(--wn-border)] pb-4">
-                      <h2 className="text-xl md:text-2xl font-bold font-amiri text-[var(--wn-heading)]">
-                        {text.step2Title}
-                      </h2>
-                      <p className="text-sm text-[var(--wn-text-secondary)] mt-1">
-                        {text.step2Subtitle}
+                        {quickText.subtitle}
                       </p>
                     </div>
 
                     <div>
                       <label htmlFor="trial-student-name" className="block text-sm font-semibold text-[var(--wn-text-primary)] mb-1.5">
-                        {text.studentNameLabel} <span className="text-[var(--wn-text-danger,var(--wn-danger))]">*</span>
+                        {quickText.studentNameLabel} <span className="text-[var(--wn-text-danger,var(--wn-danger))]">*</span>
                       </label>
                       <div className="relative">
                         <User className="absolute start-3 top-3.5 text-[var(--wn-text-tertiary)] pointer-events-none" size={18} aria-hidden="true" />
                         <input
                           id="trial-student-name"
                           type="text"
+                          autoComplete="name"
                           value={formData.studentName}
                           onChange={(e) => setFormData({ ...formData, studentName: e.target.value })}
-                          placeholder={text.studentNamePlaceholder}
+                          placeholder={quickText.namePlaceholder}
                           aria-invalid={Boolean(errors.studentName)}
                           aria-describedby={errors.studentName ? 'err-student-name' : undefined}
                           className={`${fieldCls(errors.studentName)} ps-10`}
@@ -949,6 +1203,150 @@ export default function FreeTrial() {
                         <p id="err-student-name" role="alert" className="text-xs text-[var(--wn-text-danger,var(--wn-danger))] mt-1">{errors.studentName}</p>
                       )}
                     </div>
+
+                    <div>
+                      <label htmlFor="trial-country-code" className="block text-sm font-semibold text-[var(--wn-text-primary)] mb-1.5">
+                        {text.countryLabel}
+                      </label>
+                      <select
+                        id="trial-country-code"
+                        value={formData.countryCode}
+                        onChange={(e) => setFormData({ ...formData, countryCode: e.target.value })}
+                        className={fieldCls(false)}
+                      >
+                        {COUNTRY_CODES.map((c) => (
+                          <option key={c.code + c.nameEn} value={c.code}>
+                            {isRTL ? c.nameAr : c.nameEn} ({c.code})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label htmlFor="trial-whatsapp" className="block text-sm font-semibold text-[var(--wn-text-primary)] mb-1.5">
+                        {quickText.whatsappLabel} <span className="text-[var(--wn-text-danger,var(--wn-danger))]">*</span>
+                      </label>
+                      <div className="flex gap-2" dir="ltr">
+                        <div className="min-h-[44px] rounded-xl border border-[var(--wn-border-strong)] bg-[var(--wn-surface-sunken)] px-3 py-2.5 text-sm font-bold text-[var(--wn-text-primary)] flex items-center justify-center min-w-[70px]">
+                          {formData.countryCode}
+                        </div>
+                        <div className="relative flex-1">
+                          <MessageCircle className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--wn-link)] pointer-events-none" size={18} aria-hidden="true" />
+                          <input
+                            id="trial-whatsapp"
+                            type="tel"
+                            inputMode="tel"
+                            autoComplete="tel"
+                            value={formData.whatsapp}
+                            onChange={(e) => {
+                              const nextWhatsapp = e.target.value;
+                              setFormData({ ...formData, whatsapp: nextWhatsapp });
+                              // Draft capture: adult contact only — a parent who types
+                              // their number and stops is a hot lead, not lost traffic.
+                              trackGuardianDraft({
+                                form: 'free-trial',
+                                phone: nextWhatsapp,
+                                whatsapp: `${formData.countryCode}${String(nextWhatsapp).replace(/^0+/, '')}`,
+                                countryCode: formData.countryCode,
+                                step: 1,
+                                hasChildAge: Boolean(formData.age),
+                                hasName: Boolean(formData.studentName),
+                              });
+                            }}
+                            placeholder={text.whatsappPlaceholder}
+                            aria-invalid={Boolean(errors.whatsapp)}
+                            aria-describedby={errors.whatsapp ? 'err-whatsapp trial-whatsapp-hint' : 'trial-whatsapp-hint'}
+                            className={`${fieldCls(errors.whatsapp)} pl-10 pr-4 text-left`}
+                          />
+                        </div>
+                      </div>
+                      <p id="trial-whatsapp-hint" className="text-xs text-[var(--wn-text-secondary)] mt-1.5 leading-relaxed flex items-start gap-1.5">
+                        <Phone size={14} className="shrink-0 mt-0.5 text-[var(--wn-link)]" aria-hidden="true" />
+                        <span>{text.whatsappHint}</span>
+                      </p>
+                      {errors.whatsapp && (
+                        <p id="err-whatsapp" role="alert" className="text-xs text-[var(--wn-text-danger,var(--wn-danger))] mt-1">{errors.whatsapp}</p>
+                      )}
+                    </div>
+
+                    <fieldset>
+                      <legend className="block text-sm font-semibold text-[var(--wn-text-primary)] mb-2">
+                        {quickText.sectionLabel} <span className="text-[var(--wn-text-danger,var(--wn-danger))]">*</span>
+                      </legend>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3" role="group" aria-label={quickText.sectionLabel}>
+                        {[
+                          { id: 'men_children', title: quickText.sectionMen, desc: quickText.sectionMenDesc, Icon: User },
+                          { id: 'ladies', title: quickText.sectionLadies, desc: quickText.sectionLadiesDesc, Icon: ShieldCheck },
+                        ].map(({ id, title, desc, Icon }) => {
+                          const active = formData.section === id;
+                          return (
+                            <button
+                              key={id}
+                              type="button"
+                              aria-pressed={active}
+                              onClick={() => setFormData({ ...formData, section: id, gender: sectionGender(id) })}
+                              className={`min-h-[44px] text-start p-4 rounded-xl border-2 cursor-pointer transition flex items-center gap-3 ${
+                                active
+                                  ? 'border-[var(--wn-emerald)] bg-[var(--wn-emerald-soft)] ring-2 ring-[var(--wn-gold)]/40 shadow-sm'
+                                  : 'border-[var(--wn-border)] hover:border-[var(--wn-border-strong)] bg-[var(--wn-surface)]'
+                              }`}
+                            >
+                              <div className="w-10 h-10 rounded-lg bg-[var(--wn-surface-mint)] text-[var(--wn-heading)] flex items-center justify-center shrink-0">
+                                <Icon size={20} aria-hidden="true" />
+                              </div>
+                              <div>
+                                <div className="font-bold text-sm text-[var(--wn-heading)]">{title}</div>
+                                <div className="text-xs text-[var(--wn-text-secondary)]">{desc}</div>
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {errors.section && (
+                        <p role="alert" className="text-xs text-[var(--wn-text-danger,var(--wn-danger))] mt-1">{errors.section}</p>
+                      )}
+                    </fieldset>
+                  </div>
+                )}
+
+                {/* Step 2 — the rest of the trial details, then submit */}
+                {step === 2 && (
+                  <div className="space-y-6">
+                    <div className="border-b border-[var(--wn-border)] pb-4">
+                      <h2 className="text-xl md:text-2xl font-bold font-amiri text-[var(--wn-heading)]">
+                        {quickText.detailsTitle}
+                      </h2>
+                      <p className="text-sm text-[var(--wn-text-secondary)] mt-1">
+                        {quickText.detailsSubtitle}
+                      </p>
+                    </div>
+
+                    <fieldset>
+                      <legend className="block text-sm font-semibold text-[var(--wn-text-primary)] mb-2">
+                        {text.step1Title}
+                      </legend>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5" role="group" aria-label={text.step1Title}>
+                        {text.tracks.map((trackItem) => {
+                          const isSelected = formData.track === trackItem.id;
+                          return (
+                            <button
+                              key={trackItem.id}
+                              type="button"
+                              aria-pressed={isSelected}
+                              onClick={() => setFormData({ ...formData, track: trackItem.id })}
+                              className={`min-h-[44px] text-start p-3 rounded-xl border cursor-pointer transition ${
+                                isSelected
+                                  ? 'border-[var(--wn-emerald)] bg-[var(--wn-emerald-soft)] text-[var(--wn-heading)] font-semibold ring-1 ring-[var(--wn-gold)]/40'
+                                  : 'border-[var(--wn-border)] hover:border-[var(--wn-border-strong)] bg-[var(--wn-surface)] text-[var(--wn-text-primary)]'
+                              }`}
+                            >
+                              <div className="text-sm font-bold">{trackItem.title}</div>
+                              <div className="text-xs text-[var(--wn-text-secondary)] mt-0.5">{trackItem.subtitle}</div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </fieldset>
 
                     <div>
                       <label htmlFor="trial-student-age" className="block text-sm font-semibold text-[var(--wn-text-primary)] mb-1.5">
@@ -972,55 +1370,10 @@ export default function FreeTrial() {
                       )}
                     </div>
 
-                    <fieldset>
-                      <legend className="block text-sm font-semibold text-[var(--wn-text-primary)] mb-2">
-                        {text.genderLabel} <span className="text-[var(--wn-text-danger,var(--wn-danger))]">*</span>
-                      </legend>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <button
-                          type="button"
-                          aria-pressed={formData.gender === 'male'}
-                          onClick={() => setFormData({ ...formData, gender: 'male' })}
-                          className={`min-h-[44px] text-start p-4 rounded-xl border-2 cursor-pointer transition flex items-center gap-3 ${
-                            formData.gender === 'male'
-                              ? 'border-[var(--wn-emerald)] bg-[var(--wn-emerald-soft)] ring-2 ring-[var(--wn-gold)]/40 shadow-sm'
-                              : 'border-[var(--wn-border)] hover:border-[var(--wn-border-strong)] bg-[var(--wn-surface)]'
-                          }`}
-                        >
-                          <div className="w-10 h-10 rounded-lg bg-[var(--wn-surface-mint)] text-[var(--wn-heading)] flex items-center justify-center shrink-0">
-                            <User size={20} aria-hidden="true" />
-                          </div>
-                          <div>
-                            <div className="font-bold text-sm text-[var(--wn-heading)]">{text.male}</div>
-                            <div className="text-xs text-[var(--wn-text-secondary)]">{text.maleSub}</div>
-                          </div>
-                        </button>
-
-                        <button
-                          type="button"
-                          aria-pressed={formData.gender === 'female'}
-                          onClick={() => setFormData({ ...formData, gender: 'female' })}
-                          className={`min-h-[44px] text-start p-4 rounded-xl border-2 cursor-pointer transition flex items-center gap-3 ${
-                            formData.gender === 'female'
-                              ? 'border-[var(--wn-emerald)] bg-[var(--wn-emerald-soft)] ring-2 ring-[var(--wn-gold)]/40 shadow-sm'
-                              : 'border-[var(--wn-border)] hover:border-[var(--wn-border-strong)] bg-[var(--wn-surface)]'
-                          }`}
-                        >
-                          <div className="w-10 h-10 rounded-lg bg-[var(--wn-women-soft)] text-[var(--wn-women-accent)] flex items-center justify-center shrink-0">
-                            <ShieldCheck size={20} aria-hidden="true" />
-                          </div>
-                          <div>
-                            <div className="font-bold text-sm text-[var(--wn-heading)]">{text.female}</div>
-                            <div className="text-xs text-[var(--wn-text-secondary)]">{text.femaleSub}</div>
-                          </div>
-                        </button>
-                      </div>
-
-                      <div className="mt-3 p-3 rounded-xl bg-[var(--wn-gold-soft)] border border-[var(--wn-border)] text-xs text-[var(--wn-text-primary)] flex items-start gap-2">
-                        <Lock size={16} className="text-[var(--wn-text-gold)] flex-shrink-0 mt-0.5" aria-hidden="true" />
-                        <span>{text.genderNotice}</span>
-                      </div>
-                    </fieldset>
+                    <div className="p-3 rounded-xl bg-[var(--wn-gold-soft)] border border-[var(--wn-border)] text-xs text-[var(--wn-text-primary)] flex items-start gap-2">
+                      <Lock size={16} className="text-[var(--wn-text-gold)] flex-shrink-0 mt-0.5" aria-hidden="true" />
+                      <span>{text.genderNotice}</span>
+                    </div>
 
                     {compatibleTeachers.length > 0 && (
                       <div>
@@ -1084,13 +1437,13 @@ export default function FreeTrial() {
                   </div>
                 )}
 
-                {/* Step 3: Contact Info */}
-                {step === 3 && (
+                {/* Step 2 (continued) — guardian contact; the WhatsApp number came from step 1 */}
+                {step === 2 && (
                   <div className="space-y-6">
-                    <div className="border-b border-[var(--wn-border)] pb-4">
-                      <h2 className="text-xl md:text-2xl font-bold font-amiri text-[var(--wn-heading)]">
+                    <div className="border-t border-[var(--wn-border)] pt-5">
+                      <h3 className="text-lg font-bold font-amiri text-[var(--wn-heading)]">
                         {text.step3Title}
-                      </h2>
+                      </h3>
                       <p className="text-sm text-[var(--wn-text-secondary)] mt-1">
                         {text.step3Subtitle}
                       </p>
@@ -1118,68 +1471,20 @@ export default function FreeTrial() {
                       )}
                     </div>
 
-                    <div>
-                      <label htmlFor="trial-country-code" className="block text-sm font-semibold text-[var(--wn-text-primary)] mb-1.5">
-                        {text.countryLabel} <span className="text-[var(--wn-text-danger,var(--wn-danger))]">*</span>
-                      </label>
-                      <select
-                        id="trial-country-code"
-                        value={formData.countryCode}
-                        onChange={(e) => setFormData({ ...formData, countryCode: e.target.value })}
-                        className={fieldCls(false)}
-                      >
-                        {COUNTRY_CODES.map((c) => (
-                          <option key={c.code + c.nameEn} value={c.code}>
-                            {isRTL ? c.nameAr : c.nameEn} ({c.code})
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-
-                    <div>
-                      <label htmlFor="trial-whatsapp" className="block text-sm font-semibold text-[var(--wn-text-primary)] mb-1.5">
-                        {text.whatsappLabel} <span className="text-[var(--wn-text-danger,var(--wn-danger))]">*</span>
-                      </label>
-                      <div className="flex gap-2" dir="ltr">
-                        <div className="min-h-[44px] rounded-xl border border-[var(--wn-border-strong)] bg-[var(--wn-surface-sunken)] px-3 py-2.5 text-sm font-bold text-[var(--wn-text-primary)] flex items-center justify-center min-w-[70px]">
-                          {formData.countryCode}
-                        </div>
-                        <div className="relative flex-1">
-                          <MessageCircle className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--wn-link)] pointer-events-none" size={18} aria-hidden="true" />
-                          <input
-                            id="trial-whatsapp"
-                            type="tel"
-                            inputMode="tel"
-                            value={formData.whatsapp}
-                            onChange={(e) => {
-                              const nextWhatsapp = e.target.value;
-                              setFormData({ ...formData, whatsapp: nextWhatsapp });
-                              // Draft capture: adult contact only — a parent who types
-                              // their number and stops is a hot lead, not lost traffic.
-                              trackGuardianDraft({
-                                form: 'free-trial',
-                                phone: nextWhatsapp,
-                                whatsapp: `${formData.countryCode}${String(nextWhatsapp).replace(/^0+/, '')}`,
-                                countryCode: formData.countryCode,
-                                step: 4,
-                                hasChildAge: Boolean(formData.age),
-                                hasName: Boolean(formData.studentName),
-                              });
-                            }}
-                            placeholder={text.whatsappPlaceholder}
-                            aria-invalid={Boolean(errors.whatsapp)}
-                            aria-describedby={errors.whatsapp ? 'err-whatsapp trial-whatsapp-hint' : 'trial-whatsapp-hint'}
-                            className={`${fieldCls(errors.whatsapp)} pl-10 pr-4 text-left`}
-                          />
-                        </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--wn-border-strong)] bg-[var(--wn-surface-sunken)] px-4 py-3">
+                      <div className="text-sm">
+                        <span className="text-[var(--wn-text-secondary)]">{quickText.phoneLabel}: </span>
+                        <span className="font-bold text-[var(--wn-text-primary)]" dir="ltr">
+                          {formData.countryCode} {formData.whatsapp || '—'}
+                        </span>
                       </div>
-                      <p id="trial-whatsapp-hint" className="text-xs text-[var(--wn-text-secondary)] mt-1.5 leading-relaxed flex items-start gap-1.5">
-                        <Phone size={14} className="shrink-0 mt-0.5 text-[var(--wn-link)]" aria-hidden="true" />
-                        <span>{text.whatsappHint}</span>
-                      </p>
-                      {errors.whatsapp && (
-                        <p id="err-whatsapp" role="alert" className="text-xs text-[var(--wn-text-danger,var(--wn-danger))] mt-1">{errors.whatsapp}</p>
-                      )}
+                      <button
+                        type="button"
+                        onClick={handleBackToBasics}
+                        className="min-h-[44px] px-2 text-xs font-semibold text-[var(--wn-link)] underline underline-offset-2"
+                      >
+                        {quickText.phoneEdit}
+                      </button>
                     </div>
 
                     <div>
@@ -1203,13 +1508,13 @@ export default function FreeTrial() {
                   </div>
                 )}
 
-                {/* Step 4: Preferred Timing */}
-                {step === 4 && (
+                {/* Step 2 (continued) — preferred timing and notes */}
+                {step === 2 && (
                   <div className="space-y-6">
-                    <div className="border-b border-[var(--wn-border)] pb-4">
-                      <h2 className="text-xl md:text-2xl font-bold font-amiri text-[var(--wn-heading)]">
+                    <div className="border-t border-[var(--wn-border)] pt-5">
+                      <h3 className="text-lg font-bold font-amiri text-[var(--wn-heading)]">
                         {text.step4Title}
-                      </h2>
+                      </h3>
                       <p className="text-sm text-[var(--wn-text-secondary)] mt-1">
                         {text.step4Subtitle}
                       </p>
@@ -1345,25 +1650,25 @@ export default function FreeTrial() {
                 ) : null}
 
                 <div className="mt-8 pt-6 border-t border-[var(--wn-border)] flex flex-wrap items-center justify-between gap-4">
-                  {step > 1 ? (
+                  {step === 2 ? (
                     <button
                       type="button"
-                      onClick={handlePrev}
+                      onClick={handleBackToBasics}
                       className="btn-secondary min-h-[44px] !py-2.5 !px-5 text-sm font-semibold flex items-center gap-2"
                     >
                       {isRTL ? <ArrowRight size={16} aria-hidden="true" /> : <ArrowLeft size={16} aria-hidden="true" />}
-                      <span>{text.prev}</span>
+                      <span>{quickText.back}</span>
                     </button>
                   ) : (
                     <div />
                   )}
 
-                  {step < 4 ? (
+                  {step === 1 ? (
                     <button
                       type="submit"
                       className="btn-primary min-h-[44px] !py-2.5 !px-6 text-sm font-semibold flex items-center gap-2"
                     >
-                      <span>{text.next}</span>
+                      <span>{quickText.next}</span>
                       {isRTL ? <ArrowLeft size={16} aria-hidden="true" /> : <ArrowRight size={16} aria-hidden="true" />}
                     </button>
                   ) : (
@@ -1461,17 +1766,14 @@ export default function FreeTrial() {
 
                 <div className="space-y-3 max-w-md mx-auto">
                   {SOCIAL_LINKS.whatsapp ? (
-                    <a
-                      href={getWhatsAppConfirmationUrl()}
-                      onClick={() => trackIntent('whatsapp_click', { pathname: '/free-trial' })}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="min-h-[44px] w-full inline-flex items-center justify-center gap-3 rounded-xl py-3.5 px-6 font-bold text-white text-base shadow-lg transition hover:brightness-110"
-                      style={{ backgroundColor: '#25D366' }}
+                    <button
+                      type="button"
+                      onClick={handleWhatsAppContact}
+                      className="min-h-[44px] w-full inline-flex items-center justify-center gap-3 rounded-xl py-3.5 px-6 font-bold text-[var(--wn-text-inverse)] text-base shadow-lg transition bg-[var(--wn-emerald)] hover:brightness-110"
                     >
                       <MessageCircle size={22} aria-hidden="true" />
                       <span>{text.whatsappBtn}</span>
-                    </a>
+                    </button>
                   ) : (
                     <Link
                       to={lp('/contact')}

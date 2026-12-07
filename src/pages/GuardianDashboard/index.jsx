@@ -1,11 +1,11 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   Users, TrendingUp, BookOpen, Award, FileText, CalendarCheck,
   Calendar, Clock, CheckCircle, XCircle, AlertCircle, MessageCircle,
   ShieldCheck, UserPlus, Sparkles, Check, ChevronLeft, ChevronRight,
   ArrowLeft, ArrowRight, Share2, CreditCard, Wallet, RefreshCw,
-  Loader2, Star, Flame,
+  Loader2, Star, Flame, Download, Camera, Eye,
 } from 'lucide-react';
 import DashboardLayout, { TabBar } from '../../components/dashboard/DashboardLayout';
 import { useRequireAuth } from '../../hooks/useRequireAuth';
@@ -17,6 +17,10 @@ import GuardianOverviewCenter from './GuardianOverviewCenter';
 import AcademyMessenger from '../../components/messenger/AcademyMessenger';
 import { useUnreadChatCount } from '../../components/messenger/MessengerHeaderPill';
 import { LinkChildModal, RsvpExcuseModal } from './GuardianModals';
+import AddChildModal from './AddChildModal';
+import ChildSmartJourneyBanner from './ChildSmartJourneyBanner';
+import KidAccessPanel from './KidAccessPanel';
+import HomeworkRecorder from './HomeworkRecorder';
 import Skeleton from '../../components/shared/Skeleton';
 import EmptyState from '../../components/shared/EmptyState';
 
@@ -81,7 +85,9 @@ export default function GuardianDashboard() {
   const intlLocale = resolveIntlLocale(locale);
 
   const [children, setChildren] = useState([]);
-  const [selectedChildId, setSelectedChildId] = useState('family');
+  const [searchParams] = useSearchParams();
+  const childQueryParam = String(searchParams.get('child') || '').trim();
+  const [selectedChildId, setSelectedChildId] = useState(childQueryParam || 'family');
   const [familyOverview, setFamilyOverview] = useState({
     summary: { totalChildren: 0, upcomingSessions: 0, pendingHomework: 0, needsAttention: 0 },
     children: [],
@@ -102,6 +108,8 @@ export default function GuardianDashboard() {
 
   // Link Child Modal State
   const [showLinkModal, setShowLinkModal] = useState(false);
+  const [showAddChildModal, setShowAddChildModal] = useState(false);
+  const [quickTrialChildId, setQuickTrialChildId] = useState('');
   const [linkInput, setLinkInput] = useState('');
   const [linkError, setLinkError] = useState('');
   const [relationship, setRelationship] = useState('father');
@@ -112,6 +120,38 @@ export default function GuardianDashboard() {
   const [excuseReason, setExcuseReason] = useState('');
   const [submittingRsvp, setSubmittingRsvp] = useState(false);
   const [rsvpPendingKey, setRsvpPendingKey] = useState('');
+  const [downloadingChildId, setDownloadingChildId] = useState('');
+
+  /**
+   * Law 151/2020 — a linked guardian downloads their own child's data record.
+   * The server answers 403 FORBIDDEN_CHILD_DATA_EXPORT for any other child.
+   */
+  const handleDownloadChildRecord = async (studentId) => {
+    if (!studentId || downloadingChildId) return;
+    setDownloadingChildId(String(studentId));
+    try {
+      const record = await api.get(`/api/guardian/children/${studentId}/data-export`, { auth: true });
+      const blob = new Blob([JSON.stringify(record, null, 2)], {
+        type: 'application/json;charset=utf-8',
+      });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = `child-data-record-${studentId}.json`;
+      anchor.rel = 'noopener noreferrer';
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 60000);
+      toast.success(isRTL ? 'تم تحميل سجل بيانات الطالب' : 'Child data record downloaded');
+    } catch (err) {
+      toast.error(err?.message || (isRTL
+        ? 'تعذر تحميل سجل بيانات الطالب'
+        : 'Failed to download the child data record'));
+    } finally {
+      setDownloadingChildId('');
+    }
+  };
 
   const tRef = useRef(t);
   useEffect(() => {
@@ -245,6 +285,29 @@ export default function GuardianDashboard() {
       setLoading(false);
     }
   }, [ready, toast]);
+
+  const refreshFamily = useCallback(async () => {
+    await loadDashboardData();
+  }, [loadDashboardData]);
+
+  const bookQuickTrial = useCallback(async (child) => {
+    if (!child?.studentId || quickTrialChildId) return;
+    setQuickTrialChildId(String(child.studentId));
+    try {
+      const result = await api.post(`/api/guardian/children/${child.studentId}/trial`, {}, { auth: true });
+      toast.success(
+        result?.message
+          || (isRTL
+            ? `تم استلام طلب الحصة التجريبية لـ ${child.name}. سنتواصل معك عبر واتساب لتأكيد الموعد.`
+            : `Trial request received for ${child.name}. We will confirm the time on WhatsApp.`)
+      );
+      await loadDashboardData();
+    } catch (err) {
+      toast.error(err?.message || (isRTL ? 'تعذر حجز الحصة التجريبية' : 'Could not book the trial lesson'));
+    } finally {
+      setQuickTrialChildId('');
+    }
+  }, [quickTrialChildId, loadDashboardData, toast, isRTL]);
 
   useEffect(() => {
     loadDashboardData();
@@ -575,7 +638,7 @@ export default function GuardianDashboard() {
                 type="button"
                 onClick={() => {
                   setLinkError('');
-                  setShowLinkModal(true);
+                  setShowAddChildModal(true);
                 }}
                 className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2.5 bg-[var(--wn-gold)] hover:opacity-95 text-[var(--wn-emerald-deep)] font-bold rounded-xl transition-all shadow-md active:scale-95 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wn-text-inverse)]"
               >
@@ -647,6 +710,23 @@ export default function GuardianDashboard() {
               </div>
             )}
           </div>
+
+          {!isFamilyMode && currentChild && (
+            <ChildSmartJourneyBanner
+              child={{
+                ...currentChild,
+                nextAction: currentChild.nextAction
+                  || familyChildById.get(String(currentChild.studentId))?.nextAction,
+                canManageChild: currentChild.canManageChild,
+              }}
+              isRTL={isRTL}
+              locale={locale}
+              onBookTrial={() => bookQuickTrial(currentChild)}
+              onGoSessions={() => setTab('overview')}
+              onGoHomework={() => setTab('homework')}
+              onGoSettings={() => setTab('settings')}
+            />
+          )}
 
           {/* Load Error Banner with Retry (never mask network failures as empty states) */}
           {loadError && !childrenLoadFailed && (
@@ -807,6 +887,7 @@ export default function GuardianDashboard() {
                           <th className="py-2.5 px-3">{famCopy.colLastEval || 'آخر تقييم حفظ'}</th>
                           <th className="py-2.5 px-3">{famCopy.colHomework || 'الواجبات المعلقة'}</th>
                           <th className="py-2.5 px-3">{famCopy.colPoints || 'النقاط'}</th>
+                          <th className="py-2.5 px-3">{famCopy.colDataRecord || 'سجل البيانات'}</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[var(--wn-border)]">
@@ -839,6 +920,17 @@ export default function GuardianDashboard() {
                                   {child.studentProfile?.points || 0}
                                   <Star size={14} className="text-[var(--wn-gold)]" fill="currentColor" aria-hidden="true" />
                                 </span>
+                              </td>
+                              <td className="py-3 px-3">
+                                <button
+                                  type="button"
+                                  onClick={() => handleDownloadChildRecord(child.studentId)}
+                                  disabled={downloadingChildId === String(child.studentId)}
+                                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-[var(--wn-border-strong)] bg-[var(--wn-surface)] px-3 py-2 text-xs font-semibold text-[var(--wn-heading)] transition hover:bg-[var(--wn-surface-soft)] disabled:opacity-60"
+                                >
+                                  <Download size={14} aria-hidden="true" />
+                                  <span>{isRTL ? 'تحميل السجل' : 'Download record'}</span>
+                                </button>
                               </td>
                             </tr>
                           );
@@ -1015,12 +1107,12 @@ export default function GuardianDashboard() {
                     type="button"
                     onClick={() => {
                       setLinkError('');
-                      setShowLinkModal(true);
+                      setShowAddChildModal(true);
                     }}
                     className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2 bg-[var(--wn-emerald)] hover:bg-[var(--wn-emerald-hover)] text-[var(--wn-text-inverse)] rounded-xl font-bold text-sm transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wn-focus)]"
                   >
                     <UserPlus size={16} aria-hidden="true" />
-                    <span>{heroCopy.linkNowBtn || 'ربط الطالب الآن'}</span>
+                    <span>{heroCopy.linkNowBtn || 'أضف طفلك الأول الآن'}</span>
                   </button>
                 </div>
               )}
@@ -1066,6 +1158,12 @@ export default function GuardianDashboard() {
                     label: `${gp.tabs?.messages || (locale === 'ar' ? 'المحادثات ومتابعة الشيخ' : 'Tutor Chat')}${unreadChatCount > 0 ? ` (${unreadChatCount})` : ''}`,
                     tabId: 'guardian-tab-messages',
                     panelId: 'guardian-panel-messages',
+                  },
+                  {
+                    id: 'settings',
+                    label: gp.tabs?.childSettings || (locale === 'ar' ? 'إعدادات الطفل ودخول التابلت' : 'Child settings & tablet access'),
+                    tabId: 'guardian-tab-settings',
+                    panelId: 'guardian-panel-settings',
                   },
                 ]}
                 active={tab}
@@ -1164,6 +1262,15 @@ export default function GuardianDashboard() {
                                   : (subCopy.bankTransferBtn || 'التحويل البنكي المباشر')}
                               </span>
                             </Link>
+                            <button
+                              type="button"
+                              onClick={() => handleDownloadChildRecord(currentChild?.studentId)}
+                              disabled={downloadingChildId === String(currentChild?.studentId)}
+                              className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3.5 py-2 text-[var(--wn-text-secondary)] bg-[var(--wn-surface)] hover:bg-[var(--wn-surface-soft)] border border-[var(--wn-border-strong)] rounded-xl text-xs font-semibold transition disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wn-focus)]"
+                            >
+                              <Download size={14} aria-hidden="true" />
+                              <span>{isRTL ? 'تحميل سجل بيانات الطالب' : 'Download student data record'}</span>
+                            </button>
                           </div>
                         </div>
 
@@ -1251,6 +1358,9 @@ export default function GuardianDashboard() {
                             : typeof rawMeetingLink === 'string' && rawMeetingLink.trim()
                               ? localizedPath(`/live/${session.roomId || rawMeetingLink}`, locale)
                               : null;
+                          const childJoinTo = liveRoomTo && sessionChildId
+                            ? `${liveRoomTo}${liveRoomTo.includes('?') ? '&' : '?'}asStudent=${encodeURIComponent(sessionChildId)}`
+                            : null;
 
                           return (
                             <div
@@ -1316,6 +1426,29 @@ export default function GuardianDashboard() {
                                   </span>
                                 </div>
                               </div>
+
+                              {childJoinTo && (
+                                <div className="grid gap-2 pb-3">
+                                  <Link
+                                    to={childJoinTo}
+                                    className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-[var(--wn-emerald)] px-4 text-sm font-bold text-[var(--wn-text-inverse)] shadow-sm hover:bg-[var(--wn-emerald-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wn-focus)]"
+                                  >
+                                    <Camera size={16} aria-hidden="true" />
+                                    <span>
+                                      {isRTL
+                                        ? `بدء الحصة لـ ${session.child?.name || currentChild?.name || 'الطفل'} (بالصوت والكاميرا)`
+                                        : `Start the lesson as ${session.child?.name || currentChild?.name || 'the child'} (mic & camera)`}
+                                    </span>
+                                  </Link>
+                                  <Link
+                                    to={liveRoomTo}
+                                    className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface)] px-4 text-xs font-bold text-[var(--wn-text-secondary)]"
+                                  >
+                                    <Eye size={15} aria-hidden="true" />
+                                    <span>{isRTL ? 'متابعة صامتة كولي أمر (بدون مايك أو كاميرا)' : 'Watch silently as a guardian (no mic/camera)'}</span>
+                                  </Link>
+                                </div>
+                              )}
 
                               {/* RSVP Action Buttons */}
                               <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[var(--wn-border)]">
@@ -1556,6 +1689,16 @@ export default function GuardianDashboard() {
                                 : (hwCopy.noDueDate || 'بدون موعد تسليم')}
                             </span>
                           </div>
+                          {task.status === 'pending'
+                            && currentChild
+                            && (currentChild.isManagedChild === true || Number(currentChild.age) < 18) && (
+                            <HomeworkRecorder
+                              task={task}
+                              studentId={currentChild.studentId}
+                              isRTL={isRTL}
+                              onSubmitted={() => fetchChildHomework(selectedChildId)}
+                            />
+                          )}
                           {task.teacherFeedback ? (
                             <div className="wn-guardian-homework-feedback">
                               <MessageCircle size={15} aria-hidden="true" />
@@ -1826,10 +1969,33 @@ export default function GuardianDashboard() {
                   </div>
                 </div>
               )}
+
+              {tab === 'settings' && (
+                <div
+                  role="tabpanel"
+                  id="guardian-panel-settings"
+                  aria-labelledby="guardian-tab-settings"
+                  className="mt-4"
+                >
+                  <KidAccessPanel
+                    child={currentChild}
+                    isRTL={isRTL}
+                    locale={intlLocale}
+                    onUpdated={refreshFamily}
+                  />
+                </div>
+              )}
             </div>
           )}
         </div>
       )}
+
+      <AddChildModal
+        isOpen={showAddChildModal}
+        onClose={() => setShowAddChildModal(false)}
+        onChanged={refreshFamily}
+        isRTL={isRTL}
+      />
 
       <LinkChildModal
         isOpen={showLinkModal}

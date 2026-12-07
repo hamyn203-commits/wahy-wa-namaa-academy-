@@ -1,7 +1,7 @@
 const mongoose = require('mongoose');
 const bcrypt = require('bcryptjs');
 const crypto = require('crypto');
-const { normalizePhone } = require('../utils/phone');
+const { normalizePhone, isManagedChildEmail } = require('../utils/phone');
 
 const UserSchema = new mongoose.Schema({
   name: { 
@@ -58,6 +58,53 @@ const UserSchema = new mongoose.Schema({
     type: mongoose.Schema.Types.ObjectId,
     ref: 'User'
   }],
+  // Family-first accounts: a guardian owns the child profile outright. The child
+  // never needs an email, a phone number, or a self-created account.
+  managedByGuardian: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'User',
+    default: null,
+    index: true,
+  },
+  isManagedChild: {
+    type: Boolean,
+    default: false,
+    index: true,
+  },
+  childLoginCode: {
+    type: String,
+    unique: true,
+    sparse: true,
+    uppercase: true,
+    trim: true,
+    select: false,
+  },
+  childPinHash: {
+    type: String,
+    select: false,
+  },
+  childPinUpdatedAt: {
+    type: Date,
+    default: null,
+  },
+  childPinFailedAttempts: {
+    type: Number,
+    default: 0,
+    select: false,
+  },
+  childPinLockUntil: {
+    type: Date,
+    default: null,
+    select: false,
+  },
+  childQrTokenHash: {
+    type: String,
+    select: false,
+  },
+  childQrTokenExpires: {
+    type: Date,
+    select: false,
+  },
   guardianContact: {
     name: { type: String, trim: true, maxlength: 100, default: '' },
     phone: { type: String, trim: true, default: '' },
@@ -266,6 +313,16 @@ UserSchema.methods.toJSON = function() {
   delete obj.lockUntil;
   delete obj.sessionsRevokedAt;
   delete obj.guardianLinkCode;
+  delete obj.childLoginCode;
+  delete obj.childPinHash;
+  delete obj.childPinFailedAttempts;
+  delete obj.childPinLockUntil;
+  delete obj.childQrTokenHash;
+  delete obj.childQrTokenExpires;
+  // Managed children have no real inbox: never expose the synthetic index address.
+  if (obj.email && isManagedChildEmail(obj.email)) {
+    delete obj.email;
+  }
   delete obj.pushToken;
   delete obj.telegramId;
   delete obj.__v;

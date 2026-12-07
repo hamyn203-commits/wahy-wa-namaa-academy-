@@ -51,18 +51,23 @@ const SmartQuranWhiteboard = lazy(() => import('../../components/classroom/Smart
 
 const inflightRoomTokenRequests = new Map();
 
-function fetchRoomBootstrapDeduped(roomId, participantName, retryNonce) {
-  const key = `${roomId}::${retryNonce}`;
+function fetchRoomBootstrapDeduped(roomId, participantName, retryNonce, asStudent = '') {
+  const key = `${roomId}::${retryNonce}::${asStudent || 'self'}`;
   if (inflightRoomTokenRequests.has(key)) {
     return inflightRoomTokenRequests.get(key);
   }
+  const childQuery = asStudent ? `?asStudent=${encodeURIComponent(asStudent)}` : '';
   const promise = api
-    .post('/api/live/token', { roomName: roomId, participantName }, { auth: true })
+    .post('/api/live/token', {
+      roomName: roomId,
+      participantName,
+      ...(asStudent ? { mode: 'child_participant', studentId: asStudent } : {}),
+    }, { auth: true })
     .then((data) => ({ ok: true, data }))
     .catch(async (err) => {
       try {
         const fallbackState = await api.get(
-          '/api/live/sessions/' + encodeURIComponent(roomId) + '/state',
+          '/api/live/sessions/' + encodeURIComponent(roomId) + '/state' + childQuery,
           { auth: true }
         );
         return { ok: false, err, fallbackState };
@@ -94,6 +99,7 @@ export function ClassroomStageCore({
   onBackToDashboard = null,
   hasLiveKitMedia = false,
   isEmbeddedMobile = false,
+  asStudent = '',
 }) {
   const { locale, dir, isRTL, t } = useI18n();
   const toast = useToast();
@@ -200,6 +206,7 @@ export function ClassroomStageCore({
     isObserver,
     initialServerState,
     primaryStudentUserId,
+    asStudent,
   });
 
   const effectiveSessionContext = syncedSessionContext || sessionContext;
@@ -1305,6 +1312,7 @@ export default function LiveRoom() {
   const isEmbeddedMobile =
     searchParams.get('embed') === 'mobile' ||
     (typeof window !== 'undefined' && Boolean(window.ReactNativeWebView));
+  const asStudent = String(searchParams.get('asStudent') || '').trim();
 
   const [token, setToken] = useState(null);
   const [resolvedRoomId, setResolvedRoomId] = useState(roomId);
@@ -1324,13 +1332,22 @@ export default function LiveRoom() {
   const role = serverPermissions?.role || user?.role || '';
   const isHost = serverPermissions?.isHost ?? (role === 'teacher' || role === 'admin');
   const isObserver = serverPermissions?.isObserver ?? (role === 'guardian' || role === 'supervisor');
-  const participantName =
-    user?.name ||
-    user?.email ||
-    (isObserver ? t.live.room.roleObserver : isHost ? t.live.room.roleTeacher : t.live.room.roleStudent);
+  const isChildParticipant = serverPermissions?.isChildParticipant === true;
+  const participantName = isChildParticipant
+    ? (serverPermissions?.childName || serverPermissions?.displayName || t.live.room.roleStudent)
+    : (user?.name
+      || user?.email
+      || (isObserver ? t.live.room.roleObserver : isHost ? t.live.room.roleTeacher : t.live.room.roleStudent));
 
   const navigateAfterLearnerExit = useCallback(
     (ctx) => {
+      if (isChildParticipant) {
+        navigate(
+          localizedPath(`/guardian/dashboard?child=${encodeURIComponent(asStudent)}`, locale),
+          { replace: true }
+        );
+        return;
+      }
       const targetCtx = ctx || sessionContext;
       if (role === 'student' && targetCtx?.sessionType === 'trial' && targetCtx?.sessionId) {
         navigate(
@@ -1348,12 +1365,20 @@ export default function LiveRoom() {
       }
       navigate(dashboardPathForRole(role, locale), { replace: true });
     },
-    [sessionContext, role, navigate, locale]
+    [sessionContext, role, navigate, locale, isChildParticipant, asStudent]
   );
 
   const handleRemoteSessionEnded = useCallback(
     (ctx) => {
       const mergedCtx = ctx || sessionContext || {};
+      if (isChildParticipant) {
+        toast.success(t.live.room.sessionEndedBanner);
+        navigate(
+          localizedPath(`/guardian/dashboard?child=${encodeURIComponent(asStudent)}`, locale),
+          { replace: true }
+        );
+        return;
+      }
       if (isObserver) {
         toast.success(t.live.room.sessionEndedBanner);
         navigate(dashboardPathForRole(role, locale), { replace: true });
@@ -1377,7 +1402,7 @@ export default function LiveRoom() {
       }
       setEndedForLearnerContext(mergedCtx);
     },
-    [sessionContext, isObserver, toast, t, navigate, role, locale]
+    [sessionContext, isObserver, toast, t, navigate, role, locale, isChildParticipant, asStudent]
   );
 
   useEffect(() => {
@@ -1394,7 +1419,7 @@ export default function LiveRoom() {
         setLoading(true);
         setError(null);
 
-        const result = await fetchRoomBootstrapDeduped(roomId, participantName, retryNonce);
+        const result = await fetchRoomBootstrapDeduped(roomId, participantName, retryNonce, asStudent);
         if (cancelled) return;
 
         if (result.ok) {
@@ -1449,7 +1474,7 @@ export default function LiveRoom() {
     return () => {
       cancelled = true;
     };
-  }, [roomId, participantName, authLoading, isAuthenticated, navigate, locale, retryNonce, t]);
+  }, [roomId, participantName, authLoading, isAuthenticated, navigate, locale, retryNonce, t, asStudent]);
 
   if (endedForLearnerContext) {
     return (
@@ -1515,6 +1540,7 @@ export default function LiveRoom() {
         onBackToDashboard={() => navigate(dashboardPathForRole(role, locale))}
         hasLiveKitMedia={false}
         isEmbeddedMobile={isEmbeddedMobile}
+        asStudent={asStudent}
       />
     );
   }
@@ -1571,7 +1597,7 @@ export default function LiveRoom() {
     }
     try {
       const activeRoom = resolvedRoomId || roomId;
-      const st = await api.get('/api/live/sessions/' + encodeURIComponent(activeRoom) + '/state', { auth: true });
+      const st = await api.get('/api/live/sessions/' + encodeURIComponent(activeRoom) + '/state' + (asStudent ? `?asStudent=${encodeURIComponent(asStudent)}` : ''), { auth: true });
       if (st?.sessionEnded || st?.classroomState?.controls?.sessionEnded) {
         handleRemoteSessionEnded(st.sessionContext || sessionContext);
         return;
@@ -1607,6 +1633,7 @@ export default function LiveRoom() {
         onBackToDashboard={() => navigateAfterLearnerExit(sessionContext)}
         onRemoteSessionEnded={handleRemoteSessionEnded}
         isEmbeddedMobile={isEmbeddedMobile}
+        asStudent={asStudent}
       />
     </LiveKitRoom>
   );

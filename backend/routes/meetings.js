@@ -46,6 +46,7 @@ router.get('/session/:id', protect, async (req, res) => {
       isTeacher = teacher && String(session.teacher?._id || session.teacher) === String(teacher._id);
     }
     let isGuardianObserver = false;
+    let childParticipantId = '';
     if (req.user.role === 'guardian') {
       const guardian = await Guardian.findOne({ user: req.user.id, isActive: true })
         .select('children.student children.permissions')
@@ -55,6 +56,23 @@ router.get('/session/:id', protect, async (req, res) => {
         if (canObserve && child?.student && (await sessionIncludesStudent(session, child.student))) {
           isGuardianObserver = true;
           break;
+        }
+      }
+
+      // A parent may open the lesson link "as the child" when accompanying a minor.
+      const requestedChild = String(req.query.asStudent || '').trim();
+      if (requestedChild && guardian?.children?.some((child) => String(child.student) === requestedChild)) {
+        const User = require('../models/User');
+        const childUser = await User.findOne({ _id: requestedChild, role: 'student', isActive: { $ne: false } })
+          .select('age isManagedChild')
+          .lean();
+        const age = Number(childUser?.age);
+        const isMinor = childUser?.isManagedChild === true
+          || (Number.isFinite(age) && age > 0 && age < 18);
+        if (isMinor && (await sessionIncludesStudent(session, requestedChild))) {
+          childParticipantId = requestedChild;
+          isStudent = true;
+          isGuardianObserver = false;
         }
       }
     }
@@ -95,6 +113,8 @@ router.get('/session/:id', protect, async (req, res) => {
       session: { _id: session._id, scheduledAt: session.scheduledAt, status: session.status },
       meeting,
       isObserver: isGuardianObserver,
+      participantMode: childParticipantId ? 'child_participant' : (isGuardianObserver ? 'observer' : 'self'),
+      ...(childParticipantId ? { studentId: childParticipantId } : {}),
     });
   } catch (error) {
     res.status(500).json({ error: safeErrorMessage(error, 500) });

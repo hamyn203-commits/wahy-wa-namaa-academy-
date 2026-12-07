@@ -102,6 +102,7 @@ export default function Student360Dossier({
     isActive: true,
   });
   const [savingStudent, setSavingStudent] = useState(false);
+  const [exportingRecord, setExportingRecord] = useState(false);
 
   // Subscription & Scholarship management states
   const [showScholarshipForm, setShowScholarshipForm] = useState(false);
@@ -352,6 +353,43 @@ export default function Student360Dossier({
   const avatarSrc = !avatarFailed ? studentAvatarUrl(student?.avatar) : '';
   const isMinorWithoutGuardian = Number(student?.age) < 18 && (dossier?.guardians || []).length === 0;
 
+  /**
+   * Law 151/2020 — the child data record as a clean JSON file.
+   * The backend writes the audit row BEFORE building the export, so an audit
+   * failure means nothing is downloaded at all.
+   */
+  const handleExportStudentRecord = async () => {
+    if (!student?._id || exportingRecord) return;
+    setExportingRecord(true);
+    try {
+      const payload = await api.get(
+        `/api/admin/people/students/${student._id}/data-export`,
+        { auth: true }
+      );
+      const blob = new Blob([JSON.stringify(payload, null, 2)], {
+        type: 'application/json;charset=utf-8',
+      });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = `student-data-record-${student._id}.json`;
+      anchor.rel = 'noopener noreferrer';
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 60000);
+      toast.success(isRTL
+        ? 'تم تصدير سجل بيانات الطالب وفق قانون حماية البيانات الشخصية 151/2020'
+        : 'Student data record exported under Law 151/2020');
+    } catch (err) {
+      toast.error(err?.message || (isRTL
+        ? 'تعذر تصدير سجل البيانات — لم يُصدَّر أي بيانات'
+        : 'Failed to export the data record — nothing was downloaded'));
+    } finally {
+      setExportingRecord(false);
+    }
+  };
+
   const sectionTabs = [
     { id: 'all', label: isRTL ? 'نظرة شاملة' : 'All 360' },
     { id: 'subscriptions', label: isRTL ? `الاشتراكات والرصيد (${(dossier?.subscriptions || []).length})` : `Subscriptions (${(dossier?.subscriptions || []).length})` },
@@ -395,6 +433,22 @@ export default function Student360Dossier({
                 >
                   <Edit3 size={15} aria-hidden="true" />
                   <span>{showEditForm ? (isRTL ? 'إخفاء نموذج التعديل' : 'Hide Edit Form') : (isRTL ? 'تعديل الحساب والبيانات' : 'Edit Profile')}</span>
+                </button>
+              ) : null}
+              {student?._id ? (
+                <button
+                  type="button"
+                  onClick={handleExportStudentRecord}
+                  disabled={exportingRecord}
+                  aria-busy={exportingRecord}
+                  className="min-h-[44px] inline-flex items-center gap-2 rounded-xl border border-[var(--wn-border-strong)] bg-[var(--wn-surface)] px-3.5 py-2 text-xs font-bold text-[var(--wn-heading)] disabled:opacity-60"
+                >
+                  <Download size={15} aria-hidden="true" />
+                  <span>
+                    {exportingRecord
+                      ? (isRTL ? 'جارٍ تجهيز السجل…' : 'Preparing record…')
+                      : (isRTL ? 'تصدير سجل البيانات (قانون 151)' : 'Export data record (Law 151)')}
+                  </span>
                 </button>
               ) : null}
               {isMinorWithoutGuardian ? (

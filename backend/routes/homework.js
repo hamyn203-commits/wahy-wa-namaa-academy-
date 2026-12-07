@@ -19,7 +19,59 @@ const fs = require('fs');
 const { isMockMode } = require('../config/runtime');
 const { PURPOSES, normalizeContentType } = require('../config/uploadPolicy');
 const { validateMagicBytes } = require('../utils/magicBytes');
+const { hasChildPermission } = require('../utils/guardianSafeguarding');
 const isDBConnected = () => mongoose.connection.readyState === 1;
+
+function submissionError(status, message, code) {
+  const error = new Error(message);
+  error.status = status;
+  if (code) error.code = code;
+  return error;
+}
+
+/**
+ * Homework may be submitted by the student, or by the guardian of a minor child
+ * (`studentId` in body/query). Adult accounts can never be impersonated.
+ */
+async function resolveSubmissionStudent(req) {
+  if (req.user?.role !== 'guardian') {
+    return { studentId: String(req.user.id), isGuardianSubmission: false };
+  }
+  const raw = req.body?.studentId || req.query?.studentId;
+  const studentId = String(raw || '').trim();
+  if (!mongoose.Types.ObjectId.isValid(studentId)) {
+    throw submissionError(400, 'معرّف الطفل مطلوب لتسليم واجبه من حساب ولي الأمر', 'HOMEWORK_STUDENT_REQUIRED');
+  }
+  const Guardian = require('../models/Guardian');
+  const guardian = await Guardian.findOne({
+    user: req.user.id,
+    isActive: true,
+    'children.student': studentId,
+  }).select('children.student children.permissions');
+  if (!guardian || !hasChildPermission(guardian, studentId, 'viewProgress')) {
+    throw submissionError(403, 'هذا الطفل غير مرتبط بحساب ولي الأمر', 'CHILD_NOT_LINKED');
+  }
+  const child = await User.findOne({ _id: studentId, role: 'student', isActive: { $ne: false } })
+    .select('age isManagedChild managedByGuardian')
+    .lean();
+  if (!child) {
+    throw submissionError(404, 'ملف الطفل غير موجود', 'CHILD_NOT_FOUND');
+  }
+  const age = Number(child.age);
+  const isMinor = child.isManagedChild === true
+    || (Number.isFinite(age) && age > 0 && age < 18);
+  if (!isMinor) {
+    throw submissionError(
+      403,
+      'تسليم الواجب نيابة عن الطالب متاح للأبناء القُصّر فقط. الطالب البالغ يسلم بنفسه.',
+      'HOMEWORK_ADULT_NOT_ALLOWED',
+    );
+  }
+  if (child.managedByGuardian && String(child.managedByGuardian) !== String(req.user.id)) {
+    throw submissionError(403, 'هذا الطفل غير مرتبط بحساب ولي الأمر', 'CHILD_NOT_LINKED');
+  }
+  return { studentId, isGuardianSubmission: true };
+}
 
 const externalStorage =
   process.env.FILE_STORAGE_DRIVER === 'external' ||
@@ -511,9 +563,11 @@ router.delete('/tasks/:id/submission', protect, authorize('student', 'admin'), a
   }
 });
 
-router.post('/:homeworkId/submit', protect, authorize('student'), upload.single('submission'), async (req, res) => {
+router.post('/:homeworkId/submit', protect, authorize('student', 'guardian'), upload.single('submission'), async (req, res) => {
   try {
     const { homeworkId } = req.params;
+    const { studentId } = await resolveSubmissionStudent(req);
+    const uploadOwners = Array.from(new Set([String(req.user.id), String(studentId)]));
     const directFile = req.body?.storageFile && typeof req.body.storageFile === 'object'
       ? req.body.storageFile
       : null;
@@ -530,8 +584,9 @@ router.post('/:homeworkId/submit', protect, authorize('student'), upload.single(
       const driver = objectStorage.getDriver();
       const validReference =
         Boolean(reference) &&
-        objectStorage.referenceMatches(reference, 'homework', req.user.id) &&
-        ((driver !== 'vercel-blob' && driver !== 's3') || objectStorage.isOwnedObjectReference(reference, 'homework', req.user.id));
+        uploadOwners.some((owner) => objectStorage.referenceMatches(reference, 'homework', owner)) &&
+        ((driver !== 'vercel-blob' && driver !== 's3')
+          || uploadOwners.some((owner) => objectStorage.isOwnedObjectReference(reference, 'homework', owner)));
 
       if (!validReference) {
         return res.status(400).json({ error: 'Invalid homework upload reference' });
@@ -588,7 +643,7 @@ router.post('/:homeworkId/submit', protect, authorize('student'), upload.single(
       return res.status(400).json({ error: 'Please upload an audio file' });
     }
 
-    if (!isDBConnected() || !mongoose.Types.ObjectId.isValid(req.user.id) || String(homeworkId).startsWith('mock-')) {
+    if (!isDBConnected() || !mongoose.Types.ObjectId.isValid(studentId) || String(homeworkId).startsWith('mock-')) {
       return res.json({
         success: true,
         message: 'تم تسليم الواجب الصوتي بنجاح',
@@ -604,7 +659,7 @@ router.post('/:homeworkId/submit', protect, authorize('student'), upload.single(
     }
 
     if (mongoose.Types.ObjectId.isValid(homeworkId)) {
-      const task = await TeacherTask.findOne({ _id: homeworkId, student: req.user.id });
+      const task = await TeacherTask.findOne({ _id: homeworkId, student: studentId });
       if (task) {
         if (task.submissionFile) {
           return res.status(409).json({
@@ -623,7 +678,7 @@ router.post('/:homeworkId/submit', protect, authorize('student'), upload.single(
 
         await notifyTeacherForHomeworkSubmission({
           teacherId: task.teacher,
-          studentId: req.user.id,
+          studentId: studentId,
           taskId: task._id,
           title: task.title,
         });
@@ -634,12 +689,12 @@ router.post('/:homeworkId/submit', protect, authorize('student'), upload.single(
 
     const parsed = parseSessionHomeworkId(homeworkId);
     if (parsed) {
-      const session = await Session.findOne({ _id: parsed.sessionId, student: req.user.id });
+      const session = await Session.findOne({ _id: parsed.sessionId, student: studentId });
       if (!session?.teacherEvaluation?.assignedHomework?.[parsed.index]) {
         return res.status(404).json({ error: 'Homework not found' });
       }
 
-      const existing = await HomeworkSubmission.findOne({ homeworkId, student: req.user.id });
+      const existing = await HomeworkSubmission.findOne({ homeworkId, student: studentId });
       if (existing) {
         return res.status(400).json({ error: 'تم تسليم هذا الواجب مسبقاً' });
       }
@@ -647,7 +702,7 @@ router.post('/:homeworkId/submit', protect, authorize('student'), upload.single(
       const submission = await HomeworkSubmission.create({
         homeworkId,
         sessionId: parsed.sessionId,
-        student: req.user.id,
+        student: studentId,
         filePath: submittedFile.path,
         fileName: submittedFile.originalname,
         fileSize: submittedFile.size,
@@ -658,7 +713,7 @@ router.post('/:homeworkId/submit', protect, authorize('student'), upload.single(
 
       await notifyTeacherForHomeworkSubmission({
         teacherId: session.teacher,
-        studentId: req.user.id,
+        studentId: studentId,
         title: session.teacherEvaluation.assignedHomework[parsed.index].description || 'واجب الحصة',
       });
 
@@ -674,7 +729,7 @@ router.post('/:homeworkId/submit', protect, authorize('student'), upload.single(
       return res.status(400).json({ error: 'Invalid homework reference' });
     }
 
-    const ownedSession = await Session.findOne({ _id: sessionId, student: req.user.id }).select('_id');
+    const ownedSession = await Session.findOne({ _id: sessionId, student: studentId }).select('_id');
     if (!ownedSession) {
       return res.status(403).json({ error: 'This session does not belong to the authenticated student' });
     }
@@ -682,7 +737,7 @@ router.post('/:homeworkId/submit', protect, authorize('student'), upload.single(
     const submission = await HomeworkSubmission.create({
       homeworkId,
       sessionId,
-      student: req.user.id,
+      student: studentId,
       filePath: submittedFile.path,
       fileName: submittedFile.originalname,
       fileSize: submittedFile.size,
@@ -694,7 +749,10 @@ router.post('/:homeworkId/submit', protect, authorize('student'), upload.single(
       submission,
     });
   } catch (error) {
-    res.status(400).json({ error: safeErrorMessage(error, 400) });
+    res.status(error?.status || 400).json({
+      error: safeErrorMessage(error, error?.status || 400),
+      ...(error?.code ? { code: error.code } : {}),
+    });
   }
 });
 

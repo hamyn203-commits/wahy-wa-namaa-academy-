@@ -3,7 +3,9 @@ const { validateMagicBytes } = require('../utils/magicBytes');
 
 const PURPOSES = Object.freeze({
   homework: {
-    roles: ['student'],
+    // Guardians may record/submit the recitation for a young child (5–8) who
+    // cannot yet operate the recorder alone. Ownership is enforced per child.
+    roles: ['student', 'guardian'],
     types: [
       'application/pdf',
       'image/jpeg',

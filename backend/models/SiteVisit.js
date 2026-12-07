@@ -41,6 +41,13 @@ const siteVisitSchema = new mongoose.Schema({
   /** SHA-256 of the ad click id — the raw identifier is never stored. */
   clickIdHash: { type: String, trim: true, maxlength: 64, default: '' },
 
+  /**
+   * WhatsApp attribution bridge: the short reference the visitor carries into
+   * `wa.me` (e.g. WA-7F3K9Q), so a campaign click can be joined to the message.
+   */
+  waRef: { type: String, trim: true, uppercase: true, maxlength: 16, default: '' },
+  waSurface: { type: String, trim: true, maxlength: 24, default: '' },
+
   // Behavioural signals.
   intent: { type: String, trim: true, maxlength: 40, default: '' },
   targetId: { type: String, trim: true, maxlength: 64, default: '' },
@@ -67,6 +74,7 @@ siteVisitSchema.index({ sessionId: 1, createdAt: 1 });
 siteVisitSchema.index({ createdAt: -1, eventType: 1 });
 siteVisitSchema.index({ ipHash: 1, createdAt: -1 });
 siteVisitSchema.index({ source: 1, campaign: 1, createdAt: -1 });
+siteVisitSchema.index({ waRef: 1, createdAt: -1 }, { name: 'sitevisit_wa_ref_created' });
 siteVisitSchema.index({ country: 1, createdAt: -1 });
 
 siteVisitSchema.statics.VALID_PLATFORMS = VALID_PLATFORMS;

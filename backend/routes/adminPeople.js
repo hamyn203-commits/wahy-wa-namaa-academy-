@@ -1265,6 +1265,55 @@ router.get('/students/:id/impact', async (req, res) => {
   }
 });
 
+/**
+ * Law 151/2020 — child data export for the admin.
+ * The audit row is written FIRST; if it fails, nothing is exported.
+ */
+router.get('/students/:id/data-export', async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ error: 'معرّف الطالب غير صالح' });
+    }
+
+    const { buildStudentDataExport } = require('../services/minorDataExport');
+
+    let auditEntry;
+    try {
+      auditEntry = await logAdminAction({
+        req,
+        action: 'student.data_export.generated',
+        entityType: 'student',
+        entityId: String(req.params.id),
+        reason: 'تصدير سجل بيانات الطالب (قانون حماية البيانات 151/2020)',
+        metadata: { source: 'admin_dossier' },
+      });
+    } catch (auditError) {
+      if (auditError && typeof auditError === 'object' && !auditError.code) {
+        auditError.code = 'AUDIT_LOG_REQUIRED';
+      }
+      throw auditError;
+    }
+    if (!auditEntry && mongoose.connection.readyState === 1) {
+      const err = new Error('Data export audit record could not be written');
+      err.code = 'AUDIT_LOG_REQUIRED';
+      throw err;
+    }
+
+    const payload = await buildStudentDataExport({ studentId: req.params.id });
+    return res.json(payload);
+  } catch (error) {
+    const status = error?.code === 'AUDIT_LOG_REQUIRED'
+      ? 500
+      : (error?.status || 400);
+    return res.status(status).json({
+      error: error?.code === 'AUDIT_LOG_REQUIRED'
+        ? 'تعذر تسجيل عملية التصدير — لم يُصدَّر أي بيانات'
+        : (error?.message || safeErrorMessage(error, status)),
+      ...(error?.code ? { code: error.code } : {}),
+    });
+  }
+});
+
 router.delete('/students/:id', async (req, res) => {
   try {
     // OPS-05: a written reason is mandatory, and only from the JSON body.

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft, ArrowRight, BadgeCheck, BookOpenCheck, Check, Clock3,
-  Crown, Globe, Heart, ShieldCheck, Sparkles, Users, UserRound, Video, X
+  Crown, Globe, Heart, MessageCircle, ShieldCheck, Sparkles, Users, UserRound, Video, X
 } from 'lucide-react';
 import GlobalHeader from '../../components/GlobalHeader';
 import GlobalFooter from '../../components/GlobalFooter';
@@ -13,7 +13,7 @@ import { useAuth } from '../../hooks/useAuth.jsx';
 import { useSEO } from '../../hooks/useSEO';
 import { useToast } from '../../context/ToastProvider';
 import api from '../../lib/api';
-import { trackIntent } from '../../lib/analytics';
+import { getKnownWaRef, trackIntent } from '../../lib/analytics';
 import { localizedPath } from '../../lib/locale';
 import {
   currencyLabelsFor,
@@ -22,6 +22,7 @@ import {
   formatRegionalMoney,
   usdLocalEquivalentNote,
 } from '../../lib/regionalPricing';
+import { normalizeDisplayWaRef, openWhatsAppCta, whatsappNumber } from '../../lib/whatsapp';
 import './plans.css';
 import { PLANS_EXTRA_COPY, resolvePlanText } from './plansI18n';
 
@@ -511,6 +512,7 @@ export default function PlansPage() {
   const isArabic = locale === 'ar';
   const baseCopy = isArabic ? PLANS_COPY.ar : PLANS_COPY.en;
   const copy = { ...baseCopy, ...(PLANS_EXTRA_COPY[locale] || {}), ...(PLANS_COPY[locale] || {}) };
+  const hasWhatsApp = Boolean(whatsappNumber());
   const { user, isAuthenticated, isLoading } = useAuth();
   const { createOfferCatalogSchema, createBreadcrumbSchema } = useSEO();
   const toast = useToast();
@@ -534,6 +536,7 @@ export default function PlansPage() {
   });
   const [catalog, setCatalog] = useState(null);
   const [selection, setSelection] = useState(null);
+  const [whatsAppRefNote, setWhatsAppRefNote] = useState(null);
   const [selectingPlan, setSelectingPlan] = useState('');
   const [renewalSource, setRenewalSource] = useState(null);
   const generalTabRef = useRef(null);
@@ -795,6 +798,31 @@ export default function PlansPage() {
     } finally {
       setSelectingPlan('');
     }
+  };
+
+  /**
+   * Plan-level WhatsApp hand-off: the helper records `whatsapp_cta_click`
+   * with the visitor's `WA-…` reference and opens `wa.me` with that reference
+   * already appended to the Arabic message.
+   */
+  const handleWhatsAppPlan = async (plan) => {
+    const chosenSessionCount = plan.effectiveSessionCount || sessionCount;
+    const planName = resolvePlanText(plan, locale).name;
+    const sessionsWord = copy.sessionsWord || (isArabic ? 'حصص' : 'sessions');
+    const message = isArabic
+      ? `السلام عليكم، أرغب في الاشتراك في باقة «${planName}» (${chosenSessionCount} ${sessionsWord}). أرجو تأكيد التفاصيل.`
+      : `Assalamu Alaikum, I would like to subscribe to the "${planName}" plan (${chosenSessionCount} ${sessionsWord}). Please confirm the details.`;
+
+    const href = await openWhatsAppCta({
+      message,
+      surface: 'plans',
+      target: `${plan.id}:${chosenSessionCount}`,
+    });
+
+    // If the tab survives (e.g. the visitor dismisses the app prompt), show the
+    // reference so it can be quoted in the chat.
+    const waRef = href ? normalizeDisplayWaRef(getKnownWaRef()) : '';
+    if (waRef) setWhatsAppRefNote({ planId: plan.id, ref: waRef });
   };
 
   const plansSchemas = [
@@ -1173,6 +1201,27 @@ export default function PlansPage() {
                         </>
                       )}
                     </button>
+
+                    {hasWhatsApp ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => handleWhatsAppPlan(plan)}
+                          className="mt-2.5 inline-flex min-h-[44px] items-center justify-center gap-2 rounded-[var(--wn-radius-md)] border border-[var(--wn-border-strong)] bg-[var(--wn-surface)] px-4 text-xs font-bold text-[var(--wn-heading)] transition hover:bg-[var(--wn-surface-soft)]"
+                          aria-label={isArabic
+                            ? `تواصل عبر واتساب بخصوص باقة «${resolvePlanText(plan, locale).name}»`
+                            : `Chat on WhatsApp about the ${resolvePlanText(plan, locale).name} plan`}
+                        >
+                          <MessageCircle size={17} className="text-[var(--wn-link)]" aria-hidden="true" />
+                          <span>{isArabic ? 'تواصل عبر واتساب' : 'Chat on WhatsApp'}</span>
+                        </button>
+                        {whatsAppRefNote?.planId === plan.id && whatsAppRefNote.ref ? (
+                          <p role="status" className="mt-2 text-center text-xs font-semibold text-[var(--wn-text-secondary)]">
+                            {isArabic ? `مرجع المتابعة: ${whatsAppRefNote.ref}` : `Follow-up reference: ${whatsAppRefNote.ref}`}
+                          </p>
+                        ) : null}
+                      </>
+                    ) : null}
                   </div>
                 </article>
               ))}

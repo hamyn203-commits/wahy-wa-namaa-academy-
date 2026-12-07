@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import {
@@ -14,6 +14,7 @@ import {
   BookOpenCheck,
   Route,
   Sparkles,
+  KeyRound,
 } from 'lucide-react';
 import BrandLogo from '../../components/BrandLogo';
 import GoogleSignIn from '../../components/GoogleSignIn';
@@ -40,6 +41,18 @@ const LOGIN_COPY = {
     roleStudent: 'طالب',
     roleGuardian: 'ولي أمر',
     roleHint: 'إذا كان لديك حساب بالفعل (طالب، معلم، ولي أمر، أو إدارة)، أدخل البريد الإلكتروني أو رقم الهاتف وكلمة المرور بالأسفل وسيتم تحويلك مباشرة إلى لوحتك.',
+    accountTab: 'دخول ولي الأمر أو الطالب',
+    childTab: 'دخول الأبناء (كود + رقم سري)',
+    childTitle: 'مساحة الطفل',
+    childSubtitle: 'للأبناء من 4 إلى 12 سنة: اكتب كود الطفل ورمزه السري فقط. لا يحتاج الطفل إلى بريد أو هاتف.',
+    childCodeLabel: 'كود دخول الطفل',
+    childCodePlaceholder: 'WN-KID-XXXXXX',
+    childPinLabel: 'الرمز السري (4–6 أرقام)',
+    childPinPlaceholder: '••••',
+    childSubmit: 'دخول إلى مساحة التعلّم',
+    childHelp: 'كود الطفل ورمزه السري يستخرجهما ولي الأمر من «إعدادات الطفل ودخول التابلت» في لوحة الأسرة.',
+    childErr: 'تعذر دخول الطفل. تحقق من الكود والرمز السري.',
+    childQrSigningIn: 'جاري فتح مساحة الطفل من رمز QR...',
     emailLabel: 'البريد الإلكتروني أو رقم الهاتف',
     emailPlaceholder: 'example@email.com أو 010XXXXXXXX',
     passwordLabel: 'كلمة المرور',
@@ -74,6 +87,18 @@ const LOGIN_COPY = {
     roleStudent: 'Student',
     roleGuardian: 'Guardian',
     roleHint: 'Already have an account (student, teacher, guardian, or admin)? Sign in below with your email or phone number and password to go straight to your dashboard.',
+    accountTab: 'Guardian or student sign-in',
+    childTab: 'Children sign-in (code + PIN)',
+    childTitle: 'Child learning space',
+    childSubtitle: 'For children aged 4–12: enter the child code and PIN only. No email or phone needed.',
+    childCodeLabel: 'Child login code',
+    childCodePlaceholder: 'WN-KID-XXXXXX',
+    childPinLabel: 'PIN (4–6 digits)',
+    childPinPlaceholder: '••••',
+    childSubmit: 'Enter learning space',
+    childHelp: 'A guardian issues the child code and PIN from “Child settings & tablet access” in the family dashboard.',
+    childErr: 'Child sign-in failed. Check the code and PIN.',
+    childQrSigningIn: 'Opening the child space from the QR code...',
     emailLabel: 'Email or phone number',
     emailPlaceholder: 'example@email.com or +2010XXXXXXXX',
     passwordLabel: 'Password',
@@ -266,7 +291,7 @@ const LOGIN_COPY = {
 export default function Login() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const { login: signIn } = useAuth();
+  const { login: signIn, childLogin } = useAuth();
   const { locale, isRTL, dir } = useI18n();
   const baseCopy = isRTL ? LOGIN_COPY.ar : LOGIN_COPY.en;
   const copy = { ...baseCopy, ...(LOGIN_COPY[locale] || {}) };
@@ -282,6 +307,63 @@ export default function Login() {
   const [error, setError] = useState('');
   const [loginNotice, setLoginNotice] = useState(null);
   const [formData, setFormData] = useState({ email: '', password: '' });
+  const initialChildCode = searchParams.get('child') || '';
+  const initialQrToken = searchParams.get('qr') || '';
+  const [mode, setMode] = useState(initialChildCode || initialQrToken ? 'child' : 'account');
+  const [childForm, setChildForm] = useState({ code: initialChildCode, pin: '' });
+  const qrAttemptedRef = useRef(false);
+
+  const childDestination = () => postAuthDestination({ role: 'student', locale });
+
+  const handleChildChange = (event) => {
+    const { name, value } = event.target;
+    setChildForm((current) => ({
+      ...current,
+      [name]: name === 'pin' ? value.replace(/\D/g, '').slice(0, 6) : value.toUpperCase(),
+    }));
+    setError('');
+  };
+
+  const handleChildSubmit = async (event) => {
+    event.preventDefault();
+    if (loading) return;
+    setLoading(true);
+    setError('');
+    const result = await childLogin({
+      childLoginCode: childForm.code.trim(),
+      pin: childForm.pin.trim(),
+    });
+    if (!result.success) {
+      setError(result.error || copy.childErr);
+      setLoading(false);
+      return;
+    }
+    setLoading(false);
+    navigate(childDestination(), { replace: true });
+  };
+
+  useEffect(() => {
+    if (!initialQrToken || qrAttemptedRef.current) return undefined;
+    qrAttemptedRef.current = true;
+    let cancelled = false;
+    (async () => {
+      setMode('child');
+      setLoading(true);
+      setError('');
+      const result = await childLogin({ qrToken: initialQrToken });
+      if (cancelled) return;
+      setLoading(false);
+      if (!result.success) {
+        setError(result.error || copy.childErr);
+        return;
+      }
+      navigate(childDestination(), { replace: true });
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialQrToken]);
 
   const handleChange = (event) => {
     setFormData((current) => ({ ...current, [event.target.name]: event.target.value }));
@@ -417,6 +499,39 @@ export default function Login() {
             )}
             {error && <div id="login-error" className="wn-public-error" role="alert">{error}</div>}
 
+            <div className="grid grid-cols-2 gap-2 mb-4" role="tablist" aria-label={copy.formTitle}>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mode === 'account'}
+                onClick={() => { setMode('account'); setError(''); }}
+                className={`min-h-[44px] rounded-xl border px-2 py-2 text-xs font-bold transition ${
+                  mode === 'account'
+                    ? 'border-[var(--wn-emerald)] bg-[var(--wn-emerald-soft)] text-[var(--wn-heading)]'
+                    : 'border-[var(--wn-border-strong)] bg-[var(--wn-surface)] text-[var(--wn-text-secondary)]'
+                }`}
+              >
+                <User size={14} className="inline-block me-1" aria-hidden="true" />
+                {copy.accountTab}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mode === 'child'}
+                onClick={() => { setMode('child'); setError(''); }}
+                className={`min-h-[44px] rounded-xl border px-2 py-2 text-xs font-bold transition ${
+                  mode === 'child'
+                    ? 'border-[var(--wn-emerald)] bg-[var(--wn-emerald-soft)] text-[var(--wn-heading)]'
+                    : 'border-[var(--wn-border-strong)] bg-[var(--wn-surface)] text-[var(--wn-text-secondary)]'
+                }`}
+              >
+                <KeyRound size={14} className="inline-block me-1" aria-hidden="true" />
+                {copy.childTab}
+              </button>
+            </div>
+
+            {mode === 'account' && (
+              <>
             <div className="mb-3">
               <p className="text-sm font-semibold mb-2 text-[var(--wn-text-primary)]">{copy.rolePrompt}</p>
               <div className="grid grid-cols-2 gap-2" role="group" aria-label={copy.roleGroupLabel}>
@@ -551,6 +666,85 @@ export default function Login() {
                 </button>
               )}
             </form>
+              </>
+            )}
+
+            {mode === 'child' && (
+              <form onSubmit={handleChildSubmit} className="grid gap-4" aria-describedby="child-login-help">
+                <div className="rounded-xl border border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)] p-3">
+                  <strong className="block text-sm text-[var(--wn-heading)]">{copy.childTitle}</strong>
+                  <p className="mt-1 text-xs leading-6 text-[var(--wn-text-secondary)]">{copy.childSubtitle}</p>
+                </div>
+
+                <div className="wn-field">
+                  <label htmlFor="child-login-code">{copy.childCodeLabel}</label>
+                  <div className="wn-field__control">
+                    <KeyRound size={18} aria-hidden="true" />
+                    <input
+                      id="child-login-code"
+                      type="text"
+                      name="code"
+                      value={childForm.code}
+                      onChange={handleChildChange}
+                      required
+                      autoComplete="username"
+                      autoCapitalize="characters"
+                      spellCheck={false}
+                      inputMode="text"
+                      enterKeyHint="next"
+                      placeholder={copy.childCodePlaceholder}
+                      dir="ltr"
+                    />
+                  </div>
+                </div>
+
+                <div className="wn-field">
+                  <label htmlFor="child-login-pin">{copy.childPinLabel}</label>
+                  <div className="wn-field__control">
+                    <Lock size={18} aria-hidden="true" />
+                    <input
+                      id="child-login-pin"
+                      type="password"
+                      name="pin"
+                      value={childForm.pin}
+                      onChange={handleChildChange}
+                      required
+                      minLength={4}
+                      maxLength={6}
+                      autoComplete="current-password"
+                      inputMode="numeric"
+                      pattern="[0-9]*"
+                      enterKeyHint="done"
+                      placeholder={copy.childPinPlaceholder}
+                      dir="ltr"
+                    />
+                  </div>
+                </div>
+
+                <p id="child-login-help" className="text-xs leading-6 text-[var(--wn-text-secondary)]">
+                  {copy.childHelp}
+                </p>
+
+                <button
+                  type="submit"
+                  disabled={loading}
+                  aria-busy={loading}
+                  className="wn-btn wn-btn--primary wn-btn--block wn-btn--lg min-h-[44px] disabled:opacity-60"
+                >
+                  {loading ? (
+                    <>
+                      <span className="w-5 h-5 rounded-full border-2 border-white/30 border-t-white animate-spin" aria-hidden="true" />
+                      <span className="sr-only">{copy.childQrSigningIn}</span>
+                    </>
+                  ) : (
+                    <>
+                      <span>{copy.childSubmit}</span>
+                      <ArrowIcon size={17} aria-hidden="true" />
+                    </>
+                  )}
+                </button>
+              </form>
+            )}
 
             <div className="wn-auth-divider">{copy.newAccountDivider}</div>
 

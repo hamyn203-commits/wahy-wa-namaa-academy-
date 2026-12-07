@@ -115,7 +115,9 @@ export default function useClassroomSync({
   isObserver = false,
   initialServerState = null,
   primaryStudentUserId = '',
+  asStudent = '',
 }) {
+  const childQuery = asStudent ? `?asStudent=${encodeURIComponent(asStudent)}` : '';
   const [classroomState, setClassroomState] = useState(() => initialServerState || INITIAL_CLASSROOM_STATE);
   const [studentOpenMistakes, setStudentOpenMistakes] = useState([]);
   const [syncConnected, setSyncConnected] = useState(false);
@@ -164,7 +166,7 @@ export default function useClassroomSync({
   const fetchServerState = useCallback(async (force = false) => {
     if (!roomId) return null;
     try {
-      const res = await api.get(`/api/live/sessions/${encodeURIComponent(roomId)}/state`, { auth: true });
+      const res = await api.get(`/api/live/sessions/${encodeURIComponent(roomId)}/state${childQuery}`, { auth: true });
       if (res?.sessionContext) {
         setSyncedSessionContext(res.sessionContext);
       }
@@ -185,7 +187,7 @@ export default function useClassroomSync({
       }
       return null;
     }
-  }, [roomId, applyIncomingState, sseConnected, isHost]);
+  }, [roomId, applyIncomingState, sseConnected, isHost, childQuery]);
 
   useEffect(() => {
     fetchServerState(true);
@@ -215,7 +217,7 @@ export default function useClassroomSync({
         if (cancelled) return;
 
         const baseUrl = String(API_BASE_URL || '').replace(/\/$/, '');
-        const url = `${baseUrl}/api/live/sessions/${encodeURIComponent(roomId)}/stream`;
+        const url = `${baseUrl}/api/live/sessions/${encodeURIComponent(roomId)}/stream${childQuery}`;
         const headers = { Accept: 'text/event-stream' };
         if (token) headers.Authorization = `Bearer ${token}`;
 
@@ -308,7 +310,7 @@ export default function useClassroomSync({
         }
       }
     };
-  }, [roomId, applyIncomingState]);
+  }, [roomId, applyIncomingState, childQuery]);
 
   // Safety fallback polling: quiet (12s) when SSE or LiveKit is active; fast (2.5s) only if both are offline
   useEffect(() => {
@@ -407,7 +409,7 @@ export default function useClassroomSync({
   const submitGameAnswer = useCallback(async (answer) => {
     if (isObserver || isHost || !roomId) return null;
     const res = await api.post(
-      `/api/live/sessions/${encodeURIComponent(roomId)}/game-answer`,
+      `/api/live/sessions/${encodeURIComponent(roomId)}/game-answer${childQuery}`,
       { answer },
       { auth: true }
     );
@@ -416,12 +418,12 @@ export default function useClassroomSync({
     }
     publishRealtimePacket({ type: 'CLASSROOM_SYNC', nudge: 'REFRESH_STATE' });
     return res?.submission || null;
-  }, [isObserver, isHost, roomId, applyIncomingState, publishRealtimePacket]);
+  }, [isObserver, isHost, roomId, applyIncomingState, publishRealtimePacket, childQuery]);
 
   const ringListenerBell = useCallback(async (page, ayahKey) => {
     if (isObserver || isHost || !roomId) return null;
     const res = await api.post(
-      `/api/live/sessions/${encodeURIComponent(roomId)}/listener-bell`,
+      `/api/live/sessions/${encodeURIComponent(roomId)}/listener-bell${childQuery}`,
       { page, ayahKey },
       { auth: true }
     );
@@ -430,12 +432,12 @@ export default function useClassroomSync({
     }
     publishRealtimePacket({ type: 'CLASSROOM_SYNC', nudge: 'REFRESH_STATE' });
     return res?.alert || null;
-  }, [isObserver, isHost, roomId, applyIncomingState, publishRealtimePacket]);
+  }, [isObserver, isHost, roomId, applyIncomingState, publishRealtimePacket, childQuery]);
 
   const submitWhiteboardStudentAction = useCallback(async (actionPayload) => {
     if (isObserver || isHost || !roomId) return null;
     const res = await api.post(
-      `/api/live/sessions/${encodeURIComponent(roomId)}/whiteboard-action`,
+      `/api/live/sessions/${encodeURIComponent(roomId)}/whiteboard-action${childQuery}`,
       actionPayload,
       { auth: true }
     );
@@ -444,12 +446,12 @@ export default function useClassroomSync({
     }
     publishRealtimePacket({ type: 'CLASSROOM_SYNC', nudge: 'REFRESH_STATE' });
     return res?.classroomState || null;
-  }, [isObserver, isHost, roomId, applyIncomingState, publishRealtimePacket]);
+  }, [isObserver, isHost, roomId, applyIncomingState, publishRealtimePacket, childQuery]);
 
   const submitStudentPointer = useCallback(async (pointerPayload) => {
     if (isObserver || isHost || !roomId) return null;
     const res = await api.post(
-      `/api/live/sessions/${encodeURIComponent(roomId)}/student-pointer`,
+      `/api/live/sessions/${encodeURIComponent(roomId)}/student-pointer${childQuery}`,
       pointerPayload,
       { auth: true }
     );
@@ -458,12 +460,12 @@ export default function useClassroomSync({
     }
     publishRealtimePacket({ type: 'CLASSROOM_SYNC', nudge: 'REFRESH_STATE' });
     return res?.classroomState || null;
-  }, [isObserver, isHost, roomId, applyIncomingState, publishRealtimePacket]);
+  }, [isObserver, isHost, roomId, applyIncomingState, publishRealtimePacket, childQuery]);
 
   const toggleStudentHandRaise = useCallback(async (raised) => {
     if (isObserver || isHost || !roomId) return null;
     const res = await api.post(
-      `/api/live/sessions/${encodeURIComponent(roomId)}/hand-raise`,
+      `/api/live/sessions/${encodeURIComponent(roomId)}/hand-raise${childQuery}`,
       { raised: Boolean(raised) },
       { auth: true }
     );
@@ -472,12 +474,12 @@ export default function useClassroomSync({
     }
     publishRealtimePacket({ type: 'CLASSROOM_SYNC', nudge: 'REFRESH_STATE' });
     return res || null;
-  }, [isObserver, isHost, roomId, applyIncomingState, publishRealtimePacket]);
+  }, [isObserver, isHost, roomId, applyIncomingState, publishRealtimePacket, childQuery]);
 
   const sendClassroomChatMessage = useCallback(async ({ text, replyToStudentId = '' }) => {
     if (isObserver || !roomId) return null;
     const res = await api.post(
-      `/api/live/sessions/${encodeURIComponent(roomId)}/chat`,
+      `/api/live/sessions/${encodeURIComponent(roomId)}/chat${childQuery}`,
       { text, replyToStudentId },
       { auth: true }
     );
@@ -486,7 +488,7 @@ export default function useClassroomSync({
     }
     publishRealtimePacket({ type: 'CLASSROOM_SYNC', nudge: 'REFRESH_STATE' });
     return res?.messageItem || null;
-  }, [isObserver, roomId, applyIncomingState, publishRealtimePacket]);
+  }, [isObserver, roomId, applyIncomingState, publishRealtimePacket, childQuery]);
 
   const pinStudentMistake = useCallback(async ({ surahNumber, surahName, ayahNumber, wordText, type, note = '', studentId = '', studentName = '' }) => {
     if (!isHost) return null;

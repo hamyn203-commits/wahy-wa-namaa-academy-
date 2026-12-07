@@ -25,6 +25,7 @@ const {
 } = require('../services/sessionScheduling');
 const { sessionParticipantWindow } = require('../services/sessionAccess');
 const { requireActiveGuardianProfile } = require('../utils/guardianSafeguarding');
+const GuardianDraft = require('../models/GuardianDraft');
 const rateLimit = require('express-rate-limit');
 
 const publicTrialLimiter = rateLimit({
@@ -35,8 +36,37 @@ const publicTrialLimiter = rateLimit({
   legacyHeaders: false,
 });
 
+/**
+ * Step 1 of the mobile two-step funnel is a 15-second card. Its draft endpoint is
+ * hit far more often than the final submit, so it gets its own tight budget and
+ * answers 429 with a machine-readable code the UI can show politely.
+ */
+const trialDraftLimiter = rateLimit({
+  windowMs: 10 * 60 * 1000,
+  max: Number(process.env.TRIAL_DRAFT_RATE_LIMIT_MAX || 12),
+  message: {
+    error: 'تم تجاوز عدد محاولات حفظ البيانات. حاول مجدداً بعد عدة دقائق.',
+    code: 'TRIAL_DRAFT_RATE_LIMITED',
+  },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
 const { isMockMode } = require('../config/runtime');
 const isDBConnected = () => mongoose.connection.readyState === 1;
+
+/**
+ * A new optional write must never buffer against a closed socket: it requires a
+ * genuinely open database, or an explicitly stubbed model method (integration
+ * suites) — otherwise it is skipped instead of waiting out the 10s buffer.
+ */
+function canPersistDraft(Model, method) {
+  return typeof Model?.[method] === 'function'
+    && (
+      (mongoose.connection?.readyState === 1 && Boolean(mongoose.connection?.db))
+      || Model[method] !== mongoose.Model[method]
+    );
+}
 
 const MOCK_TRIALS = [
   {
@@ -121,10 +151,143 @@ async function findStudentUserForTrial(trial) {
   return null;
 }
 
+/* ------------------------------------------------------- early lead drafts */
+
+const TRIAL_DRAFT_SECTIONS = new Set(['men_children', 'ladies']);
+
+function sanitizeDraftText(value, maxLength) {
+  return String(value == null ? '' : value).trim().replace(/\s+/g, ' ').slice(0, maxLength);
+}
+
+/**
+ * Mark the step-1 drafts that belong to this submission as `converted`, so an
+ * abandoned-lead report never counts a completed booking twice.
+ *
+ * Matched by visitor id first, then by the normalized WhatsApp digits. It is
+ * deliberately best-effort: a bookkeeping row must never fail a real booking.
+ */
+async function markTrialDraftConverted({ visitorId, whatsappPhone, leadId } = {}) {
+  if (!canPersistDraft(GuardianDraft, 'updateMany')) return 0;
+  try {
+    const conditions = [];
+    const visitor = sanitizeDraftText(visitorId, 80);
+    if (visitor) conditions.push({ visitorId: visitor });
+
+    const rawPhone = String(whatsappPhone || '').trim();
+    const digits = rawPhone.replace(/\D/g, '');
+    if (digits.length >= 8) {
+      const variants = [...new Set([
+        rawPhone,
+        rawPhone.startsWith('+') ? rawPhone : `+${digits}`,
+        digits,
+      ].filter(Boolean))];
+      conditions.push({ whatsapp: { $in: variants } });
+      conditions.push({ phone: { $in: variants } });
+    }
+
+    if (conditions.length === 0) return 0;
+
+    const result = await GuardianDraft.updateMany(
+      { form: 'free-trial', status: { $ne: 'converted' }, $or: conditions },
+      { $set: { status: 'converted', convertedLeadId: leadId || null, updatedAt: new Date() } },
+    );
+    return Number(result?.modifiedCount || result?.nModified || 0);
+  } catch (error) {
+    console.warn('[trials] draft conversion failed:', error?.message || error);
+    return 0;
+  }
+}
+
+// @route   POST /api/trials/draft
+// @desc    Save the step-1 lead draft of the public free-trial funnel (name + WhatsApp + section)
+// @access  Public (strictly rate limited; echoes nothing about existing accounts)
+router.post('/draft', trialDraftLimiter, async (req, res) => {
+  try {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+
+    const visitorId = sanitizeDraftText(body.visitorId, 80);
+    if (visitorId.length < 6) {
+      return res.status(400).json({
+        error: 'معرّف الزائر مطلوب',
+        code: 'TRIAL_DRAFT_VISITOR_REQUIRED',
+      });
+    }
+
+    const studentName = sanitizeDraftText(body.studentName || body.name, 100);
+    if (studentName.length < 2) {
+      return res.status(400).json({
+        error: 'اسم الطالب مطلوب (حرفان على الأقل)',
+        code: 'TRIAL_DRAFT_NAME_REQUIRED',
+      });
+    }
+
+    const whatsapp = String(body.whatsappPhone || body.whatsapp || body.phone || '')
+      .replace(/[^\d+]/g, '');
+    if (whatsapp.replace(/\D/g, '').length < 8) {
+      return res.status(400).json({
+        error: 'رقم واتساب صحيح مطلوب',
+        code: 'TRIAL_DRAFT_WHATSAPP_INVALID',
+      });
+    }
+
+    const section = sanitizeDraftText(body.section, 24).toLowerCase();
+    if (!TRIAL_DRAFT_SECTIONS.has(section)) {
+      return res.status(400).json({
+        error: 'يرجى تحديد القسم (أبناء ورجال / نساء)',
+        code: 'TRIAL_DRAFT_SECTION_INVALID',
+      });
+    }
+
+    // Without a live database there is nothing to persist — the funnel keeps working.
+    if (!canPersistDraft(GuardianDraft, 'findOneAndUpdate')) {
+      return res.status(202).json({ ok: true, stored: false });
+    }
+
+    const utm = body.utm && typeof body.utm === 'object' ? body.utm : {};
+    const setFields = {
+      visitorId,
+      sessionId: sanitizeDraftText(body.sessionId, 80),
+      form: 'free-trial',
+      path: sanitizeDraftText(body.path, 60) || '/free-trial',
+      locale: sanitizeDraftText(body.locale, 12).toLowerCase() || 'ar',
+      phone: whatsapp,
+      whatsapp,
+      studentName,
+      section,
+      step: 1,
+      hasName: true,
+      hasChildAge: Boolean(body.hasChildAge),
+      status: 'typing',
+      updatedAt: new Date(),
+      utm: {
+        source: sanitizeDraftText(utm.source, 120),
+        medium: sanitizeDraftText(utm.medium, 120),
+        campaign: sanitizeDraftText(utm.campaign, 120),
+        content: sanitizeDraftText(utm.content, 120),
+      },
+    };
+
+    await GuardianDraft.findOneAndUpdate(
+      { visitorId, form: 'free-trial' },
+      { $set: setFields, $setOnInsert: { createdAt: new Date() } },
+      { upsert: true, new: true, setDefaultsOnInsert: true },
+    );
+
+    // Nothing about the visitor is echoed back: whether an account already exists
+    // for this WhatsApp number must not be inferable from a public endpoint.
+    return res.status(202).json({ ok: true, stored: true });
+  } catch (error) {
+    return res.status(500).json({
+      error: 'تعذر حفظ البيانات مؤقتاً',
+      code: 'TRIAL_DRAFT_SAVE_FAILED',
+    });
+  }
+});
+
 // @route   POST /api/trials
 // @desc    Public trial booking funnel (No login required; links the account when signed in)
 // @access  Public
-router.post('/', publicTrialLimiter, readAccessTokenIfValid, async (req, res) => {
+async function createTrialRequest(req, res) {
   try {
     const {
       studentName,
@@ -424,6 +587,12 @@ router.post('/', publicTrialLimiter, readAccessTokenIfValid, async (req, res) =>
         console.warn('[analytics] trial identity link failed:', linkError?.message || linkError);
       }
 
+      await markTrialDraftConverted({
+        visitorId,
+        whatsappPhone: cleanWhatsApp,
+        leadId: directTrial._id,
+      });
+
       const teacherUserId = chosenTeacher.user?._id || chosenTeacher.user;
       const teacherName = chosenTeacher.personalInfo?.fullName || chosenTeacher.user?.name || 'المعلم';
       const localWhen = sessionDate.toLocaleString('ar-EG', { timeZone: resolvedTimezone });
@@ -500,6 +669,13 @@ router.post('/', publicTrialLimiter, readAccessTokenIfValid, async (req, res) =>
       console.warn('[analytics] trial identity link failed:', linkError?.message || linkError);
     }
 
+    // The funnel succeeded: the step-1 draft is no longer an abandoned lead.
+    await markTrialDraftConverted({
+      visitorId,
+      whatsappPhone: cleanWhatsApp,
+      leadId: trial._id,
+    });
+
     notifyAdmins({
       type: 'system',
       title: { ar: 'طلب حصة تجريبية جديد', en: 'New trial class request' },
@@ -520,7 +696,9 @@ router.post('/', publicTrialLimiter, readAccessTokenIfValid, async (req, res) =>
   } catch (error) {
     res.status(400).json({ error: 'فشل تسجيل طلب الحصة التجريبية' });
   }
-});
+}
+
+router.post('/', publicTrialLimiter, readAccessTokenIfValid, createTrialRequest);
 
 function sanitizeTrialForTeacher(item) {
   if (!item || typeof item !== 'object') return item;
@@ -1493,3 +1671,6 @@ router.put('/:id/assess', protect, authorize('teacher', 'admin'), async (req, re
 });
 
 module.exports = router;
+// Reused by the guardian dashboard so a parent books the child's trial through
+// the exact same validated pipeline (direct-teacher flow included).
+module.exports.createTrialRequest = createTrialRequest;

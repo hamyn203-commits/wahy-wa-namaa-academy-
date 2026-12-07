@@ -16,6 +16,7 @@ import { dashboardPathForRole, isSafeInternalRedirect, postAuthDestination } fro
 import '../../styles/public-experience.css';
 import { uploadFileDirect } from '../../lib/fileUpload';
 import { useToast } from '../../context/ToastProvider';
+import GuardianFirstChildStep from './GuardianFirstChildStep';
 
 const REGISTER_COPY = {
   ar: {
@@ -467,6 +468,7 @@ export default function Register() {
 
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [guardianFirstChild, setGuardianFirstChild] = useState(false);
   const [error, setError] = useState('');
   const [errorField, setErrorField] = useState('');
   const [errorStatus, setErrorStatus] = useState(null);
@@ -572,8 +574,14 @@ export default function Register() {
         return;
       }
 
-      if (role === 'student' && studentPhoto) {
-        try {
+      // Family-first flow: a new guardian does not land on an empty dashboard.
+      // They immediately add their first child (or skip) in the same journey.
+      if (result.user?.role === 'guardian') {
+        setGuardianFirstChild(true);
+        return;
+      }
+
+      if (role === 'student' && studentPhoto) {        try {
           const uploaded = await uploadFileDirect(studentPhoto, 'student-avatar');
           const token = (await import('../../lib/authSession')).getAccessToken();
           const updateResponse = await fetch((await import('../../config')).apiUrl('/api/auth/me'), {
@@ -661,6 +669,18 @@ export default function Register() {
   const fieldClass = 'mt-1.5 block w-full min-h-[44px] rounded-xl border border-[var(--wn-border-strong)] bg-[var(--wn-surface)] px-3.5 py-3 text-sm font-normal text-[var(--wn-text-primary)] outline-none transition focus:border-[var(--wn-gold)] focus:ring-2 focus:ring-[var(--wn-gold)]/20';
   const iconFieldClass = 'w-full min-h-[44px] rounded-xl border border-[var(--wn-border-strong)] bg-[var(--wn-surface)] ps-12 pe-4 py-3.5 text-sm text-[var(--wn-text-primary)] outline-none transition focus:border-[var(--wn-gold)] focus:ring-2 focus:ring-[var(--wn-gold)]/20';
   const fieldLabelClass = 'block text-xs font-bold text-[var(--wn-text-primary)]';
+
+  if (guardianFirstChild) {
+    return (
+      <GuardianFirstChildStep
+        locale={locale}
+        isRTL={isRTL}
+        dir={dir}
+        navigate={navigate}
+        guardianName={formData.name}
+      />
+    );
+  }
 
   return (
     <main id="main-content" tabIndex={-1} className="wn-register-shell flex items-center justify-center" dir={dir}>

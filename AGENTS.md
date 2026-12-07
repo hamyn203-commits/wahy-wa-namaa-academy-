@@ -26,6 +26,7 @@
 | **T07.1 Launch readiness gate** | ✅ |
 | T07.2 External-service closure | 🟡 active |
 | T07.3 GO/NO-GO | ⏳ |
+| **T08 Family-first guardian experience** | 🟡 code + automated tests ✅, device/LiveKit E2E ⏳ |
 
 ## Definition of public launch
 

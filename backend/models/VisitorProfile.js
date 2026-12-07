@@ -57,6 +57,10 @@ const VisitorProfileSchema = new mongoose.Schema({
     formStart: { type: Number, default: 0 },
   },
 
+  // WhatsApp attribution reference — persisted once per visitor so the ad click
+  // can still be joined to the campaign after the visitor leaves for wa.me.
+  waRef: { type: String, trim: true, uppercase: true, maxlength: 16, default: '' },
+
   // Filled ONLY through IdentityLink (never inferred from an IP).
   identity: {
     userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
@@ -100,5 +104,8 @@ VisitorProfileSchema.index({ stageRank: 1, lastSeenAt: -1 });
 VisitorProfileSchema.index({ 'identity.phone': 1 });
 VisitorProfileSchema.index({ 'identity.userId': 1 });
 VisitorProfileSchema.index({ 'flags.botScore': -1 });
+// Explicit name: an auto-generated name would collide with any future index on
+// the same key and break Model.init() on a real replica set.
+VisitorProfileSchema.index({ waRef: 1 }, { name: 'visitorprofile_wa_ref', sparse: true });
 
 module.exports = mongoose.model('VisitorProfile', VisitorProfileSchema);

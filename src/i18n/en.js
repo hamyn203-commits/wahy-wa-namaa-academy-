@@ -3212,7 +3212,7 @@ export default {
       greeting: 'Welcome, {name}',
       guardianFallback: 'Valued Guardian',
       subtitle: 'Track your children’s Quran memorization, Tajweed progress, live classes, and periodic reports',
-      linkChildBtn: 'Link New Child',
+      linkChildBtn: 'Add or link a child',
       bookTrialChildBtn: 'Book Free Trial for a Child',
       registeredChildrenLabel: 'Registered Children:',
       allChildren: 'All Children',
@@ -3303,6 +3303,8 @@ export default {
       homework: 'Homework',
       reports: 'Memorization & Tajweed Reports',
       attendance: 'Attendance & Permissions',
+      messages: 'Tutor chat',
+      childSettings: 'Child settings & tablet access',
     },
     subscription: {
       title: '{name}’s Subscription & Sessions',

@@ -273,6 +273,58 @@ async function getRoomAccess(liveSession, user, { allowEndedStateRead = false, a
   return { allowed: false, isHost: false, isObserver: false, bookedSession, sessionEnded };
 }
 
+/**
+ * A parent sitting next to a 6-year-old must be able to join the lesson *as the
+ * child* without logging out. This resolver proves the guardian→child link,
+ * that the child is a minor, and that the child owns a seat in this lesson.
+ */
+async function resolveGuardianChildParticipant(user, studentId, bookedSession) {
+  if (!user || user.role !== 'guardian') {
+    return { ok: false, status: 403, code: 'CHILD_PARTICIPANT_GUARDIAN_ONLY', message: 'هذا الوضع متاح لحساب ولي الأمر فقط' };
+  }
+  const targetId = String(studentId || '').trim();
+  if (!mongoose.Types.ObjectId.isValid(targetId)) {
+    return { ok: false, status: 400, code: 'INVALID_STUDENT_ID', message: 'معرّف الطفل غير صالح' };
+  }
+  if (!bookedSession || bookedSession.status !== 'accepted'
+    || !(await sessionIncludesStudent(bookedSession, targetId))) {
+    return { ok: false, status: 403, code: 'CHILD_NOT_IN_SESSION', message: 'هذا الطفل غير مسجل في هذه الحصة' };
+  }
+
+  const guardian = await Guardian.findOne({
+    user: user.id,
+    isActive: true,
+    'children.student': targetId,
+  }).select('children.student children.permissions').lean();
+  if (!guardian) {
+    return { ok: false, status: 403, code: 'CHILD_NOT_LINKED', message: 'هذا الطفل غير مرتبط بحساب ولي الأمر' };
+  }
+
+  const child = await User.findOne({ _id: targetId, role: 'student', isActive: { $ne: false } })
+    .select('name age isManagedChild managedByGuardian avatar')
+    .lean();
+  if (!child) {
+    return { ok: false, status: 404, code: 'CHILD_NOT_FOUND', message: 'ملف الطفل غير موجود' };
+  }
+
+  const age = Number(child.age);
+  const isMinor = child.isManagedChild === true
+    || (Number.isFinite(age) && age > 0 && age < 18);
+  if (!isMinor) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'CHILD_PARTICIPANT_ADULT_NOT_ALLOWED',
+      message: 'الدخول باسم الطالب مخصص للأبناء القُصّر فقط. الطالب البالغ يدخل بحسابه.',
+    };
+  }
+  if (child.managedByGuardian && String(child.managedByGuardian) !== String(user.id)) {
+    return { ok: false, status: 403, code: 'CHILD_NOT_LINKED', message: 'هذا الطفل غير مرتبط بحساب ولي الأمر' };
+  }
+
+  return { ok: true, child };
+}
+
 function presentLiveSession(liveSession, access) {
   const value = typeof liveSession.toObject === 'function'
     ? liveSession.toObject()
@@ -465,13 +517,70 @@ router.post('/token', verifyAccessToken, async (req, res) => {
 
     if (!liveSession) return res.status(404).json({ message: 'Session not found' });
 
-    const access = await getRoomAccess(liveSession, req.user, { allowHostReopen: true });
-    if (!access.allowed) {
+    const baseAccess = await getRoomAccess(liveSession, req.user, { allowHostReopen: true });
+
+    let access = baseAccess;
+    let childParticipant = null;
+    const requestedMode = String(req.body?.mode || '').trim();
+    const requestedStudentId = String(req.body?.studentId || req.body?.asStudent || '').trim();
+
+    if (requestedMode === 'child_participant') {
+      if (baseAccess.sessionEnded) {
+        return res.status(403).json({
+          message: 'انتهت هذه الحصة بالفعل',
+          code: 'SESSION_ENDED',
+          sessionEnded: true,
+        });
+      }
+      // Child mode is authorized by the guardian→child link and the child's own
+      // seat; a restrictive observer permission must not block a parent who owns
+      // the child profile from helping them join.
+      const ticket = await resolveGuardianChildParticipant(
+        req.user,
+        requestedStudentId,
+        baseAccess.bookedSession,
+      );
+      if (!ticket.ok) {
+        return res.status(ticket.status || 403).json({
+          message: ticket.message,
+          code: ticket.code,
+        });
+      }
+      const withinWindow = baseAccess.bookedSession
+        && sessionParticipantWindow(baseAccess.bookedSession).within;
+      if (!withinWindow) {
+        return res.status(403).json({
+          message: 'تتاح القاعة قبل موعد الحصة بنصف ساعة فقط',
+          code: 'LIVE_OUTSIDE_JOIN_WINDOW',
+        });
+      }
+      childParticipant = ticket.child;
+      // Same LiveKit room, student identity, full mic/camera/recitation rights.
+      access = {
+        ...baseAccess,
+        allowed: true,
+        isObserver: false,
+        isChildParticipant: true,
+        observedChildIds: [String(childParticipant._id)],
+      };
+    } else if (!baseAccess.allowed) {
       return res.status(403).json({
-        message: access.sessionEnded ? 'انتهت هذه الحصة بالفعل' : 'You are not assigned to this live session',
-        ...(access.sessionEnded ? { code: 'SESSION_ENDED', sessionEnded: true } : {}),
+        message: baseAccess.sessionEnded ? 'انتهت هذه الحصة بالفعل' : 'You are not assigned to this live session',
+        ...(baseAccess.sessionEnded ? { code: 'SESSION_ENDED', sessionEnded: true } : {}),
       });
     }
+
+    // The effective actor is the child when a guardian starts the lesson for them.
+    const effectiveUser = childParticipant
+      ? {
+        ...req.user,
+        id: String(childParticipant._id),
+        role: 'student',
+        name: childParticipant.name,
+      }
+      : req.user;
+    const role = effectiveUser.role;
+    const effectiveUserId = String(effectiveUser.id);
 
     const sessionType = access.bookedSession?.type || '';
 
@@ -489,7 +598,7 @@ router.post('/token', verifyAccessToken, async (req, res) => {
     const moderationGate = evaluateClassroomModerationGate(
       liveSession.classroomState,
       access,
-      req.user,
+      effectiveUser,
       { sessionType, allowEndedRead: false }
     );
     if (moderationGate.blocked) {
@@ -499,7 +608,6 @@ router.post('/token', verifyAccessToken, async (req, res) => {
       });
     }
 
-    const role = req.user.role;
     if (access.isHost) {
       const started = ensureClassroomStarted(liveSession.classroomState, { sessionType });
       if (started.changed) {
@@ -507,7 +615,7 @@ router.post('/token', verifyAccessToken, async (req, res) => {
       }
     }
     if (role === 'student' && !access.isObserver) {
-      const admission = registerAdmittedStudent(liveSession.classroomState, req.user.id, { sessionType });
+      const admission = registerAdmittedStudent(liveSession.classroomState, effectiveUserId, { sessionType });
       if (admission.changed) {
         await persistClassroomState(liveSession, admission.state);
       }
@@ -522,7 +630,7 @@ router.post('/token', verifyAccessToken, async (req, res) => {
 
     const capabilities = computeParticipantCapabilities(liveSession.classroomState, {
       role,
-      userId: req.user.id,
+      userId: effectiveUserId,
       isHost: Boolean(access.isHost),
       isObserver: Boolean(access.isObserver),
       sessionEnded: false,
@@ -532,9 +640,13 @@ router.post('/token', verifyAccessToken, async (req, res) => {
     const canPublish = !access.isObserver && publishSources.length > 0;
 
     // Never expose the account email to other participants; use the display name.
-    const participantUser = await User.findById(req.user.id).select('name').lean().catch(() => null);
-    const participantName = String(participantUser?.name || req.body?.participantName || role).trim().slice(0, 80) || role;
-    const identity = `${role}:${req.user.id}`;
+    const participantUser = childParticipant
+      ? childParticipant
+      : await User.findById(effectiveUserId).select('name').lean().catch(() => null);
+    const participantName = String(
+      participantUser?.name || req.body?.participantName || role
+    ).trim().slice(0, 80) || role;
+    const identity = `${role}:${effectiveUserId}`;
 
     const token = await createToken({
       roomName: liveSession.roomId,
@@ -553,7 +665,7 @@ router.post('/token', verifyAccessToken, async (req, res) => {
       classroomState: presentClassroomState(liveSession.classroomState, {
         isHost: access.isHost,
         isObserver: access.isObserver,
-        viewerUserId: req.user.id,
+        viewerUserId: effectiveUserId,
         viewerRole: role,
         observedChildIds: access.observedChildIds || [],
         observerPresent: isObserverPresentInRoom(liveSession.roomId),
@@ -564,6 +676,13 @@ router.post('/token', verifyAccessToken, async (req, res) => {
         role,
         isHost: access.isHost,
         isObserver: access.isObserver,
+        isChildParticipant: Boolean(childParticipant),
+        ...(childParticipant ? {
+          studentId: effectiveUserId,
+          childName: participantName,
+          guardianId: String(req.user.id),
+        } : {}),
+        displayName: participantName,
         canPublish,
         canPublishMic: Boolean(capabilities.canPublishMic),
         canPublishCamera: Boolean(capabilities.canPublishCamera),
@@ -1266,7 +1385,74 @@ async function persistClassroomState(liveSession, nextState) {
   broadcastClassroomSseState(liveSession, nextState);
 }
 
-router.get('/sessions/:roomId/stream', verifyAccessToken, async (req, res) => {
+/**
+ * Express middleware for in-class student actions (hand raise, mushaf pointer,
+ * chat, game answers…): a guardian accompanying a minor may act *as that child*
+ * by passing `asStudent=<id>` (query/body/header). Adult students' accounts can
+ * never be impersonated this way.
+ */
+async function allowGuardianAsChild(req, res, next) {
+  if (req.user?.role !== 'guardian') return next();
+  const rawTarget = req.query?.asStudent
+    || req.body?.asStudent
+    || req.body?.studentId
+    || req.get('X-Child-Participant');
+  const studentId = String(rawTarget || '').trim();
+  if (!studentId) return next();
+
+  if (!mongoose.Types.ObjectId.isValid(studentId)) {
+    return res.status(400).json({ code: 'INVALID_STUDENT_ID', message: 'معرّف الطفل غير صالح' });
+  }
+
+  try {
+    const guardianLinked = await Guardian.exists({
+      user: req.user.id,
+      isActive: true,
+      'children.student': studentId,
+    });
+    if (!guardianLinked) {
+      return res.status(403).json({
+        code: 'CHILD_NOT_LINKED',
+        message: 'هذا الطفل غير مرتبط بحساب ولي الأمر',
+      });
+    }
+    const child = await User.findOne({ _id: studentId, role: 'student', isActive: { $ne: false } })
+      .select('name age isManagedChild managedByGuardian')
+      .lean();
+    if (!child) {
+      return res.status(404).json({ code: 'CHILD_NOT_FOUND', message: 'ملف الطفل غير موجود' });
+    }
+    const age = Number(child.age);
+    const isMinor = child.isManagedChild === true
+      || (Number.isFinite(age) && age > 0 && age < 18);
+    if (!isMinor) {
+      return res.status(403).json({
+        code: 'CHILD_PARTICIPANT_ADULT_NOT_ALLOWED',
+        message: 'الدخول باسم الطالب مخصص للأبناء القُصّر فقط.',
+      });
+    }
+    if (child.managedByGuardian && String(child.managedByGuardian) !== String(req.user.id)) {
+      return res.status(403).json({
+        code: 'CHILD_NOT_LINKED',
+        message: 'هذا الطفل غير مرتبط بحساب ولي الأمر',
+      });
+    }
+
+    req.guardianUserId = String(req.user.id);
+    req.childParticipant = child;
+    req.user = {
+      ...req.user,
+      id: String(child._id),
+      role: 'student',
+      name: child.name,
+    };
+    return next();
+  } catch {
+    return res.status(503).json({ message: 'تعذر التحقق من صلاحية مرافقة الطفل حالياً' });
+  }
+}
+
+router.get('/sessions/:roomId/stream', verifyAccessToken, allowGuardianAsChild, async (req, res) => {
   try {
     const { liveSession, access, notFound } = await resolveAuthorizedRoomForState(
       req.params.roomId,
@@ -1391,7 +1577,7 @@ router.get('/sessions/:roomId/stream', verifyAccessToken, async (req, res) => {
   }
 });
 
-router.get('/sessions/:roomId/state', verifyAccessToken, async (req, res) => {
+router.get('/sessions/:roomId/state', verifyAccessToken, allowGuardianAsChild, async (req, res) => {
   try {
     const { liveSession, access, notFound } = await resolveAuthorizedRoomForState(
       req.params.roomId,
@@ -1721,7 +1907,7 @@ router.get('/sessions/:roomId/audit', verifyAccessToken, requireRole('admin'), a
   }
 });
 
-router.post('/sessions/:roomId/game-answer', verifyAccessToken, requireRole('student'), async (req, res) => {
+router.post('/sessions/:roomId/game-answer', verifyAccessToken, allowGuardianAsChild, requireRole('student'), async (req, res) => {
   return withRoomStateLock(req.params.roomId, async () => {
     try {
       const { liveSession, access, notFound } = await resolveAuthorizedRoomForState(req.params.roomId, req.user);
@@ -1774,7 +1960,7 @@ router.post('/sessions/:roomId/game-answer', verifyAccessToken, requireRole('stu
   });
 });
 
-router.post('/sessions/:roomId/listener-bell', verifyAccessToken, requireRole('student'), async (req, res) => {
+router.post('/sessions/:roomId/listener-bell', verifyAccessToken, allowGuardianAsChild, requireRole('student'), async (req, res) => {
   return withRoomStateLock(req.params.roomId, async () => {
     try {
       const { liveSession, access, notFound } = await resolveAuthorizedRoomForState(req.params.roomId, req.user);
@@ -1828,7 +2014,7 @@ router.post('/sessions/:roomId/listener-bell', verifyAccessToken, requireRole('s
   });
 });
 
-router.post('/sessions/:roomId/whiteboard-action', verifyAccessToken, requireRole('student'), async (req, res) => {
+router.post('/sessions/:roomId/whiteboard-action', verifyAccessToken, allowGuardianAsChild, requireRole('student'), async (req, res) => {
   return withRoomStateLock(req.params.roomId, async () => {
     try {
       const { liveSession, access, notFound } = await resolveAuthorizedRoomForState(req.params.roomId, req.user);
@@ -1880,7 +2066,7 @@ router.post('/sessions/:roomId/whiteboard-action', verifyAccessToken, requireRol
   });
 });
 
-router.post('/sessions/:roomId/student-pointer', verifyAccessToken, requireRole('student'), async (req, res) => {
+router.post('/sessions/:roomId/student-pointer', verifyAccessToken, allowGuardianAsChild, requireRole('student'), async (req, res) => {
   return withRoomStateLock(req.params.roomId, async () => {
     try {
       const { liveSession, access, notFound } = await resolveAuthorizedRoomForState(req.params.roomId, req.user);
@@ -1932,7 +2118,7 @@ router.post('/sessions/:roomId/student-pointer', verifyAccessToken, requireRole(
   });
 });
 
-router.post('/sessions/:roomId/hand-raise', verifyAccessToken, requireRole('student'), async (req, res) => {
+router.post('/sessions/:roomId/hand-raise', verifyAccessToken, allowGuardianAsChild, requireRole('student'), async (req, res) => {
   return withRoomStateLock(req.params.roomId, async () => {
     try {
       const { liveSession, access, notFound } = await resolveAuthorizedRoomForState(req.params.roomId, req.user);
@@ -1989,7 +2175,7 @@ router.post('/sessions/:roomId/hand-raise', verifyAccessToken, requireRole('stud
   });
 });
 
-router.post('/sessions/:roomId/chat', verifyAccessToken, requireRole('student', 'teacher', 'admin'), async (req, res) => {
+router.post('/sessions/:roomId/chat', verifyAccessToken, allowGuardianAsChild, requireRole('student', 'teacher', 'admin'), async (req, res) => {
   return withRoomStateLock(req.params.roomId, async () => {
     try {
       const { liveSession, access, notFound } = await resolveAuthorizedRoomForState(req.params.roomId, req.user);
@@ -2060,3 +2246,5 @@ router.__resetClassroomRuntimeStateForTests = () => {
 };
 
 module.exports = router;
+module.exports.__resolveGuardianChildParticipantForTests = resolveGuardianChildParticipant;
+module.exports.__allowGuardianAsChildForTests = allowGuardianAsChild;

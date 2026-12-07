@@ -5,6 +5,7 @@ const SESSION_KEY = 'wn_analytics_session_id';
 const ATTR_KEY = 'wn_analytics_attribution';
 const ATTR_FIRST_KEY = 'wn_analytics_attribution_first';
 const TEACHER_FUNNEL_KEY = 'wn_teacher_funnel_session_id';
+const WA_REF_KEY = 'wn_analytics_wa_ref';
 
 const ATTR_TTL_MS = 30 * 24 * 60 * 60 * 1000; // last-touch attribution lives 30 days
 const CLICK_ID_PARAMS = ['gclid', 'fbclid', 'ttclid', 'msclkid'];
@@ -230,6 +231,76 @@ export function getStoredAttribution() {
   return readCachedAttribution(window.localStorage, ATTR_KEY);
 }
 
+/* --------------------------------------------------- WhatsApp attribution ref */
+
+const WA_REF_RE = /^WA-[A-Z0-9]{6,8}$/;
+
+function readStoredWaRef() {
+  if (typeof window === 'undefined') return '';
+  const value = String(safeStorageGet(window.localStorage, WA_REF_KEY) || '').toUpperCase();
+  return WA_REF_RE.test(value) ? value : '';
+}
+
+function storeWaRef(value) {
+  const ref = String(value || '').trim().toUpperCase();
+  if (!WA_REF_RE.test(ref)) return '';
+  if (typeof window === 'undefined') return ref;
+  safeStorageSet(window.localStorage, WA_REF_KEY, ref);
+  return ref;
+}
+
+/**
+ * The visitor's WhatsApp reference, as issued by `POST /api/analytics/visit`.
+ * It is the code that joins an ad click to the message the coordinator receives.
+ */
+export function getKnownWaRef() {
+  return readStoredWaRef();
+}
+
+let waRefPending = null;
+
+/** Resolves with the visitor's reference (or '' if it never arrives in time). */
+export function waitForWaRef(timeoutMs = 1500) {
+  const stored = readStoredWaRef();
+  if (stored) return Promise.resolve(stored);
+  if (!waRefPending) return Promise.resolve('');
+  return Promise.race([
+    waRefPending,
+    new Promise((resolve) => {
+      window.setTimeout(() => resolve(readStoredWaRef() || ''), Math.max(200, timeoutMs));
+    }),
+  ]).catch(() => readStoredWaRef() || '');
+}
+
+/**
+ * The official WhatsApp-CTA event. Sent with `keepalive` because the click
+ * navigates away from the SPA immediately after this call.
+ */
+export function trackWhatsAppCta({ surface = '', target = '', waRef = '', pathname } = {}) {
+  if (typeof window === 'undefined') return;
+  const rawPath = String(pathname || window.location.pathname || '/');
+  if (INTERNAL_EXCLUDED_PATH_RE.test(rawPath)) return;
+
+  const ref = storeWaRef(waRef) || readStoredWaRef();
+  const payload = {
+    type: 'intent',
+    intent: 'whatsapp_cta_click',
+    targetId: String(target || '').slice(0, 64),
+    waRef: ref,
+    waSurface: String(surface || '').slice(0, 24),
+    path: rawPath,
+  };
+
+  try {
+    fetch(apiUrl('/api/analytics/event'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...basePayload(), events: [payload] }),
+      keepalive: true,
+    }).catch(() => { /* never interrupt the hand-off to WhatsApp */ });
+  } catch { /* never interrupt the hand-off to WhatsApp */ }
+}
+
 /* ----------------------------------------------------------------- transport */
 
 function attributionPayload() {
@@ -340,7 +411,7 @@ export function trackPageVisit({ pathname, search = '', locale = 'ar' } = {}) {
   lastDwellReportedAt = now;
 
   const attr = resolveAttribution(search);
-  fetch(apiUrl('/api/analytics/visit'), {
+  const visitRequest = fetch(apiUrl('/api/analytics/visit'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -358,7 +429,15 @@ export function trackPageVisit({ pathname, search = '', locale = 'ar' } = {}) {
       dwellMs,
     }),
     keepalive: true,
-  }).catch(() => { /* never interrupt UX */ });
+  })
+    // The visit beacon is also the moment the server hands us the visitor's
+    // WhatsApp reference — keep it so a CTA click can put it in the message.
+    .then((res) => (res && res.ok ? res.json() : null))
+    .then((payload) => storeWaRef(payload?.waRef) || readStoredWaRef())
+    .catch(() => readStoredWaRef());
+
+  waRefPending = visitRequest;
+  visitRequest.catch(() => { /* never interrupt UX */ });
 }
 
 /** Heartbeat for "live now" accuracy. Cheap, batched, never blocks the UI. */

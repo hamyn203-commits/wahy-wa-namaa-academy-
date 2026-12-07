@@ -19,10 +19,49 @@ const GuardianDraft = require('../models/GuardianDraft');
 const { normalizePhone } = require('../utils/phone');
 
 const STAGES = ['bystander', 'explorer', 'pricing', 'lead_started', 'lead_captured', 'trial_booked', 'subscribed'];
+
+const WA_REF_RE = /^WA-[A-Z0-9]{6,8}$/;
+
+/**
+ * Analytics enrichment is optional on shared paths. Writing it against a socket
+ * that is not open makes the driver buffer for ten seconds, so every entry point
+ * below refuses to run unless a real connection is open — or the model method was
+ * replaced by an integration suite.
+ */
+function hasLiveDatabase() {
+  return mongoose.connection?.readyState === 1 && Boolean(mongoose.connection?.db);
+}
+
+function modelIsStubbed(Model, method) {
+  return typeof Model?.[method] === 'function' && Model[method] !== mongoose.Model[method];
+}
+
+/**
+ * Deterministic, non-reversible WhatsApp reference for a visitor.
+ * The visitor carries it into `wa.me`, so the message that arrives later can be
+ * joined back to the campaign even though wa.me itself tells us nothing.
+ */
+function waRefFor(visitorId) {
+  const hash = crypto
+    .createHash('sha256')
+    .update(`wa-ref:${String(visitorId || '')}`)
+    .digest('hex')
+    .toUpperCase();
+  return `WA-${hash.slice(0, 6)}`;
+}
+
+function normalizeWaRef(value) {
+  const clean = String(value || '').trim().toUpperCase();
+  return WA_REF_RE.test(clean) ? clean : '';
+}
 const CLICK_ID_TYPES = new Set(['fbclid', 'gclid', 'ttclid', 'msclkid']);
 const INTENTS = new Set([
   'whatsapp_click',
+  // Official WhatsApp-CTA event carrying a `waRef` (stage-4 attribution bridge).
+  'whatsapp_cta_click',
   'trial_cta',
+  // The two-step free-trial funnel reports finishing its first screen.
+  'trial_step1_completed',
   'plans_view',
   'teacher_view',
   'course_view',
@@ -132,6 +171,8 @@ function stageName(rank) {
  * new session only when the sessionId actually changes.
  */
 async function applyVisitToProfile(event = {}) {
+  if (!hasLiveDatabase() && !modelIsStubbed(VisitorProfile, 'findOneAndUpdate')) return null;
+
   const visitorId = cleanString(event.visitorId, 80);
   if (!visitorId) return null;
 
@@ -173,6 +214,8 @@ async function applyVisitToProfile(event = {}) {
     platform: cleanString(event.platform, 20),
     userAgentFamily: cleanString(event.userAgentFamily, 40),
     mergedInto: '',
+    // Persisted once so the WhatsApp message can be joined back to this visitor.
+    waRef: normalizeWaRef(event.waRef) || waRefFor(visitorId),
   };
 
   // Reach flags accumulate as 0/1 so a single $max per flag is enough.
@@ -180,7 +223,7 @@ async function applyVisitToProfile(event = {}) {
     stageRank: rank,
     'reach.pricing': intent === 'plans_view' || /^\/(?:(?:ar|en|fr|de|tr|ur|id|ms|ku)\/)?(plans|pricing)(\/|$)/i.test(String(event.path || '')) ? 1 : 0,
     'reach.trialCta': intent === 'trial_cta' ? 1 : 0,
-    'reach.whatsapp': intent === 'whatsapp_click' ? 1 : 0,
+    'reach.whatsapp': ['whatsapp_click', 'whatsapp_cta_click'].includes(intent) ? 1 : 0,
     'reach.formStart': intent === 'form_start' ? 1 : 0,
   };
 
@@ -264,6 +307,25 @@ async function applyVisitToProfile(event = {}) {
 }
 
 /**
+ * Ensures the profile carries a stable `waRef`. Runs at most once per visitor
+ * (the update is guarded by an empty-value filter).
+ */
+async function ensureWaRef(profile) {
+  if (!profile || profile.waRef) return profile.waRef || '';
+  const ref = waRefFor(profile.visitorId);
+  try {
+    await VisitorProfile.updateOne(
+      { _id: profile._id, $or: [{ waRef: { $exists: false } }, { waRef: '' }] },
+      { $set: { waRef: ref } }
+    );
+    profile.waRef = ref;
+  } catch (error) {
+    console.warn('[analytics] waRef persist failed:', error?.message || error);
+  }
+  return ref;
+}
+
+/**
  * Bridge a visitor to a real lead.
  *
  * Confidence ladder (approved): 1.0 payload / auth user → 0.7 phone|email → 0.3 ip.
@@ -285,6 +347,8 @@ async function linkVisitToLead({
   if (!isIntelEnabled()) return null;
   if (!leadType || !leadId) return null;
   if (!['trial', 'contact', 'student', 'teacher', 'draft', 'subscribed'].includes(leadType)) return null;
+  // Identity join is optional: skip it entirely rather than buffering 10s offline.
+  if (!hasLiveDatabase() && !modelIsStubbed(VisitorProfile, 'findOne')) return null;
 
   const explicitVisitorId = cleanString(visitorId, 80);
   const normalizedPhone = phone ? String(normalizePhone(phone) || '').replace(/\D/g, '') : '';
@@ -553,4 +617,8 @@ module.exports = {
   markVisitorSubscribed,
   uaFamily,
   scoreProfile,
+  waRefFor,
+  normalizeWaRef,
+  ensureWaRef,
+  WA_REF_RE,
 };

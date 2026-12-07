@@ -396,13 +396,17 @@ function VisitorsPanel({ isRTL, intlLocale }) {
             type="search"
             value={queryInput}
             onChange={(e) => setQueryInput(e.target.value)}
-            placeholder={isRTL ? 'اسم / هاتف / بريد / معرّف' : 'Name / phone / email / id'}
+            placeholder={isRTL ? 'اسم / هاتف / بريد / معرّف / WA-XXXXXX' : 'Name / phone / email / id / WA-XXXXXX'}
+            title={isRTL ? 'الصق مرجع WA- للوصول المباشر إلى الزائر وحملته' : 'Paste a WA- reference to jump straight to the visitor and campaign'}
             className="min-h-[38px] rounded-lg border border-[var(--wn-border)] bg-[var(--wn-surface)] px-2 text-xs w-52"
           />
           <button type="submit" className="min-h-[38px] px-3 rounded-lg bg-[var(--wn-emerald)] text-[var(--wn-text-inverse)] text-xs font-bold inline-flex items-center gap-1">
             <Search size={13} aria-hidden="true" />{isRTL ? 'بحث' : 'Search'}
           </button>
         </form>
+        <p className="basis-full text-[11px] text-[var(--wn-text-tertiary)]">
+          {isRTL ? 'الصق مرجع WA- (مثل WA-7F3K9Q) للوصول المباشر إلى الزائر وحملته.' : 'Paste a WA- reference (e.g. WA-7F3K9Q) to jump straight to the visitor and campaign.'}
+        </p>
       </div>
 
       {error ? <ErrorBanner message={error} onRetry={load} isRTL={isRTL} /> : null}
@@ -440,6 +444,15 @@ function VisitorsPanel({ isRTL, intlLocale }) {
                   >
                     <td className="p-2 font-semibold text-[var(--wn-heading)]">
                       {visitor.identity?.displayName || (isRTL ? 'مجهول' : 'Anonymous')}
+                      {visitor.waRef ? (
+                        <span
+                          className="ms-1.5 inline-block select-all rounded border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] px-1 py-0.5 align-middle font-mono text-[10px] font-semibold text-[var(--wn-text-secondary)]"
+                          title={isRTL ? 'مرجع واتساب — انسخه للبحث المباشر' : 'WhatsApp reference — copy it for direct search'}
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          {visitor.waRef}
+                        </span>
+                      ) : null}
                     </td>
                     <td className="p-2 font-mono text-[11px] max-w-[150px] truncate" title={visitor.campaignKey}>{visitor.campaignKey}</td>
                     <td className="p-2 tabular-nums">{visitor.sessions}</td>
@@ -741,6 +754,7 @@ function CampaignsPanel({ isRTL }) {
                 <th className="p-2 text-start">{isRTL ? 'تجارب' : 'Trials'}</th>
                 <th className="p-2 text-start">{isRTL ? 'مدفوع' : 'Paid'}</th>
                 <th className="p-2 text-start">{isRTL ? 'نسبة العميل' : 'Lead rate'}</th>
+                <th className="p-2 text-start">{isRTL ? 'نقرات واتساب' : 'WA clicks'}</th>
                 <th className="p-2 text-start">{isRTL ? 'الإنفاق' : 'Spend'}</th>
                 <th className="p-2 text-start">{isRTL ? 'تكلفة العميل (CPL)' : 'CPL'}</th>
                 <th className="p-2 text-start">{isRTL ? 'تكلفة المشترك (CAC)' : 'CAC'}</th>
@@ -759,6 +773,11 @@ function CampaignsPanel({ isRTL }) {
                   <td className="p-2 tabular-nums">{row.trials}</td>
                   <td className="p-2 tabular-nums">{row.paid}</td>
                   <td className="p-2 tabular-nums">{row.rates.leadRate}%</td>
+                  <td className="p-2 tabular-nums">
+                    <span className={Number(row.whatsappClicks ?? 0) > 0 ? 'font-bold text-[var(--wn-emerald-dark)]' : 'text-[var(--wn-text-secondary)]'}>
+                      {Number(row.whatsappClicks ?? 0)}
+                    </span>
+                  </td>
                   <td className="p-2 tabular-nums whitespace-nowrap">
                     {row.spend ? (
                       <span className="font-semibold">{formatMinorMoney(row.spend.amountMinor, row.spend.currency)}</span>

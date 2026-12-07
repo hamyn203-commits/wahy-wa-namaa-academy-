@@ -48,6 +48,32 @@ async function resolveGuardianOrAdminChildAccess(req, studentId, requiredPermiss
 // @route   GET /api/guardians/my-children
 // @desc    Get all children for the current guardian
 // @access  Private (Guardian)
+/**
+ * Same controller as `/api/guardian/children/:studentId/data-export`, mounted on
+ * the secondary guardians router so both documented paths stay in lock-step.
+ */
+router.get('/children/:studentId/data-export', protect, authorize('guardian', 'student'), async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.studentId)) {
+      return res.status(400).json({ error: 'معرّف الطالب غير صالح' });
+    }
+    const { buildStudentDataExport, canAccessStudentExport } = require('../services/minorDataExport');
+    const allowed = await canAccessStudentExport({ user: req.user, studentId: req.params.studentId });
+    if (!allowed) {
+      return res.status(403).json({
+        error: 'لا تملك صلاحية الوصول إلى بيانات هذا الطالب',
+        code: 'FORBIDDEN_CHILD_DATA_EXPORT',
+      });
+    }
+    return res.json(await buildStudentDataExport({ studentId: req.params.studentId }));
+  } catch (error) {
+    return res.status(error?.status || 400).json({
+      error: error?.message || safeErrorMessage(error, 400),
+      ...(error?.code ? { code: error.code } : {}),
+    });
+  }
+});
+
 router.get('/my-children', protect, authorize('guardian'), async (req, res) => {
   try {
     const guardian = await Guardian.findOne({ user: req.user.id })

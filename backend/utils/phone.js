@@ -63,4 +63,38 @@ function allSyntheticPhoneEmails(value) {
   return Array.from(new Set(roles.map((r) => syntheticPhoneEmail(value, r)).filter(Boolean)));
 }
 
-module.exports = { normalizePhone, maskPhone, syntheticPhoneEmail, allSyntheticPhoneEmails };
+// Children created from a guardian account have no real inbox. The address only
+// satisfies the unique `email` index and must never be shown in any UI.
+const MANAGED_CHILD_EMAIL_DOMAIN = 'family.wahywanamaa.local';
+
+function syntheticManagedChildEmail(guardianId, randomToken) {
+  const owner = String(guardianId || '')
+    .replace(/[^a-zA-Z0-9]/g, '')
+    .slice(0, 12) || 'guardian';
+  const token = String(randomToken || '')
+    .replace(/[^a-zA-Z0-9]/g, '')
+    .slice(0, 24);
+  if (!token) return '';
+  return `child-${owner}-${token}@${MANAGED_CHILD_EMAIL_DOMAIN}`;
+}
+
+function isManagedChildEmail(value) {
+  return new RegExp(`@${MANAGED_CHILD_EMAIL_DOMAIN.replace(/\./g, '\\.')}$`, 'i')
+    .test(String(value || '').trim());
+}
+
+function isSyntheticAccountEmail(value) {
+  const email = String(value || '').trim().toLowerCase();
+  return email.endsWith('@phone.wahywanamaa.local') || isManagedChildEmail(email);
+}
+
+module.exports = {
+  normalizePhone,
+  maskPhone,
+  syntheticPhoneEmail,
+  allSyntheticPhoneEmails,
+  syntheticManagedChildEmail,
+  isManagedChildEmail,
+  isSyntheticAccountEmail,
+  MANAGED_CHILD_EMAIL_DOMAIN,
+};
