@@ -996,6 +996,7 @@ export function ClassroomStageCore({
       {/* شريط المراقب الصامت لولي الأمر فقط */}
       {isTrainingRoom && (
         <TrainingRoomControlBar
+          roomId={roomId}
           isSuperHost={isSuperHost}
           isPracticeHost={isPracticeHost}
           canManageRoom={canManageRoom}
@@ -1004,6 +1005,7 @@ export function ClassroomStageCore({
           practiceHostId={practiceHostId}
           practiceHostName={practiceHostName}
           rosterStudents={effectiveSessionContext?.roster || []}
+          invitedTeachers={effectiveSessionContext?.invitedTeachers || []}
           onlineUserIds={onlineUserIds}
           activeInviteUrl={activeInviteUrl}
           roomTitle={effectiveSessionContext?.title || ''}

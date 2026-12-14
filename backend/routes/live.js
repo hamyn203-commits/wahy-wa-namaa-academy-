@@ -473,16 +473,24 @@ async function getRoomAccess(
         ? liveSession.training.participants
         : [];
       const isParticipant = participants.some((p) => String(p?.user) === String(user.id));
+      const invitedList = Array.isArray(liveSession.training?.invitedTeachers)
+        ? liveSession.training.invitedTeachers
+        : [];
+      const isExplicitlyInvited = invitedList.some((inv) => String(inv?.user) === String(user.id));
+      const inviteWindowOpen = !liveSession.training?.inviteRevokedAt && (
+        !liveSession.training?.inviteExpiresAt ||
+        new Date(liveSession.training.inviteExpiresAt).getTime() > Date.now()
+      );
       const hasTicketForRoom = Boolean(trainingRoomId && String(trainingRoomId) === String(liveSession.roomId));
       let hasValidInvite = false;
-      if (!isParticipant && !hasTicketForRoom && inviteToken) {
+      if (!isParticipant && !hasTicketForRoom && !(isExplicitlyInvited && inviteWindowOpen) && inviteToken) {
         const hashDoc = liveSession.training?.inviteHash
           ? liveSession
           : await LiveSession.findById(liveSession._id).select('+training.inviteHash kind training').lean().catch(() => null);
         hasValidInvite = Boolean(hashDoc && isTrainingInviteValid(hashDoc, inviteToken));
       }
 
-      if (!isParticipant && !hasTicketForRoom && !hasValidInvite) {
+      if (!isParticipant && !hasTicketForRoom && !(isExplicitlyInvited && inviteWindowOpen) && !hasValidInvite) {
         return {
           allowed: false,
           isHost: false,
@@ -727,6 +735,107 @@ function presentLiveSession(liveSession, access) {
   };
 }
 
+async function recordTeacherTrainingAttendance(teacherId, roomId, roomTitle) {
+  if (!teacherId) return;
+  try {
+    const teacherDoc = await Teacher.findById(teacherId).select('onboardingTraining').lean().catch(() => null);
+    const currentStatus = teacherDoc?.onboardingTraining?.status || 'not_started';
+    const nextStatus = currentStatus === 'not_started' ? 'attended' : currentStatus;
+    await Teacher.updateOne(
+      { _id: teacherId },
+      {
+        $inc: { 'onboardingTraining.attendedCount': 1 },
+        $set: {
+          'onboardingTraining.status': nextStatus,
+          'onboardingTraining.lastRoomId': String(roomId || '').slice(0, 120),
+          'onboardingTraining.lastRoomTitle': String(roomTitle || '').slice(0, 160),
+        },
+      }
+    ).catch(() => {});
+  } catch {
+    // non-blocking onboarding stats update
+  }
+}
+
+async function ensureInvitedTrainingParticipantEnrolled(liveSession, effectiveUser, access) {
+  if (!liveSession || liveSession.kind !== 'teacher_training') return false;
+  if (!effectiveUser || effectiveUser.role !== 'teacher') return false;
+  if (!access || !access.allowed || access.isSuperHost || access.sessionEnded) return false;
+  if (liveSession.endedAt || liveSession.classroomState?.controls?.sessionEnded) return false;
+
+  const effectiveUserId = String(effectiveUser.id || '');
+  if (!effectiveUserId) return false;
+
+  const tr = liveSession.training || (liveSession.training = {});
+  const trParticipants = Array.isArray(tr.participants) ? tr.participants : [];
+  if (trParticipants.some((p) => String(p?.user) === effectiveUserId)) {
+    return false;
+  }
+
+  const invitedList = Array.isArray(tr.invitedTeachers) ? tr.invitedTeachers : [];
+  const invMatch = invitedList.find((i) => String(i?.user) === effectiveUserId);
+  const teacherDoc = await Teacher.findOne({ user: effectiveUserId })
+    .select('_id status personalInfo.fullName')
+    .lean()
+    .catch(() => null);
+  if (!teacherDoc || !isEligibleTrainingTeacherStatus(teacherDoc.status)) {
+    return false;
+  }
+
+  const maxParticipants = Number(tr.maxParticipants || 25);
+  if (trParticipants.length >= maxParticipants) {
+    return false;
+  }
+
+  const displayName = String(
+    teacherDoc.personalInfo?.fullName || invMatch?.name || effectiveUser.name || 'معلم متدرب'
+  ).trim().slice(0, 120);
+
+  trParticipants.push({
+    user: effectiveUserId,
+    teacher: teacherDoc._id,
+    name: displayName,
+    teacherStatus: teacherDoc.status,
+    joinedAt: new Date(),
+    readinessStatus: 'pending',
+    readinessNote: '',
+  });
+  tr.participants = trParticipants;
+  liveSession.participants = trParticipants.length;
+
+  if (invMatch && invMatch.rsvpStatus === 'pending') {
+    invMatch.rsvpStatus = 'accepted';
+    invMatch.rsvpAt = new Date();
+  }
+  if (typeof liveSession.markModified === 'function') {
+    liveSession.markModified('training');
+  }
+  await liveSession.save().catch(() => {});
+  await recordTeacherTrainingAttendance(teacherDoc._id, liveSession.roomId, liveSession.title);
+  broadcastClassroomSseState(liveSession, liveSession.classroomState);
+  return true;
+}
+
+function serializeTrainingInvitedTeachers(liveSession) {
+  const participants = Array.isArray(liveSession?.training?.participants) ? liveSession.training.participants : [];
+  const joinedSet = new Set(participants.map((p) => String(p?.user || '')));
+  const invited = Array.isArray(liveSession?.training?.invitedTeachers) ? liveSession.training.invitedTeachers : [];
+  return invited.map((inv) => ({
+    userId: String(inv.user),
+    teacherId: inv.teacher ? String(inv.teacher) : '',
+    name: String(inv.name || 'معلم').trim(),
+    teacherStatus: String(inv.teacherStatus || 'pending'),
+    phone: String(inv.phone || ''),
+    hasPushToken: Boolean(inv.hasPushToken),
+    pushSent: Boolean(inv.pushSent),
+    rsvpStatus: String(inv.rsvpStatus || 'pending'),
+    rsvpAt: inv.rsvpAt || null,
+    invitedAt: inv.invitedAt || null,
+    remindedAt: inv.remindedAt || null,
+    joined: joinedSet.has(String(inv.user)),
+  }));
+}
+
 async function buildSessionContext(liveSession, bookedSession) {
   if (!liveSession) return null;
   if (liveSession.kind === 'teacher_training') {
@@ -738,9 +847,12 @@ async function buildSessionContext(liveSession, bookedSession) {
       return {
         id: `student:${p.user}`,
         userId: String(p.user),
+        teacherId: p.teacher ? String(p.teacher) : '',
         name: displayName,
         avatar: displayName.charAt(0) || 'م',
         teacherStatus: String(p?.teacherStatus || 'pending'),
+        readinessStatus: String(p?.readinessStatus || 'pending'),
+        readinessNote: String(p?.readinessNote || ''),
       };
     });
     const practiceHostId = String(
@@ -757,6 +869,8 @@ async function buildSessionContext(liveSession, bookedSession) {
       practiceHostId,
       practiceHostName,
       inviteExpiresAt: liveSession.training?.inviteExpiresAt || null,
+      scheduledStartAt: liveSession.training?.scheduledStartAt || null,
+      invitedTeachers: serializeTrainingInvitedTeachers(liveSession),
       teacherId: null,
       teacherName: practiceHostName || 'مدير الأكاديمية',
       title: liveSession.title || 'غرفة تدريب المعلمين الفورية',
@@ -902,6 +1016,177 @@ router.post('/demo-room', verifyAccessToken, requireRole('admin'), async (req, r
 // Instant Teacher Onboarding & Training Rooms (kind: 'teacher_training')
 // ════════════════════════════════════════════════════════════════════════════
 
+router.get('/training/candidates', verifyAccessToken, requireRole('admin'), async (_req, res) => {
+  try {
+    const teachers = await Teacher.find({ status: { $in: ['approved', 'pending', 'under-review'] } })
+      .select('_id user status personalInfo.fullName personalInfo.phone onboardingTraining createdAt')
+      .sort({ createdAt: -1 })
+      .limit(120)
+      .lean();
+
+    const userIds = (teachers || []).map((tDoc) => tDoc.user).filter(Boolean);
+    const teacherIds = (teachers || []).map((tDoc) => tDoc._id).filter(Boolean);
+
+    const [userDocs, activeSessions] = await Promise.all([
+      userIds.length > 0
+        ? User.find({ _id: { $in: userIds }, isActive: { $ne: false } })
+            .select('_id name email phone pushToken')
+            .lean()
+            .catch(() => [])
+        : Promise.resolve([]),
+      teacherIds.length > 0
+        ? Session.find({
+            teacher: { $in: teacherIds },
+            status: 'accepted',
+            scheduledAt: {
+              $gte: new Date(Date.now() - 65 * 60 * 1000),
+              $lte: new Date(Date.now() + 20 * 60 * 1000),
+            },
+          })
+            .select('teacher scheduledAt duration')
+            .lean()
+            .catch(() => [])
+        : Promise.resolve([]),
+    ]);
+
+    const userById = new Map((userDocs || []).map((u) => [String(u._id), u]));
+    const nowMs = Date.now();
+    const busyTeacherIds = new Set();
+    for (const s of activeSessions || []) {
+      const startMs = new Date(s.scheduledAt).getTime();
+      const endMs = startMs + Math.max(20, Number(s.duration || 60)) * 60 * 1000;
+      if (nowMs >= startMs - 10 * 60 * 1000 && nowMs <= endMs) {
+        busyTeacherIds.add(String(s.teacher));
+      }
+    }
+
+    const candidates = [];
+    for (const tDoc of teachers || []) {
+      const u = userById.get(String(tDoc.user));
+      if (!u) continue;
+      const ot = tDoc.onboardingTraining || {};
+      candidates.push({
+        teacherId: String(tDoc._id),
+        userId: String(u._id),
+        name: String(tDoc.personalInfo?.fullName || u.name || 'معلم').trim(),
+        email: String(u.email || ''),
+        phone: String(tDoc.personalInfo?.phone || u.phone || ''),
+        status: String(tDoc.status || 'pending'),
+        hasPushToken: Boolean(u.pushToken),
+        isInLiveSessionNow: busyTeacherIds.has(String(tDoc._id)),
+        onboardingTraining: {
+          status: String(ot.status || 'not_started'),
+          attendedCount: Number(ot.attendedCount || 0),
+          completedAt: ot.completedAt || null,
+          lastRoomTitle: String(ot.lastRoomTitle || ''),
+          evaluatorNote: String(ot.evaluatorNote || ''),
+        },
+        createdAt: tDoc.createdAt || null,
+      });
+    }
+
+    return res.json({ candidates });
+  } catch (error) {
+    console.error('Load training candidates error:', error?.message);
+    return res.status(500).json({ error: 'تعذر تحميل قائمة المعلمين المؤهلين للتدريب' });
+  }
+});
+
+router.get('/training/my-invites', verifyAccessToken, requireRole('teacher'), async (req, res) => {
+  try {
+    const teacher = await Teacher.findOne({ user: req.user.id }).select('_id status').lean();
+    if (!teacher || !isEligibleTrainingTeacherStatus(teacher.status)) {
+      return res.json({ invites: [] });
+    }
+
+    const now = new Date();
+    const rooms = await LiveSession.find({
+      kind: 'teacher_training',
+      isLive: true,
+      endedAt: null,
+      $or: [
+        { 'training.invitedTeachers.user': req.user.id },
+        { 'training.participants.user': req.user.id },
+      ],
+    })
+      .sort({ createdAt: -1 })
+      .limit(10)
+      .lean();
+
+    const invites = [];
+    for (const r of rooms || []) {
+      const tr = r.training || {};
+      if (r.endedAt || r.classroomState?.controls?.sessionEnded) continue;
+      if (tr.inviteRevokedAt) continue;
+      if (tr.inviteExpiresAt && new Date(tr.inviteExpiresAt).getTime() <= now.getTime()) continue;
+
+      const invEntry = (Array.isArray(tr.invitedTeachers) ? tr.invitedTeachers : []).find(
+        (i) => String(i?.user) === String(req.user.id)
+      );
+      const alreadyJoined = (Array.isArray(tr.participants) ? tr.participants : []).some(
+        (p) => String(p?.user) === String(req.user.id)
+      );
+      const scheduledStartAt = tr.scheduledStartAt ? new Date(tr.scheduledStartAt) : null;
+      const startsInMinutes = scheduledStartAt
+        ? Math.max(0, Math.ceil((scheduledStartAt.getTime() - now.getTime()) / 60000))
+        : 0;
+
+      invites.push({
+        roomId: r.roomId,
+        title: r.title || 'غرفة تدريب المعلمين الفورية',
+        description: r.description || '',
+        scheduledStartAt: scheduledStartAt ? scheduledStartAt.toISOString() : null,
+        startsInMinutes,
+        isLive: Boolean(r.isLive),
+        rsvpStatus: invEntry?.rsvpStatus || (alreadyJoined ? 'accepted' : 'pending'),
+        alreadyJoined,
+        participantsCount: Array.isArray(tr.participants) ? tr.participants.length : 0,
+        createdAt: r.createdAt || null,
+      });
+    }
+
+    return res.json({ invites });
+  } catch (error) {
+    console.error('Load my training invites error:', error?.message);
+    return res.status(500).json({ error: 'تعذر تحميل دعوات التدريب الحالية' });
+  }
+});
+
+router.post('/sessions/:roomId/training/rsvp', verifyAccessToken, requireRole('teacher'), async (req, res) => {
+  try {
+    const status = String(req.body?.status || '').trim();
+    if (!['accepted', 'declined'].includes(status)) {
+      return res.status(400).json({ error: 'حالة التأكيد غير صالحة (accepted أو declined)' });
+    }
+    const liveSession = await LiveSession.findOne({
+      roomId: String(req.params.roomId || '').trim(),
+      kind: 'teacher_training',
+    });
+    if (!liveSession) return res.status(404).json({ error: 'غرفة التدريب غير موجودة' });
+    if (liveSession.endedAt || liveSession.classroomState?.controls?.sessionEnded) {
+      return res.status(410).json({ error: 'انتهت جلسة التدريب بالفعل' });
+    }
+
+    const invited = Array.isArray(liveSession.training?.invitedTeachers) ? liveSession.training.invitedTeachers : [];
+    const match = invited.find((i) => String(i.user) === String(req.user.id));
+    if (!match) {
+      return res.status(403).json({ error: 'لست ضمن قائمة المدعوين لهذه الغرفة' });
+    }
+
+    match.rsvpStatus = status;
+    match.rsvpAt = new Date();
+    if (typeof liveSession.markModified === 'function') {
+      liveSession.markModified('training');
+    }
+    await liveSession.save();
+    broadcastClassroomSseState(liveSession, liveSession.classroomState);
+
+    return res.json({ ok: true, roomId: liveSession.roomId, rsvpStatus: status });
+  } catch {
+    return res.status(500).json({ error: 'تعذر حفظ رد الحضور' });
+  }
+});
+
 router.post('/training/rooms', verifyAccessToken, requireRole('admin'), async (req, res) => {
   try {
     const rawTitle = String(req.body?.title || '').trim().slice(0, 140);
@@ -909,20 +1194,82 @@ router.post('/training/rooms', verifyAccessToken, requireRole('admin'), async (r
     const description = String(req.body?.description || 'غرفة تدريبية فورية لشرح أدوات الفصل المباشر والمصحف والسبورة').trim().slice(0, 500);
     const expiresHours = Math.max(1, Math.min(24, Number.parseInt(String(req.body?.expiresHours || 6), 10) || 6));
     const maxParticipants = Math.max(2, Math.min(50, Number.parseInt(String(req.body?.maxParticipants || 25), 10) || 25));
+    const startsInMinutes = Math.max(0, Math.min(60, Number.parseInt(String(req.body?.startsInMinutes || 0), 10) || 0));
     const notifyPendingTeachers = Boolean(req.body?.notifyPendingTeachers);
     const notifyTeacherIds = Array.isArray(req.body?.notifyTeacherIds)
-      ? req.body.notifyTeacherIds.map((id) => String(id || '').trim()).filter((id) => mongoose.Types.ObjectId.isValid(id)).slice(0, 30)
+      ? req.body.notifyTeacherIds.map((id) => String(id || '').trim()).filter((id) => mongoose.Types.ObjectId.isValid(id)).slice(0, 40)
       : [];
 
     const roomId = `training_${crypto.randomBytes(10).toString('hex')}`;
     const { token: inviteToken, hash: inviteHash } = generateInviteToken();
     const inviteExpiresAt = new Date(Date.now() + expiresHours * 60 * 60 * 1000);
+    const scheduledStartAt = startsInMinutes > 0 ? new Date(Date.now() + startsInMinutes * 60 * 1000) : null;
 
     const initialState = buildInitialClassroomState({ sessionType: 'group_circle' });
     initialState.controls.micPolicy = 'open';
     initialState.controls.cameraPolicy = 'open';
     initialState.controls.chatMode = 'everyone';
     initialState.controls.startedAtMs = Date.now();
+
+    const invitePath = `/live/${roomId}?invite=${encodeURIComponent(inviteToken)}`;
+
+    // Resolve invited teachers (explicitly picked + optional pending teachers) with push capability
+    const targetTeacherDocsByUser = new Map();
+    try {
+      if (notifyPendingTeachers) {
+        const pendingTeachers = await Teacher.find({ status: { $in: ['pending', 'under-review'] } })
+          .select('_id user status personalInfo.fullName personalInfo.phone')
+          .limit(30)
+          .lean()
+          .catch(() => []);
+        for (const tDoc of pendingTeachers || []) {
+          if (tDoc?.user) targetTeacherDocsByUser.set(String(tDoc.user), tDoc);
+        }
+      }
+      if (notifyTeacherIds.length > 0) {
+        const explicitTeachers = await Teacher.find({
+          $or: [{ _id: { $in: notifyTeacherIds } }, { user: { $in: notifyTeacherIds } }],
+          status: { $in: ['approved', 'pending', 'under-review'] },
+        })
+          .select('_id user status personalInfo.fullName personalInfo.phone')
+          .limit(40)
+          .lean()
+          .catch(() => []);
+        for (const tDoc of explicitTeachers || []) {
+          if (tDoc?.user) targetTeacherDocsByUser.set(String(tDoc.user), tDoc);
+        }
+      }
+    } catch {
+      // non-blocking candidate lookup
+    }
+
+    const invitedUserIds = Array.from(targetTeacherDocsByUser.keys());
+    const invitedUsers = invitedUserIds.length > 0
+      ? await User.find({ _id: { $in: invitedUserIds }, isActive: { $ne: false } })
+          .select('_id name phone pushToken')
+          .lean()
+          .catch(() => [])
+      : [];
+    const invitedUserMap = new Map((invitedUsers || []).map((u) => [String(u._id), u]));
+
+    const invitedTeachersPayload = [];
+    for (const [uid, tDoc] of targetTeacherDocsByUser.entries()) {
+      const u = invitedUserMap.get(uid);
+      if (!u) continue;
+      invitedTeachersPayload.push({
+        user: u._id,
+        teacher: tDoc._id,
+        name: String(tDoc.personalInfo?.fullName || u.name || 'معلم').trim().slice(0, 120),
+        teacherStatus: String(tDoc.status || 'pending'),
+        phone: String(tDoc.personalInfo?.phone || u.phone || '').slice(0, 40),
+        hasPushToken: Boolean(u.pushToken),
+        pushSent: Boolean(u.pushToken),
+        invitedAt: new Date(),
+        remindedAt: null,
+        rsvpStatus: 'pending',
+        rsvpAt: null,
+      });
+    }
 
     // IMPORTANT: Omit `session` (undefined, never null) to respect LiveSession's unique+sparse index.
     const liveSession = await LiveSession.create({
@@ -942,57 +1289,41 @@ router.post('/training/rooms', verifyAccessToken, requireRole('admin'), async (r
         inviteRevokedAt: null,
         allowPendingTeachers: true,
         maxParticipants,
+        scheduledStartAt,
+        invitedTeachers: invitedTeachersPayload,
         participants: [],
       },
       classroomState: initialState,
     });
 
-    const invitePath = `/live/${roomId}?invite=${encodeURIComponent(inviteToken)}`;
-
     let notifiedCount = 0;
+    let pushSentCount = 0;
+    const timingLabelAr = startsInMinutes > 0 ? `تبدأ خلال ${startsInMinutes} دقيقة` : 'تبدأ الآن فوراً';
+    const timingLabelEn = startsInMinutes > 0 ? `starting in ${startsInMinutes} min` : 'live right now';
     try {
-      const targetUserIds = new Set();
-      if (notifyPendingTeachers) {
-        const pendingTeachers = await Teacher.find({ status: { $in: ['pending', 'under-review'] } })
-          .select('user')
-          .limit(30)
-          .lean()
-          .catch(() => []);
-        for (const tDoc of pendingTeachers || []) {
-          if (tDoc?.user) targetUserIds.add(String(tDoc.user));
-        }
-      }
-      if (notifyTeacherIds.length > 0) {
-        const explicitTeachers = await Teacher.find({
-          $or: [{ _id: { $in: notifyTeacherIds } }, { user: { $in: notifyTeacherIds } }],
-          status: { $in: ['approved', 'pending', 'under-review'] },
-        })
-          .select('user')
-          .limit(30)
-          .lean()
-          .catch(() => []);
-        for (const tDoc of explicitTeachers || []) {
-          if (tDoc?.user) targetUserIds.add(String(tDoc.user));
-        }
-      }
-      for (const uid of targetUserIds) {
-        await notifyUser(uid, {
+      for (const inv of invitedTeachersPayload) {
+        await notifyUser(inv.user, {
           type: 'system',
           title: {
-            ar: 'دعوة فورية لغرفة تدريب المعلمين 🎓',
-            en: 'Instant Teacher Training Room Invite 🎓',
+            ar: startsInMinutes > 0
+              ? `دعوة لتدريب معلمين خلال ${startsInMinutes} دقيقة 🎓`
+              : 'دعوة فورية لحضور تدريب المعلمين الآن 🎓',
+            en: startsInMinutes > 0
+              ? `Teacher Training Starting in ${startsInMinutes} Min 🎓`
+              : 'Join Live Teacher Training Now 🎓',
           },
           message: {
-            ar: `دعاك مدير الأكاديمية للانضمام فوراً إلى «${title}». اضغط للدخول المباشر.`,
-            en: `Academy leadership invited you to join "${title}" now.`,
+            ar: `دعاك مدير الأكاديمية لحضور «${title}» (${timingLabelAr}). اضغط للدخول المباشر للغرفة.`,
+            en: `Academy director invited you to "${title}" (${timingLabelEn}). Tap to join directly.`,
           },
           data: {
             actionUrl: invitePath,
-            metadata: { roomId, invite: inviteToken, kind: 'teacher_training' },
+            metadata: { roomId, invite: inviteToken, kind: 'teacher_training', startsInMinutes },
           },
           priority: 'high',
         }).catch(() => {});
         notifiedCount += 1;
+        if (inv.hasPushToken) pushSentCount += 1;
       }
     } catch {
       // Non-blocking notifications
@@ -1002,7 +1333,7 @@ router.post('/training/rooms', verifyAccessToken, requireRole('admin'), async (r
       action: 'training_room.create',
       entityType: 'live_session',
       entityId: roomId,
-      metadata: { title, expiresHours, maxParticipants, notifiedCount },
+      metadata: { title, expiresHours, maxParticipants, startsInMinutes, notifiedCount, pushSentCount },
     }).catch(() => {});
 
     return res.status(201).json({
@@ -1011,7 +1342,11 @@ router.post('/training/rooms', verifyAccessToken, requireRole('admin'), async (r
       inviteToken,
       invitePath,
       expiresAt: inviteExpiresAt.toISOString(),
+      scheduledStartAt: scheduledStartAt ? scheduledStartAt.toISOString() : null,
+      startsInMinutes,
       notifiedCount,
+      pushSentCount,
+      invitedTeachers: serializeTrainingInvitedTeachers(liveSession),
       configured: isLiveKitConfigured(),
       room: presentLiveSession(liveSession, {
         allowed: true,
@@ -1024,6 +1359,197 @@ router.post('/training/rooms', verifyAccessToken, requireRole('admin'), async (r
   } catch (error) {
     console.error('Create training room error:', error?.message);
     return res.status(500).json({ error: 'تعذر إنشاء غرفة التدريب الفورية' });
+  }
+});
+
+router.post('/sessions/:roomId/training/invite-teachers', verifyAccessToken, requireRole('admin'), async (req, res) => {
+  try {
+    const liveSession = await LiveSession.findOne({
+      roomId: String(req.params.roomId || '').trim(),
+      kind: 'teacher_training',
+    });
+    if (!liveSession) return res.status(404).json({ error: 'غرفة التدريب غير موجودة' });
+    if (liveSession.endedAt || liveSession.classroomState?.controls?.sessionEnded) {
+      return res.status(409).json({ error: 'غرفة التدريب منتهية بالفعل' });
+    }
+
+    const rawIds = Array.isArray(req.body?.teacherIds) ? req.body.teacherIds : [];
+    const cleanIds = rawIds
+      .map((id) => String(id || '').trim())
+      .filter((id) => mongoose.Types.ObjectId.isValid(id))
+      .slice(0, 30);
+    const remindExisting = Boolean(req.body?.remindExisting);
+    if (cleanIds.length === 0) {
+      return res.status(400).json({ error: 'اختر معلماً واحداً على الأقل للاستدعاء' });
+    }
+
+    const teacherDocs = await Teacher.find({
+      $or: [{ _id: { $in: cleanIds } }, { user: { $in: cleanIds } }],
+      status: { $in: ['approved', 'pending', 'under-review'] },
+    })
+      .select('_id user status personalInfo.fullName personalInfo.phone')
+      .limit(30)
+      .lean();
+
+    const userIds = teacherDocs.map((tDoc) => tDoc.user).filter(Boolean);
+    const userDocs = userIds.length > 0
+      ? await User.find({ _id: { $in: userIds }, isActive: { $ne: false } })
+          .select('_id name phone pushToken')
+          .lean()
+      : [];
+    const userMap = new Map(userDocs.map((u) => [String(u._id), u]));
+
+    const invitedList = Array.isArray(liveSession.training?.invitedTeachers) ? liveSession.training.invitedTeachers : [];
+    const now = new Date();
+    let notifiedCount = 0;
+    let pushSentCount = 0;
+    let skippedCooldown = 0;
+    const directRoomPath = `/live/${liveSession.roomId}`;
+
+    for (const tDoc of teacherDocs) {
+      const u = userMap.get(String(tDoc.user));
+      if (!u) continue;
+      const existing = invitedList.find((inv) => String(inv.user) === String(u._id));
+      if (existing) {
+        if (!remindExisting) continue;
+        const lastPing = new Date(existing.remindedAt || existing.invitedAt || 0).getTime();
+        if (now.getTime() - lastPing < 60 * 1000) {
+          skippedCooldown += 1;
+          continue;
+        }
+        existing.remindedAt = now;
+        existing.hasPushToken = Boolean(u.pushToken);
+        existing.pushSent = Boolean(u.pushToken);
+      } else {
+        invitedList.push({
+          user: u._id,
+          teacher: tDoc._id,
+          name: String(tDoc.personalInfo?.fullName || u.name || 'معلم').trim().slice(0, 120),
+          teacherStatus: String(tDoc.status || 'pending'),
+          phone: String(tDoc.personalInfo?.phone || u.phone || '').slice(0, 40),
+          hasPushToken: Boolean(u.pushToken),
+          pushSent: Boolean(u.pushToken),
+          invitedAt: now,
+          remindedAt: null,
+          rsvpStatus: 'pending',
+          rsvpAt: null,
+        });
+      }
+
+      await notifyUser(u._id, {
+        type: 'system',
+        title: {
+          ar: existing ? 'تذكير: غرفة التدريب مفتوحة الآن 🎓' : 'استدعاء فوري لغرفة تدريب المعلمين الآن 🎓',
+          en: existing ? 'Reminder: Training Room is Live Now 🎓' : 'Summon: Join Live Teacher Training Now 🎓',
+        },
+        message: {
+          ar: `مدير الأكاديمية ينتظرك الآن داخل «${liveSession.title}». اضغط للانضمام المباشر.`,
+          en: `Academy director is waiting for you inside "${liveSession.title}". Tap to join now.`,
+        },
+        data: {
+          actionUrl: directRoomPath,
+          metadata: { roomId: liveSession.roomId, kind: 'teacher_training' },
+        },
+        priority: 'high',
+      }).catch(() => {});
+      notifiedCount += 1;
+      if (u.pushToken) pushSentCount += 1;
+    }
+
+    liveSession.training.invitedTeachers = invitedList;
+    if (typeof liveSession.markModified === 'function') {
+      liveSession.markModified('training');
+    }
+    await liveSession.save();
+    broadcastClassroomSseState(liveSession, liveSession.classroomState);
+
+    await logAdminAction(req, {
+      action: 'training_room.invite_teachers',
+      entityType: 'live_session',
+      entityId: liveSession.roomId,
+      metadata: { notifiedCount, pushSentCount, skippedCooldown, remindExisting },
+    }).catch(() => {});
+
+    return res.json({
+      ok: true,
+      roomId: liveSession.roomId,
+      notifiedCount,
+      pushSentCount,
+      skippedCooldown,
+      invitedTeachers: serializeTrainingInvitedTeachers(liveSession),
+    });
+  } catch (error) {
+    console.error('Invite training teachers error:', error?.message);
+    return res.status(500).json({ error: 'تعذر استدعاء المعلمين للغرفة' });
+  }
+});
+
+router.post('/sessions/:roomId/training/readiness', verifyAccessToken, requireRole('admin'), async (req, res) => {
+  try {
+    const liveSession = await LiveSession.findOne({
+      roomId: String(req.params.roomId || '').trim(),
+      kind: 'teacher_training',
+    });
+    if (!liveSession) return res.status(404).json({ error: 'غرفة التدريب غير موجودة' });
+
+    const targetUserId = String(req.body?.userId || '').replace(/^student:/, '').trim();
+    const readinessStatus = String(req.body?.status || '').trim();
+    const note = String(req.body?.note || '').trim().slice(0, 400);
+    if (!mongoose.Types.ObjectId.isValid(targetUserId)) {
+      return res.status(400).json({ error: 'معرّف المعلم غير صالح' });
+    }
+    if (!['ready', 'needs_followup'].includes(readinessStatus)) {
+      return res.status(400).json({ error: 'حالة الجاهزية يجب أن تكون ready أو needs_followup' });
+    }
+
+    const teacher = await Teacher.findOne({ user: targetUserId }).select('_id status onboardingTraining').lean();
+    if (!teacher) return res.status(404).json({ error: 'ملف المعلم غير موجود' });
+
+    const now = new Date();
+    const updateSet = {
+      'onboardingTraining.status': readinessStatus,
+      'onboardingTraining.evaluatorNote': note,
+      'onboardingTraining.evaluatedBy': req.user.id,
+      'onboardingTraining.evaluatedAt': now,
+      'onboardingTraining.lastRoomId': liveSession.roomId,
+      'onboardingTraining.lastRoomTitle': liveSession.title || '',
+    };
+    if (readinessStatus === 'ready') {
+      updateSet['onboardingTraining.completedAt'] = now;
+    }
+
+    await Teacher.updateOne({ _id: teacher._id }, { $set: updateSet });
+
+    const participants = Array.isArray(liveSession.training?.participants) ? liveSession.training.participants : [];
+    const matchedParticipant = participants.find((p) => String(p.user) === targetUserId);
+    if (matchedParticipant) {
+      matchedParticipant.readinessStatus = readinessStatus;
+      matchedParticipant.readinessNote = note;
+      if (typeof liveSession.markModified === 'function') {
+        liveSession.markModified('training');
+      }
+      await liveSession.save();
+      broadcastClassroomSseState(liveSession, liveSession.classroomState);
+    }
+
+    await logAdminAction(req, {
+      action: 'training_room.evaluate_readiness',
+      entityType: 'teacher',
+      entityId: String(teacher._id),
+      metadata: { roomId: liveSession.roomId, readinessStatus, note },
+    }).catch(() => {});
+
+    return res.json({
+      ok: true,
+      roomId: liveSession.roomId,
+      userId: targetUserId,
+      teacherId: String(teacher._id),
+      readinessStatus,
+      note,
+    });
+  } catch (error) {
+    console.error('Evaluate training readiness error:', error?.message);
+    return res.status(500).json({ error: 'تعذر حفظ تقييم الجاهزية التدريبية' });
   }
 });
 
@@ -1048,13 +1574,19 @@ router.get('/training/rooms', verifyAccessToken, requireRole('admin'), async (_r
         inviteExpired: expired,
         inviteRevoked: Boolean(tr.inviteRevokedAt),
         inviteExpiresAt: tr.inviteExpiresAt || null,
+        scheduledStartAt: tr.scheduledStartAt || null,
         maxParticipants: tr.maxParticipants || 25,
+        invitedTeachers: serializeTrainingInvitedTeachers(r),
+        invitedCount: Array.isArray(tr.invitedTeachers) ? tr.invitedTeachers.length : 0,
         participantsCount: Array.isArray(tr.participants) ? tr.participants.length : 0,
         participants: Array.isArray(tr.participants)
           ? tr.participants.map((p) => ({
               userId: String(p.user),
+              teacherId: p.teacher ? String(p.teacher) : '',
               name: p.name || 'معلم',
               teacherStatus: p.teacherStatus || 'pending',
+              readinessStatus: p.readinessStatus || 'pending',
+              readinessNote: p.readinessNote || '',
               joinedAt: p.joinedAt,
             }))
           : [],
@@ -1308,7 +1840,13 @@ router.post('/training/join', trainingJoinLimiter, async (req, res) => {
       });
     }
 
-    if (!isTrainingInviteValid(liveSession, invite)) {
+    const invitedList = Array.isArray(liveSession.training?.invitedTeachers) ? liveSession.training.invitedTeachers : [];
+    const isExplicitlyInvited = invitedList.some((inv) => String(inv?.user) === String(userDoc._id));
+    const inviteWindowOpen = !liveSession.training?.inviteRevokedAt && (
+      !liveSession.training?.inviteExpiresAt ||
+      new Date(liveSession.training.inviteExpiresAt).getTime() > Date.now()
+    );
+    if (!isTrainingInviteValid(liveSession, invite) && !(isExplicitlyInvited && inviteWindowOpen)) {
       return res.status(403).json({
         error: 'رابط الدعوة غير صالح أو انتهت صلاحيته',
         code: 'INVALID_TRAINING_INVITE',
@@ -1351,13 +1889,21 @@ router.post('/training/join', trainingJoinLimiter, async (req, res) => {
         name: displayName,
         teacherStatus: teacher.status,
         joinedAt: new Date(),
+        readinessStatus: 'pending',
+        readinessNote: '',
       });
       liveSession.training.participants = participants;
       liveSession.participants = participants.length;
+      const matchedInv = invitedList.find((inv) => String(inv.user) === String(userDoc._id));
+      if (matchedInv && matchedInv.rsvpStatus === 'pending') {
+        matchedInv.rsvpStatus = 'accepted';
+        matchedInv.rsvpAt = new Date();
+      }
       if (typeof liveSession.markModified === 'function') {
         liveSession.markModified('training');
       }
       await liveSession.save();
+      await recordTeacherTrainingAttendance(teacher._id, liveSession.roomId, liveSession.title);
       broadcastClassroomSseState(liveSession, liveSession.classroomState);
     }
 
@@ -1513,6 +2059,11 @@ router.post('/token', verifyLiveRoomAuth, async (req, res) => {
     const liveKitIdentityRole = isTrainingRoom && !access.isSuperHost ? 'student' : role;
 
     const sessionType = isTrainingRoom ? 'group_circle' : (access.bookedSession?.type || '');
+
+    // Auto-enroll explicitly invited approved teachers entering via 1-tap Live Banner
+    if (isTrainingRoom && !access.isSuperHost && role === 'teacher') {
+      await ensureInvitedTrainingParticipantEnrolled(liveSession, effectiveUser, access);
+    }
 
     if (access.isHost && access.sessionEnded && access.bookedSession?.status === 'accepted') {
       const reopenedState = applyHostStatePatch(
@@ -2424,9 +2975,12 @@ function broadcastClassroomSseState(liveSession, nextState) {
             return {
               id: `student:${p.user}`,
               userId: String(p.user),
+              teacherId: p.teacher ? String(p.teacher) : '',
               name: displayName,
               avatar: displayName.charAt(0) || 'م',
               teacherStatus: String(p?.teacherStatus || 'pending'),
+              readinessStatus: String(p?.readinessStatus || 'pending'),
+              readinessNote: String(p?.readinessNote || ''),
             };
           })
         : undefined;
@@ -2444,6 +2998,8 @@ function broadcastClassroomSseState(liveSession, nextState) {
               isTrainingRoom: true,
               practiceHostId,
               practiceHostName,
+              scheduledStartAt: liveSession.training?.scheduledStartAt || null,
+              invitedTeachers: serializeTrainingInvitedTeachers(liveSession),
               teacherName: practiceHostName || 'مدير الأكاديمية',
               title: liveSession.title || 'غرفة تدريب المعلمين الفورية',
               subject: liveSession.subject || 'quran',
@@ -2862,6 +3418,11 @@ router.get('/sessions/:roomId/state', verifyLiveRoomAuth, allowGuardianAsChild, 
       if (becamePresent) {
         broadcastClassroomSseState(liveSession, liveSession.classroomState);
       }
+    }
+
+    // Ensure explicitly invited teachers entering via 1-tap Live Banner are registered in attendance immediately
+    if (isTrainingRoom && !access.isSuperHost && !sessionEnded && req.user.role === 'teacher') {
+      await ensureInvitedTrainingParticipantEnrolled(liveSession, req.user, access);
     }
 
     const presentedState = presentClassroomState(liveSession.classroomState, {

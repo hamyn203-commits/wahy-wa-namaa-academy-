@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
+  BellRing,
   Check,
   CheckCircle2,
   CheckSquare,
@@ -16,10 +18,13 @@ import {
   MessageCircle,
   RefreshCw,
   RotateCcw,
+  Search,
   ShieldCheck,
+  Smartphone,
   Sparkles,
   Square,
   UserCheck,
+  UserPlus,
   Users,
 } from 'lucide-react';
 import api from '../../lib/api';
@@ -306,6 +311,7 @@ export function TrainingRoomWrapUpScreen({
 }
 
 export function TrainingRoomControlBar({
+  roomId = '',
   isSuperHost = false,
   isPracticeHost = false,
   canManageRoom = false,
@@ -314,6 +320,7 @@ export function TrainingRoomControlBar({
   practiceHostId = '',
   practiceHostName = '',
   rosterStudents = [],
+  invitedTeachers = [],
   onlineUserIds = null,
   activeInviteUrl = '',
   roomTitle = '',
@@ -329,9 +336,66 @@ export function TrainingRoomControlBar({
   const dir = dirProp || ctxDir;
 
   const [showChecklist, setShowChecklist] = useState(false);
+  const [showSummonDrawer, setShowSummonDrawer] = useState(false);
+  const [summonCandidates, setSummonCandidates] = useState([]);
+  const [summonSearch, setSummonSearch] = useState('');
+  const [loadingCandidates, setLoadingCandidates] = useState(false);
+  const [summoningUserId, setSummoningUserId] = useState('');
+  const [evaluatingUserId, setEvaluatingUserId] = useState('');
   const [checkedItems, setCheckedItems] = useState(() => new Set());
   const [copiedInvite, setCopiedInvite] = useState(false);
   const [mobileExpanded, setMobileExpanded] = useState(false);
+
+  useEffect(() => {
+    if (!isSuperHost || !showSummonDrawer) return undefined;
+    let active = true;
+    setLoadingCandidates(true);
+    api
+      .get('/api/live/training/candidates', { auth: true })
+      .then((res) => {
+        if (!active) return;
+        setSummonCandidates(Array.isArray(res?.candidates) ? res.candidates : []);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setLoadingCandidates(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [isSuperHost, showSummonDrawer]);
+
+  const handleSummonOne = async (targetUserId, remindExisting = false) => {
+    if (!isSuperHost || !roomId || !targetUserId || summoningUserId) return;
+    setSummoningUserId(targetUserId);
+    try {
+      await api.post(
+        `/api/live/sessions/${encodeURIComponent(roomId)}/training/invite-teachers`,
+        { teacherIds: [targetUserId], remindExisting },
+        { auth: true }
+      );
+    } catch {
+      // ignore non-blocking toast failure
+    } finally {
+      setSummoningUserId('');
+    }
+  };
+
+  const handleMarkReadiness = async (targetUserId, status) => {
+    if (!isSuperHost || !roomId || !targetUserId || evaluatingUserId) return;
+    setEvaluatingUserId(`${targetUserId}:${status}`);
+    try {
+      await api.post(
+        `/api/live/sessions/${encodeURIComponent(roomId)}/training/readiness`,
+        { userId: targetUserId, status },
+        { auth: true }
+      );
+    } catch {
+      // ignore non-blocking failure
+    } finally {
+      setEvaluatingUserId('');
+    }
+  };
 
   const checklist = Array.isArray(tr.checklistItems) ? tr.checklistItems : [];
   const toggleCheck = (idx) => {
@@ -534,11 +598,33 @@ export function TrainingRoomControlBar({
             </button>
           )}
 
+          {/* Admin In-Room Summon & Readiness Toggle */}
+          {isSuperHost && (
+            <button
+              type="button"
+              onClick={() => {
+                setShowSummonDrawer((v) => !v);
+                setShowChecklist(false);
+              }}
+              className={`min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1 text-xs font-bold cursor-pointer transition ${
+                showSummonDrawer
+                  ? 'border-[#C9A24D] bg-[#C9A24D]/25 text-[#F5D98E]'
+                  : 'border-white/20 bg-white/10 text-[#F6F1E3] hover:border-[#C9A24D]'
+              }`}
+            >
+              <UserPlus size={13} aria-hidden="true" />
+              <span>{tr.summonBtn}</span>
+            </button>
+          )}
+
           {/* Admin Training Checklist Toggle */}
           {isSuperHost && (
             <button
               type="button"
-              onClick={() => setShowChecklist((v) => !v)}
+              onClick={() => {
+                setShowChecklist((v) => !v);
+                setShowSummonDrawer(false);
+              }}
               className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border border-white/20 bg-white/10 px-2.5 py-1 text-xs font-bold text-[#F6F1E3] hover:border-[#C9A24D] cursor-pointer"
             >
               <Users size={13} aria-hidden="true" />
@@ -549,6 +635,151 @@ export function TrainingRoomControlBar({
           )}
         </div>
       </div>
+
+      {isSuperHost && showSummonDrawer && (() => {
+        const joinedIds = new Set(rosterStudents.map((s) => String(s.userId || s.id || '').replace(/^student:/, '')));
+        const invitedNotJoined = (Array.isArray(invitedTeachers) ? invitedTeachers : []).filter(
+          (i) => !i.joined && !joinedIds.has(String(i.userId))
+        );
+        const invitedIds = new Set((Array.isArray(invitedTeachers) ? invitedTeachers : []).map((i) => String(i.userId)));
+        const q = summonSearch.trim().toLowerCase();
+        const availableToSummon = summonCandidates.filter((c) => {
+          if (joinedIds.has(String(c.userId)) || invitedIds.has(String(c.userId))) return false;
+          if (!q) return true;
+          return String(c.name || '').toLowerCase().includes(q) || String(c.email || '').toLowerCase().includes(q);
+        });
+
+        return (
+          <div className="max-w-7xl mx-auto mt-2 pt-2 border-t border-white/15 max-h-64 overflow-y-auto grid grid-cols-1 lg:grid-cols-3 gap-3 text-xs">
+            {/* Column 1: Joined Trainees + Quick Readiness Sign-off */}
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-extrabold text-[#F5D98E]">
+                {tr.readinessSectionTitle} ({rosterStudents.length})
+              </div>
+              {rosterStudents.length === 0 ? (
+                <p className="text-[11px] text-[#B9D7CE]">{tr.waitingForTraineesOption}</p>
+              ) : (
+                rosterStudents.map((st) => {
+                  const uid = String(st.userId || st.id || '').replace(/^student:/, '');
+                  return (
+                    <div
+                      key={uid || st.name}
+                      className="flex flex-wrap items-center justify-between gap-1.5 rounded-lg border border-white/15 bg-white/5 px-2 py-1.5"
+                    >
+                      <span className="font-bold text-[#F6F1E3] truncate max-w-[140px]">{st.name}</span>
+                      <div className="flex items-center gap-1">
+                        {st.readinessStatus === 'ready' ? (
+                          <span className="rounded-full bg-emerald-500/25 px-2 py-0.5 text-[10px] font-extrabold text-emerald-200">
+                            {tr.readyBadge}
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={Boolean(evaluatingUserId)}
+                            onClick={() => handleMarkReadiness(uid, 'ready')}
+                            className="rounded-md bg-emerald-500/25 hover:bg-emerald-500/40 border border-emerald-400/40 px-1.5 py-0.5 text-[10px] font-bold text-emerald-100 cursor-pointer"
+                          >
+                            {tr.markReadyBtn}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={Boolean(evaluatingUserId)}
+                          onClick={() => handleMarkReadiness(uid, 'needs_followup')}
+                          className="rounded-md bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/40 px-1.5 py-0.5 text-[10px] font-bold text-amber-200 cursor-pointer"
+                        >
+                          {tr.markFollowupBtn}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            {/* Column 2: Invited & Waiting + Remind */}
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-extrabold text-[#D7ECE4]">
+                {tr.waitingInvitedTitle} ({invitedNotJoined.length})
+              </div>
+              {invitedNotJoined.length === 0 ? (
+                <p className="text-[11px] text-[#B9D7CE]">—</p>
+              ) : (
+                invitedNotJoined.map((inv) => (
+                  <div
+                    key={inv.userId}
+                    className="flex items-center justify-between gap-1.5 rounded-lg border border-white/15 bg-white/5 px-2 py-1.5"
+                  >
+                    <div className="min-w-0 flex items-center gap-1">
+                      <span className="font-bold text-[#F6F1E3] truncate">{inv.name}</span>
+                      {inv.rsvpStatus === 'accepted' && (
+                        <span className="text-[10px] text-emerald-300 font-bold">{tr.rsvpAcceptedTag}</span>
+                      )}
+                      {inv.rsvpStatus === 'declined' && (
+                        <span className="text-[10px] text-rose-300 font-bold">{tr.rsvpDeclinedTag}</span>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={Boolean(summoningUserId)}
+                      onClick={() => handleSummonOne(inv.userId, true)}
+                      className="rounded-md border border-[#C9A24D]/50 bg-[#C9A24D]/15 hover:bg-[#C9A24D]/30 px-2 py-0.5 text-[10px] font-extrabold text-[#F5D98E] cursor-pointer shrink-0 inline-flex items-center gap-1"
+                    >
+                      <BellRing size={10} aria-hidden="true" />
+                      <span>{tr.remindBtn}</span>
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+
+            {/* Column 3: Summon Additional Teachers Now */}
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-extrabold text-[#F5D98E]">{tr.summonSectionTitle}</div>
+              <div className="relative">
+                <Search size={12} className="absolute top-1/2 -translate-y-1/2 start-2.5 text-[#B9D7CE]" aria-hidden="true" />
+                <input
+                  type="text"
+                  value={summonSearch}
+                  onChange={(e) => setSummonSearch(e.target.value)}
+                  placeholder={tr.summonSearchPlaceholder}
+                  className="w-full rounded-lg border border-white/20 bg-white/10 ps-7 pe-2 py-1 text-[11px] text-[#F6F1E3] placeholder:text-[#B9D7CE]/70 focus:outline-none focus:border-[#C9A24D]"
+                />
+              </div>
+              {loadingCandidates ? (
+                <div className="py-2 flex items-center justify-center">
+                  <Loader2 size={14} className="animate-spin text-[#F5D98E]" aria-hidden="true" />
+                </div>
+              ) : availableToSummon.length === 0 ? (
+                <p className="text-[11px] text-[#B9D7CE]">{tr.noCandidatesHint}</p>
+              ) : (
+                <div className="space-y-1 max-h-36 overflow-y-auto">
+                  {availableToSummon.slice(0, 12).map((c) => (
+                    <div
+                      key={c.userId}
+                      className="flex items-center justify-between gap-1.5 rounded-lg border border-white/15 bg-white/5 px-2 py-1"
+                    >
+                      <div className="min-w-0 flex items-center gap-1.5">
+                        <span className="font-bold text-[#F6F1E3] truncate">{c.name}</span>
+                        {c.hasPushToken && <Smartphone size={11} className="text-emerald-300 shrink-0" title={tr.pushReadyTag} aria-hidden="true" />}
+                        {c.isInLiveSessionNow && <AlertTriangle size={11} className="text-amber-300 shrink-0" title={tr.busyInLessonTag} aria-hidden="true" />}
+                      </div>
+                      <button
+                        type="button"
+                        disabled={Boolean(summoningUserId)}
+                        onClick={() => handleSummonOne(c.userId, false)}
+                        className="rounded-md bg-emerald-500 hover:bg-emerald-400 px-2 py-0.5 text-[10px] font-extrabold text-[#05201B] cursor-pointer shrink-0"
+                      >
+                        {summoningUserId === c.userId ? '…' : tr.summonNowBtn}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
 
       {isSuperHost && showChecklist && (
         <div className="max-w-7xl mx-auto mt-2 pt-2 border-t border-white/15 max-h-48 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5">

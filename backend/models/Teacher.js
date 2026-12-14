@@ -147,6 +147,20 @@ const TeacherSchema = new mongoose.Schema({
   isVerified: { type: Boolean, default: false },
   isFeatured: { type: Boolean, default: false },
   isPublic: { type: Boolean, default: true },
+  onboardingTraining: {
+    status: {
+      type: String,
+      enum: ['not_started', 'attended', 'ready', 'needs_followup'],
+      default: 'not_started',
+    },
+    completedAt: { type: Date, default: null },
+    attendedCount: { type: Number, default: 0, min: 0 },
+    lastRoomId: { type: String, trim: true, maxlength: 120, default: '' },
+    lastRoomTitle: { type: String, trim: true, maxlength: 160, default: '' },
+    evaluatorNote: { type: String, trim: true, maxlength: 400, default: '' },
+    evaluatedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+    evaluatedAt: { type: Date, default: null },
+  },
   ledgerLockVersion: { type: Number, default: 0, select: false },
   storageOwner: { type: String, trim: true, select: false },
   assetsPurgedAt: { type: Date }

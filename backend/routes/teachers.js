@@ -204,6 +204,17 @@ function teacherDossierPayload(teacher, gate, auditEntries = [], activity = {}, 
       reviewChecklist: raw.reviewChecklist || [],
       reviewStartedAt: raw.reviewStartedAt,
       reviewCompletedAt: raw.reviewCompletedAt,
+      onboardingTraining: raw.onboardingTraining
+        ? {
+            status: raw.onboardingTraining.status || 'not_started',
+            attendedCount: Number(raw.onboardingTraining.attendedCount || 0),
+            completedAt: raw.onboardingTraining.completedAt || null,
+            lastRoomId: raw.onboardingTraining.lastRoomId || '',
+            lastRoomTitle: raw.onboardingTraining.lastRoomTitle || '',
+            evaluatorNote: raw.onboardingTraining.evaluatorNote || '',
+            evaluatedAt: raw.onboardingTraining.evaluatedAt || null,
+          }
+        : { status: 'not_started', attendedCount: 0 },
       rating: raw.rating,
       stats: raw.stats,
       earnings: raw.earnings || { totalEarned: 0, pendingEarnings: 0, withdrawnEarnings: 0 },

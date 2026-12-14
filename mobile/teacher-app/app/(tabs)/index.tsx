@@ -55,6 +55,18 @@ import { StateView } from '../../src/components/StateView';
 import { StatTile } from '../../src/components/StatTile';
 import { colors, fonts, radius, shadows, spacing } from '../../src/theme/tokens';
 
+interface TrainingRoomInviteItem {
+  roomId: string;
+  title: string;
+  description?: string;
+  scheduledStartAt?: string | null;
+  startsInMinutes?: number;
+  isLive?: boolean;
+  rsvpStatus?: 'pending' | 'accepted' | 'declined';
+  alreadyJoined?: boolean;
+  participantsCount?: number;
+}
+
 interface HomeSnapshot {
   stats: TeacherStats | null;
   pendingCount: number;
@@ -134,6 +146,8 @@ export default function TeacherHomeScreen() {
   const [enteringRoom, setEnteringRoom] = useState(false);
   const [briefSession, setBriefSession] = useState<TeacherSession | null>(null);
   const [radar, setRadar] = useState<RetentionRadarResponse | null>(null);
+  const [trainingInvites, setTrainingInvites] = useState<TrainingRoomInviteItem[]>([]);
+  const [rsvpBusyId, setRsvpBusyId] = useState('');
 
   const [snapshot, setSnapshot] = useState<HomeSnapshot>({
     stats: null,
@@ -176,11 +190,15 @@ export default function TeacherHomeScreen() {
           api.get<TeacherFinanceState>('/api/finance/teacher/balance', { auth: true }),
           api.get<{ count?: number; unreadCount?: number }>('/api/notifications/unread-count', { auth: true }),
           api.get<RetentionRadarResponse>('/api/teachers/dashboard/retention-radar', { auth: true }),
+          api.get<{ invites?: TrainingRoomInviteItem[] }>('/api/live/training/my-invites', { auth: true }),
         ]);
 
-        const [statsRes, trialsRes, regRes, upRes, tasksRes, finRes, notifRes, radarRes] = results;
+        const [statsRes, trialsRes, regRes, upRes, tasksRes, finRes, notifRes, radarRes, trainingInvRes] = results;
         if (radarRes.status === 'fulfilled' && radarRes.value) {
           setRadar(radarRes.value);
+        }
+        if (trainingInvRes.status === 'fulfilled' && Array.isArray(trainingInvRes.value?.invites)) {
+          setTrainingInvites(trainingInvRes.value.invites);
         }
         const prev = snapshotRef.current;
 
@@ -258,6 +276,27 @@ export default function TeacherHomeScreen() {
     const todayKey = new Date().toDateString();
     return upcomingSessions.filter((s) => new Date(s.scheduledAt).toDateString() === todayKey);
   }, [upcomingSessions]);
+
+  const handleTrainingRsvp = async (roomId: string, status: 'accepted' | 'declined') => {
+    if (rsvpBusyId) return;
+    setRsvpBusyId(`${roomId}:${status}`);
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    try {
+      await api.post(`/api/live/sessions/${encodeURIComponent(roomId)}/training/rsvp`, { status }, { auth: true });
+      setTrainingInvites((prev) =>
+        prev.map((inv) => (inv.roomId === roomId ? { ...inv, rsvpStatus: status } : inv))
+      );
+    } catch {
+      Alert.alert(t.common.errorTitle, t.common.errorGeneric);
+    } finally {
+      setRsvpBusyId('');
+    }
+  };
+
+  const activeTrainingInvites = useMemo(
+    () => trainingInvites.filter((inv) => inv.rsvpStatus !== 'declined'),
+    [trainingInvites]
+  );
 
   const handleEnterRoom = async (session: TeacherSession) => {
     if (enteringRoom) return;
@@ -372,6 +411,83 @@ export default function TeacherHomeScreen() {
             />
           ) : (
             <>
+              {activeTrainingInvites.map((inv) => (
+                <View
+                  key={inv.roomId}
+                  style={[
+                    styles.trainingCard,
+                    {
+                      backgroundColor: isDark ? '#0E2E26' : '#ECFDF5',
+                      borderColor: isDark ? '#10B981' : colors.emerald,
+                    },
+                  ]}
+                >
+                  <View style={[styles.trainingHead, { flexDirection: rowDir }]}>
+                    <View style={styles.trainingLivePill}>
+                      <Radio size={12} color={colors.white} />
+                      <Text style={styles.trainingLivePillText}>
+                        {inv.startsInMinutes && inv.startsInMinutes > 0
+                          ? isRTL
+                            ? `تدريب يبدأ خلال ${inv.startsInMinutes} د`
+                            : `Starts in ${inv.startsInMinutes}m`
+                          : isRTL
+                            ? 'دعوة تدريب مباشر الآن'
+                            : 'Live Training Summon'}
+                      </Text>
+                    </View>
+                    {inv.rsvpStatus === 'accepted' ? (
+                      <Text style={[styles.trainingRsvpDone, { color: palette.emerald }]}>
+                        {isRTL ? 'تم تأكيد الحضور ✅' : 'Confirmed ✅'}
+                      </Text>
+                    ) : null}
+                  </View>
+
+                  <Text style={[styles.trainingTitle, { textAlign: align, color: palette.text }]}>
+                    {inv.title}
+                  </Text>
+                  <Text style={[styles.trainingSub, { textAlign: align, color: palette.textSecondary }]}>
+                    {isRTL
+                      ? 'دعاك مدير الأكاديمية لحضور تدريب عملي على الغرفة التعليمية — اضغط للدخول المباشر.'
+                      : 'Academy director invited you to a live classroom training — tap to join directly.'}
+                  </Text>
+
+                  <View style={styles.trainingActions}>
+                    <PrimaryButton
+                      label={isRTL ? 'دخول غرفة التدريب الآن' : 'Join Training Room Now'}
+                      onPress={() => {
+                        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+                        router.push({ pathname: '/live/[roomId]', params: { roomId: inv.roomId } });
+                      }}
+                      icon={<Video size={17} color={colors.textInverse} />}
+                    />
+                    {inv.rsvpStatus === 'pending' ? (
+                      <View style={[styles.trainingRsvpRow, { flexDirection: rowDir }]}>
+                        <Pressable
+                          disabled={Boolean(rsvpBusyId)}
+                          onPress={() => void handleTrainingRsvp(inv.roomId, 'accepted')}
+                          style={[styles.trainingRsvpBtn, { borderColor: palette.emerald, backgroundColor: palette.surface }]}
+                          accessibilityRole="button"
+                        >
+                          <Text style={[styles.trainingRsvpBtnText, { color: palette.emerald }]}>
+                            {isRTL ? 'سأحضر ✅' : 'I’ll Join ✅'}
+                          </Text>
+                        </Pressable>
+                        <Pressable
+                          disabled={Boolean(rsvpBusyId)}
+                          onPress={() => void handleTrainingRsvp(inv.roomId, 'declined')}
+                          style={[styles.trainingRsvpBtn, { borderColor: palette.border, backgroundColor: palette.surface }]}
+                          accessibilityRole="button"
+                        >
+                          <Text style={[styles.trainingRsvpBtnText, { color: palette.textSecondary }]}>
+                            {isRTL ? 'أعتذر الآن' : 'Decline'}
+                          </Text>
+                        </Pressable>
+                      </View>
+                    ) : null}
+                  </View>
+                </View>
+              ))}
+
               {pendingCount > 0 ? (
                 <Pressable
                   onPress={() => router.push('/(tabs)/sessions')}
@@ -809,4 +925,63 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   shortcutLabel: { fontSize: 11, fontFamily: fonts.bold, textAlign: 'center' },
+  trainingCard: {
+    borderRadius: radius.xl,
+    borderWidth: 2,
+    padding: spacing.lg,
+    gap: spacing.sm,
+    ...shadows.card,
+  },
+  trainingHead: {
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing.sm,
+  },
+  trainingLivePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: colors.emerald,
+    paddingHorizontal: spacing.md,
+    paddingVertical: 4,
+    borderRadius: radius.pill,
+  },
+  trainingLivePillText: {
+    color: colors.white,
+    fontSize: 11,
+    fontFamily: fonts.extraBold,
+  },
+  trainingRsvpDone: {
+    fontSize: 11,
+    fontFamily: fonts.bold,
+  },
+  trainingTitle: {
+    fontSize: 15,
+    fontFamily: fonts.extraBold,
+  },
+  trainingSub: {
+    fontSize: 12,
+    fontFamily: fonts.regular,
+    lineHeight: 19,
+  },
+  trainingActions: {
+    gap: spacing.xs,
+    marginTop: 4,
+  },
+  trainingRsvpRow: {
+    gap: spacing.sm,
+  },
+  trainingRsvpBtn: {
+    flex: 1,
+    minHeight: 40,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: spacing.md,
+  },
+  trainingRsvpBtnText: {
+    fontSize: 12,
+    fontFamily: fonts.bold,
+  },
 });

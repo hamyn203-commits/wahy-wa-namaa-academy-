@@ -13,6 +13,7 @@ process.env.LIVEKIT_URL = 'wss://qa.example.livekit.cloud';
 
 const User = require('../models/User');
 const Teacher = require('../models/Teacher');
+const Session = require('../models/Session');
 const LiveSession = require('../models/LiveSession');
 const AdminAuditLog = require('../models/AdminAuditLog');
 const Notification = require('../models/Notification');
@@ -59,6 +60,7 @@ const usersById = {
     role: 'teacher',
     isActive: true,
     refreshTokenVersion: 0,
+    pushToken: 'ExponentPushToken[approved-teacher-qa-token]',
     password: PASSWORD_HASH,
   },
   [ids.pendingTeacherUser]: {
@@ -123,6 +125,7 @@ const teachersByUserId = {
     _id: ids.approvedTeacher,
     user: ids.approvedTeacherUser,
     status: 'approved',
+    isVerified: true,
     personalInfo: { fullName: 'الشيخ أحمد المعتمد' },
   },
   [ids.pendingTeacherUser]: {
@@ -153,6 +156,16 @@ const teachersByUserId = {
 
 const liveSessionsByRoomId = new Map();
 const auditLogs = [];
+const sentNotifications = [];
+const activeLessonSessions = [
+  {
+    _id: oid(),
+    teacher: ids.approvedTeacher,
+    status: 'accepted',
+    scheduledAt: new Date(Date.now() - 5 * 60 * 1000),
+    duration: 60,
+  },
+];
 
 function makeDoc(raw) {
   const doc = {
@@ -198,13 +211,17 @@ const orig = {
   UserFindOne: User.findOne,
   UserFind: User.find,
   TeacherFindOne: Teacher.findOne,
+  TeacherFindById: Teacher.findById,
   TeacherFind: Teacher.find,
+  TeacherUpdateOne: Teacher.updateOne,
+  SessionFind: Session.find,
   LiveCreate: LiveSession.create,
   LiveFindOne: LiveSession.findOne,
   LiveFind: LiveSession.find,
   LiveUpdateOne: LiveSession.updateOne,
   AuditCreate: AdminAuditLog.create,
   NotificationInsertMany: Notification.insertMany,
+  NotificationCreateAndSend: Notification.createAndSend,
 };
 
 User.findById = (id) => makeQuery(usersById[String(id)] || null);
@@ -223,19 +240,60 @@ User.findOne = (filter = {}) => {
   }
   return makeQuery(null);
 };
-User.find = () => makeQuery(Object.values(usersById));
+User.find = (filter = {}) => {
+  let all = Object.values(usersById);
+  if (filter._id && Array.isArray(filter._id.$in)) {
+    const idSet = new Set(filter._id.$in.map(String));
+    all = all.filter((u) => idSet.has(String(u._id)));
+  }
+  return makeQuery(all);
+};
 
 Teacher.findOne = (filter = {}) => {
   if (filter.user) return makeQuery(teachersByUserId[String(filter.user)] || null);
   return makeQuery(null);
 };
+Teacher.findById = (id) => {
+  const match = Object.values(teachersByUserId).find((t) => String(t._id) === String(id));
+  return makeQuery(match || null);
+};
 Teacher.find = (filter = {}) => {
-  const all = Object.values(teachersByUserId);
+  let all = Object.values(teachersByUserId);
+  if (Array.isArray(filter.$or)) {
+    const idSet = new Set();
+    for (const cond of filter.$or) {
+      if (cond._id && Array.isArray(cond._id.$in)) cond._id.$in.forEach((v) => idSet.add(String(v)));
+      if (cond.user && Array.isArray(cond.user.$in)) cond.user.$in.forEach((v) => idSet.add(String(v)));
+    }
+    all = all.filter((t) => idSet.has(String(t._id)) || idSet.has(String(t.user)));
+  }
   if (filter.status && Array.isArray(filter.status.$in)) {
-    return makeQuery(all.filter((t) => filter.status.$in.includes(t.status)));
+    all = all.filter((t) => filter.status.$in.includes(t.status));
   }
   return makeQuery(all);
 };
+Teacher.updateOne = async (filter = {}, update = {}) => {
+  const target = Object.values(teachersByUserId).find(
+    (t) => (filter._id && String(t._id) === String(filter._id)) || (filter.user && String(t.user) === String(filter.user))
+  );
+  if (!target) return { acknowledged: true, modifiedCount: 0 };
+  target.onboardingTraining = target.onboardingTraining || { status: 'not_started', attendedCount: 0 };
+  if (update.$inc?.['onboardingTraining.attendedCount']) {
+    target.onboardingTraining.attendedCount = Number(target.onboardingTraining.attendedCount || 0) + Number(update.$inc['onboardingTraining.attendedCount']);
+  }
+  if (update.$set) {
+    for (const [k, v] of Object.entries(update.$set)) {
+      if (k.startsWith('onboardingTraining.')) {
+        const sub = k.slice('onboardingTraining.'.length);
+        target.onboardingTraining[sub] = v;
+      } else {
+        target[k] = v;
+      }
+    }
+  }
+  return { acknowledged: true, modifiedCount: 1 };
+};
+Session.find = () => makeQuery(activeLessonSessions);
 
 LiveSession.create = async (payload) => {
   // Sparse unique index guard: training rooms must NEVER store session: null
@@ -257,6 +315,22 @@ LiveSession.findOne = (filter = {}) => {
 LiveSession.find = (filter = {}) => {
   const items = Array.from(liveSessionsByRoomId.values()).filter((doc) => {
     if (filter.kind && doc.kind !== filter.kind) return false;
+    if (filter.isLive !== undefined && Boolean(doc.isLive) !== Boolean(filter.isLive)) return false;
+    if (filter.endedAt === null && doc.endedAt) return false;
+    if (Array.isArray(filter.$or)) {
+      const matchedOr = filter.$or.some((cond) => {
+        if (cond['training.invitedTeachers.user']) {
+          const target = String(cond['training.invitedTeachers.user']);
+          return (doc.training?.invitedTeachers || []).some((i) => String(i.user) === target);
+        }
+        if (cond['training.participants.user']) {
+          const target = String(cond['training.participants.user']);
+          return (doc.training?.participants || []).some((p) => String(p.user) === target);
+        }
+        return false;
+      });
+      if (!matchedOr) return false;
+    }
     return true;
   });
   return makeQuery(items);
@@ -280,6 +354,10 @@ AdminAuditLog.create = async (doc) => {
   return doc;
 };
 Notification.insertMany = async (docs) => docs;
+Notification.createAndSend = async (userId, payload) => {
+  sentNotifications.push({ userId: String(userId), ...payload });
+  return { _id: oid(), userId, ...payload };
+};
 
 delete require.cache[require.resolve('../routes/live')];
 const liveRouter = require('../routes/live');
@@ -323,13 +401,17 @@ test('Instant Teacher Onboarding Training Room: creation, eligibility, scoped JW
     User.findOne = orig.UserFindOne;
     User.find = orig.UserFind;
     Teacher.findOne = orig.TeacherFindOne;
+    Teacher.findById = orig.TeacherFindById;
     Teacher.find = orig.TeacherFind;
+    Teacher.updateOne = orig.TeacherUpdateOne;
+    Session.find = orig.SessionFind;
     LiveSession.create = orig.LiveCreate;
     LiveSession.findOne = orig.LiveFindOne;
     LiveSession.find = orig.LiveFind;
     LiveSession.updateOne = orig.LiveUpdateOne;
     AdminAuditLog.create = orig.AuditCreate;
     Notification.insertMany = orig.NotificationInsertMany;
+    Notification.createAndSend = orig.NotificationCreateAndSend;
     mongoose.connection.readyState = originalReadyState;
   });
 
@@ -537,6 +619,100 @@ test('Instant Teacher Onboarding Training Room: creation, eligibility, scoped JW
   });
   assert.equal(joinAfterEnd.status, 410);
   assert.equal(joinAfterEnd.data.code, 'SESSION_ENDED');
+
+  // 11. Admin Smart Teacher Picker (/training/candidates): RBAC + busy-session radar + zero raw pushToken leak
+  const teacherCandDenied = await reqJson(base, 'GET', '/api/live/training/candidates', { token: approvedToken });
+  assert.equal(teacherCandDenied.status, 403);
+
+  const candRes = await reqJson(base, 'GET', '/api/live/training/candidates', { token: adminToken });
+  assert.equal(candRes.status, 200);
+  assert.equal(candRes.data.candidates.length, 3, 'Only approved, pending, under-review teachers returned');
+  const approvedCand = candRes.data.candidates.find((c) => c.userId === ids.approvedTeacherUser);
+  assert.ok(approvedCand);
+  assert.equal(approvedCand.hasPushToken, true);
+  assert.equal(approvedCand.pushToken, undefined, 'Raw pushToken must NEVER leak in candidates response');
+  assert.equal(approvedCand.isInLiveSessionNow, true, 'Active overlapping lesson flagged');
+
+  // 12. Create room with explicitly picked teacher + startsInMinutes=15 -> sends Push + appears in /my-invites
+  sentNotifications.length = 0;
+  const summonedRoomRes = await reqJson(base, 'POST', '/api/live/training/rooms', {
+    token: adminToken,
+    body: {
+      title: 'تدريب فوري باستدعاء مباشر',
+      startsInMinutes: 15,
+      notifyTeacherIds: [ids.approvedTeacherUser],
+    },
+  });
+  assert.equal(summonedRoomRes.status, 201);
+  assert.equal(summonedRoomRes.data.notifiedCount, 1);
+  assert.equal(summonedRoomRes.data.pushSentCount, 1);
+  assert.ok(summonedRoomRes.data.scheduledStartAt);
+  assert.equal(sentNotifications.length, 1);
+  assert.equal(sentNotifications[0].userId, ids.approvedTeacherUser);
+  const summonRoomId = summonedRoomRes.data.roomId;
+
+  // Invited approved teacher sees the live invite on /my-invites (zero inviteHash leak)
+  const myInvites = await reqJson(base, 'GET', '/api/live/training/my-invites', { token: approvedToken });
+  assert.equal(myInvites.status, 200);
+  const foundInv = myInvites.data.invites.find((i) => i.roomId === summonRoomId);
+  assert.ok(foundInv);
+  assert.equal(foundInv.rsvpStatus, 'pending');
+  assert.equal(foundInv.inviteHash, undefined);
+
+  // Explicitly invited approved teacher can RSVP & enter /state with NO ?invite= query string (1-tap Live Banner!)
+  const rsvpRes = await reqJson(base, 'POST', `/api/live/sessions/${summonRoomId}/training/rsvp`, {
+    token: approvedToken,
+    body: { status: 'accepted' },
+  });
+  assert.equal(rsvpRes.status, 200);
+  assert.equal(rsvpRes.data.rsvpStatus, 'accepted');
+
+  const directBannerState = await reqJson(base, 'GET', `/api/live/sessions/${summonRoomId}/state`, {
+    token: approvedToken,
+  });
+  assert.equal(directBannerState.status, 200);
+  assert.equal(directBannerState.data.permissions.isTrainingRoom, true);
+  assert.ok(
+    (directBannerState.data.sessionContext?.roster || []).some(
+      (p) => p.userId === ids.approvedTeacherUser
+    ),
+    '1-tap direct banner entry via GET /state must immediately register teacher attendance'
+  );
+  const directInvStatus = (directBannerState.data.sessionContext?.invitedTeachers || []).find(
+    (i) => i.userId === ids.approvedTeacherUser
+  );
+  assert.equal(directInvStatus?.joined, true);
+
+  // Uninvited pending teacher CANNOT access without invite token
+  const pendingAccessToken = tokenFor(ids.pendingTeacherUser);
+  const uninvitedState = await reqJson(base, 'GET', `/api/live/sessions/${summonRoomId}/state`, {
+    token: pendingAccessToken,
+  });
+  assert.equal(uninvitedState.status, 403);
+
+  // 13. In-Room Summon + 60s Reminder Cooldown
+  const summonInRoom = await reqJson(base, 'POST', `/api/live/sessions/${summonRoomId}/training/invite-teachers`, {
+    token: adminToken,
+    body: { teacherIds: [ids.pendingTeacherUser, ids.approvedTeacherUser], remindExisting: true },
+  });
+  assert.equal(summonInRoom.status, 200);
+  assert.equal(summonInRoom.data.notifiedCount, 1, 'Pending teacher summoned; approved teacher skipped by 60s cooldown');
+  assert.equal(summonInRoom.data.skippedCooldown, 1);
+
+  // 14. Admin evaluates trainee practical readiness -> persists on Teacher.onboardingTraining
+  const teacherEvalDenied = await reqJson(base, 'POST', `/api/live/sessions/${summonRoomId}/training/readiness`, {
+    token: approvedToken,
+    body: { userId: ids.approvedTeacherUser, status: 'ready' },
+  });
+  assert.equal(teacherEvalDenied.status, 403);
+
+  const readinessOk = await reqJson(base, 'POST', `/api/live/sessions/${summonRoomId}/training/readiness`, {
+    token: adminToken,
+    body: { userId: ids.approvedTeacherUser, status: 'ready', note: 'أداء ممتاز على المصحف والسبورة' },
+  });
+  assert.equal(readinessOk.status, 200);
+  assert.equal(teachersByUserId[ids.approvedTeacherUser].onboardingTraining.status, 'ready');
+  assert.ok(teachersByUserId[ids.approvedTeacherUser].onboardingTraining.completedAt);
 });
 
 test('UX & P0 Regression Guards: Practice Host handlers, Hifz Veil anti-spoiler, Mobile WebView end bridge, and Arabic badge stripping', async () => {
@@ -579,4 +755,11 @@ test('UX & P0 Regression Guards: Practice Host handlers, Hifz Veil anti-spoiler,
     const locSrc = fs.readFileSync(path.join(repoRoot, `src/i18n/${loc}.js`), 'utf8');
     assert.doesNotMatch(locSrc, /🫣/, `Found missing-glyph emoji in src/i18n/${loc}.js`);
   }
+
+  // 5. Teacher review dossier serializer must expose onboardingTraining readiness badge data
+  const teachersRouteSrc = fs.readFileSync(path.join(repoRoot, 'backend/routes/teachers.js'), 'utf8');
+  assert.ok(
+    teachersRouteSrc.includes('onboardingTraining: raw.onboardingTraining'),
+    'teacherDossierPayload must expose onboardingTraining for TeacherReviewDossier readiness badge'
+  );
 });

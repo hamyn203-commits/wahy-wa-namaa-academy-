@@ -38,6 +38,7 @@ import TeacherProfileTab from './TeacherProfileTab';
 import TeacherHomeworkPanel from './TeacherHomeworkPanel';
 import TeacherPreClassBriefModal from './TeacherPreClassBriefModal';
 import TeacherRetentionRadarCard from './TeacherRetentionRadarCard';
+import LiveTrainingInviteBanner from './LiveTrainingInviteBanner';
 import TeacherMushafBoardPanel from './TeacherMushafBoardPanel';
 import TeacherRecurringSeriesModal from './TeacherRecurringSeriesModal';
 import { extractClassroomHarvestSummary } from '../../lib/classroomHarvest';
@@ -1650,6 +1651,8 @@ export default function TeacherDashboard() {
                 <AcademyMessenger user={user} initialConversationId={messengerTargetId || searchParams.get('c') || ''} />
               </div>
             )}
+
+            <LiveTrainingInviteBanner />
 
             {tab === 'overview' && (
               <div className="wn-teacher-overview">

@@ -462,6 +462,48 @@ export default function TeacherReviewDossier({
             <span>{approved ? (t360.adminSubtitle || 'Teacher 360 · Administration') : (t360.reviewSubtitle || 'Teacher 360 Review Dossier')}</span>
             <h2 id={titleId}>{teacher?.personalInfo?.fullName || teacher?.user?.name || t360.titleFallback}</h2>
             <p>{teacher?.user?.email || dash} · {teacher?.personalInfo?.phone || dash}</p>
+            {(() => {
+              const ot = teacher?.onboardingTraining || {};
+              const st = ot.status || 'not_started';
+              if (st === 'ready') {
+                return (
+                  <span className="mt-1.5 inline-flex items-center gap-1.5 rounded-full border border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)] px-2.5 py-0.5 text-[11px] font-extrabold text-[var(--wn-badge-emerald-text)]">
+                    <span>✅</span>
+                    <span>
+                      {isRTL
+                        ? `اجتاز التدريب العملي على الغرفة الحية${ot.attendedCount > 0 ? ` (${ot.attendedCount})` : ''}`
+                        : `Passed Live Classroom Onboarding${ot.attendedCount > 0 ? ` (${ot.attendedCount})` : ''}`}
+                    </span>
+                  </span>
+                );
+              }
+              if (st === 'needs_followup') {
+                return (
+                  <span className="mt-1.5 inline-flex items-center gap-1.5 rounded-full border border-[var(--wn-status-warn-border)] bg-[var(--wn-status-warn-bg)] px-2.5 py-0.5 text-[11px] font-extrabold text-[var(--wn-status-warn-text)]">
+                    <span>🟡</span>
+                    <span>{isRTL ? 'يحتاج جلسة تدريبية إضافية على الغرفة الحية' : 'Needs Follow-up Classroom Training'}</span>
+                  </span>
+                );
+              }
+              if (st === 'attended' || (ot.attendedCount || 0) > 0) {
+                return (
+                  <span className="mt-1.5 inline-flex items-center gap-1.5 rounded-full border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] px-2.5 py-0.5 text-[11px] font-bold text-[var(--wn-heading)]">
+                    <span>🎓</span>
+                    <span>
+                      {isRTL
+                        ? `حضر التدريب العملي (${ot.attendedCount || 1}) — بانتظار اعتماد الجاهزية`
+                        : `Attended Training (${ot.attendedCount || 1}) — Awaiting Readiness Sign-off`}
+                    </span>
+                  </span>
+                );
+              }
+              return (
+                <span className="mt-1.5 inline-flex items-center gap-1.5 rounded-full border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] px-2.5 py-0.5 text-[11px] font-bold text-[var(--wn-text-secondary)]">
+                  <span>⏳</span>
+                  <span>{isRTL ? 'لم يحضر التدريب العملي بعد' : 'Has not attended live classroom onboarding yet'}</span>
+                </span>
+              );
+            })()}
           </div>
           <div className="wn-admin-dossier__header-actions flex-wrap">
             {approved && teacher?.isPublic === false ? (
