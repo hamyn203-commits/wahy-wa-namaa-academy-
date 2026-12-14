@@ -90,7 +90,7 @@ const LOCALE_CHROME = {
     trust3Desc: 'تقرير شامل ومخصص بعد الحصة وخطة دراسية مقترحة مجاناً',
     errTrack: 'يرجى اختيار مسار تعليمي',
     errName: 'يرجى إدخال اسم الطالب',
-    errAge: 'يرجى إدخال سن صالح (3-99 سنة)',
+    errAge: 'يرجى إدخال سن صالح (4-99 سنة)',
     errGender: 'يرجى اختيار جنس الطالب',
     errGuardian: 'يرجى إدخال اسم ولي الأمر أو المتواصل',
     errWhatsapp: 'يرجى إدخال رقم واتساب صحيح',
@@ -117,7 +117,7 @@ const LOCALE_CHROME = {
     trust3Desc: 'Receive an individualized evaluation report and study roadmap',
     errTrack: 'Please select a track',
     errName: 'Student name is required',
-    errAge: 'Please enter a valid age (3-99)',
+    errAge: 'Please enter a valid age (4-99)',
     errGender: 'Please select gender',
     errGuardian: 'Contact name is required',
     errWhatsapp: 'Valid WhatsApp number is required',
@@ -892,7 +892,7 @@ export default function FreeTrial() {
 
   const validateDetailsStep = () => {
     const errs = {};
-    if (!formData.age || isNaN(formData.age) || Number(formData.age) < 3 || Number(formData.age) > 99) {
+    if (!formData.age || isNaN(formData.age) || Number(formData.age) < 4 || Number(formData.age) > 99) {
       errs.age = chrome.errAge;
     }
     if (!formData.guardianName.trim()) errs.guardianName = chrome.errGuardian;
@@ -1765,6 +1765,38 @@ export default function FreeTrial() {
                 </div>
 
                 <div className="space-y-3 max-w-md mx-auto">
+                  {Number(formData.age) > 0 && Number(formData.age) < 18 && (
+                    <div className="rounded-2xl border border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)] p-4 text-start space-y-2.5">
+                      <p className="text-sm font-bold text-[var(--wn-heading)]">
+                        {isRTL
+                          ? `👨‍👩‍👧 تابع حصة ${formData.studentName.trim() || 'طفلك'} وتقارير المعلم من حساب الأسرة`
+                          : `👨‍👩‍👧 Follow ${formData.studentName.trim() || 'your child'}'s trial & teacher reports`}
+                      </p>
+                      <p className="text-xs leading-5 text-[var(--wn-text-secondary)]">
+                        {isRTL
+                          ? 'أنشئ حساب ولي الأمر الآن في 20 ثانية بنفس رقم الواتساب — بيانات طفلك جاهزة تلقائياً ولن تعيد كتابتها.'
+                          : 'Create your Family Guardian account in 20 seconds — your WhatsApp and child details are pre-filled automatically.'}
+                      </p>
+                      <Link
+                        to={`${lp('/register/guardian')}?${new URLSearchParams({
+                          guardianName: formData.guardianName.trim(),
+                          phone: buildWhatsAppNumber(),
+                          ...(formData.email.trim() ? { email: formData.email.trim() } : {}),
+                          childName: formData.studentName.trim(),
+                          childAge: String(formData.age || ''),
+                          childGender: sectionGender(formData.section),
+                          childTrack: formData.track || 'foundation',
+                        }).toString()}`}
+                        className="min-h-[44px] w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--wn-heading)] px-4 py-2.5 text-xs md:text-sm font-bold text-[var(--wn-text-inverse)] hover:opacity-95 transition"
+                      >
+                        <ShieldCheck size={17} aria-hidden="true" />
+                        <span>
+                          {isRTL ? 'إنشاء حساب ولي الأمر لمتابعة الطفل' : 'Create Guardian Account to Track Trial'}
+                        </span>
+                      </Link>
+                    </div>
+                  )}
+
                   {SOCIAL_LINKS.whatsapp ? (
                     <button
                       type="button"

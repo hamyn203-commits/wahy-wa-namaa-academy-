@@ -668,16 +668,16 @@ test('Regression: TeacherPermissionsModal i18n/a11y, AdminAuditTab classroom fil
   assert.match(archDoc, /Redis/);
 });
 
-test('Regression: 12/12 classroom components localized across 9 locales, __local-preview DEV-guarded, dead CSS pruned, and startedAtMs idempotent', () => {
+test('Regression: 13/13 classroom components localized across 9 locales, __local-preview DEV-guarded, dead CSS pruned, and startedAtMs idempotent', () => {
   const fs = require('node:fs');
   const path = require('node:path');
   const repoRoot = path.resolve(__dirname, '../..');
   const { ensureClassroomStarted } = require('../services/classroomStateService');
 
-  // 1. All 12 classroom .jsx components import useI18n and have 0 hardcoded Arabic UI string literals
+  // 1. All 13 classroom .jsx components import useI18n and have 0 hardcoded Arabic UI string literals
   const classroomDir = path.join(repoRoot, 'src/components/classroom');
   const jsxFiles = fs.readdirSync(classroomDir).filter((f) => f.endsWith('.jsx'));
-  assert.equal(jsxFiles.length, 12, `Expected 12 classroom .jsx components, found ${jsxFiles.length}`);
+  assert.equal(jsxFiles.length, 13, `Expected 13 classroom .jsx components, found ${jsxFiles.length}`);
 
   for (const file of jsxFiles) {
     const raw = fs.readFileSync(path.join(classroomDir, file), 'utf8');
@@ -693,7 +693,7 @@ test('Regression: 12/12 classroom components localized across 9 locales, __local
     );
   }
 
-  // 2. All 9 locale dictionaries define all 10 live classroom sub-namespaces
+  // 2. All 9 locale dictionaries define all 11 live classroom sub-namespaces
   const requiredNamespaces = [
     'permissions',
     'dock',
@@ -705,6 +705,7 @@ test('Regression: 12/12 classroom components localized across 9 locales, __local
     'gameArena',
     'whiteboard',
     'tajweedLab',
+    'trainingRoom',
   ];
   for (const loc of ['ar', 'en', 'fr', 'de', 'tr', 'ur', 'id', 'ms', 'ku']) {
     const locSrc = fs.readFileSync(path.join(repoRoot, `src/i18n/${loc}.js`), 'utf8');

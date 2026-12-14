@@ -145,4 +145,37 @@ async function handleAnalyticsRetention(req, res) {
 router.get('/analytics-retention', handleAnalyticsRetention);
 router.post('/analytics-retention', handleAnalyticsRetention);
 
+/**
+ * Managed-children age-18 graduation sweep.
+ * Transitions any managed child who has reached age 18 into an independent adult
+ * student account, revoking child tablet credentials and transferring consent.
+ */
+async function handleManagedChildrenGraduation(req, res) {
+  const secret = process.env.CRON_SECRET;
+  const supplied = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+
+  if (process.env.NODE_ENV === 'production' && isWeakProductionSecret(secret)) {
+    return res.status(503).json({ error: 'Scheduler secret is not securely configured' });
+  }
+  if (!secret || !supplied || !safeEqual(secret, supplied)) {
+    return res.status(401).json({ error: 'Unauthorized' });
+  }
+
+  const dryRun = String(req.query.dryRun || '').toLowerCase() === 'true';
+  try {
+    const connected = await connectDB();
+    if (!connected) return res.status(503).json({ error: 'Database unavailable' });
+
+    const { graduateAdultManagedChildren } = require('../services/managedChildren');
+    const summary = await graduateAdultManagedChildren({ dryRun });
+    return res.json({ success: true, ranAt: new Date().toISOString(), summary });
+  } catch (error) {
+    console.error('Managed children graduation cron failed:', error.message);
+    return res.status(500).json({ error: 'Managed children graduation job failed' });
+  }
+}
+
+router.get('/managed-children-graduation', handleManagedChildrenGraduation);
+router.post('/managed-children-graduation', handleManagedChildrenGraduation);
+
 module.exports = router;

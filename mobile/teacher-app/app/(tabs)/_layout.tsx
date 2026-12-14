@@ -1,30 +1,43 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { AppState, Platform, StyleSheet, View } from 'react-native';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, AppState, StyleSheet, View } from 'react-native';
 import { Redirect, Tabs } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BookOpenCheck, CalendarClock, Home, LayoutGrid, MessageCircle, Users } from 'lucide-react-native';
 import { useAuth } from '../../src/context/AuthContext';
 import { useTheme } from '../../src/context/ThemeContext';
 import { useI18n } from '../../src/i18n/I18nProvider';
 import { api } from '../../src/lib/api';
 import { TeacherApprovalGate } from '../../src/components/TeacherApprovalGate';
+import { OfflineSyncBanner } from '../../src/components/OfflineSyncBanner';
 import { colors, fonts, radius, shadows } from '../../src/theme/tokens';
 
-function TabIconWrap({ focused, children }: { focused: boolean; children: React.ReactNode }) {
+function TabIconWrap({
+  focused,
+  activeBg,
+  children,
+}: {
+  focused: boolean;
+  activeBg: string;
+  children: React.ReactNode;
+}) {
   return (
-    <View style={[styles.iconPill, focused && styles.iconPillActive]}>
+    <View style={[styles.iconPill, focused && { backgroundColor: activeBg }]}>
       {children}
     </View>
   );
 }
 
 export default function TeacherTabsLayout() {
+  const insets = useSafeAreaInsets();
   const { isAuthenticated, isApprovedTeacher, loading } = useAuth();
   const { palette } = useTheme();
   const { t } = useI18n();
   const [unreadChatCount, setUnreadChatCount] = useState(0);
+  const appStateRef = useRef(AppState.currentState);
 
   const refreshUnread = useCallback(async () => {
     if (!isAuthenticated || !isApprovedTeacher) return;
+    if (appStateRef.current !== 'active') return;
     try {
       const res = await api.get<{ totalUnread?: number }>('/api/chat/unread-count', { auth: true });
       setUnreadChatCount(Math.max(0, Number(res?.totalUnread || 0)));
@@ -36,9 +49,10 @@ export default function TeacherTabsLayout() {
   useEffect(() => {
     if (!isAuthenticated || !isApprovedTeacher) return undefined;
     void refreshUnread();
-    const timer = setInterval(() => void refreshUnread(), 12000);
-    const sub = AppState.addEventListener('change', (s) => {
-      if (s === 'active') void refreshUnread();
+    const timer = setInterval(() => void refreshUnread(), 15000);
+    const sub = AppState.addEventListener('change', (nextState) => {
+      appStateRef.current = nextState;
+      if (nextState === 'active') void refreshUnread();
     });
     return () => {
       clearInterval(timer);
@@ -46,16 +60,28 @@ export default function TeacherTabsLayout() {
     };
   }, [isAuthenticated, isApprovedTeacher, refreshUnread]);
 
-  if (!loading && !isAuthenticated) {
+  if (loading) {
+    return (
+      <View style={[styles.center, { backgroundColor: palette.bg }]}>
+        <ActivityIndicator size="large" color={palette.emerald} />
+      </View>
+    );
+  }
+
+  if (!isAuthenticated) {
     return <Redirect href="/(auth)/login" />;
   }
 
-  if (!loading && isAuthenticated && !isApprovedTeacher) {
+  if (!isApprovedTeacher) {
     return <TeacherApprovalGate />;
   }
 
+  const bottomPad = Math.max(8, insets.bottom);
+
   return (
-    <Tabs
+    <View style={{ flex: 1 }}>
+      <OfflineSyncBanner />
+      <Tabs
       screenOptions={{
         headerShown: false,
         tabBarActiveTintColor: palette.emerald,
@@ -64,16 +90,17 @@ export default function TeacherTabsLayout() {
           backgroundColor: palette.surface,
           borderTopWidth: 1,
           borderTopColor: palette.border,
-          height: Platform.OS === 'ios' ? 84 : 70,
-          paddingBottom: Platform.OS === 'ios' ? 22 : 10,
-          paddingTop: 8,
+          height: 58 + bottomPad,
+          paddingBottom: bottomPad,
+          paddingTop: 6,
           ...shadows.tabBar,
         },
         tabBarLabelStyle: {
-          fontSize: 11,
+          fontSize: 10,
           fontFamily: fonts.bold,
-          marginTop: 2,
+          marginTop: 1,
         },
+        tabBarAllowFontScaling: false,
       }}
     >
       <Tabs.Screen
@@ -81,8 +108,8 @@ export default function TeacherTabsLayout() {
         options={{
           title: t.tabs.home,
           tabBarIcon: ({ color, focused }) => (
-            <TabIconWrap focused={focused}>
-              <Home size={20} color={color} strokeWidth={focused ? 2.4 : 2} />
+            <TabIconWrap focused={focused} activeBg={palette.emeraldSoft}>
+              <Home size={19} color={color} strokeWidth={focused ? 2.4 : 2} />
             </TabIconWrap>
           ),
         }}
@@ -92,8 +119,8 @@ export default function TeacherTabsLayout() {
         options={{
           title: t.tabs.sessions,
           tabBarIcon: ({ color, focused }) => (
-            <TabIconWrap focused={focused}>
-              <CalendarClock size={20} color={color} strokeWidth={focused ? 2.4 : 2} />
+            <TabIconWrap focused={focused} activeBg={palette.emeraldSoft}>
+              <CalendarClock size={19} color={color} strokeWidth={focused ? 2.4 : 2} />
             </TabIconWrap>
           ),
         }}
@@ -110,8 +137,8 @@ export default function TeacherTabsLayout() {
             fontSize: 10,
           },
           tabBarIcon: ({ color, focused }) => (
-            <TabIconWrap focused={focused}>
-              <MessageCircle size={20} color={color} strokeWidth={focused ? 2.4 : 2} />
+            <TabIconWrap focused={focused} activeBg={palette.emeraldSoft}>
+              <MessageCircle size={19} color={color} strokeWidth={focused ? 2.4 : 2} />
             </TabIconWrap>
           ),
         }}
@@ -121,8 +148,8 @@ export default function TeacherTabsLayout() {
         options={{
           title: t.tabs.students,
           tabBarIcon: ({ color, focused }) => (
-            <TabIconWrap focused={focused}>
-              <Users size={20} color={color} strokeWidth={focused ? 2.4 : 2} />
+            <TabIconWrap focused={focused} activeBg={palette.emeraldSoft}>
+              <Users size={19} color={color} strokeWidth={focused ? 2.4 : 2} />
             </TabIconWrap>
           ),
         }}
@@ -132,8 +159,8 @@ export default function TeacherTabsLayout() {
         options={{
           title: t.tabs.homework,
           tabBarIcon: ({ color, focused }) => (
-            <TabIconWrap focused={focused}>
-              <BookOpenCheck size={20} color={color} strokeWidth={focused ? 2.4 : 2} />
+            <TabIconWrap focused={focused} activeBg={palette.emeraldSoft}>
+              <BookOpenCheck size={19} color={color} strokeWidth={focused ? 2.4 : 2} />
             </TabIconWrap>
           ),
         }}
@@ -143,25 +170,28 @@ export default function TeacherTabsLayout() {
         options={{
           title: t.tabs.more,
           tabBarIcon: ({ color, focused }) => (
-            <TabIconWrap focused={focused}>
-              <LayoutGrid size={20} color={color} strokeWidth={focused ? 2.4 : 2} />
+            <TabIconWrap focused={focused} activeBg={palette.emeraldSoft}>
+              <LayoutGrid size={19} color={color} strokeWidth={focused ? 2.4 : 2} />
             </TabIconWrap>
           ),
         }}
       />
     </Tabs>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  iconPill: {
-    width: 44,
-    height: 30,
-    borderRadius: radius.pill,
+  center: {
+    flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  iconPillActive: {
-    backgroundColor: colors.emeraldSoft,
+  iconPill: {
+    width: 38,
+    height: 28,
+    borderRadius: radius.pill,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
 });

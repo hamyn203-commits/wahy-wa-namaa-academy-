@@ -35,6 +35,17 @@ function amount(payment) {
  * with a raw English error the admin cannot act on.
  */
 function expectedPayment(payment) {
+  const bundleSubs = Array.isArray(payment?.bundleSubscriptions) ? payment.bundleSubscriptions : [];
+  if (payment?.kind === 'subscription' && bundleSubs.length > 1) {
+    const sumMinor = bundleSubs.reduce((sum, sub) => sum + (Number(sub?.totalAmountMinor) || 0), 0);
+    if (Number.isFinite(sumMinor) && sumMinor > 0) {
+      return {
+        minor: sumMinor,
+        currency: bundleSubs[0]?.currency || payment.currency,
+        source: 'family_bundle',
+      };
+    }
+  }
   const subscription = payment?.subscription;
   if (payment?.kind === 'subscription' && subscription && Number.isFinite(Number(subscription.totalAmountMinor))) {
     return {
@@ -773,6 +784,11 @@ export default function AdminPayments() {
               const isSubmittedByGuardian = Boolean(
                 submitter?._id && String(submitter._id) !== String(payment.student?._id || '')
               );
+              const bundleSubs = Array.isArray(payment.bundleSubscriptions) ? payment.bundleSubscriptions : [];
+              const isFamilyBundle = Boolean(payment.familyBundleId && bundleSubs.length > 1);
+              const bundleSiblingNames = isFamilyBundle
+                ? bundleSubs.map((s) => s?.student?.name).filter(Boolean)
+                : [];
               const waUrl = whatsappHref(
                 submitter?.phone || payment.student?.whatsappPhone || payment.student?.phone
               );
@@ -796,6 +812,11 @@ export default function AdminPayments() {
                         <span className="rounded-full bg-[var(--wn-surface-soft)] border border-[var(--wn-border)] px-2.5 py-0.5 text-xs font-semibold text-[var(--wn-text-secondary)]">
                           {payment.kind === 'subscription' ? (isRTL ? 'اشتراك باقة' : 'Subscription') : (isRTL ? 'دورة مسجلة' : 'Course')}
                         </span>
+                        {isFamilyBundle ? (
+                          <span className="rounded-full bg-[var(--wn-emerald-soft)] border border-[var(--wn-border-mint)] px-2.5 py-0.5 text-xs font-bold text-[var(--wn-badge-emerald-text)]">
+                            {isRTL ? `باقة عيلة (${bundleSubs.length} إخوة)` : `Family Bundle (${bundleSubs.length} siblings)`}
+                          </span>
+                        ) : null}
                       </div>
 
                       <p className="text-sm text-[var(--wn-text-secondary)]">
@@ -847,6 +868,19 @@ export default function AdminPayments() {
 
                       {payment.kind === 'subscription' ? (
                         <div className="text-xs text-[var(--wn-text-secondary)] space-y-1 rounded-lg bg-[var(--wn-surface-soft)] border border-[var(--wn-border)] p-3 my-2">
+                          {isFamilyBundle ? (
+                            <p>
+                              <strong className="text-[var(--wn-badge-emerald-text)]">
+                                {isRTL ? 'الإخوة المشمولون: ' : 'Included siblings: '}
+                              </strong>
+                              <span className="font-semibold text-[var(--wn-heading)]">
+                                {bundleSiblingNames.length > 0 ? bundleSiblingNames.join(' + ') : `${bundleSubs.length}`}
+                              </span>
+                              <span className="font-mono text-[var(--wn-text-tertiary)] ms-2">
+                                #{String(payment.familyBundleId).slice(-6)}
+                              </span>
+                            </p>
+                          ) : null}
                           {payment.subscription?.renewalOf ? (
                             <p><strong className="text-[var(--wn-emerald)]">{pa.card.renewalBadge}</strong></p>
                           ) : null}

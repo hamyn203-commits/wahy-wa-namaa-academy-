@@ -45,7 +45,7 @@ function GuardLoader({ label }) {
 }
 
 export default function ProtectedRoute({ children, roles = [] }) {
-  const { user, isAuthenticated, isLoading } = useAuth();
+  const { user, isAuthenticated, isLoading, manualLogoutTarget } = useAuth();
   const { locale: uiLocale, t } = useI18n();
   const location = useLocation();
   const { locale: paramLocale } = useParams();
@@ -63,9 +63,19 @@ export default function ProtectedRoute({ children, roles = [] }) {
     />
   );
 
+  const isTrainingInviteEntry =
+    /(?:^|\/)live\/training_[^/]+$/i.test(location.pathname)
+    && Boolean(new URLSearchParams(location.search).get('invite'));
+
   if (isLoading) return <>{noindexHead}<GuardLoader label={loadingLabel} /></>;
 
   if (!isAuthenticated || !user) {
+    if (isTrainingInviteEntry) {
+      return <>{noindexHead}{children}</>;
+    }
+    if (manualLogoutTarget !== null) {
+      return <Navigate to={manualLogoutTarget || loginPathForLocale(activeLocale)} replace />;
+    }
     const redirect = encodeURIComponent(`${location.pathname}${location.search}${location.hash}`);
     return <Navigate to={`${loginPathForLocale(activeLocale)}?redirect=${redirect}`} replace />;
   }

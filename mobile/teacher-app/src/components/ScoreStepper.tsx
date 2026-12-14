@@ -1,5 +1,6 @@
 import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { useTheme } from '../context/ThemeContext';
 import { colors, fonts, radius, spacing } from '../theme/tokens';
 
 interface ScoreStepperProps {
@@ -12,11 +13,13 @@ interface ScoreStepperProps {
 const SCORES = [1, 2, 3, 4, 5] as const;
 
 export function ScoreStepper({ label, value, onChange, isRTL = true }: ScoreStepperProps) {
+  const { palette } = useTheme();
+
   return (
     <View style={styles.wrap}>
       <View style={[styles.header, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-        <Text style={styles.label}>{label}</Text>
-        <Text style={styles.badge}>{value} / 5</Text>
+        <Text style={[styles.label, { color: palette.text }]}>{label}</Text>
+        <Text style={[styles.badge, { color: palette.emerald }]}>{value} / 5</Text>
       </View>
       <View style={[styles.row, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
         {SCORES.map((num) => {
@@ -25,10 +28,23 @@ export function ScoreStepper({ label, value, onChange, isRTL = true }: ScoreStep
             <Pressable
               key={num}
               onPress={() => onChange(num)}
-              style={[styles.pill, active && styles.pillActive]}
+              style={[
+                styles.pill,
+                { backgroundColor: palette.surfaceAlt, borderColor: palette.border },
+                active && styles.pillActive,
+              ]}
               accessibilityRole="button"
+              accessibilityLabel={`${label}: ${num}`}
             >
-              <Text style={[styles.pillText, active && styles.pillTextActive]}>{num}</Text>
+              <Text
+                style={[
+                  styles.pillText,
+                  { color: palette.textSecondary },
+                  active && styles.pillTextActive,
+                ]}
+              >
+                {num}
+              </Text>
             </Pressable>
           );
         })}
@@ -43,21 +59,17 @@ const styles = StyleSheet.create({
   label: {
     fontSize: 13,
     fontFamily: fonts.bold,
-    color: colors.textPrimary,
   },
   badge: {
     fontSize: 12,
     fontFamily: fonts.extraBold,
-    color: colors.emerald,
   },
   row: { gap: spacing.xs },
   pill: {
     flex: 1,
-    minHeight: 42,
+    minHeight: 44,
     borderRadius: radius.sm,
     borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.ivory,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -68,7 +80,6 @@ const styles = StyleSheet.create({
   pillText: {
     fontSize: 14,
     fontFamily: fonts.bold,
-    color: colors.textSecondary,
   },
   pillTextActive: {
     color: colors.white,

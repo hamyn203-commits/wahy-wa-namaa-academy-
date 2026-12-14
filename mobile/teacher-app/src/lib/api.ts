@@ -1,5 +1,7 @@
 import * as FileSystem from 'expo-file-system';
+import { ensureMediaCacheDir } from './cache';
 import { API_BASE_URL, APP_AUDIENCE, APP_VERSION, CLIENT_PLATFORM, SITE_URL } from './config';
+import { resolveAudioFileExtension } from './contracts';
 import { secureStorage } from './secureStorage';
 
 const BASE64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
@@ -37,9 +39,17 @@ function isJwtExpiringSoon(token: string | null | undefined, bufferSeconds = 180
   }
 }
 
+const AUTHORITATIVE_FORBIDDEN_CODES = new Set([
+  'ACCOUNT_DEACTIVATED',
+  'TEACHER_SUSPENDED',
+  'TEACHER_REJECTED',
+  'TEACHER_NOT_APPROVED',
+  'TEACHER_ACCOUNT_DISABLED',
+]);
+
 function isAuthoritativeSessionForbidden(data: Record<string, unknown>): boolean {
   const code = typeof data.code === 'string' ? data.code : '';
-  return code === 'ACCOUNT_DEACTIVATED' || code.startsWith('TEACHER_');
+  return AUTHORITATIVE_FORBIDDEN_CODES.has(code);
 }
 
 export class ApiError extends Error {
@@ -69,6 +79,7 @@ class TeacherApiClient {
   private accessToken: string | null = null;
   private refreshToken: string | null = null;
   private lastRefreshAt = 0;
+  private sessionEpoch = 0;
   private onUnauthorized: (() => void) | null = null;
   private refreshInFlight: Promise<string | null> | null = null;
 
@@ -85,9 +96,11 @@ class TeacherApiClient {
   }
 
   clearTokensInMemory() {
+    this.sessionEpoch += 1;
     this.accessToken = null;
     this.refreshToken = null;
     this.lastRefreshAt = 0;
+    this.refreshInFlight = null;
   }
 
   setUnauthorizedHandler(handler: (() => void) | null) {
@@ -137,6 +150,8 @@ class TeacherApiClient {
       return this.accessToken;
     }
 
+    const startEpoch = this.sessionEpoch;
+
     const runner = (async (): Promise<string | null> => {
       const storedRefresh = this.refreshToken || (await secureStorage.getRefreshToken());
       if (!storedRefresh) {
@@ -156,6 +171,11 @@ class TeacherApiClient {
         });
 
         const data = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+
+        // If clearTokensInMemory / logout occurred while refresh was in flight, discard result.
+        if (this.sessionEpoch !== startEpoch) {
+          return null;
+        }
 
         if (response.ok && typeof data.accessToken === 'string' && data.accessToken) {
           this.accessToken = data.accessToken;
@@ -258,13 +278,13 @@ class TeacherApiClient {
 
       const data = (await response.json().catch(() => ({}))) as Record<string, unknown>;
 
-      const isPasswordMismatch401 =
-        response.status === 401
-        && path === '/api/auth/change-password'
-        && typeof data.error === 'string'
-        && /current password/i.test(data.error);
+      if (auth && response.status === 403 && isAuthoritativeSessionForbidden(data)) {
+        this.clearTokensInMemory();
+        await secureStorage.clearAuthTokens();
+        this.onUnauthorized?.();
+      }
 
-      if (auth && response.status === 401 && !isPasswordMismatch401) {
+      if (auth && response.status === 401) {
         if (!_retried) {
           if (this.accessToken && this.accessToken !== token && !isJwtExpiringSoon(this.accessToken, 15)) {
             return this.request<T>(path, { ...options, _retried: true });
@@ -367,9 +387,15 @@ class TeacherApiClient {
   }
 
   /**
-   * Downloads an authenticated private audio/media file to local cache so expo-av can play it reliably.
+   * Downloads an authenticated private audio/media file to an isolated, wipe-on-logout cache directory.
+   * Reuses stable key cache when `cacheKey` is supplied and respects Content-Type extension for expo-av decoding.
    */
-  async downloadAuthenticatedFile(path: string, filename: string, _retried = false): Promise<string> {
+  async downloadAuthenticatedFile(
+    path: string,
+    filename: string,
+    _retried = false,
+    cacheKey?: string
+  ): Promise<string> {
     if (!path.startsWith('/') || path.startsWith('//')) {
       throw new ApiError('Invalid API path', 400, { code: 'INVALID_API_PATH' });
     }
@@ -377,27 +403,64 @@ class TeacherApiClient {
     if (!token) {
       throw new ApiError('يرجى تسجيل الدخول مجدداً', 401, { code: 'UNAUTHORIZED' });
     }
+
+    const mediaDir = await ensureMediaCacheDir();
     const safeName = filename.replace(/[^a-zA-Z0-9._-]/g, '_');
-    const localUri = `${FileSystem.cacheDirectory || ''}${Date.now()}-${safeName}`;
-    const result = await FileSystem.downloadAsync(`${API_BASE_URL}${path}`, localUri, {
+    const tempUri = `${mediaDir}${cacheKey ? `${cacheKey.replace(/[^a-zA-Z0-9._-]/g, '_')}-` : `${Date.now()}-`}${safeName}`;
+
+    if (cacheKey) {
+      const existing = await FileSystem.getInfoAsync(tempUri).catch(() => null);
+      if (existing?.exists && 'size' in existing && Number(existing.size || 0) > 100) {
+        return tempUri;
+      }
+    }
+
+    const result = await FileSystem.downloadAsync(`${API_BASE_URL}${path}`, tempUri, {
       headers: {
         Authorization: `Bearer ${token}`,
         Origin: SITE_URL,
         'X-Client-Platform': CLIENT_PLATFORM,
+        'X-App-Audience': APP_AUDIENCE,
+        'X-App-Version': APP_VERSION,
       },
     });
+
     if (result.status === 401 && !_retried) {
+      await FileSystem.deleteAsync(tempUri, { idempotent: true }).catch(() => {});
       const freshToken =
         this.accessToken && this.accessToken !== token && !isJwtExpiringSoon(this.accessToken, 15)
           ? this.accessToken
           : await this.refreshAccessToken();
       if (freshToken) {
-        return this.downloadAuthenticatedFile(path, filename, true);
+        return this.downloadAuthenticatedFile(path, filename, true, cacheKey);
       }
+      this.onUnauthorized?.();
     }
+
     if (result.status < 200 || result.status >= 300) {
+      await FileSystem.deleteAsync(tempUri, { idempotent: true }).catch(() => {});
       throw new ApiError('تعذر تحميل الملف الصوتي', result.status);
     }
+
+    // Align local extension with actual server Content-Type for audio so iOS/Android expo-av decodes .webm/.wav/.mp3 accurately.
+    const respHeaders = result.headers || {};
+    const contentType = String(respHeaders['content-type'] || respHeaders['Content-Type'] || '').toLowerCase();
+    const isAudioFile =
+      contentType.startsWith('audio/')
+      || (!contentType && /\.(m4a|mp3|wav|ogg|webm|aac)$/i.test(safeName));
+    if (isAudioFile) {
+      const properExt = resolveAudioFileExtension(contentType, safeName);
+      if (properExt && !tempUri.toLowerCase().endsWith(properExt)) {
+        const renamedUri = `${tempUri.replace(/\.[^./]+$/, '')}${properExt}`;
+        try {
+          await FileSystem.moveAsync({ from: tempUri, to: renamedUri });
+          return renamedUri;
+        } catch {
+          return result.uri;
+        }
+      }
+    }
+
     return result.uri;
   }
 
@@ -428,7 +491,7 @@ export async function trackMobileAppVisit(screenPath: string): Promise<void> {
   try {
     await api.post('/api/analytics/visit', {
       path: screenPath,
-      platform: CLIENT_PLATFORM === 'web' ? 'android' : CLIENT_PLATFORM,
+      platform: CLIENT_PLATFORM,
       deviceType: 'mobile',
       appVersion: APP_VERSION,
       source: 'mobile_app',

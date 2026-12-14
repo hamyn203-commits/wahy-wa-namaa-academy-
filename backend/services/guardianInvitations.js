@@ -31,21 +31,35 @@ async function notifyMatchingGuardian({ normalizedPhone, rawPhone, invitation, s
       { phoneNormalized: normalizedPhone },
       ...(rawPhone ? [{ phone: rawPhone }] : []),
     ],
-  }).select('_id');
+  }).select('_id phoneVerified');
 
-  const ids = [...new Set(candidates.map((candidate) => String(candidate._id)))];
-  if (ids.length !== 1) return;
+  const uniqueById = new Map();
+  for (const candidate of candidates || []) {
+    if (candidate?._id) uniqueById.set(String(candidate._id), candidate);
+  }
+  if (uniqueById.size !== 1) return;
 
-  await notifyUser(ids[0], {
+  const [guardianId, guardianUser] = Array.from(uniqueById.entries())[0];
+  const phoneVerified = guardianUser?.phoneVerified === true;
+
+  await notifyUser(guardianId, {
     type: 'system',
     title: { ar: 'طلب ربط ابن جديد', en: 'New child link request' },
-    message: {
-      ar: `${studentName || 'طالب'} استخدم رقمك كولي أمر. راجع الطلب من بوابة ولي الأمر.`,
-      en: `${studentName || 'A student'} used your phone as a guardian. Review the request in the guardian portal.`,
-    },
+    message: phoneVerified
+      ? {
+          ar: `${studentName || 'طالب'} استخدم رقمك كولي أمر. راجع الطلب من بوابة ولي الأمر.`,
+          en: `${studentName || 'A student'} used your phone as a guardian. Review the request in the guardian portal.`,
+        }
+      : {
+          ar: `${studentName || 'طالب'} طلب ربط حسابه بك كولي أمر. اطلب كود الربط المباشر من حساب الطالب وأدخله في بوابة ولي الأمر لإتمام الربط بأمان.`,
+          en: `${studentName || 'A student'} requested to link their account to you. Ask them for their direct link code and enter it in the guardian portal to confirm safely.`,
+        },
     data: {
       actionUrl: '/guardian/dashboard',
-      metadata: { guardianInvitationId: String(invitation._id) },
+      metadata: {
+        guardianInvitationId: String(invitation._id),
+        requiresCode: !phoneVerified,
+      },
     },
     priority: 'high',
   });

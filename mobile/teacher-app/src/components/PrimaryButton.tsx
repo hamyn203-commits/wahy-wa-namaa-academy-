@@ -1,5 +1,7 @@
 import React, { ReactNode } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View, ViewStyle } from 'react-native';
+import { useTheme } from '../context/ThemeContext';
+import { useI18n } from '../i18n/I18nProvider';
 import { colors, fonts, radius, shadows, spacing, TOUCH_MIN } from '../theme/tokens';
 
 interface PrimaryButtonProps {
@@ -21,7 +23,40 @@ export function PrimaryButton({
   icon,
   style,
 }: PrimaryButtonProps) {
+  const { palette, isDark } = useTheme();
+  const { isRTL } = useI18n();
   const isDisabled = disabled || loading;
+
+  const variantBg: ViewStyle =
+    variant === 'primary'
+      ? styles.primary
+      : variant === 'gold'
+        ? styles.gold
+        : variant === 'secondary'
+          ? { backgroundColor: palette.emeraldSoft, borderWidth: 1, borderColor: isDark ? palette.border : colors.borderMint }
+          : variant === 'danger'
+            ? { backgroundColor: isDark ? '#3B181B' : colors.dangerSoft, borderWidth: 1, borderColor: isDark ? '#7F1D1D' : '#F3B8B2' }
+            : { backgroundColor: 'transparent', borderWidth: 1, borderColor: palette.border };
+
+  const labelColor =
+    variant === 'primary'
+      ? colors.textInverse
+      : variant === 'gold'
+        ? colors.emeraldDeep
+        : variant === 'danger'
+          ? colors.danger
+          : variant === 'secondary'
+            ? (isDark ? palette.text : colors.emeraldDark)
+            : (isDark ? palette.text : colors.emeraldDark);
+
+  const spinnerColor =
+    variant === 'danger'
+      ? colors.danger
+      : variant === 'secondary' || variant === 'ghost'
+        ? palette.emerald
+        : variant === 'gold'
+          ? colors.emeraldDeep
+          : colors.textInverse;
 
   return (
     <Pressable
@@ -31,7 +66,7 @@ export function PrimaryButton({
       accessibilityState={{ disabled: isDisabled, busy: loading }}
       style={({ pressed }) => [
         styles.base,
-        styles[variant],
+        variantBg,
         variant === 'primary' && shadows.card,
         variant === 'gold' && shadows.gold,
         pressed && !isDisabled && styles.pressed,
@@ -40,14 +75,11 @@ export function PrimaryButton({
       ]}
     >
       {loading ? (
-        <ActivityIndicator
-          size="small"
-          color={variant === 'secondary' || variant === 'ghost' || variant === 'danger' ? colors.emerald : colors.textInverse}
-        />
+        <ActivityIndicator size="small" color={spinnerColor} />
       ) : (
-        <View style={styles.inner}>
+        <View style={[styles.inner, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
           {icon}
-          <Text style={[styles.label, styles[`${variant}Label`]]}>{label}</Text>
+          <Text style={[styles.label, { color: labelColor }]}>{label}</Text>
         </View>
       )}
     </Pressable>
@@ -65,7 +97,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
   },
   inner: {
-    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: spacing.sm,
@@ -73,23 +104,8 @@ const styles = StyleSheet.create({
   primary: {
     backgroundColor: colors.emerald,
   },
-  secondary: {
-    backgroundColor: colors.emeraldSoft,
-    borderWidth: 1,
-    borderColor: colors.borderMint,
-  },
   gold: {
     backgroundColor: colors.gold,
-  },
-  danger: {
-    backgroundColor: colors.dangerSoft,
-    borderWidth: 1,
-    borderColor: '#F3B8B2',
-  },
-  ghost: {
-    backgroundColor: 'transparent',
-    borderWidth: 1,
-    borderColor: colors.borderStrong,
   },
   pressed: {
     opacity: 0.86,
@@ -102,20 +118,5 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontFamily: fonts.bold,
     textAlign: 'center',
-  },
-  primaryLabel: {
-    color: colors.textInverse,
-  },
-  secondaryLabel: {
-    color: colors.emeraldDark,
-  },
-  goldLabel: {
-    color: colors.emeraldDeep,
-  },
-  dangerLabel: {
-    color: colors.danger,
-  },
-  ghostLabel: {
-    color: colors.emeraldDark,
   },
 });

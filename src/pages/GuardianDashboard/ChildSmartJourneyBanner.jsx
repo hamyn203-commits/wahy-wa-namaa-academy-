@@ -10,67 +10,8 @@ import {
   Upload,
 } from 'lucide-react';
 import { localizedPath } from '../../lib/locale';
-
-const COPY = {
-  ar: {
-    bookTrial: 'احجز حصة تحديد المستوى المجانية لـ {name} الآن',
-    bookTrialDesc: 'بضغطة واحدة — بدون كتابة البيانات من جديد. سنرتب لك معلمًا مناسبًا حسب عمر الطفل ومساره.',
-    bookTrialCta: 'احجز الحصة التجريبية',
-    waitTrial: 'طلب التجربة في انتظار التنسيق',
-    waitTrialDesc: 'استلمنا طلب {name}. سيتواصل معك فريق الأكاديمية عبر واتساب لتأكيد الموعد.',
-    joinTrial: 'حان وقت الحصة التجريبية لـ {name}',
-    joinTrialDesc: 'افتح القاعة المباشرة باسم الطفل لتسميع ما تيسر مع المعلم.',
-    joinTrialCta: 'فتح قاعة التجربة',
-    choosePlan: 'اختر باقة {name} وابدأ الرحلة رسميًا',
-    choosePlanDesc: 'شاهد توصية الشيخ بعد التجربة، ثم اختر الباقة المناسبة واضمن مقعد الطفل.',
-    choosePlanCta: 'عرض الباقات',
-    uploadReceipt: 'الاشتراك بانتظار إيصال التحويل',
-    uploadReceiptDesc: 'ارفع صورة الإيصال ليعتمده فريق المالية ويُسكَّن الطفل في حلقته.',
-    uploadReceiptCta: 'رفع الإيصال',
-    awaitReview: 'إيصال {name} قيد المراجعة',
-    awaitReviewDesc: 'لا يلزم أي إجراء الآن. سيصلك إشعار فور اعتماد الدفعة وتسكين الطفل.',
-    joinSession: 'حصة {name} على وشك البدء',
-    joinSessionDesc: 'ادخل باسم الطفل بالصوت والكاميرا من هذا الجهاز، أو تابع بصمت من هاتف آخر.',
-    joinSessionCta: 'بدء الحصة باسم الطفل',
-    submitHomework: 'مطلوب تسليم واجب {name}',
-    submitHomeworkDesc: 'سجّل تسميع الطفل من هنا مباشرة وأرسله للمعلم بضغطة واحدة.',
-    submitHomeworkCta: 'الذهاب إلى الواجبات',
-    awaitFeedback: 'واجب {name} عند المعلم للتصحيح',
-    awaitFeedbackDesc: 'سيظهر تقييم المعلم وملاحظاته فور اعتماده.',
-    allSet: '{name} في المسار الصحيح',
-    allSetDesc: 'لا توجد خطوات معلقة الآن. نتمنى لك وله رحلة موفقة.',
-    settingsCta: 'إعدادات الطفل ودخول التابلت',
-  },
-  en: {
-    bookTrial: "Book {name}'s free placement trial now",
-    bookTrialDesc: 'One tap — no re-entering data. We will match a suitable teacher to the child age and track.',
-    bookTrialCta: 'Book the trial lesson',
-    waitTrial: 'The trial request is awaiting coordination',
-    waitTrialDesc: "We received {name}'s request. The academy team will confirm the time on WhatsApp.",
-    joinTrial: "It's {name}'s trial lesson time",
-    joinTrialDesc: 'Open the live room as the child to recite with the teacher.',
-    joinTrialCta: 'Open the trial room',
-    choosePlan: "Choose {name}'s plan and start the journey",
-    choosePlanDesc: "Review the teacher's recommendation after the trial, then pick the plan that fits.",
-    choosePlanCta: 'View plans',
-    uploadReceipt: 'The subscription is awaiting the transfer receipt',
-    uploadReceiptDesc: 'Upload the receipt so finance can approve it and seat the child in the circle.',
-    uploadReceiptCta: 'Upload receipt',
-    awaitReview: "{name}'s receipt is under review",
-    awaitReviewDesc: 'No action needed now. You will be notified once the payment is approved and the child is placed.',
-    joinSession: "{name}'s lesson is about to start",
-    joinSessionDesc: 'Join as the child with mic and camera from this device, or watch silently from another phone.',
-    joinSessionCta: 'Start the lesson as the child',
-    submitHomework: "{name}'s homework is due",
-    submitHomeworkDesc: "Record the child's recitation here and send it to the teacher in one tap.",
-    submitHomeworkCta: 'Go to homework',
-    awaitFeedback: "{name}'s homework is with the teacher",
-    awaitFeedbackDesc: "The teacher's evaluation and notes will appear once approved.",
-    allSet: '{name} is on track',
-    allSetDesc: 'Nothing pending right now. Have a blessed journey.',
-    settingsCta: 'Child settings & tablet access',
-  },
-};
+import { useI18n } from '../../i18n';
+import { getFamilyPortalCopy } from '../../i18n/familyPortalLocales';
 
 function msg(template, name) {
   return String(template || '').replaceAll('{name}', name || '');
@@ -80,15 +21,18 @@ export default function ChildSmartJourneyBanner({
   child,
   isRTL,
   locale,
+  nextJoinUrl = '',
   onBookTrial,
   onGoSessions,
   onGoHomework,
   onGoSettings,
 }) {
+  const { locale: activeLocale } = useI18n();
   if (!child) return null;
-  const copy = isRTL ? COPY.ar : COPY.en;
+  const resolvedLocale = activeLocale || locale || 'ar';
+  const copy = getFamilyPortalCopy(resolvedLocale).smartBanner;
   const action = child.nextAction || { code: 'all_set', tone: 'success' };
-  const name = child.name || (isRTL ? 'طفلك' : 'your child');
+  const name = child.name || copy.fallbackChild;
   const ArrowIcon = isRTL ? ArrowLeft : ArrowRight;
 
   const toneClass = {
@@ -112,6 +56,10 @@ export default function ChildSmartJourneyBanner({
   };
   const Icon = iconByCode[action.code] || Sparkles;
 
+  const allSetDesc = resolvedLocale === 'ar' && child.gender === 'female'
+    ? (copy.allSetDescFemale || copy.allSetDesc)
+    : copy.allSetDesc;
+
   const content = {
     book_trial: [copy.bookTrial, copy.bookTrialDesc, copy.bookTrialCta],
     wait_trial: [copy.waitTrial, copy.waitTrialDesc, null],
@@ -122,13 +70,16 @@ export default function ChildSmartJourneyBanner({
     join_session: [copy.joinSession, copy.joinSessionDesc, copy.joinSessionCta],
     submit_homework: [copy.submitHomework, copy.submitHomeworkDesc, copy.submitHomeworkCta],
     await_teacher_feedback: [copy.awaitFeedback, copy.awaitFeedbackDesc, null],
-    all_set: [copy.allSet, copy.allSetDesc, null],
-  }[action.code] || [copy.allSet, copy.allSetDesc, null];
+    all_set: [copy.allSet, allSetDesc, null],
+  }[action.code] || [copy.allSet, allSetDesc, null];
 
   const [title, description, cta] = content;
-  const plansHref = localizedPath(`/plans?student=${child.studentId}`, locale);
+  const childSectionParam = child.gender === 'female' ? '&section=ladies' : '&section=men_children';
+  const plansHref = localizedPath(`/plans?student=${child.studentId}${childSectionParam}`, locale);
   const manualHref = localizedPath(
-    `/payment/manual?student=${child.studentId}${action.subscriptionId ? `&subscription=${action.subscriptionId}` : ''}`,
+    child.subscription?.familyBundleId
+      ? `/payment/manual?bundle=${encodeURIComponent(child.subscription.familyBundleId)}`
+      : `/payment/manual?student=${child.studentId}${action.subscriptionId ? `&subscription=${action.subscriptionId}` : ''}`,
     locale
   );
 
@@ -163,8 +114,15 @@ export default function ChildSmartJourneyBanner({
       );
     }
     if (action.code === 'join_session' || action.code === 'join_trial') {
+      if (nextJoinUrl) {
+        return (
+          <Link to={nextJoinUrl} className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[var(--wn-emerald)] hover:bg-[var(--wn-emerald-hover)] px-4 text-sm font-bold text-[var(--wn-text-inverse)] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wn-focus)]">
+            {cta}<ArrowIcon size={16} aria-hidden="true" />
+          </Link>
+        );
+      }
       return (
-        <button type="button" onClick={onGoSessions} className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[var(--wn-emerald)] px-4 text-sm font-bold text-[var(--wn-text-inverse)]">
+        <button type="button" onClick={onGoSessions} className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[var(--wn-emerald)] hover:bg-[var(--wn-emerald-hover)] px-4 text-sm font-bold text-[var(--wn-text-inverse)] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wn-focus)]">
           {cta}<ArrowIcon size={16} aria-hidden="true" />
         </button>
       );

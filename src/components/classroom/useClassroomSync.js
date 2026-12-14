@@ -112,12 +112,44 @@ export default function useClassroomSync({
   room = null,
   localParticipant = null,
   isHost = false,
+  canHostMutate = undefined,
+  canActAsLearner = undefined,
+  isTrainingRoom = false,
+  inviteToken = '',
+  authTokenOverride = '',
   isObserver = false,
   initialServerState = null,
   primaryStudentUserId = '',
   asStudent = '',
+  asStudentId = '',
+  asStudentsIds = [],
 }) {
-  const childQuery = asStudent ? `?asStudent=${encodeURIComponent(asStudent)}` : '';
+  const effectiveCanHostMutate = canHostMutate !== undefined ? Boolean(canHostMutate) : Boolean(isHost);
+  const effectiveCanActAsLearner = canActAsLearner !== undefined ? Boolean(canActAsLearner) : (!isObserver && !isHost);
+  const effectiveAsStudent = String(asStudentId || asStudent || '').trim();
+  const cleanInvite = String(inviteToken || '').trim();
+  const cleanAuthOverride = String(authTokenOverride || '').trim();
+  const normalizedSharedIds = Array.isArray(asStudentsIds)
+    ? asStudentsIds.map((id) => String(id || '').trim()).filter(Boolean)
+    : [];
+  const sharedIdsParam = normalizedSharedIds.length >= 2 ? normalizedSharedIds.join(',') : '';
+  const stateParams = new URLSearchParams();
+  if (effectiveAsStudent) stateParams.set('asStudent', effectiveAsStudent);
+  if (sharedIdsParam) stateParams.set('asStudents', sharedIdsParam);
+  if (cleanInvite) stateParams.set('invite', cleanInvite);
+  const stateQuery = stateParams.toString() ? `?${stateParams.toString()}` : '';
+  const buildReqOpts = useCallback(
+    (extraHeaders = {}) => {
+      const headers = { ...extraHeaders };
+      if (cleanInvite) headers['X-Room-Invite'] = cleanInvite;
+      if (cleanAuthOverride) headers.Authorization = `Bearer ${cleanAuthOverride}`;
+      return {
+        auth: !cleanAuthOverride,
+        ...(Object.keys(headers).length > 0 ? { headers } : {}),
+      };
+    },
+    [cleanInvite, cleanAuthOverride]
+  );
   const [classroomState, setClassroomState] = useState(() => initialServerState || INITIAL_CLASSROOM_STATE);
   const [studentOpenMistakes, setStudentOpenMistakes] = useState([]);
   const [syncConnected, setSyncConnected] = useState(false);
@@ -125,6 +157,7 @@ export default function useClassroomSync({
   const [sessionEnded, setSessionEnded] = useState(() => Boolean(initialServerState?.controls?.sessionEnded));
   const [removedFromRoom, setRemovedFromRoom] = useState(() => Boolean(initialServerState?.capabilities?.isRemoved));
   const [syncedSessionContext, setSyncedSessionContext] = useState(null);
+  const [syncedPermissions, setSyncedPermissions] = useState(null);
   const latestVersionRef = useRef(initialServerState?.updatedAtMs || 0);
 
   const applyIncomingState = useCallback((incoming, force = false) => {
@@ -166,9 +199,15 @@ export default function useClassroomSync({
   const fetchServerState = useCallback(async (force = false) => {
     if (!roomId) return null;
     try {
-      const res = await api.get(`/api/live/sessions/${encodeURIComponent(roomId)}/state${childQuery}`, { auth: true });
+      const res = await api.get(
+        `/api/live/sessions/${encodeURIComponent(roomId)}/state${stateQuery}`,
+        buildReqOpts(effectiveAsStudent ? { 'X-Child-Participant': effectiveAsStudent } : {})
+      );
       if (res?.sessionContext) {
         setSyncedSessionContext(res.sessionContext);
+      }
+      if (res?.permissions) {
+        setSyncedPermissions(res.permissions);
       }
       if (res?.sessionEnded || res?.classroomState?.controls?.sessionEnded) {
         setSessionEnded(true);
@@ -179,7 +218,7 @@ export default function useClassroomSync({
       }
       return res;
     } catch (err) {
-      if (!isHost && (err?.code === 'STUDENT_REMOVED_FROM_ROOM' || err?.data?.code === 'STUDENT_REMOVED_FROM_ROOM')) {
+      if (!effectiveCanHostMutate && (err?.code === 'STUDENT_REMOVED_FROM_ROOM' || err?.data?.code === 'STUDENT_REMOVED_FROM_ROOM')) {
         setRemovedFromRoom(true);
       }
       if (!sseConnected) {
@@ -187,7 +226,7 @@ export default function useClassroomSync({
       }
       return null;
     }
-  }, [roomId, applyIncomingState, sseConnected, isHost, childQuery]);
+  }, [roomId, applyIncomingState, sseConnected, effectiveCanHostMutate, stateQuery, effectiveAsStudent, buildReqOpts]);
 
   useEffect(() => {
     fetchServerState(true);
@@ -206,7 +245,7 @@ export default function useClassroomSync({
       currentAbort = controller;
 
       try {
-        let token = getAccessToken();
+        let token = cleanAuthOverride || getAccessToken();
         if (!token) {
           try {
             token = await refreshAccessToken();
@@ -217,9 +256,11 @@ export default function useClassroomSync({
         if (cancelled) return;
 
         const baseUrl = String(API_BASE_URL || '').replace(/\/$/, '');
-        const url = `${baseUrl}/api/live/sessions/${encodeURIComponent(roomId)}/stream${childQuery}`;
+        const url = `${baseUrl}/api/live/sessions/${encodeURIComponent(roomId)}/stream${stateQuery}`;
         const headers = { Accept: 'text/event-stream' };
         if (token) headers.Authorization = `Bearer ${token}`;
+        if (effectiveAsStudent) headers['X-Child-Participant'] = effectiveAsStudent;
+        if (cleanInvite) headers['X-Room-Invite'] = cleanInvite;
 
         const res = await fetch(url, {
           method: 'GET',
@@ -273,6 +314,9 @@ export default function useClassroomSync({
                   if (parsed?.sessionContext) {
                     setSyncedSessionContext(parsed.sessionContext);
                   }
+                  if (parsed?.permissions) {
+                    setSyncedPermissions(parsed.permissions);
+                  }
                   if (parsed?.sessionEnded || parsed?.classroomState?.controls?.sessionEnded) {
                     setSessionEnded(true);
                   }
@@ -310,7 +354,7 @@ export default function useClassroomSync({
         }
       }
     };
-  }, [roomId, applyIncomingState, childQuery]);
+  }, [roomId, applyIncomingState, stateQuery, effectiveAsStudent, cleanAuthOverride, cleanInvite]);
 
   // Safety fallback polling: quiet (12s) when SSE or LiveKit is active; fast (2.5s) only if both are offline
   useEffect(() => {
@@ -363,7 +407,7 @@ export default function useClassroomSync({
 
   // Load Student Memory HUD (open mistakes from previous sessions) for Teacher or Student
   const refreshStudentMemory = useCallback(async () => {
-    if (!effectiveStudentUserId) return;
+    if (isTrainingRoom || !effectiveStudentUserId) return;
     try {
       const data = await api.get(`/api/mushaf-progress/student/${encodeURIComponent(effectiveStudentUserId)}`, { auth: true });
       const openList = Array.isArray(data?.annotations)
@@ -373,7 +417,7 @@ export default function useClassroomSync({
     } catch {
       // non-blocking if student has no MushafProgress yet
     }
-  }, [effectiveStudentUserId]);
+  }, [effectiveStudentUserId, isTrainingRoom]);
 
   useEffect(() => {
     refreshStudentMemory();
@@ -392,9 +436,13 @@ export default function useClassroomSync({
   }, [room, localParticipant]);
 
   const updateClassroomState = useCallback(async (patch) => {
-    if (!isHost || !roomId) return null;
+    if (!effectiveCanHostMutate || !roomId) return null;
     try {
-      const res = await api.patch(`/api/live/sessions/${encodeURIComponent(roomId)}/state`, patch, { auth: true });
+      const res = await api.patch(
+        `/api/live/sessions/${encodeURIComponent(roomId)}/state${stateQuery}`,
+        patch,
+        buildReqOpts()
+      );
       if (res?.classroomState) {
         applyIncomingState(res.classroomState, true);
         // Never broadcast raw host state over WebRTC DataChannel (protects game answers, private chat & student boards)
@@ -404,97 +452,115 @@ export default function useClassroomSync({
     } catch {
       return null;
     }
-  }, [isHost, roomId, applyIncomingState, publishRealtimePacket]);
+  }, [effectiveCanHostMutate, roomId, stateQuery, buildReqOpts, applyIncomingState, publishRealtimePacket]);
 
   const submitGameAnswer = useCallback(async (answer) => {
-    if (isObserver || isHost || !roomId) return null;
+    if (!effectiveCanActAsLearner || !roomId) return null;
+    const actionHeaders = {};
+    if (effectiveAsStudent) actionHeaders['X-Child-Participant'] = effectiveAsStudent;
+    if (sharedIdsParam) actionHeaders['X-Shared-Children'] = sharedIdsParam;
     const res = await api.post(
-      `/api/live/sessions/${encodeURIComponent(roomId)}/game-answer${childQuery}`,
+      `/api/live/sessions/${encodeURIComponent(roomId)}/game-answer${stateQuery}`,
       { answer },
-      { auth: true }
+      buildReqOpts(actionHeaders)
     );
     if (res?.classroomState) {
       applyIncomingState(res.classroomState, true);
     }
     publishRealtimePacket({ type: 'CLASSROOM_SYNC', nudge: 'REFRESH_STATE' });
     return res?.submission || null;
-  }, [isObserver, isHost, roomId, applyIncomingState, publishRealtimePacket, childQuery]);
+  }, [effectiveCanActAsLearner, roomId, applyIncomingState, publishRealtimePacket, stateQuery, effectiveAsStudent, sharedIdsParam, buildReqOpts]);
 
   const ringListenerBell = useCallback(async (page, ayahKey) => {
-    if (isObserver || isHost || !roomId) return null;
+    if (!effectiveCanActAsLearner || !roomId) return null;
+    const actionHeaders = {};
+    if (effectiveAsStudent) actionHeaders['X-Child-Participant'] = effectiveAsStudent;
+    if (sharedIdsParam) actionHeaders['X-Shared-Children'] = sharedIdsParam;
     const res = await api.post(
-      `/api/live/sessions/${encodeURIComponent(roomId)}/listener-bell${childQuery}`,
+      `/api/live/sessions/${encodeURIComponent(roomId)}/listener-bell${stateQuery}`,
       { page, ayahKey },
-      { auth: true }
+      buildReqOpts(actionHeaders)
     );
     if (res?.classroomState) {
       applyIncomingState(res.classroomState, true);
     }
     publishRealtimePacket({ type: 'CLASSROOM_SYNC', nudge: 'REFRESH_STATE' });
     return res?.alert || null;
-  }, [isObserver, isHost, roomId, applyIncomingState, publishRealtimePacket, childQuery]);
+  }, [effectiveCanActAsLearner, roomId, applyIncomingState, publishRealtimePacket, stateQuery, effectiveAsStudent, sharedIdsParam, buildReqOpts]);
 
   const submitWhiteboardStudentAction = useCallback(async (actionPayload) => {
-    if (isObserver || isHost || !roomId) return null;
+    if (!effectiveCanActAsLearner || !roomId) return null;
+    const actionHeaders = {};
+    if (effectiveAsStudent) actionHeaders['X-Child-Participant'] = effectiveAsStudent;
+    if (sharedIdsParam) actionHeaders['X-Shared-Children'] = sharedIdsParam;
     const res = await api.post(
-      `/api/live/sessions/${encodeURIComponent(roomId)}/whiteboard-action${childQuery}`,
+      `/api/live/sessions/${encodeURIComponent(roomId)}/whiteboard-action${stateQuery}`,
       actionPayload,
-      { auth: true }
+      buildReqOpts(actionHeaders)
     );
     if (res?.classroomState) {
       applyIncomingState(res.classroomState, true);
     }
     publishRealtimePacket({ type: 'CLASSROOM_SYNC', nudge: 'REFRESH_STATE' });
     return res?.classroomState || null;
-  }, [isObserver, isHost, roomId, applyIncomingState, publishRealtimePacket, childQuery]);
+  }, [effectiveCanActAsLearner, roomId, applyIncomingState, publishRealtimePacket, stateQuery, effectiveAsStudent, sharedIdsParam, buildReqOpts]);
 
   const submitStudentPointer = useCallback(async (pointerPayload) => {
-    if (isObserver || isHost || !roomId) return null;
+    if (!effectiveCanActAsLearner || !roomId) return null;
+    const actionHeaders = {};
+    if (effectiveAsStudent) actionHeaders['X-Child-Participant'] = effectiveAsStudent;
+    if (sharedIdsParam) actionHeaders['X-Shared-Children'] = sharedIdsParam;
     const res = await api.post(
-      `/api/live/sessions/${encodeURIComponent(roomId)}/student-pointer${childQuery}`,
+      `/api/live/sessions/${encodeURIComponent(roomId)}/student-pointer${stateQuery}`,
       pointerPayload,
-      { auth: true }
+      buildReqOpts(actionHeaders)
     );
     if (res?.classroomState) {
       applyIncomingState(res.classroomState, true);
     }
     publishRealtimePacket({ type: 'CLASSROOM_SYNC', nudge: 'REFRESH_STATE' });
     return res?.classroomState || null;
-  }, [isObserver, isHost, roomId, applyIncomingState, publishRealtimePacket, childQuery]);
+  }, [effectiveCanActAsLearner, roomId, applyIncomingState, publishRealtimePacket, stateQuery, effectiveAsStudent, sharedIdsParam, buildReqOpts]);
 
   const toggleStudentHandRaise = useCallback(async (raised) => {
-    if (isObserver || isHost || !roomId) return null;
+    if (!effectiveCanActAsLearner || !roomId) return null;
+    const actionHeaders = {};
+    if (effectiveAsStudent) actionHeaders['X-Child-Participant'] = effectiveAsStudent;
+    if (sharedIdsParam) actionHeaders['X-Shared-Children'] = sharedIdsParam;
     const res = await api.post(
-      `/api/live/sessions/${encodeURIComponent(roomId)}/hand-raise${childQuery}`,
+      `/api/live/sessions/${encodeURIComponent(roomId)}/hand-raise${stateQuery}`,
       { raised: Boolean(raised) },
-      { auth: true }
+      buildReqOpts(actionHeaders)
     );
     if (res?.classroomState) {
       applyIncomingState(res.classroomState, true);
     }
     publishRealtimePacket({ type: 'CLASSROOM_SYNC', nudge: 'REFRESH_STATE' });
     return res || null;
-  }, [isObserver, isHost, roomId, applyIncomingState, publishRealtimePacket, childQuery]);
+  }, [effectiveCanActAsLearner, roomId, applyIncomingState, publishRealtimePacket, stateQuery, effectiveAsStudent, sharedIdsParam, buildReqOpts]);
 
   const sendClassroomChatMessage = useCallback(async ({ text, replyToStudentId = '' }) => {
     if (isObserver || !roomId) return null;
+    const actionHeaders = {};
+    if (effectiveAsStudent) actionHeaders['X-Child-Participant'] = effectiveAsStudent;
+    if (sharedIdsParam) actionHeaders['X-Shared-Children'] = sharedIdsParam;
     const res = await api.post(
-      `/api/live/sessions/${encodeURIComponent(roomId)}/chat${childQuery}`,
+      `/api/live/sessions/${encodeURIComponent(roomId)}/chat${stateQuery}`,
       { text, replyToStudentId },
-      { auth: true }
+      buildReqOpts(actionHeaders)
     );
     if (res?.classroomState) {
       applyIncomingState(res.classroomState, true);
     }
     publishRealtimePacket({ type: 'CLASSROOM_SYNC', nudge: 'REFRESH_STATE' });
     return res?.messageItem || null;
-  }, [isObserver, roomId, applyIncomingState, publishRealtimePacket, childQuery]);
+  }, [isObserver, roomId, applyIncomingState, publishRealtimePacket, stateQuery, effectiveAsStudent, sharedIdsParam, buildReqOpts]);
 
   const pinStudentMistake = useCallback(async ({ surahNumber, surahName, ayahNumber, wordText, type, note = '', studentId = '', studentName = '' }) => {
-    if (!isHost) return null;
+    if (!effectiveCanHostMutate) return null;
     const targetSid = studentId || effectiveStudentUserId;
     let annotationId = '';
-    if (targetSid) {
+    if (!isTrainingRoom && targetSid) {
       try {
         const saved = await api.post(
           `/api/mushaf-progress/student/${encodeURIComponent(targetSid)}/annotations`,
@@ -521,12 +587,12 @@ export default function useClassroomSync({
       },
     });
     return annotationId;
-  }, [isHost, effectiveStudentUserId, updateClassroomState, refreshStudentMemory]);
+  }, [effectiveCanHostMutate, isTrainingRoom, effectiveStudentUserId, updateClassroomState, refreshStudentMemory]);
 
   const undoOrResolveMistake = useCallback(async ({ mistakeId = '', annotationId = '', studentId = '' }) => {
-    if (!isHost) return;
+    if (!effectiveCanHostMutate) return;
     const targetSid = studentId || effectiveStudentUserId;
-    if (targetSid && annotationId) {
+    if (!isTrainingRoom && targetSid && annotationId) {
       try {
         await api.patch(
           `/api/mushaf-progress/student/${encodeURIComponent(targetSid)}/annotations/${encodeURIComponent(annotationId)}`,
@@ -544,69 +610,81 @@ export default function useClassroomSync({
         resolvedAnnotation: Boolean(annotationId),
       });
     }
-  }, [isHost, effectiveStudentUserId, updateClassroomState, refreshStudentMemory]);
+  }, [effectiveCanHostMutate, isTrainingRoom, effectiveStudentUserId, updateClassroomState, refreshStudentMemory]);
 
   const endClassroomForAll = useCallback(async () => {
-    if (!isHost || !roomId) return false;
+    if (!effectiveCanHostMutate || !roomId) return false;
     publishRealtimePacket({
       type: 'CLASSROOM_SYNC',
       roomEnded: true,
     });
     try {
-      await api.post(`/api/live/sessions/${encodeURIComponent(roomId)}/end`, {}, { auth: true });
+      await api.post(`/api/live/sessions/${encodeURIComponent(roomId)}/end${stateQuery}`, {}, buildReqOpts());
       return true;
     } catch {
       try {
         await api.patch(
-          `/api/live/sessions/${encodeURIComponent(roomId)}/live`,
+          `/api/live/sessions/${encodeURIComponent(roomId)}/live${stateQuery}`,
           { isLive: false, endSession: true },
-          { auth: true }
+          buildReqOpts()
         );
         return true;
       } catch {
         return false;
       }
     }
-  }, [isHost, roomId, publishRealtimePacket]);
+  }, [effectiveCanHostMutate, roomId, stateQuery, buildReqOpts, publishRealtimePacket]);
 
   const muteClassroomStudent = useCallback(async (studentId, muted = true) => {
-    if (!isHost || !roomId || !studentId) return null;
+    if (!effectiveCanHostMutate || !roomId || !studentId) return null;
     const cleanId = String(studentId).replace(/^student:/, '').trim();
     const res = await api.post(
-      `/api/live/sessions/${encodeURIComponent(roomId)}/participants/${encodeURIComponent(cleanId)}/mute`,
+      `/api/live/sessions/${encodeURIComponent(roomId)}/participants/${encodeURIComponent(cleanId)}/mute${stateQuery}`,
       { muted: Boolean(muted) },
-      { auth: true }
+      buildReqOpts()
     );
     if (res?.classroomState) {
       applyIncomingState(res.classroomState, true);
       publishRealtimePacket({ type: 'CLASSROOM_SYNC', nudge: 'REFRESH_STATE' });
     }
     return res || null;
-  }, [isHost, roomId, applyIncomingState, publishRealtimePacket]);
+  }, [effectiveCanHostMutate, roomId, stateQuery, buildReqOpts, applyIncomingState, publishRealtimePacket]);
 
   const removeClassroomStudent = useCallback(async (studentId, restore = false) => {
-    if (!isHost || !roomId || !studentId) return null;
+    if (!effectiveCanHostMutate || !roomId || !studentId) return null;
     const cleanId = String(studentId).replace(/^student:/, '').trim();
     const res = await api.post(
-      `/api/live/sessions/${encodeURIComponent(roomId)}/participants/${encodeURIComponent(cleanId)}/remove`,
+      `/api/live/sessions/${encodeURIComponent(roomId)}/participants/${encodeURIComponent(cleanId)}/remove${stateQuery}`,
       { restore: Boolean(restore) },
-      { auth: true }
+      buildReqOpts()
     );
     if (res?.classroomState) {
       applyIncomingState(res.classroomState, true);
       publishRealtimePacket({ type: 'CLASSROOM_SYNC', nudge: 'REFRESH_STATE' });
     }
     return res || null;
-  }, [isHost, roomId, applyIncomingState, publishRealtimePacket]);
+  }, [effectiveCanHostMutate, roomId, stateQuery, buildReqOpts, applyIncomingState, publishRealtimePacket]);
+
+  const applyExternalSnapshot = useCallback((snapshot) => {
+    if (!snapshot) return;
+    if (snapshot.sessionContext) setSyncedSessionContext(snapshot.sessionContext);
+    if (snapshot.permissions) setSyncedPermissions(snapshot.permissions);
+    if (snapshot.classroomState) {
+      applyIncomingState(snapshot.classroomState, true);
+      publishRealtimePacket({ type: 'CLASSROOM_SYNC', nudge: 'REFRESH_STATE' });
+    }
+  }, [applyIncomingState, publishRealtimePacket]);
 
   return {
     classroomState,
     sessionEnded,
     removedFromRoom,
     syncedSessionContext,
+    syncedPermissions,
     syncConnected,
     sseConnected,
     studentOpenMistakes,
+    applyExternalSnapshot,
     updateClassroomState,
     muteClassroomStudent,
     removeClassroomStudent,

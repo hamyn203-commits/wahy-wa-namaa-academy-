@@ -40,6 +40,7 @@
 .wn-start-intro h1 em { font-style: normal; color: #bb9251; }
 .wn-start-intro p { color: #65736c; margin: 1rem auto 0; line-height: 2; font-size: clamp(.93rem, 1.8vw, 1.05rem); max-width: 650px; }
 .wn-start-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.4rem; max-width: 930px; margin: 0 auto; }
+.wn-start-grid--three { grid-template-columns: repeat(3, minmax(0, 1fr)); max-width: 1080px; }
 .wn-start-choice {
   position: relative;
   overflow: hidden;
@@ -81,6 +82,9 @@
 .wn-start-existing { margin-top: 2.3rem; text-align: center; color: #65766a; font-size: .92rem; }
 .wn-start-existing a { min-height: var(--wn-control-md); display: inline-flex; align-items: center; gap: .35rem; color: #16664b; font-weight: 900; text-decoration: underline; text-underline-offset: 4px; }
 @keyframes wn-start-fade { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: translateY(0); } }
+@media (max-width: 920px) {
+  .wn-start-grid--three { grid-template-columns: 1fr; }
+}
 @media (max-width: 710px) {
   .wn-start-content { padding-top: 1.6rem; padding-bottom: 4rem; }
   .wn-start-top { justify-content: center; }

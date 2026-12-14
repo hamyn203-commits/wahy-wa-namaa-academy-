@@ -4,16 +4,20 @@ export interface AcademyUser {
   _id?: string;
   id?: string;
   name: string;
-  email: string;
+  email?: string;
   phone?: string;
   role: AppRole;
   avatar?: string;
+  avatarPreset?: string;
   age?: number;
   gender?: 'male' | 'female';
   currentLevel?: string;
   preferredTrack?: string;
   memorizedJuz?: number;
   guardianLinkCode?: string;
+  isManagedChild?: boolean;
+  managedByGuardian?: string | null;
+  hasRealEmail?: boolean;
   emailVerified?: boolean;
   enrollmentSection?: string;
   onboarding?: {
@@ -39,6 +43,11 @@ export interface StudentDashboardStats {
 
 export interface SessionTeacher {
   _id?: string;
+  id?: string;
+  name?: string;
+  isDefaultName?: boolean;
+  nameLocalized?: LocalizedText;
+  avatar?: string | null;
   personalInfo?: {
     fullName?: string;
     country?: string;
@@ -59,15 +68,27 @@ export interface SessionFeedbackEntry {
 
 export interface SessionItem {
   _id: string;
+  instanceKey?: string;
   type: 'trial' | 'regular' | 'group_circle';
   status: 'pending' | 'accepted' | 'scheduled' | 'completed' | 'cancelled' | 'rejected' | 'no-show';
   scheduledAt: string;
   duration?: number;
   timezone?: string;
-  roomId?: string;
-  meetingLink?: string;
+  roomId?: string | null;
+  meetingLink?: string | null;
+  circleName?: string;
+  isDefaultCircleName?: boolean;
+  circleNameLocalized?: LocalizedText;
   notes?: string;
   teacher?: SessionTeacher;
+  child?: {
+    id?: string;
+    _id?: string;
+    name?: string;
+    avatarPreset?: string;
+    isManagedChild?: boolean;
+    age?: number | null;
+  };
   circle?: {
     _id?: string;
     name?: string;
@@ -108,6 +129,8 @@ export interface SubscriptionItem {
   sessionsRemaining: number;
   currency?: string;
   totalAmountMinor?: number;
+  familyBundleId?: string | null;
+  bundleSize?: number | null;
   pricingSnapshot?: {
     nameAr?: string;
     nameEn?: string;
@@ -173,10 +196,43 @@ export interface NotificationItem {
   data?: {
     actionUrl?: string;
     meetingLink?: string;
+    metadata?: {
+      studentId?: string;
+      sessionId?: string;
+      taskId?: string;
+      hasAudioFeedback?: boolean;
+      [key: string]: unknown;
+    };
   };
 }
 
 export interface GuardianChildSummary {
+  studentId?: string;
+  name?: string;
+  age?: number;
+  gender?: 'male' | 'female';
+  avatarPreset?: string;
+  isManagedChild?: boolean;
+  canManageChild?: boolean;
+  hasKidAccess?: boolean;
+  childLoginCode?: string | null;
+  preferredTrack?: string;
+  currentLevel?: string;
+  upcomingSessions?: number | null;
+  pendingHomework?: number;
+  submittedHomework?: number;
+  subscription?: {
+    _id: string;
+    planKey?: string;
+    status?: string;
+    sessionsRemaining?: number;
+    familyBundleId?: string | null;
+    bundleSize?: number | null;
+  } | null;
+  nextAction?: {
+    code: string;
+    tone?: string;
+  };
   student?: {
     _id: string;
     name?: string;

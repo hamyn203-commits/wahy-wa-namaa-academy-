@@ -33,6 +33,7 @@ import Student360Dossier from './Student360Dossier';
 import TeacherReviewDossier from './TeacherReviewDossier';
 import TeacherReviewQueue from './TeacherReviewQueue';
 import TeacherInviteLinksPanel from './TeacherInviteLinksPanel';
+import InstantTrainingRoomsPanel from './InstantTrainingRoomsPanel';
 import TeacherSafeActionModal from './TeacherSafeActionModal';
 
 const AdminAnalyticsTab = lazy(() => import('./AdminAnalyticsTab'));
@@ -1462,6 +1463,10 @@ export default function AdminDashboard() {
                         label: isRTL ? 'الدعوات والإضافة المباشرة' : 'Invites & Direct Add',
                       },
                       {
+                        id: 'training',
+                        label: isRTL ? 'غرف التدريب الفورية 🎓' : 'Instant Training Rooms 🎓',
+                      },
+                      {
                         id: 'archived',
                         label: isRTL
                           ? `الأرشيف والموقوفون (${archivedTeachers.length || (Number(teacherDirectoryCounts.suspended || 0) + Number(teacherDirectoryCounts.rejected || 0))})`
@@ -1511,6 +1516,27 @@ export default function AdminDashboard() {
 
                 {teachersSubTab === 'review' && (
                   <div className="space-y-6">
+                    <div className="rounded-2xl border border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)]/70 p-4 flex flex-wrap items-center justify-between gap-3">
+                      <div className="space-y-0.5">
+                        <p className="text-xs font-extrabold text-[var(--wn-heading)]">
+                          {isRTL
+                            ? 'هل تريد تدريب المعلمين المتقدمين عملياً داخل الغرفة التعليمية قبل أو بعد الاعتماد؟'
+                            : 'Want to onboard pending teacher applicants live inside the classroom?'}
+                        </p>
+                        <p className="text-[11px] text-[var(--wn-text-secondary)]">
+                          {isRTL
+                            ? 'افتح غرفة تدريب فورية بدون موعد مسبق وأرسل رابطها للمتقدمين عبر واتساب بضغطة واحدة.'
+                            : 'Launch an instant training room with one click and invite applicants via WhatsApp.'}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setTeachersSubTab('training')}
+                        className="wn-btn wn-btn--primary min-h-[40px] px-3.5 text-xs font-extrabold shrink-0"
+                      >
+                        {isRTL ? 'فتح غرفة تدريب فورية 🎓' : 'Launch Training Room 🎓'}
+                      </button>
+                    </div>
                     {pendingProfileChanges.length > 0 && (
                       <section className="wn-dashboard-surface border-[var(--wn-status-warn-border)] bg-[var(--wn-status-warn-bg)]">
                         <div className="flex items-start justify-between gap-3 mb-4">
@@ -1560,6 +1586,10 @@ export default function AdminDashboard() {
                       onOpenDossier={openTeacherDossier}
                     />
                   </div>
+                )}
+
+                {teachersSubTab === 'training' && (
+                  <InstantTrainingRoomsPanel />
                 )}
 
                 {teachersSubTab === 'invites' && (

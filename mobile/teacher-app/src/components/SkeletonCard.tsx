@@ -1,8 +1,10 @@
 import React, { useEffect, useRef } from 'react';
 import { Animated, StyleSheet, View } from 'react-native';
+import { useTheme } from '../context/ThemeContext';
 import { colors, radius, shadows, spacing } from '../theme/tokens';
 
 export function SkeletonCard({ lines = 3 }: { lines?: number }) {
+  const { palette, isDark } = useTheme();
   const opacity = useRef(new Animated.Value(0.45)).current;
 
   useEffect(() => {
@@ -16,14 +18,19 @@ export function SkeletonCard({ lines = 3 }: { lines?: number }) {
     return () => loop.stop();
   }, [opacity]);
 
+  const barColor = isDark ? palette.surfaceAlt : colors.ivoryDeep;
+
   return (
-    <Animated.View style={[styles.card, { opacity }]}>
-      <View style={styles.titleBar} />
+    <Animated.View
+      style={[styles.card, { opacity, backgroundColor: palette.surface, borderColor: palette.border }]}
+    >
+      <View style={[styles.titleBar, { backgroundColor: barColor }]} />
       {Array.from({ length: lines }).map((_, idx) => (
         <View
           key={idx}
           style={[
             styles.line,
+            { backgroundColor: barColor },
             idx === lines - 1 && styles.shortLine,
           ]}
         />
@@ -50,10 +57,8 @@ const styles = StyleSheet.create({
   grid: { flexDirection: 'row', gap: spacing.md },
   half: { flex: 1 },
   card: {
-    backgroundColor: colors.white,
     borderRadius: radius.lg,
     borderWidth: 1,
-    borderColor: colors.borderSoft,
     padding: spacing.xl,
     gap: spacing.md,
     ...shadows.card,
@@ -62,14 +67,12 @@ const styles = StyleSheet.create({
     height: 16,
     width: '55%',
     borderRadius: radius.pill,
-    backgroundColor: colors.ivoryDeep,
     alignSelf: 'flex-end',
   },
   line: {
     height: 12,
     width: '100%',
     borderRadius: radius.pill,
-    backgroundColor: colors.ivoryDeep,
   },
   shortLine: {
     width: '68%',

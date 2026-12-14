@@ -30,6 +30,138 @@ async function syncUpcomingCircleAttendance(circleId, studentId, fromDate, sessi
   }
 }
 
+function isFamilyBundlePayment(payment) {
+  return Boolean(
+    payment?.kind === 'subscription'
+    && payment?.familyBundleId
+    && Array.isArray(payment?.bundleSubscriptions)
+    && payment.bundleSubscriptions.length > 1
+  );
+}
+
+async function validateBundleForApproval(payment, session) {
+  const expectedIds = payment.bundleSubscriptions.map((id) => String(id));
+  const bundleSubs = await StudentSubscription.find({
+    _id: { $in: payment.bundleSubscriptions },
+    familyBundleId: payment.familyBundleId,
+  }).session(session);
+
+  if (!Array.isArray(bundleSubs) || bundleSubs.length !== expectedIds.length || bundleSubs.length < 2) {
+    const error = new Error('Family bundle subscriptions are incomplete or missing');
+    error.code = 'BUNDLE_SUBSCRIPTIONS_INCOMPLETE';
+    error.status = 409;
+    throw error;
+  }
+
+  const paymentCurrency = String(payment.currency || '').toUpperCase();
+  let expectedBundleMinor = 0;
+
+  for (const sub of bundleSubs) {
+    if (sub.status && !['payment_review', 'pending_payment'].includes(String(sub.status))) {
+      const error = new Error('One or more family bundle subscriptions are not awaiting payment review');
+      error.code = 'SUBSCRIPTION_NOT_IN_REVIEW';
+      error.status = 409;
+      throw error;
+    }
+    if (sub.currency !== undefined && String(sub.currency || '').toUpperCase() !== paymentCurrency) {
+      const error = new Error('Payment currency does not match family bundle subscription currency');
+      error.code = 'PAYMENT_CURRENCY_MISMATCH';
+      error.status = 409;
+      throw error;
+    }
+    expectedBundleMinor += Number(sub.totalAmountMinor);
+  }
+
+  if (!Number.isSafeInteger(expectedBundleMinor) || Number(payment.amountMinor) !== expectedBundleMinor) {
+    const error = new Error('Payment amount does not match family bundle totalAmountMinor');
+    error.code = 'PAYMENT_AMOUNT_MISMATCH';
+    error.status = 409;
+    throw error;
+  }
+
+  return bundleSubs;
+}
+
+async function approveBundleSubscriptions(payment, bundleSubs, paidAt, session) {
+  for (const sub of bundleSubs) {
+    sub.status = 'awaiting_placement';
+    sub.payment = payment._id;
+    sub.paidAt = paidAt;
+    if (typeof sub.save === 'function') {
+      await sub.save({ session });
+    } else {
+      await StudentSubscription.updateOne(
+        { _id: sub._id, familyBundleId: payment.familyBundleId },
+        { $set: { status: 'awaiting_placement', payment: payment._id, paidAt } },
+        { session }
+      );
+    }
+  }
+
+  return {
+    paymentId: String(payment._id),
+    paymentStatus: payment.status,
+    enrollmentId: null,
+    enrollmentCreated: false,
+    studentId: payment.student ? String(payment.student) : String(bundleSubs[0].student),
+    courseId: null,
+    subscriptionId: payment.subscription ? String(payment.subscription) : String(bundleSubs[0]._id),
+    subscriptionStatus: 'awaiting_placement',
+    awaitingPlacement: true,
+    renewalQueued: false,
+    renewalActivated: false,
+    renewalCircleId: null,
+    familyBundleId: String(payment.familyBundleId),
+    bundleGuardian: payment.bundleGuardian ? String(payment.bundleGuardian) : null,
+    bundleSubscriptionIds: bundleSubs.map((s) => String(s._id)),
+    bundleStudentIds: [...new Set(bundleSubs.map((s) => String(s.student)).filter(Boolean))],
+  };
+}
+
+async function rejectBundleSubscriptions(payment, session) {
+  const bundleSubs = await StudentSubscription.find({
+    _id: { $in: payment.bundleSubscriptions },
+    familyBundleId: payment.familyBundleId,
+  }).session(session);
+
+  const validSubs = Array.isArray(bundleSubs) ? bundleSubs : [];
+  for (const sub of validSubs) {
+    if (
+      sub.status !== 'payment_review'
+      || (sub.payment && String(sub.payment) !== String(payment._id))
+    ) {
+      continue;
+    }
+    const otherPendingSub = await StudentSubscription.findOne({
+      student: sub.student,
+      status: 'pending_payment',
+      _id: { $ne: sub._id },
+    }).session(session);
+
+    const nextSubStatus = otherPendingSub ? 'cancelled' : 'pending_payment';
+    await StudentSubscription.updateOne(
+      {
+        _id: sub._id,
+        student: sub.student,
+        status: 'payment_review',
+        $or: [{ payment: payment._id }, { payment: null }, { payment: { $exists: false } }],
+      },
+      {
+        $set: { status: nextSubStatus },
+        $unset: { payment: 1, paidAt: 1, preferredTeacher: 1 },
+      },
+      { session }
+    );
+  }
+
+  return {
+    familyBundleId: String(payment.familyBundleId),
+    bundleGuardian: payment.bundleGuardian ? String(payment.bundleGuardian) : null,
+    bundleSubscriptionIds: validSubs.map((s) => String(s._id)),
+    bundleStudentIds: [...new Set(validSubs.map((s) => String(s.student)).filter(Boolean))],
+  };
+}
+
 async function processManualPaymentReview({
   paymentId,
   adminId,
@@ -80,6 +212,8 @@ async function processManualPaymentReview({
 
       if (normalizedAction === 'approve') {
         let subscription = null;
+        let bundleSubs = null;
+        const isBundle = isFamilyBundlePayment(payment);
         if (payment.kind === 'course_enrollment') {
           if (mongoose.connection.readyState === 1 || Course.findOne !== mongoose.Model.findOne) {
             const targetCourse = await Course.findOne({
@@ -102,6 +236,8 @@ async function processManualPaymentReview({
             error.code = 'ALREADY_ENROLLED';
             throw error;
           }
+        } else if (payment.kind === 'subscription' && isBundle) {
+          bundleSubs = await validateBundleForApproval(payment, session);
         } else if (payment.kind === 'subscription') {
           subscription = await StudentSubscription.findOne({
             _id: payment.subscription,
@@ -152,7 +288,9 @@ async function processManualPaymentReview({
         payment.failureCode = undefined;
         await payment.save({ session });
 
-        if (payment.kind === 'subscription') {
+        if (payment.kind === 'subscription' && isBundle && bundleSubs) {
+          result = await approveBundleSubscriptions(payment, bundleSubs, new Date(), session);
+        } else if (payment.kind === 'subscription') {
 
           const paidAt = new Date();
           let renewalQueued = false;
@@ -257,7 +395,10 @@ async function processManualPaymentReview({
         payment.failureCode = 'MANUAL_PAYMENT_REJECTED';
         await payment.save({ session });
 
-        if (payment.kind === 'subscription' && payment.subscription) {
+        let bundleRejectInfo = null;
+        if (isFamilyBundlePayment(payment)) {
+          bundleRejectInfo = await rejectBundleSubscriptions(payment, session);
+        } else if (payment.kind === 'subscription' && payment.subscription) {
           let shouldResetSubscription = true;
           let nextSubStatus = 'pending_payment';
           let isRenewal = false;
@@ -318,6 +459,7 @@ async function processManualPaymentReview({
           courseId: payment.course ? String(payment.course) : null,
           subscriptionId: payment.subscription ? String(payment.subscription) : null,
           awaitingPlacement: false,
+          ...(bundleRejectInfo || {}),
         };
       }
 
@@ -337,6 +479,8 @@ async function processManualPaymentReview({
               studentId: result.studentId ? String(result.studentId) : undefined,
               subscriptionId: result.subscriptionId ? String(result.subscriptionId) : undefined,
               courseId: result.courseId ? String(result.courseId) : undefined,
+              familyBundleId: result.familyBundleId || undefined,
+              bundleSubscriptionIds: result.bundleSubscriptionIds || undefined,
             },
             session,
           });

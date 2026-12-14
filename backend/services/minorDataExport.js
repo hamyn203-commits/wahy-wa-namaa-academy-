@@ -254,21 +254,69 @@ async function buildStudentDataExport({ studentId } = {}) {
 }
 
 /**
- * Who may read a child's export: a linked guardian or the student account itself.
+ * Who may read a child's export:
+ *  - the student account itself or an admin;
+ *  - an active linked guardian, subject to age & granular permissions:
+ *    * for an adult student (18+): requires explicit viewProgress, viewGrades, AND viewAttendance;
+ *    * for a minor (<18): requires at least one active view/enrollment permission (or owning managedByGuardian).
  * Everything else is a hard 403.
  */
 async function canAccessStudentExport({ user, studentId }) {
   if (!user || !studentId) return false;
-  if (String(user.id || user._id) === String(studentId) && ['student', 'admin'].includes(String(user.role))) {
+  const requesterId = String(user.id || user._id || '');
+  if (requesterId === String(studentId) && ['student', 'admin'].includes(String(user.role))) {
     return true;
   }
+  if (String(user.role) === 'admin') return true;
+  if (String(user.role) !== 'guardian') return false;
   if (!canQuery(Guardian, 'findOne')) return false;
+
   const link = await Guardian.findOne({
-    user: user.id || user._id,
+    user: requesterId,
     isActive: { $ne: false },
     'children.student': studentId,
-  }).select('_id').lean();
-  return Boolean(link);
+  }).select('_id children.student children.permissions').lean();
+  if (!link) return false;
+
+  const { isMinorStudent } = require('./managedChildren');
+  let student = null;
+  if (canQuery(User, 'findById')) {
+    const query = User.findById(studentId);
+    if (query && typeof query.select === 'function') {
+      const selected = query.select('age isManagedChild managedByGuardian');
+      student = typeof selected?.lean === 'function' ? await selected.lean() : await selected;
+    } else {
+      student = await query;
+    }
+  }
+
+  const childEntry = Array.isArray(link.children)
+    ? link.children.find((entry) => String(entry?.student?._id || entry?.student || '') === String(studentId))
+    : null;
+  const perms = childEntry?.permissions || null;
+  const isMinor = isMinorStudent(student);
+  const ownsManagedMinor = isMinor
+    && student?.isManagedChild === true
+    && String(student?.managedByGuardian || '') === requesterId;
+
+  if (!isMinor) {
+    // Adult students (18+) control their own privacy: a guardian whose permissions
+    // were revoked or restricted cannot export the full record.
+    if (!perms) return false;
+    return Boolean(perms.viewProgress && perms.viewGrades && perms.viewAttendance);
+  }
+
+  if (ownsManagedMinor) return true;
+  if (perms) {
+    return Boolean(
+      perms.viewProgress
+      || perms.viewGrades
+      || perms.viewAttendance
+      || perms.approveEnrollments
+    );
+  }
+  // Minimal link stubs without populated children array still matched 'children.student' for a verified minor.
+  return true;
 }
 
 module.exports = {

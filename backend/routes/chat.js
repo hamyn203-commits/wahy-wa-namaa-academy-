@@ -597,19 +597,27 @@ router.post('/conversations/open', async (req, res) => {
         return res.status(403).json({ error: 'غير مصرح بفتح محادثة ولي الأمر' });
       }
       const resolvedGuardianUserId = req.user.role === 'guardian' ? req.user.id : req.body?.guardianUserId;
-      if (!isValidId(teacherId) || !isValidId(studentId) || !isValidId(resolvedGuardianUserId)) {
+      let teacherDoc = null;
+      if (req.user.role === 'teacher') {
+        teacherDoc = await Teacher.findOne({ user: req.user.id }).select('_id user personalInfo.fullName').lean();
+      } else {
+        if (!isValidId(teacherId)) {
+          return res.status(400).json({ error: 'بيانات محادثة ولي الأمر غير مكتملة' });
+        }
+        teacherDoc = await Teacher.findById(teacherId).select('_id user personalInfo.fullName').lean();
+      }
+      if (!teacherDoc || !isValidId(studentId) || !isValidId(resolvedGuardianUserId)) {
         return res.status(400).json({ error: 'بيانات محادثة ولي الأمر غير مكتملة' });
       }
       const guardian = await Guardian.findOne({
         user: resolvedGuardianUserId,
-        isActive: true,
+        isActive: { $ne: false },
         'children.student': studentId,
       }).lean();
       if (!guardian) {
         return res.status(403).json({ error: 'هذا الطالب غير مرتبط بحساب ولي الأمر' });
       }
-      const teacherDoc = await Teacher.findById(teacherId).select('_id user personalInfo.fullName').lean();
-      if (!teacherDoc || !(await doesTeacherOwnStudent(teacherDoc._id, studentId))) {
+      if (req.user.role !== 'admin' && !(await doesTeacherOwnStudent(teacherDoc._id, studentId))) {
         return res.status(403).json({ error: 'لا توجد علاقة دراسية معتمدة بين المعلم والطالب' });
       }
       const conv = await ensureGuardianTeacherConversation({

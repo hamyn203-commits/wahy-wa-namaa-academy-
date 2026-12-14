@@ -71,7 +71,10 @@ class ApiClient {
 
     if (auth && response.status === 401 && data?.code === 'TOKEN_EXPIRED') {
       try {
-        token = await refreshAccessToken();
+        const latestToken = this.getToken();
+        token = latestToken && latestToken !== token
+          ? latestToken
+          : await refreshAccessToken();
         response = await makeRequest(token);
         data = json ? await response.clone().json().catch(() => ({})) : null;
       } catch {

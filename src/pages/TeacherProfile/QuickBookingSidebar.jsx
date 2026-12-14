@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { Calendar, CheckCircle2, Clock, ShieldCheck, Sparkles } from 'lucide-react';
 import Skeleton from '../../components/shared/Skeleton';
 import { localizedPath, resolveIntlLocale } from '../../lib/locale';
+import { getBookingPolicySummary } from '../../lib/bookingPolicy';
 
 const DEVICE_TIMEZONE = (() => {
   try {
@@ -35,6 +36,10 @@ export default function QuickBookingSidebar({
   const [selectedDay, setSelectedDay] = useState('');
   const [selectedSlot, setSelectedSlot] = useState('');
   const intlLocale = resolveIntlLocale(locale);
+  const policySummary = useMemo(
+    () => getBookingPolicySummary(availability, null, locale),
+    [availability, locale],
+  );
 
   const groupedDays = useMemo(() => {
     if (!availability?.configured || !Array.isArray(availability.slots) || !availability.slots.length) {
@@ -197,19 +202,41 @@ export default function QuickBookingSidebar({
               )}
             </div>
           ) : (
-            <div className="rounded-xl border border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)] p-3.5 text-xs leading-relaxed text-[var(--wn-badge-emerald-text)]">
-              {copy.noSlotsNotice}
+            <div className={`rounded-xl border p-3.5 text-xs leading-relaxed ${
+              policySummary.onVacation || policySummary.hasNoSlotsWhenConfigured
+                ? 'border-[var(--wn-border-strong)] bg-[var(--wn-gold-soft)] text-[var(--wn-text-primary)] font-semibold'
+                : 'border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)] text-[var(--wn-badge-emerald-text)]'
+            }`}>
+              {policySummary.noSlotsMessage || copy.noSlotsNotice}
+            </div>
+          )}
+
+          {policySummary.policyHints.length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {policySummary.policyHints.map((hint) => (
+                <span
+                  key={hint}
+                  className="inline-flex items-center rounded-full border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] px-2.5 py-0.5 text-[11px] font-bold text-[var(--wn-text-secondary)]"
+                >
+                  {hint}
+                </span>
+              ))}
             </div>
           )}
 
           <button
             type="button"
             onClick={handleBookClick}
+            disabled={policySummary.hasNoSlotsWhenConfigured}
             data-teacher-id={teacherId}
-            className="wn-btn wn-btn--primary wn-btn--lg wn-btn--block min-h-[44px]"
+            className="wn-btn wn-btn--primary wn-btn--lg wn-btn--block min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <Calendar size={17} aria-hidden="true" />
-            <span>{selectedSlot ? copy.bookSelectedSlot : copy.bookTrialAction}</span>
+            <span>
+              {policySummary.hasNoSlotsWhenConfigured
+                ? (locale === 'ar' ? 'لا توجد مواعيد متاحة حالياً' : 'No slots available right now')
+                : (selectedSlot ? copy.bookSelectedSlot : copy.bookTrialAction)}
+            </span>
           </button>
 
           <ul className="space-y-2 border-t border-[var(--wn-border)] pt-3 text-xs text-[var(--wn-text-secondary)]">

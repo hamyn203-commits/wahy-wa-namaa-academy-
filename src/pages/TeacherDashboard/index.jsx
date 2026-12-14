@@ -2,8 +2,8 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Calendar, Users, Star, Wallet, ClipboardList,
-  BookOpen, X, Plus, Clock, BarChart3, MessageSquare, Sparkles,
-  Video, MoreHorizontal, UserRound, CheckCircle2, AlertTriangle,
+  BookOpen, BookOpenCheck, X, Plus, Clock, BarChart3, MessageSquare, Sparkles,
+  Video, MoreHorizontal, UserRound, UserX, CheckCircle2, AlertTriangle,
   Headphones, ChevronLeft, ChevronRight, TrendingUp, CalendarDays,
   Upload, Trash2, Send, Megaphone, Loader2, RefreshCw,
 } from 'lucide-react';
@@ -36,6 +36,10 @@ import TeacherSchedulePanel from './TeacherSchedulePanel';
 import TeacherAnalyticsPanel from './TeacherAnalyticsPanel';
 import TeacherProfileTab from './TeacherProfileTab';
 import TeacherHomeworkPanel from './TeacherHomeworkPanel';
+import TeacherPreClassBriefModal from './TeacherPreClassBriefModal';
+import TeacherRetentionRadarCard from './TeacherRetentionRadarCard';
+import TeacherMushafBoardPanel from './TeacherMushafBoardPanel';
+import TeacherRecurringSeriesModal from './TeacherRecurringSeriesModal';
 import { extractClassroomHarvestSummary } from '../../lib/classroomHarvest';
 
 const SESSION_RATE = 50;
@@ -111,6 +115,12 @@ export default function TeacherDashboard() {
 
   const [rescheduleModal, setRescheduleModal] = useState(null);
   const [rescheduleDate, setRescheduleDate] = useState('');
+  const [altSlots, setAltSlots] = useState([]);
+  const [altSlotsLoading, setAltSlotsLoading] = useState(false);
+  const [altSlotsTimezone, setAltSlotsTimezone] = useState('');
+  const [briefModalSession, setBriefModalSession] = useState(null);
+  const [recurringStudent, setRecurringStudent] = useState(null);
+  const [markingNoShowId, setMarkingNoShowId] = useState('');
   const [rejectModal, setRejectModal] = useState(null);
   const [rejectSubmitting, setRejectSubmitting] = useState(false);
   const [respondingSessionId, setRespondingSessionId] = useState('');
@@ -173,11 +183,25 @@ export default function TeacherDashboard() {
   const [analyticsLoading, setAnalyticsLoading] = useState(false);
   const [analyticsError, setAnalyticsError] = useState(false);
 
-  const [reviewsData, setReviewsData] = useState({ reviews: [], averageRating: 0, totalReviews: 0 });
+  const [reviewsData, setReviewsData] = useState({ reviews: [], averageRating: 0, totalReviews: 0, categoryAverages: {} });
   const [reviewsLoading, setReviewsLoading] = useState(false);
   const [reviewsError, setReviewsError] = useState(false);
+  const [replyDrafts, setReplyDrafts] = useState({});
+  const [replyingReviewId, setReplyingReviewId] = useState('');
 
   const [schedule, setSchedule] = useState([]);
+  const [scheduleTimezone, setScheduleTimezone] = useState(
+    () => Intl.DateTimeFormat().resolvedOptions().timeZone || 'Africa/Cairo'
+  );
+  const [scheduleRules, setScheduleRules] = useState({
+    bufferMinutes: 10,
+    minNoticeHours: 2,
+    maxDailySessions: 8,
+    autoAcceptReturning: false,
+    vacationMode: { enabled: false, from: '', to: '', reason: '' },
+  });
+  const [scheduleOverrides, setScheduleOverrides] = useState([]);
+  const [vacationConflicts, setVacationConflicts] = useState([]);
   const [scheduleLoading, setScheduleLoading] = useState(false);
   const [scheduleError, setScheduleError] = useState(false);
   const [scheduleLoaded, setScheduleLoaded] = useState(false);
@@ -355,6 +379,10 @@ export default function TeacherDashboard() {
     try {
       const d = await api.get('/api/teachers/dashboard/availability', { auth: true });
       setSchedule(mergeSchedule(d?.availability, tp.weekdays));
+      if (d?.timezone) setScheduleTimezone(d.timezone);
+      if (d?.rules) setScheduleRules(d.rules);
+      setScheduleOverrides(Array.isArray(d?.overrides) ? d.overrides : []);
+      setVacationConflicts(Array.isArray(d?.vacationConflicts) ? d.vacationConflicts : []);
       setScheduleLoaded(true);
     } catch {
       setScheduleError(true);
@@ -652,6 +680,33 @@ export default function TeacherDashboard() {
     scheduleLoaded, scheduleLoading, scheduleError, fetchSchedule,
   ]);
 
+  useEffect(() => {
+    if (!rescheduleModal?._id) {
+      setAltSlots([]);
+      setAltSlotsTimezone('');
+      setAltSlotsLoading(false);
+      return undefined;
+    }
+    let active = true;
+    setAltSlotsLoading(true);
+    api
+      .get(`/api/sessions/${encodeURIComponent(rescheduleModal._id)}/alternative-slots`, { auth: true })
+      .then((res) => {
+        if (!active) return;
+        setAltSlots(Array.isArray(res?.slots) ? res.slots : []);
+        setAltSlotsTimezone(res?.timezone || '');
+      })
+      .catch(() => {
+        if (active) setAltSlots([]);
+      })
+      .finally(() => {
+        if (active) setAltSlotsLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [rescheduleModal?._id]);
+
   if (!ready) return null;
 
   const expectedSessionEarning = Math.round(((Number(profile?.teacher?.hourlyRate || SESSION_RATE) * Math.max(1, Number(evalModal?.duration || 60))) / 60) * 100) / 100;
@@ -733,8 +788,55 @@ export default function TeacherDashboard() {
     }
     await respondTrial(rescheduleModal._id, 'reschedule', {
       rescheduledDate: rescheduleDate,
-      rescheduleTimezone: sessionTimeZone(rescheduleModal, teacher?.availabilityTimezone || 'Africa/Cairo'),
+      rescheduleTimezone: altSlotsTimezone || sessionTimeZone(rescheduleModal, teacher?.availabilityTimezone || 'Africa/Cairo'),
     });
+  };
+
+  const markSessionNoShow = async (session) => {
+    if (!session?._id || markingNoShowId) return;
+    const confirmed = window.confirm(
+      isRTL
+        ? 'هل تؤكد تسجيل عدم حضور الطالب لهذه الحصة؟ سيتم إشعار الطالب وتوثيق الحالة.'
+        : 'Confirm marking this student as no-show? The student will be notified.'
+    );
+    if (!confirmed) return;
+    setMarkingNoShowId(String(session._id));
+    try {
+      await api.post(`/api/sessions/${encodeURIComponent(session._id)}/no-show`, {}, { auth: true });
+      toast.success(isRTL ? 'تم تسجيل عدم حضور الطالب وإشعاره' : 'Student marked as no-show');
+      load();
+    } catch (error) {
+      toast.error(error.message || (isRTL ? 'تعذر تسجيل عدم الحضور' : 'Failed to mark no-show'));
+    } finally {
+      setMarkingNoShowId('');
+    }
+  };
+
+  const submitReviewReply = async (reviewId) => {
+    const text = String(replyDrafts[reviewId] || '').trim();
+    if (!text || replyingReviewId) return;
+    setReplyingReviewId(String(reviewId));
+    try {
+      const res = await api.post(
+        `/api/teachers/dashboard/reviews/${encodeURIComponent(reviewId)}/reply`,
+        { text },
+        { auth: true }
+      );
+      setReviewsData((prev) => ({
+        ...prev,
+        reviews: (prev.reviews || []).map((item) => (
+          String(item._id) === String(reviewId)
+            ? { ...item, teacherReply: res?.teacherReply || { text, repliedAt: new Date().toISOString() } }
+            : item
+        )),
+      }));
+      setReplyDrafts((prev) => ({ ...prev, [reviewId]: '' }));
+      toast.success(isRTL ? 'تم نشر ردك على التقييم بنجاح' : 'Your reply has been posted');
+    } catch (error) {
+      toast.error(error.message || (isRTL ? 'تعذر نشر الرد' : 'Failed to post reply'));
+    } finally {
+      setReplyingReviewId('');
+    }
   };
 
   const addHomework = () => {
@@ -1225,16 +1327,54 @@ export default function TeacherDashboard() {
         }))
         .filter((day) => day.slots.length);
 
-      await api.put('/api/teachers/dashboard/availability', {
+      const res = await api.put('/api/teachers/dashboard/availability', {
         availability,
-        timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+        timezone: scheduleTimezone || Intl.DateTimeFormat().resolvedOptions().timeZone,
+        rules: scheduleRules,
+        overrides: scheduleOverrides,
       }, { auth: true });
-      toast.success(toastsDict.scheduleSaved || 'تم حفظ أوقات التوفر');
+      if (Array.isArray(res?.vacationConflicts)) {
+        setVacationConflicts(res.vacationConflicts);
+      }
+      toast.success(toastsDict.scheduleSaved || 'تم حفظ أوقات التوفر والقواعد الذكية');
     } catch (error) {
       toast.error(error.message || toastsDict.scheduleSaveFailed || 'فشل حفظ الجدول');
     } finally {
       setSavingSchedule(false);
     }
+  };
+
+  const applySchedulePreset = (preset) => {
+    const presetSlots = preset === 'morning'
+      ? [{ startTime: '08:00', endTime: '12:00' }]
+      : preset === 'evening'
+        ? [{ startTime: '16:00', endTime: '21:00' }]
+        : [
+            { startTime: '04:30', endTime: '06:30' },
+            { startTime: '21:30', endTime: '23:30' },
+          ];
+    setSchedule((current) => current.map((day) => ({
+      ...day,
+      slots: day.day === 'friday' ? [] : presetSlots.map((s) => ({ ...s })),
+    })));
+    toast.info(
+      preset === 'ramadan'
+        ? (isRTL ? 'تم تطبيق قالب رمضان — اضغط «حفظ التوفر والقواعد» لتفعيله' : 'Ramadan preset applied — click Save to apply')
+        : (isRTL ? 'تم تطبيق القالب السريع — اضغط «حفظ التوفر والقواعد» لتفعيله' : 'Preset applied — click Save to apply')
+    );
+  };
+
+  const copyDayToWeek = (sourceDayIndex) => {
+    setSchedule((current) => {
+      const source = current[sourceDayIndex];
+      if (!source || !source.slots?.length) return current;
+      return current.map((day, idx) => (
+        idx === sourceDayIndex
+          ? day
+          : { ...day, slots: source.slots.map((s) => ({ startTime: s.startTime, endTime: s.endTime })) }
+      ));
+    });
+    toast.info(isRTL ? 'تم نسخ الفترات لباقي أيام الأسبوع — اضغط حفظ للتأكيد' : 'Copied day slots to entire week — click Save');
   };
 
   const addScheduleSlot = (dayIndex) => {
@@ -1556,6 +1696,15 @@ export default function TeacherDashboard() {
                             <div className="wn-teacher-agenda__actions">
                               <button
                                 type="button"
+                                onClick={() => setBriefModalSession(session)}
+                                title={isRTL ? 'ملخص التحضير والورد المقترح' : 'Pre-Class Brief'}
+                                aria-label={isRTL ? 'ملخص التحضير' : 'Pre-Class Brief'}
+                                className="min-h-[44px]"
+                              >
+                                <BookOpenCheck size={16} aria-hidden="true" />
+                              </button>
+                              <button
+                                type="button"
                                 onClick={() => openSessionChat(session)}
                                 aria-label={ov.chatAria || 'محادثة'}
                                 className="relative min-h-[44px]"
@@ -1629,6 +1778,21 @@ export default function TeacherDashboard() {
                   <StatCard label={ov.statActiveStudents || 'طلاب نشطون'} value={activeStudents.length} icon={Users} />
                   <StatCard label={ov.statAverageRating || 'متوسط التقييم'} value={stats.averageRating?.toFixed?.(1) || '0'} icon={Star} />
                 </div>
+
+                <TeacherRetentionRadarCard
+                  isRTL={isRTL}
+                  currencyEgp={currencyEgp}
+                  onOpenSessions={() => setTab('sessions')}
+                  onMessageStudent={async (stItem) => {
+                    const r = await api.post('/api/chat/conversations/open', {
+                      type: stItem.isManagedChild && stItem.guardian?.userId ? 'guardian_teacher' : 'direct',
+                      studentId: stItem.studentId,
+                      ...(stItem.isManagedChild && stItem.guardian?.userId ? { guardianId: stItem.guardian.userId } : {}),
+                    }, { auth: true }).catch(() => null);
+                    if (r?.conversationId) setMessengerTargetId(r.conversationId);
+                    setTab('messages');
+                  }}
+                />
 
                 <div className="wn-teacher-overview__lower">
                   <section className="wn-teacher-students-preview">
@@ -1724,6 +1888,15 @@ export default function TeacherDashboard() {
             {tab === 'schedule' && (
               <TeacherSchedulePanel
                 schedule={schedule}
+                scheduleTimezone={scheduleTimezone}
+                setScheduleTimezone={setScheduleTimezone}
+                scheduleRules={scheduleRules}
+                setScheduleRules={setScheduleRules}
+                scheduleOverrides={scheduleOverrides}
+                setScheduleOverrides={setScheduleOverrides}
+                vacationConflicts={vacationConflicts}
+                applySchedulePreset={applySchedulePreset}
+                copyDayToWeek={copyDayToWeek}
                 scheduleLoading={scheduleLoading}
                 scheduleError={scheduleError}
                 scheduleLoaded={scheduleLoaded}
@@ -1733,6 +1906,7 @@ export default function TeacherDashboard() {
                 addScheduleSlot={addScheduleSlot}
                 updateScheduleSlot={updateScheduleSlot}
                 removeScheduleSlot={removeScheduleSlot}
+                isRTL={isRTL}
                 t={t}
               />
             )}
@@ -1750,13 +1924,34 @@ export default function TeacherDashboard() {
             )}
 
             {tab === 'reviews' && (
-              <div className="space-y-3">
-                <p className="text-sm text-[var(--wn-text-secondary)] flex items-center gap-2">
-                  <MessageSquare size={16} aria-hidden="true" />
-                  <span>{rv.avgLabel || 'متوسط التقييم:'}</span>
-                  <strong>{reviewsData.averageRating?.toFixed?.(1) || '0'}</strong>
-                  <span>({formatMsg(rv.reviewsCount || '{count} تقييم', { count: reviewsData.totalReviews || 0 })})</span>
-                </p>
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <p className="text-sm text-[var(--wn-text-secondary)] flex items-center gap-2">
+                    <MessageSquare size={16} aria-hidden="true" />
+                    <span>{rv.avgLabel || 'متوسط التقييم:'}</span>
+                    <strong>{reviewsData.averageRating?.toFixed?.(1) || '0'}</strong>
+                    <span>({formatMsg(rv.reviewsCount || '{count} تقييم', { count: reviewsData.totalReviews || 0 })})</span>
+                  </p>
+                </div>
+
+                {reviewsData.categoryAverages && Object.values(reviewsData.categoryAverages).some((v) => Number(v) > 0) && (
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                    {[
+                      { key: 'teaching', label: isRTL ? 'جودة الشرح' : 'Teaching' },
+                      { key: 'patience', label: isRTL ? 'الصبر والأسلوب' : 'Patience' },
+                      { key: 'communication', label: isRTL ? 'التواصل' : 'Communication' },
+                      { key: 'punctuality', label: isRTL ? 'الالتزام بالوقت' : 'Punctuality' },
+                    ].map((cat) => (
+                      <div key={cat.key} className="rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface)] px-3.5 py-2.5 text-xs">
+                        <span className="block text-[var(--wn-text-secondary)]">{cat.label}</span>
+                        <strong className="mt-0.5 block text-sm font-extrabold text-[var(--wn-heading)]">
+                          {Number(reviewsData.categoryAverages?.[cat.key] || 0).toFixed(1)} / 5
+                        </strong>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
                 {reviewsError && !reviewsData.reviews.length ? (
                   <div
                     role="alert"
@@ -1782,7 +1977,7 @@ export default function TeacherDashboard() {
                 ) : reviewsData.reviews.length === 0 ? (
                   <EmptyState icon={Star} title={rv.empty || 'لا تقييمات بعد'} />
                 ) : reviewsData.reviews.map((r) => (
-                  <div key={r._id} className="border border-[var(--wn-border)] bg-[var(--wn-surface)] rounded-lg p-4">
+                  <div key={r._id} className="border border-[var(--wn-border)] bg-[var(--wn-surface)] rounded-xl p-4 space-y-2.5">
                     <div className="flex justify-between items-start gap-2">
                       <p className="font-bold text-sm text-[var(--wn-heading)]">{r.student?.name || rv.studentFallback || 'طالب'}</p>
                       <div className="flex gap-0.5" aria-label={`${r.rating}/5`}>
@@ -1796,8 +1991,41 @@ export default function TeacherDashboard() {
                         ))}
                       </div>
                     </div>
-                    {r.comment && <p className="text-sm text-[var(--wn-text-secondary)] mt-2">{r.comment}</p>}
-                    <p className="text-xs text-[var(--wn-text-tertiary)] mt-1">{new Date(r.createdAt).toLocaleDateString(intlLocale)}</p>
+                    {r.comment && <p className="text-sm text-[var(--wn-text-secondary)]">{r.comment}</p>}
+                    <p className="text-xs text-[var(--wn-text-tertiary)]">{new Date(r.createdAt).toLocaleDateString(intlLocale)}</p>
+
+                    {r.teacherReply?.text ? (
+                      <div className="rounded-lg border border-[var(--wn-border-mint)] bg-[var(--wn-surface-mint)] px-3 py-2 text-xs">
+                        <strong className="block text-[var(--wn-emerald)] mb-0.5">
+                          {isRTL ? 'ردك على التقييم:' : 'Your reply:'}
+                        </strong>
+                        <p className="text-[var(--wn-heading)]">{r.teacherReply.text}</p>
+                      </div>
+                    ) : (
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <input
+                          type="text"
+                          maxLength={600}
+                          value={replyDrafts[r._id] || ''}
+                          onChange={(e) => setReplyDrafts((prev) => ({ ...prev, [r._id]: e.target.value }))}
+                          placeholder={isRTL ? 'اكتب ردًا لطيفًا وشاكرًا للطالب…' : 'Write a polite thank-you reply…'}
+                          className="input-field flex-1 min-w-[200px] min-h-[38px] text-xs"
+                        />
+                        <button
+                          type="button"
+                          disabled={replyingReviewId === String(r._id) || !String(replyDrafts[r._id] || '').trim()}
+                          onClick={() => submitReviewReply(r._id)}
+                          className="wn-btn wn-btn--secondary min-h-[38px] px-3 text-xs inline-flex items-center gap-1.5 disabled:opacity-50"
+                        >
+                          {replyingReviewId === String(r._id) ? (
+                            <Loader2 size={13} className="animate-spin" aria-hidden="true" />
+                          ) : (
+                            <Send size={13} aria-hidden="true" />
+                          )}
+                          <span>{isRTL ? 'نشر الرد' : 'Reply'}</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>
@@ -2131,12 +2359,28 @@ export default function TeacherDashboard() {
                               )}
                             </div>
                             <div className="wn-teacher-session-card__actions">
+                              <button
+                                type="button"
+                                onClick={() => setBriefModalSession(session)}
+                                className="min-h-[44px]"
+                              >
+                                <BookOpenCheck size={16} aria-hidden="true" /> {isRTL ? 'ملخص التحضير' : 'Brief'}
+                              </button>
                               <button type="button" onClick={() => openSessionChat(session)} className="relative min-h-[44px]">
                                 <MessageSquare size={16} aria-hidden="true" /> {ss.chatBtn || 'محادثة'}
                                 {unreadChatSessionIds.has(String(session._id)) ? (
                                   <span aria-hidden="true" className="inline-block h-2 w-2 rounded-full bg-[var(--wn-danger)]" />
                                 ) : null}
                               </button>
+                              {session.type !== 'group_circle' && !hasStarted && (
+                                <button
+                                  type="button"
+                                  onClick={() => { setRescheduleModal(session); setRescheduleDate(''); }}
+                                  className="min-h-[44px]"
+                                >
+                                  <Clock size={16} aria-hidden="true" /> {rq.rescheduleBtn || 'موعد آخر'}
+                                </button>
+                              )}
                               {canJoinRoom ? (
                                 <>
                                   <button
@@ -2175,6 +2419,21 @@ export default function TeacherDashboard() {
                                   ? (ss.completeGroupBtn || 'إنهاء الحصة الجماعية')
                                   : (ss.completeReportBtn || 'إنهاء + تقرير')}
                               </button>
+                              {session.type !== 'group_circle' && (session.lifecycle?.canMarkNoShow || hasStarted) && (
+                                <button
+                                  type="button"
+                                  disabled={markingNoShowId === String(session._id)}
+                                  onClick={() => markSessionNoShow(session)}
+                                  className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl border border-[var(--wn-danger)]/35 bg-[var(--wn-danger-soft)] px-3 text-xs font-bold text-[var(--wn-text-danger)] disabled:opacity-50"
+                                >
+                                  {markingNoShowId === String(session._id) ? (
+                                    <Loader2 size={15} className="animate-spin" aria-hidden="true" />
+                                  ) : (
+                                    <UserX size={15} aria-hidden="true" />
+                                  )}
+                                  <span>{isRTL ? 'الطالب لم يحضر' : 'No-Show'}</span>
+                                </button>
+                              )}
                             </div>
                           </article>
                         );
@@ -2368,11 +2627,25 @@ export default function TeacherDashboard() {
                             <MessageSquare size={14} aria-hidden="true" />
                             <span>{locale === 'ar' ? 'مراسلة' : 'Chat'}</span>
                           </button>
+                          <button
+                            type="button"
+                            onClick={() => setRecurringStudent(student)}
+                            className="min-h-[44px] px-3 rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] text-[var(--wn-heading)] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer hover:border-[var(--wn-emerald)]"
+                          >
+                            <CalendarDays size={14} aria-hidden="true" />
+                            <span>{locale === 'ar' ? 'جدول ثابت' : 'Weekly Plan'}</span>
+                          </button>
                         </div>
                       </article>
                     ))}
                   </div>
                 )}
+
+                <TeacherMushafBoardPanel
+                  activeStudents={activeStudents}
+                  locale={locale}
+                  isRTL={isRTL}
+                />
               </div>
             )}
 
@@ -2698,9 +2971,40 @@ export default function TeacherDashboard() {
             <div className="rounded-lg bg-[var(--wn-emerald-soft)] border border-[var(--wn-border-mint)] p-3 text-xs text-[var(--wn-badge-emerald-text)]">
               {formatMsg(
                 mod.reschedule?.tzNotice || 'سيتم تفسير الموعد الجديد حسب {tz} وليس حسب منطقة جهازك.',
-                { tz: sessionTimeZone(rescheduleModal, teacher?.availabilityTimezone || 'Africa/Cairo') }
+                { tz: altSlotsTimezone || sessionTimeZone(rescheduleModal, teacher?.availabilityTimezone || 'Africa/Cairo') }
               )}
             </div>
+            {altSlotsLoading ? (
+              <div className="flex items-center gap-2 text-xs text-[var(--wn-text-secondary)]">
+                <Loader2 size={14} className="animate-spin text-[var(--wn-emerald)]" aria-hidden="true" />
+                <span>{isRTL ? 'جاري اقتراح أقرب أوقاتك الفارغة…' : 'Loading suggested free slots…'}</span>
+              </div>
+            ) : altSlots.length > 0 ? (
+              <div className="space-y-1.5">
+                <span className="block text-xs font-bold text-[var(--wn-heading)]">
+                  {isRTL ? 'مواعيدك الفارغة المقترحة (اختر بنقرة واحدة):' : 'Suggested Open Slots (1-click):'}
+                </span>
+                <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto">
+                  {altSlots.slice(0, 8).map((slot) => {
+                    const selected = rescheduleDate === slot.localInput;
+                    return (
+                      <button
+                        key={slot.iso || slot.localInput}
+                        type="button"
+                        onClick={() => setRescheduleDate(slot.localInput)}
+                        className={`min-h-[34px] rounded-full border px-2.5 py-1 text-xs font-bold transition ${
+                          selected
+                            ? 'bg-[var(--wn-emerald)] border-[var(--wn-emerald)] text-[var(--wn-text-inverse)]'
+                            : 'bg-[var(--wn-surface-soft)] border-[var(--wn-border)] text-[var(--wn-heading)] hover:border-[var(--wn-emerald)]'
+                        }`}
+                      >
+                        {slot.label || slot.localInput}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null}
             <div>
               <label htmlFor="teacher-reschedule-date" className="block text-sm font-medium text-[var(--wn-text-primary)]">
                 {mod.reschedule?.label || 'الموعد المقترح'}
@@ -2729,6 +3033,21 @@ export default function TeacherDashboard() {
           </div>
         )}
       </Modal>
+
+      <TeacherPreClassBriefModal
+        session={briefModalSession}
+        onClose={() => setBriefModalSession(null)}
+        onEnterRoom={enterAcademyRoom}
+        isRTL={isRTL}
+      />
+
+      <TeacherRecurringSeriesModal
+        student={recurringStudent}
+        defaultTimezone={teacher?.availabilityTimezone || scheduleTimezone || 'Africa/Cairo'}
+        onClose={() => setRecurringStudent(null)}
+        onCreated={load}
+        isRTL={isRTL}
+      />
 
       <Modal
         isOpen={Boolean(studentModal)}

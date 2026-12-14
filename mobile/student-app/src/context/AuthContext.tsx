@@ -8,7 +8,7 @@ import { useI18n } from '../i18n/I18nProvider';
 
 interface RegisterInput {
   name: string;
-  email: string;
+  email?: string;
   password: string;
   phone?: string;
   role: 'student' | 'guardian';
@@ -18,7 +18,9 @@ interface AuthContextValue {
   user: AcademyUser | null;
   loading: boolean;
   isAuthenticated: boolean;
-  login: (email: string, password: string) => Promise<void>;
+  login: (identifier: string, password: string) => Promise<void>;
+  childLogin: (childLoginCode: string, pin: string) => Promise<AcademyUser | null>;
+  childQrLogin: (qrToken: string) => Promise<AcademyUser | null>;
   register: (input: RegisterInput) => Promise<void>;
   refreshUser: () => Promise<void>;
   logout: () => Promise<void>;
@@ -134,13 +136,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [refreshUser]);
 
   const login = useCallback(
-    async (email: string, password: string) => {
+    async (identifier: string, password: string) => {
+      const trimmed = identifier.trim();
+      const isPhone = /^\+?[\d\s()-]{7,}$/.test(trimmed) && !trimmed.includes('@');
       const response = await api.post<{
         accessToken?: string;
         refreshToken?: string;
         user?: AcademyUser;
       }>('/api/auth/login', {
-        email: email.trim().toLowerCase(),
+        ...(isPhone ? { phone: trimmed } : { email: trimmed.toLowerCase() }),
         password,
       });
 
@@ -163,17 +167,80 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     [assertLearnerRole]
   );
 
+  const childLogin = useCallback(
+    async (childLoginCode: string, pin: string) => {
+      const response = await api.post<{
+        accessToken?: string;
+        refreshToken?: string;
+        user?: AcademyUser;
+      }>('/api/auth/child-login', {
+        childLoginCode: childLoginCode.trim().toUpperCase(),
+        pin: pin.trim(),
+      });
+
+      const loggedUser = response.user;
+      assertLearnerRole(loggedUser);
+
+      if (response.accessToken) {
+        api.setAccessToken(response.accessToken);
+        await secureStorage.setAccessToken(response.accessToken);
+      }
+      if (response.refreshToken) {
+        api.setRefreshToken(response.refreshToken);
+        await secureStorage.setRefreshToken(response.refreshToken);
+      }
+      if (loggedUser) {
+        await secureStorage.setCachedUser(loggedUser as unknown as Record<string, unknown>);
+      }
+      setUser(loggedUser ?? null);
+      return loggedUser ?? null;
+    },
+    [assertLearnerRole]
+  );
+
+  const childQrLogin = useCallback(
+    async (qrToken: string) => {
+      const response = await api.post<{
+        accessToken?: string;
+        refreshToken?: string;
+        user?: AcademyUser;
+      }>('/api/auth/child-login', {
+        qrToken: qrToken.trim(),
+      });
+
+      const loggedUser = response.user;
+      assertLearnerRole(loggedUser);
+
+      if (response.accessToken) {
+        api.setAccessToken(response.accessToken);
+        await secureStorage.setAccessToken(response.accessToken);
+      }
+      if (response.refreshToken) {
+        api.setRefreshToken(response.refreshToken);
+        await secureStorage.setRefreshToken(response.refreshToken);
+      }
+      if (loggedUser) {
+        await secureStorage.setCachedUser(loggedUser as unknown as Record<string, unknown>);
+      }
+      setUser(loggedUser ?? null);
+      return loggedUser ?? null;
+    },
+    [assertLearnerRole]
+  );
+
   const register = useCallback(
     async (input: RegisterInput) => {
+      const cleanEmail = input.email?.trim().toLowerCase() || undefined;
+      const cleanPhone = input.phone?.trim() || undefined;
       const response = await api.post<{
         accessToken?: string;
         refreshToken?: string;
         user?: AcademyUser;
       }>('/api/auth/register', {
         name: input.name.trim(),
-        email: input.email.trim().toLowerCase(),
+        ...(cleanEmail ? { email: cleanEmail } : {}),
+        ...(cleanPhone ? { phone: cleanPhone } : {}),
         password: input.password,
-        phone: input.phone?.trim() || undefined,
         role: input.role,
       });
 
@@ -217,11 +284,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       loading,
       isAuthenticated: Boolean(user),
       login,
+      childLogin,
+      childQrLogin,
       register,
       refreshUser,
       logout,
     }),
-    [user, loading, login, register, refreshUser, logout]
+    [user, loading, login, childLogin, childQrLogin, register, refreshUser, logout]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

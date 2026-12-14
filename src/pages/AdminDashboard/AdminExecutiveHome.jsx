@@ -574,9 +574,9 @@ export default function AdminExecutiveHome({
           </div>
 
           <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-            {recentAudit.map((entry) => (
+            {recentAudit.map((entry, idx) => (
               <div
-                key={entry._id}
+                key={entry._id || `${entry.action || 'audit'}-${entry.createdAt || idx}-${idx}`}
                 className="rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] p-3 flex flex-col justify-between gap-1.5"
               >
                 <div className="flex items-start justify-between gap-2">

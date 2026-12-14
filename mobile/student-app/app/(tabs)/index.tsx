@@ -42,7 +42,17 @@ import { StateView } from '../../src/components/StateView';
 import { StatTile } from '../../src/components/StatTile';
 import { TeacherAvatar } from '../../src/components/TeacherAvatar';
 import { resolveTeacherPhotoUrl } from '../../src/lib/teacherMedia';
-import { colors, fonts, radius, shadows, spacing } from '../../src/theme/tokens';
+import {
+  getGuardianChildId,
+  getGuardianChildName,
+  getMobileAvatarEmoji,
+  groupGuardianSessions,
+  isManagedKidUser,
+  resolveGuardianAsStudentId,
+  resolveMobileSessionTitle,
+  resolveSessionRoomId,
+} from '../../src/lib/childHelpers';
+import { colors, fonts, radius, shadows, spacing, TOUCH_MIN } from '../../src/theme/tokens';
 import {
   GuardianFamilyOverview,
   PublicTeacher,
@@ -164,6 +174,7 @@ export default function HomeScreen() {
   const { user } = useAuth();
   const { locale, isRTL, t } = useI18n();
   const isGuardian = user?.role === 'guardian';
+  const isManagedKid = isManagedKidUser(user);
 
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -172,6 +183,7 @@ export default function HomeScreen() {
 
   const [stats, setStats] = useState<StudentDashboardStats | null>(null);
   const [nextSession, setNextSession] = useState<SessionItem | null>(null);
+  const [guardianUpcomingSessions, setGuardianUpcomingSessions] = useState<SessionItem[]>([]);
   const [subscription, setSubscription] = useState<SubscriptionItem | null>(null);
   const [familyOverview, setFamilyOverview] = useState<GuardianFamilyOverview | null>(null);
   const [selectedChildId, setSelectedChildId] = useState<string>('all');
@@ -184,12 +196,12 @@ export default function HomeScreen() {
   }, []);
 
   const fetchUnreadSupport = useCallback(async () => {
-    if (isGuardian) return;
+    if (isGuardian || isManagedKid) return;
     try {
       const res = await api.get<{ unread?: number }>('/api/support/me/unread', { auth: true });
       setUnreadSupport(Number(res.unread || 0));
     } catch { /* non-blocking */ }
-  }, [isGuardian]);
+  }, [isGuardian, isManagedKid]);
 
   useFocusEffect(
     useCallback(() => {
@@ -203,7 +215,9 @@ export default function HomeScreen() {
     setError('');
 
     try {
-      const teachersPromise = api.get<{ teachers?: PublicTeacher[] }>('/api/teachers?limit=6');
+      const teachersPromise = isManagedKid
+        ? Promise.resolve({ teachers: [] as PublicTeacher[] })
+        : api.get<{ teachers?: PublicTeacher[] }>('/api/teachers?limit=6');
 
       if (isGuardian) {
         const [familyRes, upcomingRes, teachersRes] = await Promise.allSettled([
@@ -214,6 +228,7 @@ export default function HomeScreen() {
         if (familyRes.status === 'fulfilled') setFamilyOverview(familyRes.value);
         if (upcomingRes.status === 'fulfilled') {
           const list = upcomingRes.value.sessions ?? [];
+          setGuardianUpcomingSessions(list);
           setNextSession(list[0] ?? null);
         }
         if (teachersRes.status === 'fulfilled') setFeaturedTeachers(teachersRes.value.teachers ?? []);
@@ -224,7 +239,12 @@ export default function HomeScreen() {
         const [statsRes, sessionsRes, subRes, teachersRes] = await Promise.allSettled([
           api.get<StudentDashboardStats>('/api/students/dashboard/stats', { auth: true }),
           api.get<{ sessions?: SessionItem[] } | SessionItem[]>('/api/sessions/my-sessions', { auth: true }),
-          api.get<{ subscription?: SubscriptionItem; subscriptions?: SubscriptionItem[] }>('/api/subscriptions/me', { auth: true }),
+          isManagedKid
+            ? Promise.resolve({
+                subscription: undefined as SubscriptionItem | undefined,
+                subscriptions: [] as SubscriptionItem[],
+              })
+            : api.get<{ subscription?: SubscriptionItem; subscriptions?: SubscriptionItem[] }>('/api/subscriptions/me', { auth: true }),
           teachersPromise,
         ]);
 
@@ -258,15 +278,48 @@ export default function HomeScreen() {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [fetchUnreadSupport, isGuardian, t.home.loadError]);
+  }, [fetchUnreadSupport, isGuardian, isManagedKid, t.home.loadError]);
 
   useEffect(() => {
     void loadDashboard(false);
   }, [loadDashboard]);
 
-  const openLiveSession = (session: SessionItem) => {
-    const room = session.roomId || session._id;
-    router.push({ pathname: '/live/[roomId]', params: { roomId: room } });
+  const openLiveSession = (session: SessionItem, opts?: { asStudent?: string; asStudents?: string; silent?: boolean }) => {
+    const room = resolveSessionRoomId(session);
+    if (opts?.asStudents) {
+      router.push({ pathname: '/live/[roomId]', params: { roomId: room, asStudents: opts.asStudents } });
+      return;
+    }
+    if (opts?.silent) {
+      router.push({ pathname: '/live/[roomId]', params: { roomId: room } });
+      return;
+    }
+    const asStudentId = opts?.asStudent ?? resolveGuardianAsStudentId(session, isGuardian);
+    router.push({
+      pathname: '/live/[roomId]',
+      params: { roomId: room, ...(asStudentId ? { asStudent: asStudentId } : {}) },
+    });
+  };
+
+  const nextGuardianGroup = isGuardian
+    ? (groupGuardianSessions(guardianUpcomingSessions, t.common.student)[0] || null)
+    : null;
+  const nextSharedMinors = nextGuardianGroup && nextGuardianGroup.minorChildren.length >= 2 && nextGuardianGroup.minorChildren.length <= 3
+    ? nextGuardianGroup.minorChildren
+    : [];
+  const nextSharedNames = nextSharedMinors
+    .map((c) => c.name.split(/\s+/)[0] || c.name)
+    .join(' + ');
+  const nextSharedIds = nextSharedMinors.map((c) => c.id).join(',');
+
+  const getJoinLabel = (session: SessionItem): string => {
+    if (!isGuardian) return t.home.joinNow;
+    const asStudentId = resolveGuardianAsStudentId(session, true);
+    if (asStudentId) {
+      const childName = session.child?.name || t.common.student;
+      return locale === 'ar' ? `بدء الحصة باسم ${childName}` : `Start lesson as ${childName}`;
+    }
+    return locale === 'ar' ? 'متابعة صامتة' : 'Watch silently';
   };
 
   const firstName = user?.name?.trim().split(/\s+/)[0] || '';
@@ -287,53 +340,118 @@ export default function HomeScreen() {
   const childrenList = familyOverview?.children ?? [];
   const visibleChildren = selectedChildId === 'all'
     ? childrenList
-    : childrenList.filter((c) => c.student?._id === selectedChildId);
+    : childrenList.filter((c) => getGuardianChildId(c) === selectedChildId);
 
-  const hubItems = [
-    {
-      key: 'teachers',
-      label: t.home.serviceTeachers,
-      icon: <Users size={22} color={colors.emerald} />,
-      bg: colors.emeraldSoft,
-      onPress: () => router.push('/teachers'),
-    },
-    {
-      key: 'mushaf',
-      label: t.home.serviceMushaf,
-      icon: <BookOpen size={22} color={colors.goldDark} />,
-      bg: colors.goldSoft,
-      onPress: () => router.push('/mushaf'),
-    },
-    {
-      key: 'progress',
-      label: t.home.serviceProgress,
-      icon: <Award size={22} color={colors.teal} />,
-      bg: colors.tealSoft,
-      onPress: () => router.push('/progress'),
-    },
-    {
-      key: 'courses',
-      label: t.home.serviceCourses,
-      icon: <GraduationCap size={22} color={colors.emeraldDark} />,
-      bg: colors.emeraldSoft,
-      onPress: () => router.push('/courses'),
-    },
-    {
-      key: 'plans',
-      label: t.home.servicePlans,
-      icon: <CreditCard size={22} color={colors.goldDark} />,
-      bg: colors.goldSoft,
-      onPress: () => router.push('/plans'),
-    },
-    {
-      key: 'support',
-      label: t.home.serviceSupport,
-      icon: <MessageCircle size={22} color={colors.emerald} />,
-      bg: colors.mintSoft,
-      badgeCount: unreadSupport,
-      onPress: () => router.push('/support'),
-    },
-  ];
+  const hubItems = isGuardian
+    ? [
+        {
+          key: 'guardian-child',
+          label: locale === 'ar' ? 'الأبناء والتقارير' : 'Children & Reports',
+          icon: <Users size={22} color={colors.emerald} />,
+          bg: colors.emeraldSoft,
+          onPress: () => router.push('/guardian-child'),
+        },
+        {
+          key: 'homework',
+          label: locale === 'ar' ? 'واجبات الأبناء' : 'Children Homework',
+          icon: <BookMarked size={22} color={colors.emeraldDark} />,
+          bg: colors.mintSoft,
+          badgeCount: familyOverview?.summary?.pendingHomework ?? 0,
+          onPress: () => router.push('/(tabs)/homework'),
+        },
+        {
+          key: 'plans',
+          label: t.home.servicePlans,
+          icon: <CreditCard size={22} color={colors.goldDark} />,
+          bg: colors.goldSoft,
+          onPress: () => router.push('/plans'),
+        },
+        {
+          key: 'mushaf',
+          label: t.home.serviceMushaf,
+          icon: <BookOpen size={22} color={colors.goldDark} />,
+          bg: colors.goldSoft,
+          onPress: () => router.push('/mushaf'),
+        },
+        {
+          key: 'support',
+          label: t.home.serviceSupport,
+          icon: <MessageCircle size={22} color={colors.emerald} />,
+          bg: colors.mintSoft,
+          badgeCount: unreadSupport,
+          onPress: () => router.push('/support'),
+        },
+      ]
+    : isManagedKid
+    ? [
+        {
+          key: 'mushaf',
+          label: t.home.serviceMushaf,
+          icon: <BookOpen size={22} color={colors.goldDark} />,
+          bg: colors.goldSoft,
+          onPress: () => router.push('/mushaf'),
+        },
+        {
+          key: 'homework',
+          label: locale === 'ar' ? 'واجبي الصوتي' : 'Voice Homework',
+          icon: <BookMarked size={22} color={colors.emerald} />,
+          bg: colors.emeraldSoft,
+          badgeCount: stats?.homeworkPending ?? 0,
+          onPress: () => router.push('/(tabs)/homework'),
+        },
+        {
+          key: 'progress',
+          label: t.home.serviceProgress,
+          icon: <Award size={22} color={colors.teal} />,
+          bg: colors.tealSoft,
+          onPress: () => router.push('/progress'),
+        },
+      ]
+    : [
+        {
+          key: 'teachers',
+          label: t.home.serviceTeachers,
+          icon: <Users size={22} color={colors.emerald} />,
+          bg: colors.emeraldSoft,
+          onPress: () => router.push('/teachers'),
+        },
+        {
+          key: 'mushaf',
+          label: t.home.serviceMushaf,
+          icon: <BookOpen size={22} color={colors.goldDark} />,
+          bg: colors.goldSoft,
+          onPress: () => router.push('/mushaf'),
+        },
+        {
+          key: 'progress',
+          label: t.home.serviceProgress,
+          icon: <Award size={22} color={colors.teal} />,
+          bg: colors.tealSoft,
+          onPress: () => router.push('/progress'),
+        },
+        {
+          key: 'courses',
+          label: t.home.serviceCourses,
+          icon: <GraduationCap size={22} color={colors.emeraldDark} />,
+          bg: colors.emeraldSoft,
+          onPress: () => router.push('/courses'),
+        },
+        {
+          key: 'plans',
+          label: t.home.servicePlans,
+          icon: <CreditCard size={22} color={colors.goldDark} />,
+          bg: colors.goldSoft,
+          onPress: () => router.push('/plans'),
+        },
+        {
+          key: 'support',
+          label: t.home.serviceSupport,
+          icon: <MessageCircle size={22} color={colors.emerald} />,
+          bg: colors.mintSoft,
+          badgeCount: unreadSupport,
+          onPress: () => router.push('/support'),
+        },
+      ];
 
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
@@ -352,23 +470,35 @@ export default function HomeScreen() {
       >
         <IslamicHero
           isRTL={isRTL}
-          badge={isGuardian ? t.home.guardianRoleBadge : t.home.studentRoleBadge}
+          badge={
+            isGuardian
+              ? t.home.guardianRoleBadge
+              : isManagedKid
+                ? (locale === 'ar' ? 'ركن أبطال القرآن' : 'Quran Champion')
+                : t.home.studentRoleBadge
+          }
           rightSlot={
             <View style={styles.heroActions}>
-              <Pressable
-                onPress={() => router.push('/support')}
-                style={styles.heroIconBtn}
-                accessibilityRole="button"
-              >
-                <Headphones size={18} color={colors.goldBright} />
-                {unreadSupport > 0 ? (
-                  <View style={styles.unreadBadge}>
-                    <Text style={styles.unreadBadgeText}>
-                      {unreadSupport > 9 ? '9+' : unreadSupport}
-                    </Text>
-                  </View>
-                ) : null}
-              </Pressable>
+              {!isManagedKid ? (
+                <Pressable
+                  onPress={() => router.push('/support')}
+                  style={styles.heroIconBtn}
+                  accessibilityRole="button"
+                >
+                  <Headphones size={18} color={colors.goldBright} />
+                  {unreadSupport > 0 ? (
+                    <View style={styles.unreadBadge}>
+                      <Text style={styles.unreadBadgeText}>
+                        {unreadSupport > 9 ? '9+' : unreadSupport}
+                      </Text>
+                    </View>
+                  ) : null}
+                </Pressable>
+              ) : (
+                <View style={styles.heroIconBtn}>
+                  <Text style={{ fontSize: 22 }}>{getMobileAvatarEmoji(user?.avatarPreset)}</Text>
+                </View>
+              )}
               <View style={styles.heroLogoRing}>
                 <Image
                   source={require('../../assets/icon.png')}
@@ -380,7 +510,9 @@ export default function HomeScreen() {
           }
         >
           <Text style={[styles.greeting, { textAlign: align }]}>
-            {t.home.greeting} {firstName}
+            {isManagedKid
+              ? `${getMobileAvatarEmoji(user?.avatarPreset)} ${t.home.greeting} ${firstName}`
+              : `${t.home.greeting} ${firstName}`}
           </Text>
           <View style={[styles.heroSubRow, { flexDirection: rowDir }]}>
             <Sparkles size={14} color={colors.goldBright} />
@@ -429,33 +561,95 @@ export default function HomeScreen() {
                 {nextSession ? (
                   <>
                     <Text style={[styles.sessionName, { textAlign: align }]}>
-                      {nextSession.circle?.name
-                        || nextSession.teacher?.personalInfo?.fullName
-                        || nextSession.teacher?.user?.name
-                        || t.sessions.teacherFallback}
+                      {isGuardian && nextSharedMinors.length >= 2
+                        ? `${nextSharedMinors.map((c) => `${getMobileAvatarEmoji(c.avatarPreset, '⭐')} ${c.name.split(/\s+/)[0] || c.name}`).join(' + ')} • ${resolveMobileSessionTitle(nextSession, locale, t.sessions.teacherFallback)}`
+                        : isGuardian && nextSession.child?.name
+                          ? `${getMobileAvatarEmoji(nextSession.child.avatarPreset, '👤')} ${nextSession.child.name} • ${resolveMobileSessionTitle(nextSession, locale, t.sessions.teacherFallback)}`
+                          : resolveMobileSessionTitle(nextSession, locale, t.sessions.teacherFallback)}
                     </Text>
                     <Text style={[styles.sessionMeta, { textAlign: align }]}>
                       {formatDateTime(nextSession.scheduledAt, locale)}
                       {nextSession.duration ? ` • ${nextSession.duration} ${t.sessions.durationMin}` : ''}
                     </Text>
-                    <PrimaryButton
-                      label={t.home.joinNow}
-                      icon={<Video size={18} color={colors.textInverse} />}
-                      onPress={() => openLiveSession(nextSession)}
-                      style={styles.cardBtn}
-                    />
+                    {isGuardian && nextSharedMinors.length >= 2 ? (
+                      <View style={styles.sharedActionsWrap}>
+                        <PrimaryButton
+                          label={
+                            locale === 'ar'
+                              ? `دخول الإخوة معاً من هذا الهاتف (${nextSharedNames})`
+                              : `Join siblings together on this phone (${nextSharedNames})`
+                          }
+                          icon={<Users size={18} color={colors.textInverse} />}
+                          onPress={() => openLiveSession(nextSession, { asStudents: nextSharedIds })}
+                          style={styles.cardBtn}
+                        />
+                        <View style={[styles.sharedSubRow, { flexDirection: rowDir }]}>
+                          {nextSharedMinors.map((child) => {
+                            const shortName = child.name.split(/\s+/)[0] || child.name;
+                            return (
+                              <Pressable
+                                key={child.id}
+                                onPress={() => openLiveSession(nextSession, { asStudent: child.id })}
+                                style={styles.sharedSubBtn}
+                                accessibilityRole="button"
+                              >
+                                <Text style={styles.sharedSubBtnText} numberOfLines={1}>
+                                  {locale === 'ar' ? `باسم ${shortName}` : `As ${shortName}`}
+                                </Text>
+                              </Pressable>
+                            );
+                          })}
+                          <Pressable
+                            onPress={() => openLiveSession(nextSession, { silent: true })}
+                            style={styles.silentWatchBtn}
+                            accessibilityRole="button"
+                          >
+                            <Text style={styles.silentWatchText}>
+                              {locale === 'ar' ? 'متابعة صامتة' : 'Watch silently'}
+                            </Text>
+                          </Pressable>
+                        </View>
+                      </View>
+                    ) : (
+                      <PrimaryButton
+                        label={getJoinLabel(nextSession)}
+                        icon={<Video size={18} color={colors.textInverse} />}
+                        onPress={() => openLiveSession(nextSession)}
+                        style={styles.cardBtn}
+                      />
+                    )}
                   </>
                 ) : (
                   <>
                     <Text style={[styles.emptyLine, { textAlign: align }]}>
-                      {t.home.noUpcomingSession}
+                      {isManagedKid
+                        ? (locale === 'ar'
+                            ? 'لا توجد حلقة مفتوحة الآن — يرتب ولي أمرك موعد الحلقة القادمة.'
+                            : 'No active lesson right now — your parent schedules upcoming lessons.')
+                        : t.home.noUpcomingSession}
                     </Text>
-                    <PrimaryButton
-                      label={t.home.bookTrialCta}
-                      variant="gold"
-                      onPress={() => router.push({ pathname: '/teachers', params: { tab: 'trial' } })}
-                      style={styles.cardBtn}
-                    />
+                    {isGuardian ? (
+                      <PrimaryButton
+                        label={locale === 'ar' ? 'إدارة الأبناء وحجز تجربة' : 'Manage Children & Book Trial'}
+                        variant="gold"
+                        onPress={() => router.push('/guardian-child')}
+                        style={styles.cardBtn}
+                      />
+                    ) : !isManagedKid ? (
+                      <PrimaryButton
+                        label={t.home.bookTrialCta}
+                        variant="gold"
+                        onPress={() => router.push({ pathname: '/teachers', params: { tab: 'trial' } })}
+                        style={styles.cardBtn}
+                      />
+                    ) : (
+                      <PrimaryButton
+                        label={locale === 'ar' ? 'سجّل واجبك الصوتي الآن' : 'Record Voice Homework'}
+                        variant="gold"
+                        onPress={() => router.push('/(tabs)/homework')}
+                        style={styles.cardBtn}
+                      />
+                    )}
                   </>
                 )}
               </View>
@@ -559,43 +753,51 @@ export default function HomeScreen() {
               </View>
 
               {/* Official Academy Programs Visual Carousel */}
-              <View style={styles.sectionBlock}>
-                <View style={[styles.cardHeadBetween, { flexDirection: rowDir }]}>
-                  <Text style={styles.sectionHeading}>
-                    {locale === 'ar' ? 'برامج ومسارات الأكاديمية' : 'Academy Programs'}
-                  </Text>
-                  <Pressable onPress={() => router.push('/plans')}>
-                    <Text style={styles.moreLink}>{locale === 'ar' ? 'الباقات' : 'Plans'}</Text>
-                  </Pressable>
-                </View>
-                <ScrollView
-                  horizontal
-                  showsHorizontalScrollIndicator={false}
-                  contentContainerStyle={styles.carouselList}
-                >
-                  {PROGRAMS.map((prog) => (
-                    <Pressable
-                      key={prog.key}
-                      onPress={() => router.push({ pathname: '/teachers', params: { tab: 'trial' } })}
-                      style={({ pressed }) => [styles.programCard, pressed && styles.tilePressed]}
-                    >
-                      <Image source={{ uri: prog.img }} style={styles.programImg} resizeMode="cover" />
-                      <View style={styles.programScrim} />
-                      <View style={styles.programCaption}>
-                        <Text style={[styles.programTitle, { textAlign: align }]} numberOfLines={1}>
-                          {locale === 'ar' ? prog.titleAr : prog.titleEn}
-                        </Text>
-                        <Text style={[styles.programSub, { textAlign: align }]} numberOfLines={1}>
-                          {locale === 'ar' ? prog.subAr : prog.subEn}
-                        </Text>
-                      </View>
+              {!isManagedKid ? (
+                <View style={styles.sectionBlock}>
+                  <View style={[styles.cardHeadBetween, { flexDirection: rowDir }]}>
+                    <Text style={styles.sectionHeading}>
+                      {locale === 'ar' ? 'برامج ومسارات الأكاديمية' : 'Academy Programs'}
+                    </Text>
+                    <Pressable onPress={() => router.push('/plans')}>
+                      <Text style={styles.moreLink}>{locale === 'ar' ? 'الباقات' : 'Plans'}</Text>
                     </Pressable>
-                  ))}
-                </ScrollView>
-              </View>
+                  </View>
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    contentContainerStyle={styles.carouselList}
+                  >
+                    {PROGRAMS.map((prog) => (
+                      <Pressable
+                        key={prog.key}
+                        onPress={() =>
+                          router.push(
+                            isGuardian
+                              ? '/guardian-child'
+                              : { pathname: '/teachers', params: { tab: 'trial' } }
+                          )
+                        }
+                        style={({ pressed }) => [styles.programCard, pressed && styles.tilePressed]}
+                      >
+                        <Image source={{ uri: prog.img }} style={styles.programImg} resizeMode="cover" />
+                        <View style={styles.programScrim} />
+                        <View style={styles.programCaption}>
+                          <Text style={[styles.programTitle, { textAlign: align }]} numberOfLines={1}>
+                            {locale === 'ar' ? prog.titleAr : prog.titleEn}
+                          </Text>
+                          <Text style={[styles.programSub, { textAlign: align }]} numberOfLines={1}>
+                            {locale === 'ar' ? prog.subAr : prog.subEn}
+                          </Text>
+                        </View>
+                      </Pressable>
+                    ))}
+                  </ScrollView>
+                </View>
+              ) : null}
 
               {/* Featured Certified Teachers Horizontal Strip */}
-              {featuredTeachers.length > 0 ? (
+              {!isManagedKid && featuredTeachers.length > 0 ? (
                 <View style={styles.sectionBlock}>
                   <View style={[styles.cardHeadBetween, { flexDirection: rowDir }]}>
                     <Text style={styles.sectionHeading}>
@@ -693,51 +895,64 @@ export default function HomeScreen() {
                       icon={<BookOpen size={19} color={colors.goldDark} />}
                       onPress={() => router.push('/(tabs)/homework')}
                     />
-                    <StatTile
-                      label={t.home.statsRemaining}
-                      value={subscription?.sessionsRemaining ?? 0}
-                      accent="emerald"
-                      isRTL={isRTL}
-                      icon={<CreditCard size={19} color={colors.emerald} />}
-                      onPress={() => router.push('/plans')}
-                    />
-                  </View>
-
-                  <View style={styles.sectionCard}>
-                    <View style={[styles.cardHeadBetween, { flexDirection: rowDir }]}>
-                      <Text style={styles.cardTitle}>{t.home.subscriptionCardTitle}</Text>
-                      <Pressable onPress={() => router.push('/plans')}>
-                        <Text style={styles.moreLink}>{t.home.servicePlans}</Text>
-                      </Pressable>
-                    </View>
-                    {subscription ? (
-                      <>
-                        <Text style={[styles.sessionName, { textAlign: align }]}>
-                          {locale === 'ar'
-                            ? subscription.pricingSnapshot?.nameAr || subscription.planKey
-                            : subscription.pricingSnapshot?.nameEn || subscription.planKey}
-                        </Text>
-                        <View style={styles.meterTrack}>
-                          <View style={[styles.meterFill, { width: `${subRatio}%` }]} />
-                        </View>
-                        <Text style={[styles.sessionMeta, { textAlign: align }]}>
-                          {subscription.sessionsRemaining} / {subscription.sessionCount} ({subscription.status})
-                        </Text>
-                      </>
+                    {!isManagedKid ? (
+                      <StatTile
+                        label={t.home.statsRemaining}
+                        value={subscription?.sessionsRemaining ?? 0}
+                        accent="emerald"
+                        isRTL={isRTL}
+                        icon={<CreditCard size={19} color={colors.emerald} />}
+                        onPress={() => router.push('/plans')}
+                      />
                     ) : (
-                      <>
-                        <Text style={[styles.emptyLine, { textAlign: align }]}>
-                          {t.home.noSubscription}
-                        </Text>
-                        <PrimaryButton
-                          label={t.home.explorePlans}
-                          variant="secondary"
-                          onPress={() => router.push('/plans')}
-                          style={styles.cardBtn}
-                        />
-                      </>
+                      <StatTile
+                        label={locale === 'ar' ? 'النجوم' : 'Stars'}
+                        value={stats?.totalPoints ?? 0}
+                        accent="gold"
+                        isRTL={isRTL}
+                        icon={<Star size={19} color={colors.goldDark} />}
+                        onPress={() => router.push('/progress')}
+                      />
                     )}
                   </View>
+
+                  {!isManagedKid ? (
+                    <View style={styles.sectionCard}>
+                      <View style={[styles.cardHeadBetween, { flexDirection: rowDir }]}>
+                        <Text style={styles.cardTitle}>{t.home.subscriptionCardTitle}</Text>
+                        <Pressable onPress={() => router.push('/plans')}>
+                          <Text style={styles.moreLink}>{t.home.servicePlans}</Text>
+                        </Pressable>
+                      </View>
+                      {subscription ? (
+                        <>
+                          <Text style={[styles.sessionName, { textAlign: align }]}>
+                            {locale === 'ar'
+                              ? subscription.pricingSnapshot?.nameAr || subscription.planKey
+                              : subscription.pricingSnapshot?.nameEn || subscription.planKey}
+                          </Text>
+                          <View style={styles.meterTrack}>
+                            <View style={[styles.meterFill, { width: `${subRatio}%` }]} />
+                          </View>
+                          <Text style={[styles.sessionMeta, { textAlign: align }]}>
+                            {subscription.sessionsRemaining} / {subscription.sessionCount} ({subscription.status})
+                          </Text>
+                        </>
+                      ) : (
+                        <>
+                          <Text style={[styles.emptyLine, { textAlign: align }]}>
+                            {t.home.noSubscription}
+                          </Text>
+                          <PrimaryButton
+                            label={t.home.explorePlans}
+                            variant="secondary"
+                            onPress={() => router.push('/plans')}
+                            style={styles.cardBtn}
+                          />
+                        </>
+                      )}
+                    </View>
+                  ) : null}
                 </>
               ) : (
                 <View style={styles.sectionCard}>
@@ -762,7 +977,8 @@ export default function HomeScreen() {
                         </Text>
                       </Pressable>
                       {childrenList.map((c) => {
-                        const cid = c.student?._id || '';
+                        const cid = getGuardianChildId(c);
+                        const cname = getGuardianChildName(c, t.common.student);
                         const active = selectedChildId === cid;
                         return (
                           <Pressable
@@ -771,7 +987,7 @@ export default function HomeScreen() {
                             style={[styles.childChip, active && styles.childChipActive]}
                           >
                             <Text style={[styles.childChipText, active && styles.childChipTextActive]}>
-                              {c.student?.name || t.common.student}
+                              {getMobileAvatarEmoji(c.avatarPreset, '⭐')} {cname}
                             </Text>
                           </Pressable>
                         );
@@ -792,28 +1008,35 @@ export default function HomeScreen() {
                       />
                     </>
                   ) : (
-                    visibleChildren.map((child) => (
-                      <Pressable
-                        key={child.student?._id || child.student?.email}
-                        onPress={() =>
-                          router.push({
-                            pathname: '/guardian-child',
-                            params: { studentId: child.student?._id || '' },
-                          })
-                        }
-                        style={({ pressed }) => [styles.childRow, pressed && styles.tilePressed]}
-                      >
-                        <View style={[styles.cardHeadBetween, { flexDirection: rowDir }]}>
-                          <Text style={[styles.childName, { textAlign: align }]}>
-                            {child.student?.name || t.common.student}
+                    visibleChildren.map((child) => {
+                      const id = getGuardianChildId(child);
+                      const name = getGuardianChildName(child, t.common.student);
+                      const upcoming = child.upcomingSessions ?? child.stats?.upcomingSessions ?? 0;
+                      const pendingHw = child.pendingHomework ?? child.stats?.pendingHomework ?? 0;
+                      const submittedHw = child.submittedHomework ?? child.stats?.completedSessions ?? 0;
+                      return (
+                        <Pressable
+                          key={id || name}
+                          onPress={() =>
+                            router.push({
+                              pathname: '/guardian-child',
+                              params: { studentId: id },
+                            })
+                          }
+                          style={({ pressed }) => [styles.childRow, pressed && styles.tilePressed]}
+                        >
+                          <View style={[styles.cardHeadBetween, { flexDirection: rowDir }]}>
+                            <Text style={[styles.childName, { textAlign: align }]}>
+                              {getMobileAvatarEmoji(child.avatarPreset, '⭐')} {name}
+                            </Text>
+                            <Chevron size={18} color={colors.emerald} />
+                          </View>
+                          <Text style={[styles.sessionMeta, { textAlign: align }]}>
+                            {t.home.statsUpcoming}: {upcoming} • {t.home.statsHomework}: {pendingHw} • {locale === 'ar' ? 'مُسلّم' : 'Submitted'}: {submittedHw}
                           </Text>
-                          <Chevron size={18} color={colors.emerald} />
-                        </View>
-                        <Text style={[styles.sessionMeta, { textAlign: align }]}>
-                          {t.home.statsUpcoming}: {child.stats?.upcomingSessions ?? 0} • {t.home.statsCompleted}: {child.stats?.completedSessions ?? 0} • {t.home.statsHomework}: {child.stats?.pendingHomework ?? 0}
-                        </Text>
-                      </Pressable>
-                    ))
+                        </Pressable>
+                      );
+                    })
                   )}
                 </View>
               )}
@@ -1071,6 +1294,31 @@ const styles = StyleSheet.create({
   sessionMeta: { fontSize: 13, fontFamily: fonts.medium, color: colors.textSecondary },
   emptyLine: { fontSize: 13, fontFamily: fonts.regular, color: colors.textSecondary, lineHeight: 20 },
   cardBtn: { marginTop: spacing.sm },
+  sharedActionsWrap: { gap: spacing.xs },
+  sharedSubRow: { flexWrap: 'wrap', gap: spacing.xs },
+  sharedSubBtn: {
+    flexGrow: 1,
+    minHeight: TOUCH_MIN,
+    paddingHorizontal: spacing.sm,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.borderMint,
+    backgroundColor: colors.emeraldSoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sharedSubBtnText: { fontSize: 12, fontFamily: fonts.bold, color: colors.emeraldDark },
+  silentWatchBtn: {
+    minHeight: TOUCH_MIN,
+    paddingHorizontal: spacing.md,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.borderStrong,
+    backgroundColor: colors.ivory,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  silentWatchText: { fontSize: 12, fontFamily: fonts.bold, color: colors.textSecondary },
   statsGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.md },
   meterTrack: {
     height: 10,

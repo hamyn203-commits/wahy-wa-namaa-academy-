@@ -1,14 +1,42 @@
-import { Link } from 'react-router-dom';
-import { AlertTriangle, Clock } from 'lucide-react';
+import { useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { AlertTriangle, Clock, GraduationCap, Video } from 'lucide-react';
 import { useRequireAuth } from '../../hooks/useRequireAuth';
 import { useI18n } from '../../i18n';
 import { localizedPath } from '../../lib/locale';
 import Skeleton from '../../components/shared/Skeleton';
 import TeacherDashboard from './index';
 
+function parseTrainingLinkInput(raw) {
+  const text = String(raw || '').trim();
+  if (!text) return null;
+  // Support pasting an entire multi-line WhatsApp message containing the invite URL
+  const embeddedUrl = text.match(/(?:https?:\/\/|wahywanamaateacher:\/\/)\S+/i);
+  const clean = embeddedUrl ? embeddedUrl[0].replace(/[).,،؛!?]+$/, '') : text;
+  try {
+    const normalized = clean.replace(/^wahywanamaateacher:\/\//i, 'https://wahywanamaa.com/');
+    const asUrl = normalized.startsWith('http://') || normalized.startsWith('https://')
+      ? new URL(normalized)
+      : new URL(normalized.startsWith('/') ? `https://wahywanamaa.com${normalized}` : `https://wahywanamaa.com/${normalized}`);
+    const match = asUrl.pathname.match(/\/live\/(training_[a-zA-Z0-9_-]+)/);
+    if (match) {
+      const invite = asUrl.searchParams.get('invite') || '';
+      return { roomId: match[1], invite };
+    }
+  } catch {
+    // fallback regex
+  }
+  const direct = clean.match(/\b(training_[a-zA-Z0-9_-]+)\b/);
+  if (direct) return { roomId: direct[1], invite: '' };
+  return null;
+}
+
 export default function TeacherDashboardGate() {
   const { user, ready, logout } = useRequireAuth(['teacher']);
-  const { locale, dir, t } = useI18n();
+  const { locale, dir, isRTL, t } = useI18n();
+  const navigate = useNavigate();
+  const [trainingLink, setTrainingLink] = useState('');
+  const [trainingLinkErr, setTrainingLinkErr] = useState('');
   const gate = t?.teacherPortal?.gate || {};
 
   if (!ready) {
@@ -117,6 +145,55 @@ export default function TeacherDashboardGate() {
               ? (gate.editApplicationBtn || 'تعديل واستكمال طلب المعلم وإعادة رفع المرفقات')
               : (gate.completeApplicationBtn || 'استكمال طلب المعلم ورفع المستندات والفيديوهات')}
           </Link>
+        )}
+
+        {status !== 'suspended' && status !== 'rejected' && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const parsed = parseTrainingLinkInput(trainingLink);
+              if (!parsed) {
+                setTrainingLinkErr(
+                  isRTL
+                    ? 'يرجى لصق رابط غرفة التدريب الذي أرسله مدير الأكاديمية'
+                    : 'Please paste the training room invite link shared by the admin'
+                );
+                return;
+              }
+              setTrainingLinkErr('');
+              const target = `/live/${encodeURIComponent(parsed.roomId)}${parsed.invite ? `?invite=${encodeURIComponent(parsed.invite)}` : ''}`;
+              navigate(localizedPath(target, locale));
+            }}
+            className="rounded-xl border border-[var(--wn-border-mint)] bg-[var(--wn-surface-mint)] p-4 mb-4 space-y-2.5"
+          >
+            <div className="flex items-center gap-2 text-xs font-extrabold text-[var(--wn-heading)]">
+              <GraduationCap size={16} className="text-[var(--wn-emerald)] shrink-0" aria-hidden="true" />
+              <span>{isRTL ? 'دعوة لغرفة تدريب المعلمين الجدد؟' : 'Invited to a Live Teacher Training Room?'}</span>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <input
+                type="text"
+                dir="ltr"
+                value={trainingLink}
+                onChange={(e) => {
+                  setTrainingLink(e.target.value);
+                  if (trainingLinkErr) setTrainingLinkErr('');
+                }}
+                placeholder="https://wahywanamaa.com/ar/live/training_...?invite=..."
+                className="input-field flex-1 min-w-[180px] min-h-[40px] text-xs"
+              />
+              <button
+                type="submit"
+                className="wn-btn wn-btn--primary min-h-[40px] px-3 text-xs inline-flex items-center gap-1.5"
+              >
+                <Video size={14} aria-hidden="true" />
+                <span>{isRTL ? 'انضمام للتدريب' : 'Join'}</span>
+              </button>
+            </div>
+            {trainingLinkErr && (
+              <p role="alert" className="text-xs font-bold text-[var(--wn-text-danger)]">{trainingLinkErr}</p>
+            )}
+          </form>
         )}
 
         <button

@@ -1,50 +1,42 @@
 import { useEffect, useRef, useState } from 'react';
-import { Loader2, Mic, RotateCcw, Send, Square } from 'lucide-react';
+import { Loader2, Mic, RotateCcw, Send, Square, Upload } from 'lucide-react';
 import api from '../../lib/api';
 import { uploadFileDirect } from '../../lib/fileUpload';
+import { pickPreferredRecorderMime, resolveAudioFileMetadata } from '../../utils/audioRecorder';
+import { useI18n } from '../../i18n';
+import { getFamilyPortalCopy } from '../../i18n/familyPortalLocales';
 
-const COPY = {
-  ar: {
-    record: 'سجّل تسميع {name}',
-    recording: 'جاري التسجيل…',
-    stop: 'إيقاف التسجيل',
-    review: 'راجع التسجيل ثم أرسله للمعلم',
-    send: 'إرسال التسميع للمعلم',
-    reset: 'إعادة التسجيل',
-    sending: 'جاري الإرسال…',
-    done: 'تم إرسال التسميع للمعلم',
-    err: 'تعذر إرسال التسميع. حاول مرة أخرى.',
-    mic: 'تعذر الوصول إلى الميكروفون. اسمح بالوصول ثم أعد المحاولة.',
-    help: 'مناسب للأطفال 5–8 سنوات: يسجل ولي الأمر التسميع نيابة عن الطفل.',
-  },
-  en: {
-    record: "Record {name}'s recitation",
-    recording: 'Recording…',
-    stop: 'Stop recording',
-    review: 'Review the recording, then send it to the teacher',
-    send: 'Send recitation to teacher',
-    reset: 'Record again',
-    sending: 'Sending…',
-    done: 'Recitation sent to the teacher',
-    err: 'Could not send the recitation. Please retry.',
-    mic: 'Microphone unavailable. Allow access and retry.',
-    help: 'Designed for ages 5–8: the guardian records the recitation on the child behalf.',
-  },
-};
-
-export default function HomeworkRecorder({ task, studentId, isRTL, onSubmitted }) {
-  const copy = isRTL ? COPY.ar : COPY.en;
+export default function HomeworkRecorder({ task, studentId, childName = '', onSubmitted }) {
+  const { locale } = useI18n();
+  const copy = getFamilyPortalCopy(locale).homeworkRecorder;
   const [phase, setPhase] = useState('idle');
   const [seconds, setSeconds] = useState(0);
   const [blob, setBlob] = useState(null);
+  const [pickedFile, setPickedFile] = useState(null);
   const [previewUrl, setPreviewUrl] = useState('');
   const [error, setError] = useState('');
   const recorderRef = useRef(null);
+  const streamRef = useRef(null);
   const chunksRef = useRef([]);
   const timerRef = useRef(null);
+  const fileInputRef = useRef(null);
+
+  const stopTracks = () => {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+    }
+  };
 
   useEffect(() => () => {
     if (timerRef.current) clearInterval(timerRef.current);
+    if (recorderRef.current && recorderRef.current.state === 'recording') {
+      try { recorderRef.current.stop(); } catch { /* ignore */ }
+    }
+    stopTracks();
+  }, []);
+
+  useEffect(() => () => {
     if (previewUrl) URL.revokeObjectURL(previewUrl);
   }, [previewUrl]);
 
@@ -52,7 +44,8 @@ export default function HomeworkRecorder({ task, studentId, isRTL, onSubmitted }
     setError('');
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const mime = MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : '';
+      streamRef.current = stream;
+      const mime = pickPreferredRecorderMime();
       const recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
       recorderRef.current = recorder;
       chunksRef.current = [];
@@ -60,19 +53,35 @@ export default function HomeworkRecorder({ task, studentId, isRTL, onSubmitted }
         if (event.data?.size > 0) chunksRef.current.push(event.data);
       };
       recorder.onstop = () => {
-        const type = recorder.mimeType || 'audio/webm';
+        const type = recorder.mimeType || mime || 'audio/webm';
         const nextBlob = new Blob(chunksRef.current, { type });
+        setPickedFile(null);
         setBlob(nextBlob);
-        setPreviewUrl(URL.createObjectURL(nextBlob));
-        stream.getTracks().forEach((track) => track.stop());
+        setPreviewUrl((prev) => {
+          if (prev) URL.revokeObjectURL(prev);
+          return URL.createObjectURL(nextBlob);
+        });
+        stopTracks();
         setPhase('recorded');
       };
-      recorder.start();
+      recorder.start(250);
       setPhase('recording');
       setSeconds(0);
       if (timerRef.current) clearInterval(timerRef.current);
-      timerRef.current = setInterval(() => setSeconds((value) => value + 1), 1000);
+      timerRef.current = setInterval(() => {
+        setSeconds((value) => {
+          if (value + 1 >= 600) {
+            if (recorderRef.current && recorderRef.current.state === 'recording') {
+              recorderRef.current.stop();
+            }
+            if (timerRef.current) clearInterval(timerRef.current);
+            return 600;
+          }
+          return value + 1;
+        });
+      }, 1000);
     } catch {
+      stopTracks();
       setError(copy.mic);
       setPhase('idle');
     }
@@ -88,10 +97,25 @@ export default function HomeworkRecorder({ task, studentId, isRTL, onSubmitted }
     }
   };
 
+  const handleFilePick = (event) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    setError('');
+    setPickedFile(file);
+    setBlob(file);
+    setPreviewUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return URL.createObjectURL(file);
+    });
+    setPhase('recorded');
+  };
+
   const reset = () => {
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     setPreviewUrl('');
     setBlob(null);
+    setPickedFile(null);
+    if (fileInputRef.current) fileInputRef.current.value = '';
     setSeconds(0);
     setPhase('idle');
     setError('');
@@ -102,8 +126,12 @@ export default function HomeworkRecorder({ task, studentId, isRTL, onSubmitted }
     setPhase('sending');
     setError('');
     try {
-      const file = new File([blob], `recitation-${Date.now()}.webm`, { type: blob.type || 'audio/webm' });
-      const storageFile = await uploadFileDirect(file, 'homework');
+      let fileToUpload = pickedFile;
+      if (!fileToUpload) {
+        const { mime, ext } = resolveAudioFileMetadata(blob);
+        fileToUpload = new File([blob], `recitation-${Date.now()}.${ext}`, { type: mime });
+      }
+      const storageFile = await uploadFileDirect(fileToUpload, 'homework');
       await api.post(`/api/homework/${task._id}/submit`, {
         storageFile,
         studentId,
@@ -116,20 +144,33 @@ export default function HomeworkRecorder({ task, studentId, isRTL, onSubmitted }
     }
   };
 
-  const name = isRTL ? 'الطفل' : 'the child';
+  const name = String(childName || '').trim() || copy.fallbackChild;
 
   return (
     <div className="mt-3 rounded-xl border border-[var(--wn-border-mint)] bg-[var(--wn-surface-soft)] p-3">
       {phase === 'idle' && (
         <>
-          <button
-            type="button"
-            onClick={start}
-            className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[var(--wn-emerald)] px-4 text-sm font-bold text-[var(--wn-text-inverse)]"
-          >
-            <Mic size={16} aria-hidden="true" />
-            {copy.record.replace('{name}', name)}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={start}
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[var(--wn-emerald)] px-4 text-sm font-bold text-[var(--wn-text-inverse)] hover:bg-[var(--wn-emerald-hover)] transition"
+            >
+              <Mic size={16} aria-hidden="true" />
+              {copy.record.replace('{name}', name)}
+            </button>
+            <label className="inline-flex min-h-[44px] cursor-pointer items-center gap-2 rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface)] px-3.5 text-xs font-bold text-[var(--wn-text-primary)] hover:bg-[var(--wn-surface-soft)] transition">
+              <Upload size={14} aria-hidden="true" />
+              <span>{copy.uploadFile}</span>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="audio/*,.mp3,.m4a,.wav,.ogg,.webm,.aac"
+                onChange={handleFilePick}
+                className="sr-only"
+              />
+            </label>
+          </div>
           <p className="mt-2 text-[11px] leading-5 text-[var(--wn-text-secondary)]">{copy.help}</p>
         </>
       )}
@@ -140,7 +181,11 @@ export default function HomeworkRecorder({ task, studentId, isRTL, onSubmitted }
             <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-[var(--wn-danger)]" aria-hidden="true" />
             {copy.recording} {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, '0')}
           </span>
-          <button type="button" onClick={stop} className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[var(--wn-danger)]/35 px-4 text-sm font-bold text-[var(--wn-text-danger)]">
+          <button
+            type="button"
+            onClick={stop}
+            className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[var(--wn-danger)]/35 px-4 text-sm font-bold text-[var(--wn-text-danger)]"
+          >
             <Square size={14} aria-hidden="true" />
             {copy.stop}
           </button>
@@ -152,11 +197,19 @@ export default function HomeworkRecorder({ task, studentId, isRTL, onSubmitted }
           <p className="text-xs font-bold text-[var(--wn-heading)]">{copy.review}</p>
           {previewUrl && <audio src={previewUrl} controls preload="metadata" className="w-full" />}
           <div className="flex flex-wrap gap-2">
-            <button type="button" onClick={send} className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[var(--wn-emerald)] px-4 text-sm font-bold text-[var(--wn-text-inverse)]">
+            <button
+              type="button"
+              onClick={send}
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[var(--wn-emerald)] px-4 text-sm font-bold text-[var(--wn-text-inverse)]"
+            >
               <Send size={15} aria-hidden="true" />
               {copy.send}
             </button>
-            <button type="button" onClick={reset} className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[var(--wn-border)] px-4 text-sm font-bold text-[var(--wn-text-secondary)]">
+            <button
+              type="button"
+              onClick={reset}
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[var(--wn-border)] px-4 text-sm font-bold text-[var(--wn-text-secondary)]"
+            >
               <RotateCcw size={15} aria-hidden="true" />
               {copy.reset}
             </button>

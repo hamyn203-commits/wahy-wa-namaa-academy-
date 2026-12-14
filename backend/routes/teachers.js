@@ -318,10 +318,10 @@ function validateDirectUploadList(values, purpose, owner) {
 }
 
 const PUBLIC_TEACHER_SELECT =
-  'user personalInfo.fullName personalInfo.gender personalInfo.country personalInfo.city academicInfo quranInfo languages rating stats hourlyRate isVerified isFeatured media availabilityTimezone createdAt';
+  'user personalInfo.fullName personalInfo.gender personalInfo.country personalInfo.city academicInfo quranInfo languages rating stats hourlyRate isVerified isFeatured media availabilityTimezone availabilityRules createdAt';
 
 const PUBLIC_TEACHER_LIST_SELECT =
-  'user personalInfo.fullName personalInfo.gender personalInfo.country personalInfo.city academicInfo.specialization academicInfo.qualification quranInfo languages rating stats hourlyRate isVerified isFeatured media.profilePhoto media.introductionVideo media.recitationVideo availabilityTimezone createdAt';
+  'user personalInfo.fullName personalInfo.gender personalInfo.country personalInfo.city academicInfo.specialization academicInfo.qualification quranInfo languages rating stats hourlyRate isVerified isFeatured media.profilePhoto media.introductionVideo media.recitationVideo availabilityTimezone availabilityRules createdAt';
 
 function normalizePublicMediaField(value) {
   const raw = String(value || '').trim();
@@ -378,6 +378,11 @@ function sanitizePublicTeacher(doc) {
       avatar: normalizePublicMediaField(teacher.user.avatar),
       bio: teacher.user.bio,
     };
+  }
+
+  if (teacher.availabilityRules && typeof teacher.availabilityRules === 'object') {
+    const { normalizeAvailabilityRules } = require('../services/sessionScheduling');
+    teacher.availabilityRules = normalizeAvailabilityRules(teacher.availabilityRules);
   }
 
   return teacher;

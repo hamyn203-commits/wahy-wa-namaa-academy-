@@ -31,10 +31,13 @@ const TRACK_LABELS = {
   kids_foundation: 'تأسيس ونور البيان',
 };
 
-function httpError(message, status = 400, code = '') {
+function httpError(message, status = 400, code = '', details = undefined) {
   const error = new Error(message);
   error.status = status;
   if (code) error.code = code;
+  if (details && typeof details === 'object' && Object.keys(details).length > 0) {
+    error.details = details;
+  }
   return error;
 }
 
@@ -91,10 +94,13 @@ function hashQrToken(token) {
   return crypto.createHash('sha256').update(String(token || ''), 'utf8').digest('hex');
 }
 
-function buildQrLoginUrl(baseUrl, code, token) {
+function buildQrLoginUrl(baseUrl, code, token, locale = '') {
   const origin = String(baseUrl || '').replace(/\/+$/, '');
+  const cleanLocale = /^[a-z]{2}$/i.test(String(locale || '').trim())
+    ? `/${String(locale).trim().toLowerCase()}`
+    : '';
   const query = `child=${encodeURIComponent(code || '')}&qr=${encodeURIComponent(token || '')}`;
-  return `${origin}/login?${query}`;
+  return `${origin}${cleanLocale}/login?${query}`;
 }
 
 /**
@@ -187,11 +193,27 @@ function validateChildProfileInput(raw, { partial = false } = {}) {
   return { ok: Object.keys(errors).length === 0, errors, value };
 }
 
-function isMinorManagedChild(user) {
+function isMinorStudent(user) {
   if (!user) return false;
-  if (user.isManagedChild === true) return true;
   const age = Number(user.age);
-  return Number.isFinite(age) && age > 0 && age < 18;
+  if (Number.isFinite(age) && age >= 18) return false;
+  if (Number.isFinite(age) && age > 0 && age < 18) return true;
+  return user.isManagedChild === true;
+}
+
+function isMinorManagedChild(user) {
+  return isMinorStudent(user);
+}
+
+function computeEffectiveAge(user, now = new Date()) {
+  const baseAge = Number(user?.age);
+  if (!Number.isFinite(baseAge) || baseAge <= 0) return null;
+  if (!user?.createdAt) return baseAge;
+  const createdMs = new Date(user.createdAt).getTime();
+  const nowMs = now instanceof Date ? now.getTime() : Date.now();
+  if (!Number.isFinite(createdMs) || createdMs > nowMs) return baseAge;
+  const elapsedYears = Math.floor((nowMs - createdMs) / (365.25 * 24 * 60 * 60 * 1000));
+  return baseAge + Math.max(0, elapsedYears);
 }
 
 async function getOrCreateGuardianProfile(guardianUserId) {
@@ -301,6 +323,66 @@ async function createManagedChild({ guardianUserId, rawProfile = {} } = {}) {
       { $addToSet: { children: createdUser._id } },
     );
 
+    // Bridge any recent unlinked public /free-trial booking made by this parent's
+    // WhatsApp/phone for this child so the guardian dashboard reflects it immediately.
+    if (mongoose.connection.readyState === 1) {
+      try {
+        const TrialRequest = require('../models/TrialRequest');
+        const Session = require('../models/Session');
+        const guardianUser = await User.findById(guardianUserId)
+          .select('phone whatsappPhone +phoneNormalized')
+          .lean();
+        const normalizedGuardianPhones = Array.from(new Set([
+          guardianUser?.phoneNormalized,
+          normalizePhone(guardianUser?.phone),
+          normalizePhone(guardianUser?.whatsappPhone),
+        ].filter(Boolean)));
+
+        if (normalizedGuardianPhones.length > 0 && typeof TrialRequest.find === 'function') {
+          const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+          const candidateTrials = await TrialRequest.find({
+            $and: [
+              { $or: [{ studentUser: null }, { studentUser: { $exists: false } }] },
+              {
+                $or: [
+                  { whatsappPhone: { $in: normalizedGuardianPhones } },
+                  { phone: { $in: normalizedGuardianPhones } },
+                ],
+              },
+            ],
+            createdAt: { $gte: thirtyDaysAgo },
+          })
+            .sort({ createdAt: -1 })
+            .limit(5)
+            .lean();
+
+          const targetChildName = profile.name.trim().toLowerCase();
+          const matchedTrial = candidateTrials.find(
+            (item) => String(item.studentName || '').trim().toLowerCase() === targetChildName
+          ) || (
+            candidateTrials.length === 1 && candidateTrials[0].gender === profile.gender
+              ? candidateTrials[0]
+              : null
+          );
+
+          if (matchedTrial?._id) {
+            await TrialRequest.updateOne(
+              { _id: matchedTrial._id },
+              { $set: { studentUser: createdUser._id, submittedBy: guardianUserId } }
+            );
+            if (matchedTrial.scheduledSession) {
+              await Session.updateOne(
+                { _id: matchedTrial.scheduledSession, $or: [{ student: null }, { student: { $exists: false } }] },
+                { $set: { student: createdUser._id } }
+              ).catch(() => {});
+            }
+          }
+        }
+      } catch {
+        // Best-effort funnel bridge — must never fail child profile creation.
+      }
+    }
+
     return presentManagedChild(createdUser, { relationship, loginCode: null });
   } catch (error) {
     if (createdStudent?._id) {
@@ -349,7 +431,11 @@ async function findManagedChildForGuardian({ guardianUserId, studentId } = {}) {
   if (!guardian) {
     throw httpError('هذا الطفل غير مرتبط بحساب ولي الأمر', 403, 'CHILD_NOT_LINKED');
   }
-  const child = await User.findOne({ _id: studentId, role: 'student' });
+  if (guardian.isActive === false) {
+    throw httpError('حساب ولي الأمر موقوف من الإدارة. يرجى التواصل مع الدعم.', 403, 'GUARDIAN_DEACTIVATED');
+  }
+  const child = await User.findOne({ _id: studentId, role: 'student' })
+    .select('+childLoginCode +childPinHash +childPinLockUntil +childPinFailedAttempts');
   if (!child) {
     throw httpError('ملف الطفل غير موجود', 404, 'CHILD_NOT_FOUND');
   }
@@ -389,7 +475,8 @@ async function updateManagedChildProfile({ guardianUserId, studentId, rawProfile
     throw httpError('لا توجد بيانات للتحديث', 400, 'CHILD_PROFILE_EMPTY');
   }
 
-  const updated = await User.findByIdAndUpdate(child._id, { $set: updates }, { new: true });
+  const updated = await User.findByIdAndUpdate(child._id, { $set: updates }, { new: true })
+    .select('+childLoginCode');
   if (updates.name) {
     await Student.updateOne({ user: child._id }, { $set: { name: updates.name } }).catch(() => {});
   }
@@ -399,7 +486,7 @@ async function updateManagedChildProfile({ guardianUserId, studentId, rawProfile
   );
   return presentManagedChild(updated, {
     relationship: link?.relationship || 'guardian',
-    loginCode: updated?.childLoginCode || null,
+    loginCode: updated?.childLoginCode ?? child.childLoginCode ?? null,
   });
 }
 
@@ -423,6 +510,7 @@ async function issueKidAccess({
   rotateCode = false,
   createQr = false,
   baseUrl = '',
+  locale = '',
 } = {}) {
   const { child, ownsProfile } = await findManagedChildForGuardian({ guardianUserId, studentId });
   if (!ownsProfile) {
@@ -471,17 +559,17 @@ async function issueKidAccess({
   }
 
   const updated = await User.findByIdAndUpdate(child._id, { $set: updates }, { new: true })
-    .select('+childLoginCode');
+    .select('+childLoginCode +childPinHash');
 
   return {
     success: true,
     child: presentManagedChild(updated, { loginCode: updated?.childLoginCode || code }),
     childLoginCode: updated?.childLoginCode || code,
     pin: rawPin,
-    pinSet: Boolean(updated?.childPinHash || updates.childPinHash),
+    pinSet: Boolean(updated?.childPinHash || child.childPinHash || updates.childPinHash),
     ...(rawQrToken ? {
       qrToken: rawQrToken,
-      qrLoginUrl: buildQrLoginUrl(baseUrl, updated?.childLoginCode || code, rawQrToken),
+      qrLoginUrl: buildQrLoginUrl(baseUrl, updated?.childLoginCode || code, rawQrToken, locale),
       qrExpiresAt,
     } : {}),
   };
@@ -496,10 +584,171 @@ async function revokeKidAccess({ guardianUserId, studentId } = {}) {
     { _id: child._id },
     {
       $unset: { childLoginCode: 1, childPinHash: 1, childQrTokenHash: 1, childQrTokenExpires: 1 },
-      $set: { childPinUpdatedAt: null, childPinFailedAttempts: 0, childPinLockUntil: null },
+      $inc: { refreshTokenVersion: 1 },
+      $set: {
+        childPinUpdatedAt: null,
+        childPinFailedAttempts: 0,
+        childPinLockUntil: null,
+        sessionsRevokedAt: new Date(),
+        consumedRefreshJtis: [],
+      },
     },
   );
   return { success: true, revoked: true };
+}
+
+/**
+ * Graduate a managed child account to an independent adult student account
+ * (automatically at age 18+ or manually by the owning guardian / admin).
+ * Revokes child tablet credentials and transfers consent accountability to the student.
+ */
+async function graduateManagedChild({
+  studentId,
+  guardianUserId = null,
+  actorRole = 'system',
+  now = new Date(),
+} = {}) {
+  if (!studentId || !mongoose.Types.ObjectId.isValid(String(studentId))) {
+    throw httpError('معرّف الطالب غير صالح', 400, 'INVALID_STUDENT_ID');
+  }
+
+  let child;
+  if (actorRole === 'guardian') {
+    const resolved = await findManagedChildForGuardian({ guardianUserId, studentId });
+    if (!resolved.ownsProfile) {
+      throw httpError('غير مصرح بتحويل هذا الحساب إلى حساب مستقل', 403, 'CHILD_GRADUATION_NOT_OWNED');
+    }
+    child = resolved.child;
+  } else {
+    child = await User.findOne({ _id: studentId, role: 'student' })
+      .select('name email age isManagedChild managedByGuardian createdAt privacyConsent onboarding');
+  }
+
+  if (!child) {
+    throw httpError('ملف الطالب غير موجود', 404, 'CHILD_NOT_FOUND');
+  }
+  if (child.isManagedChild !== true) {
+    return { success: true, graduated: false, alreadyIndependent: true, studentId: child._id };
+  }
+
+  const effectiveAge = computeEffectiveAge(child, now);
+  if (actorRole === 'system' && (!Number.isFinite(effectiveAge) || effectiveAge < 18)) {
+    return { success: true, graduated: false, reason: 'UNDER_18', studentId: child._id };
+  }
+
+  const owningGuardianId = child.managedByGuardian || guardianUserId || null;
+  const needsContactSetup = Boolean(!child.email || isManagedChildEmail(child.email));
+
+  await User.updateOne(
+    { _id: child._id },
+    {
+      $set: {
+        isManagedChild: false,
+        ...(Number.isFinite(effectiveAge) && effectiveAge >= 18 && Number(child.age || 0) < 18
+          ? { age: effectiveAge }
+          : {}),
+        childPinUpdatedAt: null,
+        childPinFailedAttempts: 0,
+        childPinLockUntil: null,
+        sessionsRevokedAt: now,
+        consumedRefreshJtis: [],
+        'privacyConsent.parentalConsentVerified': false,
+        'privacyConsent.graduatedToAdultAt': now,
+        ...(needsContactSetup ? { 'onboarding.required': true, 'onboarding.completed': false } : {}),
+      },
+      $unset: {
+        managedByGuardian: 1,
+        childLoginCode: 1,
+        childPinHash: 1,
+        childQrTokenHash: 1,
+        childQrTokenExpires: 1,
+      },
+      $inc: { refreshTokenVersion: 1 },
+    },
+  );
+
+  // Notify owning guardian & student without failing graduation if notifications fail.
+  try {
+    const { notifyUser } = require('../utils/notify');
+    if (owningGuardianId) {
+      await notifyUser(owningGuardianId, {
+        type: 'system',
+        title: { ar: 'تحويل حساب الطالب إلى حساب مستقل', en: 'Student account graduated to independent' },
+        message: {
+          ar: `تم تحويل حساب ${child.name || 'الطالب'} إلى حساب طالب مستقل وإلغاء كود دخول الأطفال تلقائياً. يمكنك الاستمرار في المتابعة وفق الصلاحيات الممنوحة.`,
+          en: `${child.name || 'The student'} has transitioned to an independent adult account. Child tablet access has been revoked automatically.`,
+        },
+        data: { actionUrl: '/guardian/dashboard' },
+        priority: 'high',
+      }).catch(() => {});
+    }
+    await notifyUser(child._id, {
+      type: 'system',
+      title: { ar: 'أصبح حسابك مستقلاً الآن', en: 'Your account is now independent' },
+      message: {
+        ar: 'مبارك بلوغك سن الاستقلالية! يمكنك الآن إدارة صلاحيات متابعة ولي الأمر وتحديث بيانات التواصل الخاصة بك.',
+        en: 'Your student account is now independent. You can manage guardian permissions and update your contact details.',
+      },
+      data: { actionUrl: '/student/dashboard' },
+      priority: 'high',
+    }).catch(() => {});
+  } catch {
+    // Non-blocking notification failure.
+  }
+
+  return {
+    success: true,
+    graduated: true,
+    studentId: child._id,
+    effectiveAge,
+    needsContactSetup,
+  };
+}
+
+/**
+ * Daily/cron sweep: automatically graduates any managed child who has reached 18.
+ */
+async function graduateAdultManagedChildren({ now = new Date(), dryRun = false } = {}) {
+  const candidates = await User.find({
+    role: 'student',
+    isManagedChild: true,
+    isActive: { $ne: false },
+  }).select('_id name email age isManagedChild managedByGuardian createdAt').lean();
+
+  const eligible = (candidates || []).filter((candidate) => {
+    const effective = computeEffectiveAge(candidate, now);
+    return Number.isFinite(effective) && effective >= 18;
+  });
+
+  if (dryRun) {
+    return {
+      inspected: (candidates || []).length,
+      eligibleCount: eligible.length,
+      graduatedCount: 0,
+      graduatedIds: [],
+      dryRun: true,
+    };
+  }
+
+  const graduatedIds = [];
+  for (const candidate of eligible) {
+    const result = await graduateManagedChild({
+      studentId: candidate._id,
+      actorRole: 'system',
+      now,
+    }).catch(() => null);
+    if (result?.graduated) {
+      graduatedIds.push(String(candidate._id));
+    }
+  }
+
+  return {
+    inspected: (candidates || []).length,
+    eligibleCount: eligible.length,
+    graduatedCount: graduatedIds.length,
+    graduatedIds,
+    dryRun: false,
+  };
 }
 
 /**
@@ -545,28 +794,32 @@ function computeChildNextAction({
     return { code: 'upload_receipt', tone: 'warning', subscriptionId: String(latestSubscription._id || '') };
   }
 
+  const hasActiveOrPlacedSub = ['active', 'placed', 'awaiting_placement', 'renewal_queued'].includes(subscriptionStatus);
+
   const trialStatus = latestTrial?.status || '';
-  if (trialStatus === 'scheduled' || (trialStatus === 'pending' && latestTrial?.scheduledSession)) {
-    return {
-      code: 'join_trial',
-      tone: 'primary',
-      trialId: String(latestTrial._id || ''),
-      scheduledSessionId: String(latestTrial.scheduledSession || ''),
-    };
-  }
-  if (trialStatus === 'pending') {
-    return { code: 'wait_trial', tone: 'info', trialId: String(latestTrial._id || '') };
-  }
-  if (trialStatus === 'completed' && latestTrial?.assessment?.level) {
-    return {
-      code: 'choose_plan',
-      tone: 'success',
-      recommendedTrack: latestTrial.assessment.recommendedTrack || '',
-      assessedLevel: latestTrial.assessment.level,
-    };
+  if (!hasActiveOrPlacedSub) {
+    if (trialStatus === 'scheduled' || (trialStatus === 'pending' && latestTrial?.scheduledSession)) {
+      return {
+        code: 'join_trial',
+        tone: 'primary',
+        trialId: String(latestTrial._id || ''),
+        scheduledSessionId: String(latestTrial.scheduledSession || ''),
+      };
+    }
+    if (trialStatus === 'pending') {
+      return { code: 'wait_trial', tone: 'info', trialId: String(latestTrial._id || '') };
+    }
+    if (trialStatus === 'completed') {
+      return {
+        code: 'choose_plan',
+        tone: 'success',
+        recommendedTrack: latestTrial?.assessment?.recommendedTrack || '',
+        assessedLevel: latestTrial?.assessment?.level || '',
+      };
+    }
   }
 
-  if (['paused', 'cancelled', 'expired'].includes(subscriptionStatus)) {
+  if (['paused', 'cancelled', 'expired', 'completed'].includes(subscriptionStatus)) {
     return { code: 'choose_plan', tone: 'warning' };
   }
 
@@ -576,7 +829,7 @@ function computeChildNextAction({
 
   if (!latestSubscription && !latestTrial) {
     return {
-      code: isManagedChild || Number(age) < 18 ? 'book_trial' : 'choose_plan',
+      code: isMinorStudent({ isManagedChild, age }) ? 'book_trial' : 'choose_plan',
       tone: 'primary',
     };
   }
@@ -608,13 +861,17 @@ module.exports = {
   verifyPin,
   hashQrToken,
   buildQrLoginUrl,
+  isMinorStudent,
   isMinorManagedChild,
+  computeEffectiveAge,
   getOrCreateGuardianProfile,
   createManagedChild,
   updateManagedChildProfile,
   findManagedChildForGuardian,
   issueKidAccess,
   revokeKidAccess,
+  graduateManagedChild,
+  graduateAdultManagedChildren,
   presentManagedChild,
   computeChildNextAction,
 };

@@ -20,8 +20,10 @@ import { Audio } from 'expo-av';
 import * as ImagePicker from 'expo-image-picker';
 import * as Haptics from 'expo-haptics';
 import { Bell, BookOpen, CheckCircle, PhoneOff, Radio, Sparkles, Star, Trophy } from 'lucide-react-native';
+import { useAuth } from '../../src/context/AuthContext';
 import { useI18n } from '../../src/i18n/I18nProvider';
 import { api } from '../../src/lib/api';
+import { isManagedKidUser } from '../../src/lib/childHelpers';
 import { SITE_URL } from '../../src/lib/config';
 import { StateView } from '../../src/components/StateView';
 import { colors, fonts, radius, spacing } from '../../src/theme/tokens';
@@ -83,9 +85,25 @@ const MOBILE_PRAISE_TAGS_EN = ['Great Tajweed', 'Patient & kind', 'Clear teachin
 export default function LiveClassroomScreen() {
   useKeepAwake();
   const router = useRouter();
-  const { roomId } = useLocalSearchParams<{ roomId: string }>();
+  const { roomId, asStudent, asStudents } = useLocalSearchParams<{
+    roomId: string;
+    asStudent?: string;
+    asStudents?: string;
+  }>();
+  const { user } = useAuth();
   const { locale, isRTL, t } = useI18n();
 
+  const rawRoom = String(roomId || '').trim();
+  const cleanRoom = encodeURIComponent(rawRoom);
+  const cleanAsStudent = String(Array.isArray(asStudent) ? asStudent[0] || '' : asStudent || '').trim();
+  const cleanAsStudents = String(Array.isArray(asStudents) ? asStudents[0] || '' : asStudents || '').trim();
+  const sharedStudentIds = useMemo(
+    () => cleanAsStudents.split(',').map((id) => id.trim()).filter(Boolean),
+    [cleanAsStudents]
+  );
+
+  const [activeChildId, setActiveChildId] = useState<string>(() => cleanAsStudent || sharedStudentIds[0] || '');
+  const [activeChildName, setActiveChildName] = useState<string>('');
   const [ready, setReady] = useState(false);
   const [token, setToken] = useState<string | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -107,8 +125,20 @@ export default function LiveClassroomScreen() {
   const lastReactionIdRef = useRef('');
   const webViewRef = useRef<WebView | null>(null);
   const pushedWebTokenRef = useRef<string | null>(null);
-  const rawRoom = String(roomId || '').trim();
-  const cleanRoom = encodeURIComponent(rawRoom);
+
+  const effectiveActiveChildId = activeChildId || cleanAsStudent || sharedStudentIds[0] || '';
+  const stateQuery = useMemo(() => {
+    const parts: string[] = [];
+    if (cleanAsStudents) parts.push(`asStudents=${encodeURIComponent(cleanAsStudents)}`);
+    if (effectiveActiveChildId) parts.push(`asStudent=${encodeURIComponent(effectiveActiveChildId)}`);
+    return parts.length ? `?${parts.join('&')}` : '';
+  }, [cleanAsStudents, effectiveActiveChildId]);
+  const actionChildQuery = effectiveActiveChildId
+    ? `?asStudent=${encodeURIComponent(effectiveActiveChildId)}`
+    : '';
+  const isSilentObserver = user?.role === 'guardian' && !cleanAsStudent && !cleanAsStudents;
+  const skipPostSessionRating =
+    user?.role === 'guardian' || Boolean(cleanAsStudent) || Boolean(cleanAsStudents) || isManagedKidUser(user);
 
   const pushTokenToWebView = useCallback((nextToken: string | null) => {
     if (!nextToken || nextToken === pushedWebTokenRef.current || !webViewRef.current) return;
@@ -158,8 +188,12 @@ export default function LiveClassroomScreen() {
       sessionEndedNotifiedRef.current = true;
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     }
+    if (skipPostSessionRating) {
+      router.replace('/(tabs)/sessions');
+      return;
+    }
     setSessionEnded(true);
-  }, []);
+  }, [router, skipPostSessionRating]);
 
   const pollClassroomState = useCallback(async () => {
     if (!rawRoom || sessionEndedNotifiedRef.current) return;
@@ -169,7 +203,7 @@ export default function LiveClassroomScreen() {
         sessionContext?: EndedSessionContext;
         classroomState?: StudentRemoteClassroomState;
       }>(
-        `/api/live/sessions/${encodeURIComponent(rawRoom)}/state`,
+        `/api/live/sessions/${cleanRoom}/state${stateQuery}`,
         { auth: true }
       );
       pushTokenToWebView(api.getAccessToken());
@@ -195,7 +229,7 @@ export default function LiveClassroomScreen() {
     } catch {
       // non-blocking
     }
-  }, [pushTokenToWebView, rawRoom, triggerLearnerSessionEnd]);
+  }, [stateQuery, cleanRoom, pushTokenToWebView, rawRoom, triggerLearnerSessionEnd]);
 
   useEffect(() => {
     if (!ready || !rawRoom) return undefined;
@@ -211,10 +245,11 @@ export default function LiveClassroomScreen() {
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     try {
       await api.post(
-        `/api/live/sessions/${encodeURIComponent(rawRoom)}/listener-bell`,
+        `/api/live/sessions/${cleanRoom}/listener-bell${actionChildQuery}`,
         {
           page: roomState.mushaf?.page || 1,
           ayahKey: roomState.mushaf?.ayahKey || '',
+          ...(effectiveActiveChildId ? { asStudent: effectiveActiveChildId } : {}),
         },
         { auth: true }
       );
@@ -231,8 +266,11 @@ export default function LiveClassroomScreen() {
     setAnsweredRoundId(roundId);
     try {
       const res = await api.post<{ submission?: { isCorrect: boolean; starsAwarded: number } }>(
-        `/api/live/sessions/${encodeURIComponent(rawRoom)}/game-answer`,
-        { answer: opt },
+        `/api/live/sessions/${cleanRoom}/game-answer${actionChildQuery}`,
+        {
+          answer: opt,
+          ...(effectiveActiveChildId ? { asStudent: effectiveActiveChildId } : {}),
+        },
         { auth: true }
       );
       if (res?.submission?.isCorrect) {
@@ -253,9 +291,14 @@ export default function LiveClassroomScreen() {
         const parsed = JSON.parse(String(event.nativeEvent.data || '{}')) as {
           type?: string;
           sessionContext?: EndedSessionContext;
+          childId?: string;
+          childName?: string;
         };
         if (parsed?.type === 'WWN_SESSION_ENDED') {
           triggerLearnerSessionEnd(parsed.sessionContext || null);
+        } else if (parsed?.type === 'WWN_ACTIVE_CHILD_CHANGED' && typeof parsed.childId === 'string' && parsed.childId.trim()) {
+          setActiveChildId(parsed.childId.trim());
+          setActiveChildName(String(parsed.childName || '').trim());
         }
       } catch {
         // ignore non-JSON messages
@@ -271,6 +314,10 @@ export default function LiveClassroomScreen() {
   };
 
   const submitPostSessionRating = async () => {
+    if (skipPostSessionRating) {
+      router.replace('/(tabs)/sessions');
+      return;
+    }
     if (submittingRating) return;
     const sid = sessionContext?.sessionId || '';
     if (!sid) {
@@ -340,7 +387,13 @@ export default function LiveClassroomScreen() {
     return list;
   }, []);
 
-  const classroomUrl = `${SITE_URL}/${locale}/live/${cleanRoom}?embed=mobile`;
+  const classroomUrl = `${SITE_URL}/${locale}/live/${cleanRoom}?embed=mobile${
+    cleanAsStudents
+      ? `&asStudents=${encodeURIComponent(cleanAsStudents)}`
+      : cleanAsStudent
+        ? `&asStudent=${encodeURIComponent(cleanAsStudent)}`
+        : ''
+  }`;
   const injectedAuthJs = token
     ? `try { window.sessionStorage.setItem('wwn_mobile_token', ${JSON.stringify(token)}); } catch (e) {} true;`
     : 'true;';
@@ -354,6 +407,22 @@ export default function LiveClassroomScreen() {
     Array.isArray(activeGame.options) &&
     activeGame.options.length > 0 &&
     answeredRoundId !== activeGame.roundId;
+
+  useEffect(() => {
+    if (sessionEnded && skipPostSessionRating) {
+      router.replace('/(tabs)/sessions');
+    }
+  }, [sessionEnded, skipPostSessionRating, router]);
+
+  if (sessionEnded && skipPostSessionRating) {
+    return (
+      <SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
+        <View style={styles.center}>
+          <ActivityIndicator size="large" color={colors.gold} />
+        </View>
+      </SafeAreaView>
+    );
+  }
 
   if (sessionEnded) {
     const isAr = locale === 'ar';
@@ -504,15 +573,21 @@ export default function LiveClassroomScreen() {
         <View style={[styles.liveBadge, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
           <Radio size={14} color={colors.goldBright} />
           <Text style={styles.liveTitle} numberOfLines={1}>
-            {locale === 'ar' ? 'الحلقة التفاعلية' : 'Interactive Room'}
+            {sharedStudentIds.length >= 2 && activeChildName
+              ? activeChildName
+              : (locale === 'ar' ? 'الحلقة التفاعلية' : 'Interactive Room')}
           </Text>
           <View style={styles.metaChip}>
             <BookOpen size={11} color={colors.mint} />
-            <Text style={styles.metaChipText}>ص {syncedPage}</Text>
+            <Text style={styles.metaChipText}>
+              {locale === 'ar' ? `ص ${syncedPage}` : `p. ${syncedPage}`}
+            </Text>
           </View>
           {roomState.whiteboard?.permission === 'all_miniboards' ? (
             <View style={styles.starsChip}>
-              <Text style={styles.starsText}>🎨 لوحك مفتوح</Text>
+              <Text style={styles.starsText}>
+                {locale === 'ar' ? '🎨 لوحك مفتوح' : '🎨 Your board is open'}
+              </Text>
             </View>
           ) : null}
           <View style={styles.starsChip}>
@@ -522,7 +597,7 @@ export default function LiveClassroomScreen() {
         </View>
 
         <View style={[styles.actionsRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-          {roomState.controls?.allowHandRaise !== false ? (
+          {!isSilentObserver && roomState.controls?.allowHandRaise !== false ? (
             <Pressable
               onPress={() => void handleListenerBell()}
               style={({ pressed }) => [styles.bellBtn, bellNotice && styles.bellBtnSent, pressed && styles.pressed]}

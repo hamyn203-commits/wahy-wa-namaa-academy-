@@ -149,6 +149,7 @@ app.use(cors({
 // Cookie-backed auth endpoints issue, mutate, or refresh session state. Require an
 // explicitly trusted browser Origin in production to prevent cross-site use.
 app.use('/api/auth/login', requireTrustedOrigin);
+app.use('/api/auth/child-login', requireTrustedOrigin);
 app.use('/api/auth/register', requireTrustedOrigin);
 app.use('/api/auth/google', requireTrustedOrigin);
 app.use('/api/auth/refresh', requireTrustedOrigin);

@@ -5,7 +5,7 @@ import {
   Calendar, Clock, CheckCircle, XCircle, AlertCircle, MessageCircle,
   ShieldCheck, UserPlus, Sparkles, Check, ChevronLeft, ChevronRight,
   ArrowLeft, ArrowRight, Share2, CreditCard, Wallet, RefreshCw,
-  Loader2, Star, Flame, Download, Camera, Eye,
+  Loader2, Star, Flame, Download, Camera, Eye, Headphones, RotateCcw,
 } from 'lucide-react';
 import DashboardLayout, { TabBar } from '../../components/dashboard/DashboardLayout';
 import { useRequireAuth } from '../../hooks/useRequireAuth';
@@ -13,14 +13,28 @@ import { useToast } from '../../context/ToastProvider';
 import { useI18n } from '../../i18n';
 import { localizedPath, resolveIntlLocale } from '../../lib/locale';
 import api from '../../lib/api';
+import { getAccessToken } from '../../lib/authSession';
 import GuardianOverviewCenter from './GuardianOverviewCenter';
 import AcademyMessenger from '../../components/messenger/AcademyMessenger';
 import { useUnreadChatCount } from '../../components/messenger/MessengerHeaderPill';
-import { LinkChildModal, RsvpExcuseModal } from './GuardianModals';
+import { RsvpExcuseModal } from './GuardianModals';
 import AddChildModal from './AddChildModal';
 import ChildSmartJourneyBanner from './ChildSmartJourneyBanner';
 import KidAccessPanel from './KidAccessPanel';
+import GuardianAccountSettings from './GuardianAccountSettings';
 import HomeworkRecorder from './HomeworkRecorder';
+import FamilyUpcomingSchedule from './FamilyUpcomingSchedule';
+import { StudentVoiceFeedbackPlayer } from '../../components/homework/VoiceFeedbackControls';
+import MushafKhatmahBoardCard from '../../components/dashboard/MushafKhatmahBoardCard';
+import {
+  formatLocalizedCircleName,
+  formatLocalizedTeacherName,
+  formatSafeDate,
+  formatSafeTime,
+  formatStudentLevel,
+  getAvatarEmoji,
+} from '../../utils/childDisplay';
+import Modal from '../../components/shared/Modal';
 import Skeleton from '../../components/shared/Skeleton';
 import EmptyState from '../../components/shared/EmptyState';
 
@@ -38,10 +52,28 @@ function relationshipLabel(value, gp = {}) {
   return labels[value] || defaults[value] || labels.father || defaults.father;
 }
 
-function taskStatusLabel(status, gp = {}) {
+function taskStatusLabel(status, gp = {}, isRTL = true) {
   const labels = gp.taskStatuses || {};
-  const defaults = { pending: 'مطلوب', submitted: 'تم التسليم — قيد التصحيح', done: 'تم الاعتماد' };
-  return labels[status] || defaults[status] || status;
+  const raw = String(status || '').trim();
+  if (labels[raw]) return labels[raw];
+  const normalized = raw === 'approved' ? 'done' : raw;
+  if (labels[normalized]) return labels[normalized];
+  const defaults = isRTL
+    ? {
+        pending: 'مطلوب',
+        submitted: 'تم التسليم — قيد التصحيح',
+        done: 'تم الاعتماد',
+        revision_requested: 'يحتاج مراجعة',
+        needs_revision: 'يحتاج مراجعة',
+      }
+    : {
+        pending: 'Pending',
+        submitted: 'Submitted — Under Review',
+        done: 'Approved',
+        revision_requested: 'Needs revision',
+        needs_revision: 'Needs revision',
+      };
+  return defaults[normalized] || raw;
 }
 
 function invitationRelationshipLabel(value, gp = {}) {
@@ -77,6 +109,8 @@ const DEFAULT_PLAN_LABELS = {
   private_intensive: 'الفردية المكثّفة والإجازة (1-on-1 • 60 دقيقة)',
 };
 
+const GUARDIAN_ALLOWED_TABS = ['overview', 'homework', 'reports', 'attendance', 'messages', 'settings'];
+
 export default function GuardianDashboard() {
   const { user, ready, logout } = useRequireAuth(['guardian']);
   const toast = useToast();
@@ -86,8 +120,9 @@ export default function GuardianDashboard() {
 
   const [children, setChildren] = useState([]);
   const [searchParams] = useSearchParams();
-  const childQueryParam = String(searchParams.get('child') || '').trim();
-  const [selectedChildId, setSelectedChildId] = useState(childQueryParam || 'family');
+  const [selectedChildId, setSelectedChildId] = useState(
+    () => String(searchParams.get('child') || '').trim() || 'family'
+  );
   const [familyOverview, setFamilyOverview] = useState({
     summary: { totalChildren: 0, upcomingSessions: 0, pendingHomework: 0, needsAttention: 0 },
     children: [],
@@ -103,17 +138,28 @@ export default function GuardianDashboard() {
   const [childrenLoadFailed, setChildrenLoadFailed] = useState(false);
   const [reportsError, setReportsError] = useState(false);
   const [homeworkError, setHomeworkError] = useState(false);
-  const [tab, setTab] = useState('overview');
+  const [tab, setTab] = useState(() => {
+    const raw = String(searchParams.get('tab') || '').trim();
+    return GUARDIAN_ALLOWED_TABS.includes(raw) ? raw : 'overview';
+  });
   const { unreadCount: unreadChatCount } = useUnreadChatCount(Boolean(user));
 
-  // Link Child Modal State
-  const [showLinkModal, setShowLinkModal] = useState(false);
+  // Add Child & Trial Modals State
   const [showAddChildModal, setShowAddChildModal] = useState(false);
+  const [maxChildrenPerGuardian, setMaxChildrenPerGuardian] = useState(10);
+  const [pendingTrialAfterAdd, setPendingTrialAfterAdd] = useState(false);
   const [quickTrialChildId, setQuickTrialChildId] = useState('');
-  const [linkInput, setLinkInput] = useState('');
-  const [linkError, setLinkError] = useState('');
-  const [relationship, setRelationship] = useState('father');
-  const [linking, setLinking] = useState(false);
+  const [trialModalChild, setTrialModalChild] = useState(null);
+  const [trialPrefs, setTrialPrefs] = useState({ preferredTimeSlot: 'evening', notes: '' });
+  const [homeworkPreviewUrls, setHomeworkPreviewUrls] = useState({});
+  const homeworkPreviewUrlsRef = useRef({});
+  const selectedChildIdRef = useRef(selectedChildId);
+  const isMountedRef = useRef(true);
+  const hasLoadedOnceRef = useRef(false);
+  const lastFocusRefreshAtRef = useRef(0);
+  const [loadingPreviewId, setLoadingPreviewId] = useState('');
+  const [confirmResetTask, setConfirmResetTask] = useState(null);
+  const [resettingTaskId, setResettingTaskId] = useState('');
 
   // RSVP Excuse Modal State
   const [excuseModalSession, setExcuseModalSession] = useState(null);
@@ -158,7 +204,6 @@ export default function GuardianDashboard() {
     tRef.current = t;
   }, [t]);
   const invitationLockRef = useRef('');
-  const linkingLockRef = useRef(false);
   const rsvpLockRef = useRef(false);
 
   const shareReportViaWhatsApp = async (rep, childName) => {
@@ -208,9 +253,12 @@ export default function GuardianDashboard() {
 
   // Fetch the family summary once. Child switching is local and must not
   // refetch the whole dashboard for every sibling selection.
-  const loadDashboardData = useCallback(async () => {
+  const loadDashboardData = useCallback(async (options = {}) => {
     if (!ready) return;
-    setLoading(true);
+    const isSilent = Boolean(options && typeof options === 'object' && options.silent);
+    if (!isSilent && !hasLoadedOnceRef.current) {
+      setLoading(true);
+    }
     setLoadError(false);
     setChildrenLoadFailed(false);
 
@@ -222,8 +270,13 @@ export default function GuardianDashboard() {
         api.get('/api/guardian/invitations', { auth: true }),
       ]);
 
+      if (!isMountedRef.current) return;
       const [childrenResult, familyResult, sessionsResult, invitationsResult] = results;
-      const anyFailed = results.some((r) => r.status === 'rejected');
+      const isSignedOut401 = results.some(
+        (r) => r.status === 'rejected' && (r.reason?.status === 401 || !getAccessToken())
+      );
+      if (isSignedOut401 && !getAccessToken()) return;
+      const anyFailed = results.some((r) => r.status === 'rejected' && r.reason?.status !== 401);
       const kidsFailed = childrenResult.status === 'rejected';
 
       if (kidsFailed) {
@@ -240,6 +293,10 @@ export default function GuardianDashboard() {
       }
 
       if (!kidsFailed) {
+        hasLoadedOnceRef.current = true;
+        if (Number.isInteger(childrenResult.value?.maxChildrenPerGuardian)) {
+          setMaxChildrenPerGuardian(childrenResult.value.maxChildrenPerGuardian);
+        }
         const kidsList = childrenResult.value?.children || [];
         setChildren(kidsList);
         setSelectedChildId((current) => {
@@ -284,30 +341,148 @@ export default function GuardianDashboard() {
     } finally {
       setLoading(false);
     }
-  }, [ready, toast]);
+  }, [ready, toast, setSelectedChildId]);
 
   const refreshFamily = useCallback(async () => {
-    await loadDashboardData();
+    await loadDashboardData({ silent: true });
   }, [loadDashboardData]);
 
-  const bookQuickTrial = useCallback(async (child) => {
+  const bookQuickTrial = (child) => {
+    if (!child?.studentId || quickTrialChildId) return;
+    setTrialPrefs({ preferredTimeSlot: 'evening', notes: '' });
+    setTrialModalChild(child);
+  };
+
+  const submitChildTrialRequest = async (event) => {
+    if (event) event.preventDefault();
+    const child = trialModalChild;
     if (!child?.studentId || quickTrialChildId) return;
     setQuickTrialChildId(String(child.studentId));
     try {
-      const result = await api.post(`/api/guardian/children/${child.studentId}/trial`, {}, { auth: true });
+      const slotLabels = isRTL
+        ? {
+            morning: 'الفترة الصباحية (9 ص - 1 ظ)',
+            afternoon: 'فترة بعد الظهر (1 ظ - 5 م)',
+            evening: 'الفترة المسائية (5 م - 10 م)',
+          }
+        : {
+            morning: 'Morning (9 AM - 1 PM)',
+            afternoon: 'Afternoon (1 PM - 5 PM)',
+            evening: 'Evening (5 PM - 10 PM)',
+          };
+      const slotPrefix = isRTL ? 'الفترة المفضلة:' : 'Preferred time:';
+      const combinedNotes = [
+        trialPrefs.preferredTimeSlot ? `${slotPrefix} ${slotLabels[trialPrefs.preferredTimeSlot] || trialPrefs.preferredTimeSlot}` : '',
+        trialPrefs.notes.trim(),
+      ].filter(Boolean).join(' — ');
+      const result = await api.post(`/api/guardian/children/${child.studentId}/trial`, {
+        preferredTimeSlot: trialPrefs.preferredTimeSlot,
+        ...(combinedNotes ? { notes: combinedNotes } : {}),
+      }, { auth: true });
       toast.success(
         result?.message
           || (isRTL
             ? `تم استلام طلب الحصة التجريبية لـ ${child.name}. سنتواصل معك عبر واتساب لتأكيد الموعد.`
             : `Trial request received for ${child.name}. We will confirm the time on WhatsApp.`)
       );
-      await loadDashboardData();
+      setTrialModalChild(null);
+      await loadDashboardData({ silent: true });
     } catch (err) {
       toast.error(err?.message || (isRTL ? 'تعذر حجز الحصة التجريبية' : 'Could not book the trial lesson'));
     } finally {
       setQuickTrialChildId('');
     }
-  }, [quickTrialChildId, loadDashboardData, toast, isRTL]);
+  };
+
+  useEffect(() => {
+    if (searchParams.get('addChild') === '1') {
+      setShowAddChildModal(true);
+    }
+    const nextChild = String(searchParams.get('child') || '').trim();
+    if (nextChild) {
+      setSelectedChildId(nextChild);
+    }
+    const nextTab = String(searchParams.get('tab') || '').trim();
+    if (nextTab && GUARDIAN_ALLOWED_TABS.includes(nextTab)) {
+      setTab(nextTab);
+    }
+  }, [searchParams]);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      Object.values(homeworkPreviewUrlsRef.current).forEach((url) => {
+        if (url) URL.revokeObjectURL(url);
+      });
+      homeworkPreviewUrlsRef.current = {};
+    };
+  }, []);
+
+  useEffect(() => {
+    selectedChildIdRef.current = selectedChildId;
+    const currentUrls = homeworkPreviewUrlsRef.current;
+    if (Object.keys(currentUrls).length > 0) {
+      Object.values(currentUrls).forEach((url) => {
+        if (url) URL.revokeObjectURL(url);
+      });
+      homeworkPreviewUrlsRef.current = {};
+    }
+    setHomeworkPreviewUrls({});
+  }, [selectedChildId]);
+
+  const loadSubmittedHomeworkPreview = async (taskId) => {
+    if (!taskId || homeworkPreviewUrlsRef.current[taskId] || loadingPreviewId) return;
+    const childIdAtStart = selectedChildId;
+    setLoadingPreviewId(taskId);
+    try {
+      const response = await api.request(
+        `/api/homework/tasks/${encodeURIComponent(taskId)}/file`,
+        { auth: true, json: false, method: 'GET' }
+      );
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      if (!isMountedRef.current || selectedChildIdRef.current !== childIdAtStart) {
+        URL.revokeObjectURL(url);
+        return;
+      }
+      if (homeworkPreviewUrlsRef.current[taskId]) {
+        URL.revokeObjectURL(homeworkPreviewUrlsRef.current[taskId]);
+      }
+      homeworkPreviewUrlsRef.current[taskId] = url;
+      setHomeworkPreviewUrls((prev) => ({ ...prev, [taskId]: url }));
+    } catch (err) {
+      toast.error(err?.message || (isRTL ? 'تعذر تشغيل التسجيل المُرسل' : 'Could not play submitted audio'));
+    } finally {
+      if (isMountedRef.current) setLoadingPreviewId('');
+    }
+  };
+
+  const resetSubmittedHomeworkTask = async () => {
+    if (!confirmResetTask?._id || resettingTaskId) return;
+    const taskId = confirmResetTask._id;
+    setResettingTaskId(taskId);
+    try {
+      await api.delete(`/api/homework/tasks/${encodeURIComponent(taskId)}/submission`, { auth: true });
+      if (homeworkPreviewUrlsRef.current[taskId]) {
+        URL.revokeObjectURL(homeworkPreviewUrlsRef.current[taskId]);
+        delete homeworkPreviewUrlsRef.current[taskId];
+      }
+      setHomeworkPreviewUrls((prev) => {
+        if (!prev[taskId]) return prev;
+        const copy = { ...prev };
+        delete copy[taskId];
+        return copy;
+      });
+      setConfirmResetTask(null);
+      toast.success(isRTL ? 'تم حذف التسجيل السابق؛ يمكنك الآن التسجيل من جديد' : 'Previous recording cleared; you can record again');
+      await fetchChildHomework(selectedChildId);
+    } catch (err) {
+      toast.error(err?.message || (isRTL ? 'تعذر إعادة فتح الواجب للتسجيل' : 'Could not reset homework submission'));
+    } finally {
+      setResettingTaskId('');
+    }
+  };
 
   useEffect(() => {
     loadDashboardData();
@@ -363,16 +538,18 @@ export default function GuardianDashboard() {
   useEffect(() => {
     if (!ready) return undefined;
 
-    const refresh = () => {
-      if (document.visibilityState === 'visible') {
-        syncUpcomingSessions();
-        refreshFamilyOverview();
-      }
+    const refresh = (fromEvent = false) => {
+      if (document.visibilityState !== 'visible' || !getAccessToken()) return;
+      const nowMs = Date.now();
+      if (fromEvent && nowMs - lastFocusRefreshAtRef.current < 15000) return;
+      lastFocusRefreshAtRef.current = nowMs;
+      syncUpcomingSessions();
+      refreshFamilyOverview();
     };
 
-    const interval = window.setInterval(refresh, 15000);
-    const onFocus = () => refresh();
-    const onVisibility = () => refresh();
+    const interval = window.setInterval(() => refresh(false), 60000);
+    const onFocus = () => refresh(true);
+    const onVisibility = () => refresh(true);
 
     window.addEventListener('focus', onFocus);
     document.addEventListener('visibilitychange', onVisibility);
@@ -408,7 +585,7 @@ export default function GuardianDashboard() {
       }
 
       if (type === 'system') {
-        loadDashboardData();
+        loadDashboardData({ silent: true });
       }
     };
 
@@ -470,52 +647,13 @@ export default function GuardianDashboard() {
           ? (toasts.inviteAccepted || 'تم ربط الابن بحسابك')
           : (toasts.inviteRejected || 'تم رفض طلب الربط')
       );
-      await loadDashboardData();
+      await loadDashboardData({ silent: true });
     } catch (error) {
       const toasts = tRef.current?.guardianPortal?.toasts || {};
       toast.error(error.message || toasts.inviteFailed || 'تعذر تحديث طلب الربط');
     } finally {
       invitationLockRef.current = '';
       setRespondingInvitation({ id: '', action: '' });
-    }
-  };
-
-  const handleLinkChild = async (e) => {
-    e.preventDefault();
-    if (linkingLockRef.current || linking) return;
-
-    const validation = tRef.current?.guardianPortal?.validation || {};
-    const toasts = tRef.current?.guardianPortal?.toasts || {};
-
-    if (!linkInput.trim()) {
-      const msg = validation.linkCodeRequired || toasts.linkCodeRequired || 'يرجى إدخال كود ربط الطالب';
-      setLinkError(msg);
-      toast.error(msg);
-      return;
-    }
-
-    setLinkError('');
-    linkingLockRef.current = true;
-    setLinking(true);
-    try {
-      const payload = {
-        relationship,
-        studentCode: linkInput.trim(),
-      };
-
-      const res = await api.post('/api/guardian/link-child', payload, { auth: true });
-      toast.success(res.message || toasts.linkSuccess || 'تم ربط الطالب بنجاح!');
-      setShowLinkModal(false);
-      setLinkInput('');
-      setLinkError('');
-      await loadDashboardData();
-    } catch (err) {
-      const msg = err.message || toasts.linkFailed || 'فشل ربط الطالب، تأكد من صحة كود الربط';
-      setLinkError(msg);
-      toast.error(msg);
-    } finally {
-      linkingLockRef.current = false;
-      setLinking(false);
     }
   };
 
@@ -569,6 +707,34 @@ export default function GuardianDashboard() {
         return String(childId || '') === String(selectedChildId);
       });
   const nextChildSession = selectedChildSessions[0] || null;
+  const isCurrentChildMinor = Boolean(
+    currentChild && (
+      (Number(currentChild.age) > 0 && Number(currentChild.age) < 18)
+      || (currentChild.isManagedChild === true && !(Number(currentChild.age) >= 18))
+    )
+  );
+  const canJoinAsCurrentChild = Boolean(
+    isCurrentChildMinor
+    && (!currentChild?.isManagedChild || currentChild?.canManageChild === true)
+  );
+  const nextChildJoinUrl = (() => {
+    if (!nextChildSession || !currentChild) return '';
+    const rawLink = nextChildSession.meetingLink || nextChildSession.meetingUrl || (nextChildSession.roomId ? `/live/${nextChildSession.roomId}` : '');
+    if (typeof rawLink !== 'string' || !rawLink.trim()) return '';
+    const livePath = rawLink.startsWith('/live/')
+      ? localizedPath(rawLink, locale)
+      : localizedPath(`/live/${nextChildSession.roomId || rawLink}`, locale);
+    if (canJoinAsCurrentChild && currentChild.studentId) {
+      return `${livePath}${livePath.includes('?') ? '&' : '?'}asStudent=${encodeURIComponent(currentChild.studentId)}`;
+    }
+    return livePath;
+  })();
+  const scrollToUpcomingSessions = () => {
+    setTab('overview');
+    window.setTimeout(() => {
+      document.getElementById('guardian-upcoming-sessions')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 60);
+  };
   const familyChildById = new Map(
     (familyOverview.children || []).map((child) => [String(child.studentId), child])
   );
@@ -637,24 +803,37 @@ export default function GuardianDashboard() {
               <button
                 type="button"
                 onClick={() => {
-                  setLinkError('');
                   setShowAddChildModal(true);
                 }}
                 className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2.5 bg-[var(--wn-gold)] hover:opacity-95 text-[var(--wn-emerald-deep)] font-bold rounded-xl transition-all shadow-md active:scale-95 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wn-text-inverse)]"
               >
                 <UserPlus size={18} aria-hidden="true" />
-                <span>{heroCopy.linkChildBtn || 'ربط ابن جديد'}</span>
+                <span>{isRTL ? 'إضافة طفل جديد' : (heroCopy.linkChildBtn || 'Add new child')}</span>
               </button>
             </div>
 
             <div className="mt-3 flex flex-wrap items-center justify-end gap-2 relative z-10">
-              <Link
-                to={localizedPath('/free-trial', locale)}
+              {currentChild && (!currentChild.subscription) && currentChild.nextAction?.code === 'book_trial' && (
+                <button
+                  type="button"
+                  onClick={() => bookQuickTrial(currentChild)}
+                  className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-4 py-2 rounded-xl bg-[var(--wn-emerald-dark)]/80 hover:bg-[var(--wn-emerald)]/80 text-[var(--wn-text-inverse)] border border-[var(--wn-border-mint)]/30 text-xs font-bold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wn-text-inverse)]"
+                >
+                  <Sparkles size={14} className="text-[var(--wn-gold)]" aria-hidden="true" />
+                  <span>{isRTL ? `حجز حصة تجريبية لـ ${currentChild.name}` : `Book free trial for ${currentChild.name}`}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingTrialAfterAdd(true);
+                  setShowAddChildModal(true);
+                }}
                 className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-4 py-2 rounded-xl bg-[var(--wn-emerald-dark)]/80 hover:bg-[var(--wn-emerald)]/80 text-[var(--wn-text-inverse)] border border-[var(--wn-border-mint)]/30 text-xs font-bold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wn-text-inverse)]"
               >
                 <Sparkles size={14} className="text-[var(--wn-gold)]" aria-hidden="true" />
                 <span>{heroCopy.bookTrialChildBtn || 'حجز حصة تجريبية لابن جديد'}</span>
-              </Link>
+              </button>
             </div>
 
             {/* Child Selector Pills */}
@@ -668,14 +847,10 @@ export default function GuardianDashboard() {
                     type="button"
                     onClick={() => { setSelectedChildId('family'); setTab('overview'); }}
                     aria-pressed={isFamilyMode}
-                    className={`inline-flex items-center gap-2 min-h-[44px] px-3.5 py-1.5 rounded-full text-sm transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wn-text-inverse)] ${
-                      isFamilyMode
-                        ? 'bg-[var(--wn-btn-light-bg)] text-[var(--wn-btn-light-text)] font-bold shadow-md ring-2 ring-[var(--wn-gold)]'
-                        : 'bg-[var(--wn-emerald-dark)]/85 text-[var(--wn-text-inverse)] hover:bg-[var(--wn-emerald)]'
-                    }`}
+                    className={`wn-guardian-child-pill ${isFamilyMode ? 'is-active' : ''}`}
                   >
                     <Users size={15} aria-hidden="true" />
-                    <span>{heroCopy.allChildren || 'كل الأبناء'}</span>
+                    <span className="wn-guardian-child-pill__name">{heroCopy.allChildren || 'كل الأبناء'}</span>
                     <b className="min-w-5 h-5 px-1 rounded-full bg-[var(--wn-emerald)] text-[var(--wn-text-inverse)] text-[10px] grid place-items-center">
                       {children.length}
                     </b>
@@ -689,16 +864,12 @@ export default function GuardianDashboard() {
                       type="button"
                       onClick={() => { setSelectedChildId(String(child.studentId)); setTab('overview'); }}
                       aria-pressed={isSelected}
-                      className={`inline-flex items-center gap-2 min-h-[44px] px-3.5 py-1.5 rounded-full text-sm transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wn-text-inverse)] ${
-                        isSelected
-                          ? 'bg-[var(--wn-btn-light-bg)] text-[var(--wn-btn-light-text)] font-bold shadow-md ring-2 ring-[var(--wn-gold)]'
-                          : 'bg-[var(--wn-emerald-dark)]/85 text-[var(--wn-text-inverse)] hover:bg-[var(--wn-emerald)]'
-                      }`}
+                      className={`wn-guardian-child-pill ${isSelected ? 'is-active' : ''}`}
                     >
-                      <span className="w-5 h-5 rounded-full bg-[var(--wn-emerald)] text-[var(--wn-text-inverse)] flex items-center justify-center text-xs font-bold shrink-0">
-                        {child.name?.charAt(0) || studentInitialFallback}
+                      <span className="w-6 h-6 rounded-full bg-[var(--wn-emerald)] text-[var(--wn-text-inverse)] flex items-center justify-center text-sm shrink-0" aria-hidden="true">
+                        {getAvatarEmoji(child.avatarPreset, child.name?.charAt(0) || studentInitialFallback)}
                       </span>
-                      <span>{child.name}</span>
+                      <span className="wn-guardian-child-pill__name">{child.name}</span>
                       {child.circle && (
                         <span className="text-[11px] px-1.5 py-0.5 rounded bg-[var(--wn-emerald-soft)] text-[var(--wn-badge-emerald-text)]">
                           {child.circle.name}
@@ -721,8 +892,9 @@ export default function GuardianDashboard() {
               }}
               isRTL={isRTL}
               locale={locale}
+              nextJoinUrl={nextChildJoinUrl}
               onBookTrial={() => bookQuickTrial(currentChild)}
-              onGoSessions={() => setTab('overview')}
+              onGoSessions={scrollToUpcomingSessions}
               onGoHomework={() => setTab('homework')}
               onGoSettings={() => setTab('settings')}
             />
@@ -740,7 +912,7 @@ export default function GuardianDashboard() {
               </div>
               <button
                 type="button"
-                onClick={loadDashboardData}
+                onClick={() => loadDashboardData({ silent: true })}
                 className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-4 rounded-xl bg-[var(--wn-surface)] border border-[var(--wn-border)] text-[var(--wn-heading)] text-xs font-bold hover:bg-[var(--wn-surface-soft)] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wn-focus)]"
               >
                 <RefreshCw size={14} aria-hidden="true" />
@@ -834,7 +1006,7 @@ export default function GuardianDashboard() {
               </h3>
               <button
                 type="button"
-                onClick={loadDashboardData}
+                onClick={() => loadDashboardData()}
                 className="mt-4 inline-flex items-center justify-center gap-2 min-h-[44px] px-5 bg-[var(--wn-emerald)] hover:bg-[var(--wn-emerald-hover)] text-[var(--wn-text-inverse)] rounded-xl font-bold text-sm transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wn-focus)]"
               >
                 <RefreshCw size={16} aria-hidden="true" />
@@ -866,8 +1038,15 @@ export default function GuardianDashboard() {
                 </div>
               </div>
 
+              <FamilyUpcomingSchedule
+                sessions={upcomingSessions}
+                isRTL={isRTL}
+                locale={locale}
+                intlLocale={intlLocale}
+              />
+
               {children.length > 1 && (
-                <section className="mb-4 rounded-2xl border border-[var(--wn-border-mint)] bg-[var(--wn-surface)] p-5 shadow-sm">
+                <section className="mb-4 min-w-0 max-w-full overflow-hidden rounded-2xl border border-[var(--wn-border-mint)] bg-[var(--wn-surface)] p-5 shadow-sm">
                   <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <span className="text-xs font-bold text-[var(--wn-text-accent)]">
@@ -878,7 +1057,7 @@ export default function GuardianDashboard() {
                       </h3>
                     </div>
                   </div>
-                  <div className="overflow-x-auto">
+                  <div className="min-w-0 overflow-x-auto">
                     <table className="w-full text-start text-sm">
                       <thead>
                         <tr className="border-b border-[var(--wn-border)] text-xs font-bold text-[var(--wn-text-tertiary)]">
@@ -887,7 +1066,7 @@ export default function GuardianDashboard() {
                           <th className="py-2.5 px-3">{famCopy.colLastEval || 'آخر تقييم حفظ'}</th>
                           <th className="py-2.5 px-3">{famCopy.colHomework || 'الواجبات المعلقة'}</th>
                           <th className="py-2.5 px-3">{famCopy.colPoints || 'النقاط'}</th>
-                          <th className="py-2.5 px-3">{famCopy.colDataRecord || 'سجل البيانات'}</th>
+                          <th className="py-2.5 px-3">{famCopy.colDataRecord || (isRTL ? 'سجل البيانات' : 'Data record')}</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[var(--wn-border)]">
@@ -953,8 +1132,8 @@ export default function GuardianDashboard() {
                       className="wn-guardian-child-card"
                     >
                       <div className="wn-guardian-child-card__top">
-                        <span className="wn-guardian-child-avatar">
-                          {child.name?.charAt(0) || studentInitialFallback}
+                        <span className="wn-guardian-child-avatar" aria-hidden="true">
+                          {getAvatarEmoji(child.avatarPreset, child.name?.charAt(0) || studentInitialFallback)}
                         </span>
                         <div>
                           <strong>{child.name}</strong>
@@ -968,7 +1147,7 @@ export default function GuardianDashboard() {
                           <span>{famCopy.nextSessionMetric || 'الحصة القادمة'}</span>
                           <strong>
                             {next
-                              ? new Date(next.scheduledAt).toLocaleDateString(intlLocale, { day: 'numeric', month: 'short' })
+                              ? (formatSafeDate(next.scheduledAt, intlLocale, { day: 'numeric', month: 'short' }) || '—')
                               : '—'}
                           </strong>
                         </div>
@@ -990,7 +1169,11 @@ export default function GuardianDashboard() {
                         <div className="wn-guardian-child-card__next">
                           <Clock size={14} aria-hidden="true" />
                           <span>
-                            {new Date(next.scheduledAt).toLocaleTimeString(intlLocale, { hour: '2-digit', minute: '2-digit' })} · {next.teacherName}
+                            {(() => {
+                              const nextTime = formatSafeTime(next.scheduledAt, intlLocale, { hour: '2-digit', minute: '2-digit' });
+                              const nextTeacher = formatLocalizedTeacherName(next, isRTL, next.teacherName || '');
+                              return [nextTime, nextTeacher].filter(Boolean).join(' · ') || '—';
+                            })()}
                           </span>
                         </div>
                       ) : (
@@ -1066,7 +1249,7 @@ export default function GuardianDashboard() {
                   </p>
                   <span className="text-[11px] text-[var(--wn-teal-dark)] font-medium">
                     {formatMsg(statsCopy.levelPrefix || 'المستوى: {level}', {
-                      level: currentChild.studentProfile?.level || statsCopy.unspecified || 'غير محدد',
+                      level: formatStudentLevel(currentChild.studentProfile?.level || currentChild.currentLevel, locale),
                     })}
                   </span>
                 </div>
@@ -1092,24 +1275,18 @@ export default function GuardianDashboard() {
           ) : (
             <EmptyState
               icon={Users}
-              title={heroCopy.noChildrenTitle || 'لم يتم ربط أي طالب بحسابك بعد'}
-              description={heroCopy.noChildrenDesc || 'اضغط على زر "ربط ابن جديد" وأدخل كود الطالب للبدء بمتابعة دراسته، أو احجز حصة تجريبية مجانية لابن جديد.'}
+              title={isRTL ? 'أهلاً بك في لوحة الأسرة — لم تضف أي طفل بعد' : (heroCopy.noChildrenTitle || 'No children added yet')}
+              description={isRTL
+                ? 'أضف ملف طفلك الأول في 20 ثانية فقط (الاسم والعمر والمسار) — بدون الحاجة لبريد إلكتروني أو رقم هاتف للطفل، ثم احجز حصته التجريبية المجانية فوراً.'
+                : 'Create your first child profile in 20 seconds — no email or phone required for your child, then book their free trial lesson right away.'}
               action={(
                 <div className="flex flex-wrap items-center justify-center gap-3">
-                  <Link
-                    to={localizedPath('/free-trial', locale)}
-                    className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-4 py-2 bg-[var(--wn-surface)] border border-[var(--wn-border-mint)] text-[var(--wn-badge-emerald-text)] rounded-xl font-bold text-xs hover:bg-[var(--wn-surface-mint)] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wn-focus)]"
-                  >
-                    <Sparkles size={14} aria-hidden="true" />
-                    <span>{heroCopy.bookTrialChildBtn || 'حجز حصة تجريبية لابن جديد'}</span>
-                  </Link>
                   <button
                     type="button"
                     onClick={() => {
-                      setLinkError('');
                       setShowAddChildModal(true);
                     }}
-                    className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2 bg-[var(--wn-emerald)] hover:bg-[var(--wn-emerald-hover)] text-[var(--wn-text-inverse)] rounded-xl font-bold text-sm transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wn-focus)]"
+                    className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2.5 bg-[var(--wn-emerald)] hover:bg-[var(--wn-emerald-hover)] text-[var(--wn-text-inverse)] rounded-xl font-bold text-sm transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wn-focus)]"
                   >
                     <UserPlus size={16} aria-hidden="true" />
                     <span>{heroCopy.linkNowBtn || 'أضف طفلك الأول الآن'}</span>
@@ -1195,10 +1372,16 @@ export default function GuardianDashboard() {
                   {/* Student Subscription & Session Balance Card */}
                   {(() => {
                     const childSub = currentChild?.subscription;
+                    const hasSubscription = Boolean(childSub);
                     const sessionsRemaining = childSub?.sessionsRemaining ?? 0;
                     const sessionsUsed = childSub?.sessionsUsed ?? 0;
-                    const totalSessionsCount = childSub?.sessionCount ?? (sessionsRemaining + sessionsUsed || 8);
-                    const isLowBalance = childSub ? (sessionsRemaining <= 2 && childSub.status !== 'completed') : true;
+                    const totalSessionsCount = childSub?.sessionCount ?? 0;
+                    const isLowBalance = Boolean(
+                      childSub
+                      && ['active', 'placed'].includes(childSub.status)
+                      && sessionsRemaining <= 2
+                    );
+                    const childSectionParam = currentChild?.gender === 'female' ? '&section=ladies' : '&section=men_children';
 
                     const statusStyle = childSub?.status ? SUBSCRIPTION_STATUS_STYLES[childSub.status] : null;
                     const statusLabelText = childSub?.status
@@ -1242,17 +1425,34 @@ export default function GuardianDashboard() {
 
                           {/* Actions */}
                           <div className="flex items-center flex-wrap gap-2">
-                            <Link
-                              to={localizedPath(`/plans?student=${currentChild?.studentId}${childSub && ['active', 'completed'].includes(childSub.status) ? `&renew=${childSub._id}` : ''}`, locale)}
-                              className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 bg-[var(--wn-emerald)] hover:bg-[var(--wn-emerald-hover)] text-[var(--wn-text-inverse)] rounded-xl text-sm font-bold transition shadow-sm active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wn-focus)]"
-                            >
-                              <RefreshCw size={15} aria-hidden="true" />
-                              <span>{subCopy.renewBtn || 'تجديد أو شحن الحصص'}</span>
-                            </Link>
+                            {(() => {
+                              const canRenewCurrent = Boolean(
+                                childSub?._id
+                                && ((childSub.status === 'active' && sessionsRemaining <= 2) || childSub.status === 'completed')
+                              );
+                              return (
+                                <Link
+                                  to={localizedPath(`/plans?student=${currentChild?.studentId}${childSectionParam}${canRenewCurrent ? `&renew=${encodeURIComponent(childSub._id)}` : ''}`, locale)}
+                                  className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 bg-[var(--wn-emerald)] hover:bg-[var(--wn-emerald-hover)] text-[var(--wn-text-inverse)] rounded-xl text-sm font-bold transition shadow-sm active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wn-focus)]"
+                                >
+                                  <RefreshCw size={15} aria-hidden="true" />
+                                  <span>
+                                    {hasSubscription
+                                      ? (subCopy.renewBtn || 'تجديد أو شحن الحصص')
+                                      : (isRTL ? 'اختيار باقة الاشتراك' : 'Choose subscription package')}
+                                  </span>
+                                </Link>
+                              );
+                            })()}
                             <Link
                               to={childSub?._id && ['pending_payment', 'payment_review'].includes(childSub.status)
-                                ? localizedPath(`/payment/manual?student=${currentChild?.studentId}&subscription=${childSub._id}`, locale)
-                                : localizedPath(`/plans?student=${currentChild?.studentId}`, locale)}
+                                ? localizedPath(
+                                    childSub.familyBundleId
+                                      ? `/payment/manual?bundle=${encodeURIComponent(childSub.familyBundleId)}`
+                                      : `/payment/manual?student=${currentChild?.studentId}&subscription=${childSub._id}`,
+                                    locale
+                                  )
+                                : localizedPath(`/plans?student=${currentChild?.studentId}${childSectionParam}`, locale)}
                               className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3.5 py-2 text-[var(--wn-badge-emerald-text)] bg-[var(--wn-emerald-soft)] hover:bg-[var(--wn-surface-mint)] border border-[var(--wn-border-mint)] rounded-xl text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wn-focus)]"
                             >
                               <Wallet size={14} aria-hidden="true" />
@@ -1275,35 +1475,43 @@ export default function GuardianDashboard() {
                         </div>
 
                         {/* Balance breakdown */}
-                        <div className="mt-4 pt-4 border-t border-[var(--wn-border)] grid grid-cols-1 sm:grid-cols-3 gap-3">
-                          <div className="bg-[var(--wn-surface)] rounded-xl p-3 border border-[var(--wn-border)]">
-                            <span className="text-[11px] text-[var(--wn-text-tertiary)] block">
-                              {subCopy.remainingLabel || 'الحصص المتبقية'}
-                            </span>
-                            <span className="text-2xl font-black text-[var(--wn-badge-emerald-text)]">{sessionsRemaining}</span>
-                            <span className="text-[11px] text-[var(--wn-text-tertiary)] ms-1">
-                              {subCopy.sessionUnit || 'حصة'}
-                            </span>
+                        {hasSubscription ? (
+                          <div className="mt-4 pt-4 border-t border-[var(--wn-border)] grid grid-cols-1 sm:grid-cols-3 gap-3">
+                            <div className="bg-[var(--wn-surface)] rounded-xl p-3 border border-[var(--wn-border)]">
+                              <span className="text-[11px] text-[var(--wn-text-tertiary)] block">
+                                {subCopy.remainingLabel || 'الحصص المتبقية'}
+                              </span>
+                              <span className="text-2xl font-black text-[var(--wn-badge-emerald-text)]">{sessionsRemaining}</span>
+                              <span className="text-[11px] text-[var(--wn-text-tertiary)] ms-1">
+                                {subCopy.sessionUnit || 'حصة'}
+                              </span>
+                            </div>
+                            <div className="bg-[var(--wn-surface)] rounded-xl p-3 border border-[var(--wn-border)]">
+                              <span className="text-[11px] text-[var(--wn-text-tertiary)] block">
+                                {subCopy.usedLabel || 'الحصص المستهلكة'}
+                              </span>
+                              <span className="text-2xl font-black text-[var(--wn-heading)]">{sessionsUsed}</span>
+                              <span className="text-[11px] text-[var(--wn-text-tertiary)] ms-1">
+                                {subCopy.sessionUnit || 'حصة'}
+                              </span>
+                            </div>
+                            <div className="bg-[var(--wn-surface)] rounded-xl p-3 border border-[var(--wn-border)]">
+                              <span className="text-[11px] text-[var(--wn-text-tertiary)] block">
+                                {subCopy.totalLabel || 'إجمالي باقة الاشتراك'}
+                              </span>
+                              <span className="text-2xl font-black text-[var(--wn-text-primary)]">{totalSessionsCount}</span>
+                              <span className="text-[11px] text-[var(--wn-text-tertiary)] ms-1">
+                                {subCopy.sessionUnit || 'حصة'}
+                              </span>
+                            </div>
                           </div>
-                          <div className="bg-[var(--wn-surface)] rounded-xl p-3 border border-[var(--wn-border)]">
-                            <span className="text-[11px] text-[var(--wn-text-tertiary)] block">
-                              {subCopy.usedLabel || 'الحصص المستهلكة'}
-                            </span>
-                            <span className="text-2xl font-black text-[var(--wn-heading)]">{sessionsUsed}</span>
-                            <span className="text-[11px] text-[var(--wn-text-tertiary)] ms-1">
-                              {subCopy.sessionUnit || 'حصة'}
-                            </span>
-                          </div>
-                          <div className="bg-[var(--wn-surface)] rounded-xl p-3 border border-[var(--wn-border)]">
-                            <span className="text-[11px] text-[var(--wn-text-tertiary)] block">
-                              {subCopy.totalLabel || 'إجمالي باقة الاشتراك'}
-                            </span>
-                            <span className="text-2xl font-black text-[var(--wn-text-primary)]">{totalSessionsCount}</span>
-                            <span className="text-[11px] text-[var(--wn-text-tertiary)] ms-1">
-                              {subCopy.sessionUnit || 'حصة'}
-                            </span>
-                          </div>
-                        </div>
+                        ) : (
+                          <p className="mt-4 pt-3 border-t border-[var(--wn-border)] text-xs text-[var(--wn-text-secondary)]">
+                            {isRTL
+                              ? 'لم يتم تفعيل باقة اشتراك بعد. يُنصح بالبدء بالحصة التجريبية المجانية لتحديد المستوى ثم اختيار الباقة المناسبة.'
+                              : 'No active package yet. Start with a free placement trial lesson, then pick the best package for your child.'}
+                          </p>
+                        )}
 
                         {/* Low balance alert */}
                         {isLowBalance && (
@@ -1324,11 +1532,11 @@ export default function GuardianDashboard() {
                   })()}
 
                   {/* Upcoming Quran Sessions Section */}
-                  <div>
+                  <div id="guardian-upcoming-sessions">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
                       <h3 className="text-lg font-bold text-[var(--wn-heading)] flex items-center gap-2">
                         <Calendar className="text-[var(--wn-text-accent)] shrink-0" size={20} aria-hidden="true" />
-                        <span>{sessCopy.heading || 'الحصص والحلقات القادمة وتأكيد الحضور (RSVP)'}</span>
+                        <span>{sessCopy.heading || (isRTL ? 'الحصص والحلقات القادمة وتأكيد الحضور' : 'Upcoming Sessions & Attendance')}</span>
                       </h3>
                       <span className="text-xs text-[var(--wn-text-tertiary)]">
                         {sessCopy.policyReminder || '* تذكير: يمكنك الاعتذار قبل 6 ساعات على الأقل للحصول على حصة تعويضية'}
@@ -1344,7 +1552,16 @@ export default function GuardianDashboard() {
                     ) : (
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                         {selectedChildSessions.map((session) => {
-                          const dateObj = new Date(session.scheduledAt);
+                          const sessionDateText = formatSafeDate(session.scheduledAt, intlLocale, {
+                            weekday: 'long',
+                            year: 'numeric',
+                            month: 'long',
+                            day: 'numeric',
+                          });
+                          const sessionTimeText = formatSafeTime(session.scheduledAt, intlLocale, {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          });
                           const rsvpVal = typeof session.rsvp === 'object' ? session.rsvp?.status : session.rsvp;
                           const isConfirmed = rsvpVal === 'confirmed';
                           const isExcused = rsvpVal === 'excused';
@@ -1358,7 +1575,7 @@ export default function GuardianDashboard() {
                             : typeof rawMeetingLink === 'string' && rawMeetingLink.trim()
                               ? localizedPath(`/live/${session.roomId || rawMeetingLink}`, locale)
                               : null;
-                          const childJoinTo = liveRoomTo && sessionChildId
+                          const childJoinTo = liveRoomTo && sessionChildId && canJoinAsCurrentChild
                             ? `${liveRoomTo}${liveRoomTo.includes('?') ? '&' : '?'}asStudent=${encodeURIComponent(sessionChildId)}`
                             : null;
 
@@ -1370,7 +1587,7 @@ export default function GuardianDashboard() {
                               <div className="flex flex-wrap items-start justify-between gap-3 mb-3">
                                 <div>
                                   <span className="inline-block px-2.5 py-0.5 rounded-full text-xs font-semibold bg-[var(--wn-emerald-soft)] text-[var(--wn-badge-emerald-text)] mb-1">
-                                    {session.circleName}
+                                    {formatLocalizedCircleName(session, isRTL)}
                                   </span>
                                   <h4 className="font-bold text-[var(--wn-heading)] text-base">
                                     {formatMsg(sessCopy.studentPrefix || 'حلقة الطالب: {name}', {
@@ -1396,19 +1613,14 @@ export default function GuardianDashboard() {
                               <div className="space-y-2 text-sm text-[var(--wn-text-secondary)] mb-4 bg-[var(--wn-surface-soft)] p-3 rounded-lg border border-[var(--wn-border)]">
                                 <div className="flex flex-wrap items-center gap-2">
                                   <Clock size={16} className="text-[var(--wn-text-accent)] shrink-0" aria-hidden="true" />
-                                  <span>
-                                    {dateObj.toLocaleDateString(intlLocale, {
-                                      weekday: 'long',
-                                      year: 'numeric',
-                                      month: 'long',
-                                      day: 'numeric',
-                                    })}
-                                  </span>
-                                  <span className="font-bold text-[var(--wn-heading)] ms-2">
-                                    {formatMsg(sessCopy.timePrefix || 'الساعة {time}', {
-                                      time: dateObj.toLocaleTimeString(intlLocale, { hour: '2-digit', minute: '2-digit' }),
-                                    })}
-                                  </span>
+                                  <span>{sessionDateText || '—'}</span>
+                                  {sessionTimeText ? (
+                                    <span className="font-bold text-[var(--wn-heading)] ms-2">
+                                      {formatMsg(sessCopy.timePrefix || 'الساعة {time}', {
+                                        time: sessionTimeText,
+                                      })}
+                                    </span>
+                                  ) : null}
                                 </div>
                                 <div className="flex flex-wrap items-center justify-between gap-2">
                                   <div className="flex items-center gap-2">
@@ -1416,18 +1628,26 @@ export default function GuardianDashboard() {
                                     <span>
                                       {sessCopy.teacherPrefix || 'المعلم:'}{' '}
                                       <strong className="text-[var(--wn-heading)]">
-                                        {session.teacher?.name || sessCopy.defaultTeacher || 'معلم الحلقة'}
+                                        {formatLocalizedTeacherName(
+                                          session,
+                                          isRTL,
+                                          sessCopy.defaultTeacher || (isRTL ? 'معلم الحلقة' : 'Circle Tutor'),
+                                        )}
                                       </strong>
                                     </span>
                                   </div>
-                                  <span className="inline-flex items-center gap-1 text-[11px] text-[var(--wn-text-tertiary)] bg-[var(--wn-surface)] px-2.5 py-1 rounded-md border border-[var(--wn-border)]">
+                                  <button
+                                    type="button"
+                                    onClick={() => setTab('messages')}
+                                    className="inline-flex min-h-[44px] items-center gap-1.5 text-xs font-bold text-[var(--wn-badge-emerald-text)] bg-[var(--wn-emerald-soft)] hover:bg-[var(--wn-surface-mint)] px-3 py-1.5 rounded-lg border border-[var(--wn-border-mint)] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wn-focus)]"
+                                  >
                                     <MessageCircle size={13} aria-hidden="true" />
-                                    <span>{sessCopy.internalChatSoon || 'الشات الداخلي قريبًا'}</span>
-                                  </span>
+                                    <span>{isRTL ? 'مراسلة المعلم' : 'Message tutor'}</span>
+                                  </button>
                                 </div>
                               </div>
 
-                              {childJoinTo && (
+                              {childJoinTo ? (
                                 <div className="grid gap-2 pb-3">
                                   <Link
                                     to={childJoinTo}
@@ -1448,7 +1668,18 @@ export default function GuardianDashboard() {
                                     <span>{isRTL ? 'متابعة صامتة كولي أمر (بدون مايك أو كاميرا)' : 'Watch silently as a guardian (no mic/camera)'}</span>
                                   </Link>
                                 </div>
-                              )}
+                              ) : liveRoomTo ? (
+                                <div className="pb-3">
+                                  <Link
+                                    to={liveRoomTo}
+                                    className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)] px-4 text-xs font-bold text-[var(--wn-badge-emerald-text)] hover:bg-[var(--wn-surface-mint)] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wn-focus)]"
+                                  >
+                                    <Eye size={15} aria-hidden="true" />
+                                    <span>{sessCopy.observerLinkBtn || 'دخول الغرفة كمراقب صامت'}</span>
+                                    {isRTL ? <ArrowLeft size={14} aria-hidden="true" /> : <ArrowRight size={14} aria-hidden="true" />}
+                                  </Link>
+                                </div>
+                              ) : null}
 
                               {/* RSVP Action Buttons */}
                               <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[var(--wn-border)]">
@@ -1495,19 +1726,11 @@ export default function GuardianDashboard() {
                                         </button>
                                       )}
                                     </div>
-                                    {liveRoomTo ? (
-                                      <Link
-                                        to={liveRoomTo}
-                                        className="min-h-[44px] inline-flex items-center gap-1 text-[var(--wn-badge-emerald-text)] font-bold hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wn-focus)] rounded"
-                                      >
-                                        <span>{sessCopy.observerLinkBtn || 'دخول الغرفة كمراقب صامت'}</span>
-                                        {isRTL ? <ArrowLeft size={14} aria-hidden="true" /> : <ArrowRight size={14} aria-hidden="true" />}
-                                      </Link>
-                                    ) : (
+                                    {!liveRoomTo ? (
                                       <span className="text-[var(--wn-text-tertiary)]">
                                         {sessCopy.observerUnavailable || 'تتاح غرفة المتابعة عند بدء الحصة'}
                                       </span>
-                                    )}
+                                    ) : null}
                                   </div>
                                 )}
                               </div>
@@ -1530,11 +1753,20 @@ export default function GuardianDashboard() {
                             <h4 className="font-bold text-[var(--wn-heading)] text-base">
                               {evalCopy.title || 'بطاقة تقييم آخر حلقة تسميع'}
                             </h4>
-                            <p className="text-xs text-[var(--wn-text-tertiary)]">
-                              {formatMsg(evalCopy.datePrefix || 'بتاريخ: {date}', {
-                                date: new Date(currentChild.latestEvaluation.date).toLocaleDateString(intlLocale, { dateStyle: 'full' }),
-                              })}
-                            </p>
+                            {(() => {
+                              const evalDateText = formatSafeDate(
+                                currentChild.latestEvaluation.date || currentChild.latestEvaluation.createdAt,
+                                intlLocale,
+                                { dateStyle: 'full' }
+                              );
+                              return evalDateText ? (
+                                <p className="text-xs text-[var(--wn-text-tertiary)]">
+                                  {formatMsg(evalCopy.datePrefix || (isRTL ? 'بتاريخ: {date}' : 'Date: {date}'), {
+                                    date: evalDateText,
+                                  })}
+                                </p>
+                              ) : null;
+                            })()}
                           </div>
                         </div>
 
@@ -1673,7 +1905,7 @@ export default function GuardianDashboard() {
                       {homeworkTasks.map((task) => (
                         <article key={task._id} className={`wn-guardian-homework-card is-${task.status}`}>
                           <div>
-                            <span>{taskStatusLabel(task.status, gp)}</span>
+                            <span>{taskStatusLabel(task.status, gp, isRTL)}</span>
                             <h4>{task.title}</h4>
                             <p>{task.description || hwCopy.noExtraInstructions || 'بدون تعليمات إضافية'}</p>
                           </div>
@@ -1684,9 +1916,8 @@ export default function GuardianDashboard() {
                             </span>
                             <span>
                               <Calendar size={14} aria-hidden="true" />
-                              {task.dueDate
-                                ? new Date(task.dueDate).toLocaleDateString(intlLocale)
-                                : (hwCopy.noDueDate || 'بدون موعد تسليم')}
+                              {formatSafeDate(task.dueDate, intlLocale)
+                                || (hwCopy.noDueDate || (isRTL ? 'بدون موعد تسليم' : 'No due date'))}
                             </span>
                           </div>
                           {task.status === 'pending'
@@ -1695,8 +1926,51 @@ export default function GuardianDashboard() {
                             <HomeworkRecorder
                               task={task}
                               studentId={currentChild.studentId}
+                              childName={currentChild.name}
                               isRTL={isRTL}
                               onSubmitted={() => fetchChildHomework(selectedChildId)}
+                            />
+                          )}
+                          {task.hasSubmissionFile && (
+                            <div className="mt-3 rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] p-3 space-y-2">
+                              {homeworkPreviewUrls[task._id] ? (
+                                <audio src={homeworkPreviewUrls[task._id]} controls preload="metadata" className="w-full h-9" />
+                              ) : null}
+                              <div className="flex flex-wrap items-center gap-2">
+                                {!homeworkPreviewUrls[task._id] && (
+                                  <button
+                                    type="button"
+                                    disabled={loadingPreviewId === task._id}
+                                    onClick={() => loadSubmittedHomeworkPreview(task._id)}
+                                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface)] px-3.5 text-xs font-bold text-[var(--wn-heading)] hover:bg-[var(--wn-surface-soft)] disabled:opacity-50"
+                                  >
+                                    {loadingPreviewId === task._id ? (
+                                      <Loader2 size={14} className="animate-spin" aria-hidden="true" />
+                                    ) : (
+                                      <Headphones size={14} aria-hidden="true" />
+                                    )}
+                                    <span>{isRTL ? 'سماع التسجيل المُرسل' : 'Play submitted recording'}</span>
+                                  </button>
+                                )}
+                                {task.status === 'submitted'
+                                  && currentChild
+                                  && (currentChild.isManagedChild === true || Number(currentChild.age) < 18) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmResetTask(task)}
+                                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-[var(--wn-danger)]/35 px-3.5 text-xs font-bold text-[var(--wn-text-danger)] hover:bg-[var(--wn-danger-soft)]"
+                                  >
+                                    <RotateCcw size={14} aria-hidden="true" />
+                                    <span>{isRTL ? 'حذف وإعادة التسجيل' : 'Delete & re-record'}</span>
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          )}
+                          {task.hasTeacherFeedbackAudio && (
+                            <StudentVoiceFeedbackPlayer
+                              taskId={task._id}
+                              duration={task.teacherFeedbackDuration || 0}
                             />
                           )}
                           {task.teacherFeedback ? (
@@ -1723,6 +1997,13 @@ export default function GuardianDashboard() {
                   aria-labelledby="guardian-tab-reports"
                   className="space-y-4 mt-4"
                 >
+                  {selectedChildId && selectedChildId !== 'family' && (
+                    <MushafKhatmahBoardCard
+                      studentId={selectedChildId}
+                      studentName={currentChild?.name || ''}
+                      locale={locale}
+                    />
+                  )}
                   <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
                     <h3 className="font-bold text-[var(--wn-heading)] text-lg">
                       {formatMsg(repCopy.title || 'سجل تقارير {name} المُرسلة للواتساب', {
@@ -1780,9 +2061,11 @@ export default function GuardianDashboard() {
                               )}
                             </div>
                             <p className="text-xs text-[var(--wn-text-tertiary)] mt-1">
-                              {formatMsg(repCopy.teacherPrefix || 'المعلم: {name}', { name: rep.teacherName || '' })}
-                              {' • '}
-                              {new Date(rep.scheduledAt).toLocaleDateString(intlLocale, { dateStyle: 'full' })}
+                              {(() => {
+                                const repDateText = formatSafeDate(rep.scheduledAt || rep.createdAt, intlLocale, { dateStyle: 'full' });
+                                const teacherLabel = formatMsg(repCopy.teacherPrefix || 'المعلم: {name}', { name: rep.teacherName || '' });
+                                return repDateText ? `${teacherLabel} • ${repDateText}` : teacherLabel;
+                              })()}
                             </p>
                           </div>
 
@@ -1975,7 +2258,7 @@ export default function GuardianDashboard() {
                   role="tabpanel"
                   id="guardian-panel-settings"
                   aria-labelledby="guardian-tab-settings"
-                  className="mt-4"
+                  className="mt-4 space-y-6"
                 >
                   <KidAccessPanel
                     child={currentChild}
@@ -1983,39 +2266,34 @@ export default function GuardianDashboard() {
                     locale={intlLocale}
                     onUpdated={refreshFamily}
                   />
+                  <GuardianAccountSettings />
                 </div>
               )}
             </div>
+          )}
+
+          {!currentChild && (
+            <GuardianAccountSettings />
           )}
         </div>
       )}
 
       <AddChildModal
         isOpen={showAddChildModal}
-        onClose={() => setShowAddChildModal(false)}
-        onChanged={refreshFamily}
-        isRTL={isRTL}
-      />
-
-      <LinkChildModal
-        isOpen={showLinkModal}
         onClose={() => {
-          if (!linking) {
-            setShowLinkModal(false);
-            setLinkError('');
+          setShowAddChildModal(false);
+          setPendingTrialAfterAdd(false);
+        }}
+        onChanged={async (created) => {
+          await refreshFamily();
+          if (pendingTrialAfterAdd && created?.studentId) {
+            setPendingTrialAfterAdd(false);
+            setSelectedChildId(String(created.studentId));
+            setTrialPrefs({ preferredTimeSlot: 'evening', notes: '' });
+            setTrialModalChild(created);
           }
         }}
-        onSubmit={handleLinkChild}
-        linkInput={linkInput}
-        onLinkInputChange={(e) => {
-          setLinkInput(e.target.value);
-          if (linkError) setLinkError('');
-        }}
-        linkError={linkError}
-        relationship={relationship}
-        onRelationshipChange={(e) => setRelationship(e.target.value)}
-        linking={linking}
-        gp={gp}
+        maxChildren={maxChildrenPerGuardian}
       />
 
       <RsvpExcuseModal
@@ -2038,6 +2316,117 @@ export default function GuardianDashboard() {
         submittingRsvp={submittingRsvp}
         gp={gp}
       />
+
+      <Modal
+        isOpen={Boolean(trialModalChild)}
+        onClose={() => { if (!quickTrialChildId) setTrialModalChild(null); }}
+        title={isRTL
+          ? `حجز الحصة التجريبية المجانية لـ ${trialModalChild?.name || ''}`
+          : `Book free placement trial for ${trialModalChild?.name || ''}`}
+        disableClose={Boolean(quickTrialChildId)}
+        maxWidth="460px"
+      >
+        <form onSubmit={submitChildTrialRequest} className="space-y-4">
+          <p className="text-xs leading-6 text-[var(--wn-text-secondary)]">
+            {isRTL
+              ? 'اختر الفترة المناسبة لطفلك وسنرشح له معلماً متخصصاً في تعليم الأطفال ونتواصل معك عبر واتساب لتأكيد الموعد.'
+              : 'Pick your preferred time window and we will match a child-friendly Quran tutor and confirm via WhatsApp.'}
+          </p>
+          <div>
+            <span className="block text-xs font-bold text-[var(--wn-text-primary)] mb-1.5">
+              {isRTL ? 'الفترة المفضلة للحصة' : 'Preferred time window'}
+            </span>
+            <div className="grid grid-cols-3 gap-2" role="radiogroup" aria-label={isRTL ? 'الفترة المفضلة' : 'Preferred time'}>
+              {[
+                ['morning', isRTL ? 'صباحاً' : 'Morning'],
+                ['afternoon', isRTL ? 'عصراً' : 'Afternoon'],
+                ['evening', isRTL ? 'مساءً' : 'Evening'],
+              ].map(([slot, label]) => (
+                <button
+                  key={slot}
+                  type="button"
+                  role="radio"
+                  aria-checked={trialPrefs.preferredTimeSlot === slot}
+                  onClick={() => setTrialPrefs((prev) => ({ ...prev, preferredTimeSlot: slot }))}
+                  className={`min-h-[44px] rounded-xl border text-xs font-bold transition ${
+                    trialPrefs.preferredTimeSlot === slot
+                      ? 'border-[var(--wn-emerald)] bg-[var(--wn-emerald-soft)] text-[var(--wn-heading)]'
+                      : 'border-[var(--wn-border)] bg-[var(--wn-surface)] text-[var(--wn-text-secondary)]'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div>
+            <label htmlFor="guardian-trial-notes" className="block text-xs font-bold text-[var(--wn-text-primary)] mb-1">
+              {isRTL ? 'الأيام المناسبة أو ملاحظات للمعلم (اختياري)' : 'Preferred days or notes for the tutor (optional)'}
+            </label>
+            <textarea
+              id="guardian-trial-notes"
+              rows={2}
+              value={trialPrefs.notes}
+              onChange={(e) => setTrialPrefs((prev) => ({ ...prev, notes: e.target.value }))}
+              placeholder={isRTL ? 'مثال: السبت والثلاثاء الساعة 6 مساءً — الطفل خجول في البداية' : 'e.g. Mon & Thu around 6 PM'}
+              className="w-full rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface)] px-3.5 py-2.5 text-sm text-[var(--wn-text-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--wn-focus)]"
+            />
+          </div>
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <button
+              type="submit"
+              disabled={Boolean(quickTrialChildId)}
+              className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--wn-emerald)] hover:bg-[var(--wn-emerald-hover)] px-4 text-sm font-bold text-[var(--wn-text-inverse)] disabled:opacity-50"
+            >
+              {quickTrialChildId ? <Loader2 size={16} className="animate-spin" aria-hidden="true" /> : <Sparkles size={16} aria-hidden="true" />}
+              <span>{quickTrialChildId ? (isRTL ? 'جاري الحجز…' : 'Booking…') : (isRTL ? 'تأكيد طلب الحصة المجانية' : 'Confirm free trial request')}</span>
+            </button>
+            <button
+              type="button"
+              disabled={Boolean(quickTrialChildId)}
+              onClick={() => setTrialModalChild(null)}
+              className="min-h-[44px] rounded-xl border border-[var(--wn-border)] px-4 text-sm font-semibold text-[var(--wn-text-secondary)]"
+            >
+              {isRTL ? 'إلغاء' : 'Cancel'}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      <Modal
+        isOpen={Boolean(confirmResetTask)}
+        onClose={() => { if (!resettingTaskId) setConfirmResetTask(null); }}
+        title={isRTL ? 'تأكيد حذف التسجيل وإعادة التسميع' : 'Confirm deleting recording'}
+        disableClose={Boolean(resettingTaskId)}
+        maxWidth="420px"
+      >
+        <div className="space-y-4">
+          <p className="text-sm leading-6 text-[var(--wn-text-secondary)]">
+            {isRTL
+              ? 'هل تريد حذف التسجيل الصوتي الحالي لإتاحة تسجيل تسميع جديد للطفل قبل تصحيح المعلم؟'
+              : 'Delete the current audio submission so you can record a fresh recitation before tutor review?'}
+          </p>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={resetSubmittedHomeworkTask}
+              disabled={Boolean(resettingTaskId)}
+              className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--wn-danger)] px-4 text-sm font-bold text-[var(--wn-text-inverse)] disabled:opacity-50"
+            >
+              {resettingTaskId ? <Loader2 size={16} className="animate-spin" aria-hidden="true" /> : <RotateCcw size={16} aria-hidden="true" />}
+              <span>{isRTL ? 'نعم، حذف وإعادة التسجيل' : 'Yes, delete & re-record'}</span>
+            </button>
+            <button
+              type="button"
+              disabled={Boolean(resettingTaskId)}
+              onClick={() => setConfirmResetTask(null)}
+              className="min-h-[44px] rounded-xl border border-[var(--wn-border)] px-4 text-sm font-semibold text-[var(--wn-text-secondary)]"
+            >
+              {isRTL ? 'تراجع' : 'Cancel'}
+            </button>
+          </div>
+        </div>
+      </Modal>
     </DashboardLayout>
   );
 }

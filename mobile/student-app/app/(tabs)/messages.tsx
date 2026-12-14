@@ -10,7 +10,7 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useRouter } from 'expo-router';
+import { Redirect, useRouter } from 'expo-router';
 import {
   BellOff,
   Megaphone,
@@ -24,6 +24,7 @@ import {
 import { useAuth } from '../../src/context/AuthContext';
 import { useI18n } from '../../src/i18n/I18nProvider';
 import { api } from '../../src/lib/api';
+import { isManagedKidUser } from '../../src/lib/childHelpers';
 import { IslamicHero } from '../../src/components/IslamicHero';
 import { StateView } from '../../src/components/StateView';
 import { colors, fonts, radius, shadows, spacing } from '../../src/theme/tokens';
@@ -60,6 +61,7 @@ export default function StudentMessagesInboxScreen() {
   const router = useRouter();
   const { user } = useAuth();
   const { locale, isRTL, t } = useI18n();
+  const isManagedKid = isManagedKidUser(user);
   const align = isRTL ? 'right' : 'left';
   const rowDir = isRTL ? 'row-reverse' : 'row';
 
@@ -71,6 +73,11 @@ export default function StudentMessagesInboxScreen() {
   const [refreshing, setRefreshing] = useState(false);
 
   const loadInbox = useCallback(async (isPull = false) => {
+    if (isManagedKid) {
+      setLoading(false);
+      setRefreshing(false);
+      return;
+    }
     if (isPull) setRefreshing(true);
     else setLoading(true);
     try {
@@ -96,13 +103,18 @@ export default function StudentMessagesInboxScreen() {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [folder, search, locale]);
+  }, [folder, search, locale, isManagedKid]);
 
   useEffect(() => {
+    if (isManagedKid) return undefined;
     void loadInbox(false);
     const interval = setInterval(() => void loadInbox(true), 8000);
     return () => clearInterval(interval);
-  }, [loadInbox]);
+  }, [loadInbox, isManagedKid]);
+
+  if (isManagedKid) {
+    return <Redirect href="/(tabs)" />;
+  }
 
   const folders = [
     { id: 'all', ar: 'الكل', en: 'All' },

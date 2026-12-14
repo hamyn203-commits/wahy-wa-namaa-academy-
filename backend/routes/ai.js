@@ -224,6 +224,101 @@ router.post('/recitation-analyze', protect, authorize('student', 'teacher', 'adm
   }
 });
 
+// Wave 10B: Teacher/Admin AI Recitation Analysis directly on a student's submitted homework audio
+router.post('/homework-recitation-analyze', protect, authorize('teacher', 'admin'), aiRecitationLimiter, async (req, res) => {
+  try {
+    const taskId = String(req.body?.taskId || '').trim();
+    if (!mongoose.Types.ObjectId.isValid(taskId)) {
+      return res.status(400).json({ error: 'معرّف الواجب غير صالح', code: 'INVALID_TASK_ID' });
+    }
+
+    const task = await TeacherTask.findById(taskId).select('teacher student title description status submissionFile');
+    if (!task) {
+      return res.status(404).json({ error: 'الواجب غير موجود' });
+    }
+
+    if (req.user.role === 'teacher') {
+      const teacher = await Teacher.findOne({ user: req.user.id }).select('_id').lean();
+      if (!teacher || String(task.teacher) !== String(teacher._id)) {
+        return res.status(403).json({
+          error: 'غير مصرح بتحليل واجب لا يخص طلابك',
+          code: 'TEACHER_TASK_SCOPE_FORBIDDEN',
+        });
+      }
+    }
+
+    const submissionRef = String(task.submissionFile || '').trim();
+    if (!submissionRef) {
+      return res.status(400).json({
+        error: 'لا يوجد تسجيل صوتي مُسلّم لهذا الواجب بعد',
+        code: 'NO_SUBMISSION_AUDIO',
+      });
+    }
+
+    const privateObj = await objectStorage.getPrivateObject(submissionRef).catch(() => null);
+    if (!privateObj || !privateObj.stream) {
+      return res.status(404).json({
+        error: 'تعذر قراءة ملف تسجيل الطالب الصوتي من التخزين',
+        code: 'SUBMISSION_AUDIO_NOT_FOUND',
+      });
+    }
+
+    const declaredMime = String(privateObj.blob?.contentType || 'audio/webm')
+      .split(';', 1)[0]
+      .trim()
+      .toLowerCase();
+    if (!ALLOWED_AUDIO_MIMES.has(declaredMime)) {
+      return res.status(400).json({
+        error: 'ملف التسليم ليس تسجيلاً صوتياً مدعوماً للتحليل',
+        code: 'UNSUPPORTED_AUDIO_FORMAT',
+      });
+    }
+
+    const buffer = await readPrivateStreamToBuffer(privateObj.stream, MAX_AUDIO_BYTES);
+    const magicCheck = validateMagicBytes(buffer, declaredMime);
+    if (!magicCheck.valid) {
+      return res.status(400).json({
+        error: 'محتوى التسجيل الصوتي لا يطابق صيغة صوتية صالحة',
+        code: 'INVALID_AUDIO_MAGIC_BYTES',
+      });
+    }
+
+    const safeLoc = sanitizeLocale(req.body?.locale || 'ar');
+    const cleanSurah = String(req.body?.surah || task.title || '').trim().slice(0, 120);
+    const fileObj = {
+      buffer,
+      mimetype: declaredMime,
+      originalname: `homework-${taskId}.webm`,
+      size: buffer.length,
+    };
+
+    const report = await aiService.analyzeRecitation(req.user.id, fileObj, {
+      locale: safeLoc,
+      surah: cleanSurah,
+    });
+
+    const notes = Array.isArray(report?.tajweedNotes)
+      ? report.tajweedNotes.map((n) => (typeof n === 'string' ? n : (n?.note || n?.rule || ''))).filter(Boolean)
+      : [];
+    const summaryText = String(report?.summary || report?.feedback || '').trim();
+    const score = Number(report?.overallScore ?? report?.score);
+    const suggestedFeedback = [
+      Number.isFinite(score) ? (safeLoc === 'ar' ? `تقييم التلاوة المبدئي: ${score}/100.` : `Initial recitation score: ${score}/100.`) : '',
+      summaryText,
+      notes.length > 0 ? (safeLoc === 'ar' ? `ملاحظات التجويد: ${notes.slice(0, 3).join(' • ')}` : `Tajweed notes: ${notes.slice(0, 3).join(' • ')}`) : '',
+    ].filter(Boolean).join('\n');
+
+    return res.json({
+      success: true,
+      taskId,
+      report,
+      suggestedFeedback: suggestedFeedback || (safeLoc === 'ar' ? 'تم تحليل التلاوة بنجاح — راجع التقرير وأضف ملاحظتك.' : 'Recitation analyzed — review and add your notes.'),
+    });
+  } catch (error) {
+    return res.status(500).json({ error: error?.message || 'تعذر تحليل تلاوة الواجب حالياً' });
+  }
+});
+
 router.get('/recitation-reports', protect, async (req, res) => {
   try {
     const limit = Math.min(50, Math.max(1, parseInt(req.query.limit, 10) || 20));

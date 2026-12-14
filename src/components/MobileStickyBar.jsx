@@ -19,6 +19,8 @@ import { trackIntent } from '../lib/analytics';
 const STICKY_COPY = {
   ar: {
     dashboard: 'لوحتي',
+    mySpace: 'مساحتي',
+    homework: 'واجبي',
     teachers: 'المعلمون',
     plans: 'الباقات',
     alerts: 'الإشعارات',
@@ -37,6 +39,8 @@ const STICKY_COPY = {
   },
   en: {
     dashboard: 'Dashboard',
+    mySpace: 'My Space',
+    homework: 'Homework',
     teachers: 'Teachers',
     plans: 'Plans',
     alerts: 'Alerts',
@@ -193,8 +197,44 @@ export default function MobileStickyBar() {
     return location.pathname === targetPath || location.pathname.startsWith(targetPath + '/');
   };
 
+  // Inside the enrollment funnel (/start, /register, /login, etc.) the bar would
+  // cover form fields or distort onboarding pages for both guests and signed-in users.
+  if (isOnboardingPath(location.pathname)) return null;
+
+  const isManagedKid = Boolean(user?.isManagedChild || user?.managedByGuardian);
+
   if (isAuthenticated && user?.role) {
     const roleHome = dashboardPathForRole(user.role, activeLocale);
+    if (isManagedKid) {
+      if (isRouteActive(roleHome)) return null;
+      const kidTabs = [
+        { to: roleHome, icon: LayoutDashboard, label: copy.mySpace || (isRTL ? STICKY_COPY.ar.mySpace : STICKY_COPY.en.mySpace) },
+        { to: `${roleHome}?tab=homework`, icon: BookOpen, label: copy.homework || (isRTL ? STICKY_COPY.ar.homework : STICKY_COPY.en.homework) },
+      ];
+      return (
+        <aside aria-label={copy.accountNav} className="wn-mobile-sticky">
+          <nav className="wn-mobile-sticky__persona-grid wn-mobile-sticky__persona-grid--two">
+            {kidTabs.map(({ to, icon: Icon, label }) => {
+              const active = isRouteActive(to);
+              return (
+                <Link
+                  key={to}
+                  to={to}
+                  onTouchStart={() => prefetchRoute(to)}
+                  onMouseEnter={() => prefetchRoute(to)}
+                  aria-current={active ? 'page' : undefined}
+                  className={'wn-mobile-sticky__tab ' + (active ? 'is-active' : '')}
+                >
+                  <Icon size={17} aria-hidden="true" />
+                  <span>{label}</span>
+                </Link>
+              );
+            })}
+          </nav>
+        </aside>
+      );
+    }
+
     const personaTabsByRole = {
       student: [
         { to: roleHome, icon: LayoutDashboard, label: copy.dashboard },
@@ -250,10 +290,6 @@ export default function MobileStickyBar() {
       </aside>
     );
   }
-
-  // Inside the enrollment funnel the bar would cover form fields and its
-  // "Get started" button only points back to the current step.
-  if (isOnboardingPath(location.pathname)) return null;
 
   return (
     <aside

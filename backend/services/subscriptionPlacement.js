@@ -98,7 +98,39 @@ async function placeSubscription({
         : null;
 
       let circle;
-      const expectedGender = circleGenderForStudent(student, subscription.section);
+      let isMixedKidsBundle = false;
+      let allBundleKidsUnder12 = false;
+      if (subscription.familyBundleId) {
+        const bundleSubs = await StudentSubscription.find({
+          familyBundleId: subscription.familyBundleId,
+          status: { $nin: ['cancelled', 'expired'] },
+        }).select('student').session(dbSession);
+        const bundleStudentIds = [...new Set(
+          (bundleSubs || []).map((s) => String(s.student)).filter(Boolean)
+        )];
+        if (bundleStudentIds.length > 1) {
+          const bundleStudents = await User.find({ _id: { $in: bundleStudentIds } })
+            .select('gender age')
+            .session(dbSession);
+          const genders = new Set(
+            (bundleStudents || []).map((u) => String(u?.gender || '').toLowerCase()).filter(Boolean)
+          );
+          allBundleKidsUnder12 = Array.isArray(bundleStudents)
+            && bundleStudents.length >= 2
+            && bundleStudents.every((u) => Number(u?.age || 0) > 0 && Number(u?.age || 0) <= 12);
+          if (genders.has('male') && genders.has('female') && allBundleKidsUnder12) {
+            isMixedKidsBundle = true;
+          }
+        }
+      }
+
+      const preferredTeacherGender = String(teacher?.personalInfo?.gender || '').toLowerCase();
+      const useKidsMixedForBundle = isMixedKidsBundle
+        || (allBundleKidsUnder12 && subscription.section === 'men_children' && preferredTeacherGender === 'female');
+
+      const expectedGender = useKidsMixedForBundle
+        ? 'kids_mixed'
+        : circleGenderForStudent(student, subscription.section);
       const expectedAgeGroup = ageGroupForStudent(student);
       const expectedTrack = student.preferredTrack || 'memorization';
       const expectedLevel = student.currentLevel || 'beginner';
@@ -141,17 +173,42 @@ async function placeSubscription({
             error.code = 'PREFERRED_TEACHER_UNAVAILABLE';
             throw error;
           }
-          circle = await GroupCircle.findOne({
-            _id: existingCircleId,
-            teacher: teacher._id,
-            subscriptionPlanKey: plan.key,
-            $or: [{ subscriptionSection: subscription.section }, { subscriptionSection: { $exists: false } }],
-            gender: expectedGender,
-            targetAgeGroup: expectedAgeGroup,
-            track: expectedTrack,
-            level: expectedLevel,
-            status: { $nin: ['completed', 'paused'] },
-          }).session(dbSession);
+          if (subscription.familyBundleId) {
+            const sameBundleOnCircle = await StudentSubscription.exists({
+              familyBundleId: subscription.familyBundleId,
+              circle: existingCircleId,
+              status: { $in: ['placed', 'active', 'paused'] },
+            }).session(dbSession);
+            const allowedBundleGenders = useKidsMixedForBundle
+              ? ['kids_mixed']
+              : [expectedGender, ...(studentAge > 0 && studentAge <= 12 ? ['kids_mixed'] : [])];
+            const allowedBundleAgeGroups = useKidsMixedForBundle
+              ? (studentAge > 0 && studentAge <= 12 ? ['kids_4_7', 'kids_8_12'] : [expectedAgeGroup])
+              : sameBundleOnCircle && studentAge > 0 && studentAge < 18
+                ? ['kids_4_7', 'kids_8_12', 'teens_13_17']
+                : [expectedAgeGroup];
+            circle = await GroupCircle.findOne({
+              _id: existingCircleId,
+              teacher: teacher._id,
+              subscriptionPlanKey: plan.key,
+              $or: [{ subscriptionSection: subscription.section }, { subscriptionSection: { $exists: false } }],
+              gender: { $in: allowedBundleGenders },
+              targetAgeGroup: { $in: allowedBundleAgeGroups },
+              status: { $nin: ['completed', 'paused'] },
+            }).session(dbSession);
+          } else {
+            circle = await GroupCircle.findOne({
+              _id: existingCircleId,
+              teacher: teacher._id,
+              subscriptionPlanKey: plan.key,
+              $or: [{ subscriptionSection: subscription.section }, { subscriptionSection: { $exists: false } }],
+              gender: expectedGender,
+              targetAgeGroup: expectedAgeGroup,
+              track: expectedTrack,
+              level: expectedLevel,
+              status: { $nin: ['completed', 'paused'] },
+            }).session(dbSession);
+          }
         }
 
         if (!circle) {

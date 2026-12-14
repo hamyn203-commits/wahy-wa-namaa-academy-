@@ -49,6 +49,10 @@ const START_COPY = {
     womenTitle: 'قسم السيدات',
     womenDesc: 'مسار للسيدات والبنات مع معلمات متخصصات وتجربة تعليمية مناسبة.',
     womenDetail: 'السيدات • البنات',
+    familyCardTitle: 'حساب الأسرة والأطفال',
+    familyCardDesc: 'أضف أطفالك ببطاقة سريعة بدون بريد أو هاتف للطفل، وتابع حصصهم وواجباتهم من لوحة واحدة.',
+    familyCardDetail: 'للأسر والأطفال (4–17 سنة)',
+    familyCardBtn: 'إنشاء حساب الأسرة الآن',
     selectedSection: 'القسم المختار:',
     changeSection: 'تغيير القسم',
     chooseAccountAria: 'اختيار نوع الحساب',
@@ -90,6 +94,10 @@ const START_COPY = {
     womenTitle: 'Women & girls',
     womenDesc: 'Dedicated learning for women and girls with female tutors.',
     womenDetail: 'Women • girls',
+    familyCardTitle: 'Family & Children Account',
+    familyCardDesc: 'Add your children in 20 seconds without child emails or phones, and manage lessons & homework from one hub.',
+    familyCardDetail: 'Families & children (ages 4–17)',
+    familyCardBtn: 'Create family account',
     selectedSection: 'Selected section:',
     changeSection: 'Change',
     chooseAccountAria: 'Choose account type',
@@ -315,7 +323,7 @@ export default function StartPage() {
             <div className="wn-start-mark"><BookOpenCheck size={21} strokeWidth={1.8} aria-hidden="true" /><span>{copy.brand}</span></div>
             <div className="wn-start-progress" aria-label={copy.progressLabel}>
               <span className="is-done"><Check size={13} aria-hidden="true" /> {copy.welcome}</span>
-              <span className={section ? 'is-done' : 'is-active'}>{section ? <Check size={13} aria-hidden="true" /> : '2.'} {copy.sectionStep}</span>
+              <span className={section ? 'is-done' : 'is-active'}>{section ? <Check size={13} aria-hidden="true" /> : (isRTL ? '٢.' : '2.')} {copy.sectionStep}</span>
               <span className={section ? 'is-active' : ''}>{copy.accountStep}</span>
             </div>
           </div>
@@ -329,7 +337,7 @@ export default function StartPage() {
           </div>
 
           {!section ? (
-            <div className="wn-start-grid" aria-label={copy.chooseSectionAria}>
+            <div className="wn-start-grid wn-start-grid--three" aria-label={copy.chooseSectionAria}>
               {sections.map(({ id, title, description, detail, icon: Icon, className }) => (
                 <button className={'wn-start-choice ' + className} key={id} type="button" onClick={() => setSection(id)}>
                   <span className="wn-start-choice__symbol" aria-hidden="true"><Icon size={34} strokeWidth={1.4} /></span>
@@ -340,6 +348,14 @@ export default function StartPage() {
                   <span className="wn-start-choice__ornament" aria-hidden="true">✦</span>
                 </button>
               ))}
+              <Link to={lp('/register/guardian')} className="wn-start-choice wn-start-choice--guardian">
+                <span className="wn-start-choice__symbol" aria-hidden="true"><Users size={34} strokeWidth={1.4} /></span>
+                <span className="wn-start-choice__detail">{copy.familyCardDetail}</span>
+                <strong>{copy.familyCardTitle}</strong>
+                <span className="wn-start-choice__description">{copy.familyCardDesc}</span>
+                <span className="wn-start-choice__action">{copy.familyCardBtn} <ArrowIcon size={17} aria-hidden="true" /></span>
+                <span className="wn-start-choice__ornament" aria-hidden="true">✦</span>
+              </Link>
             </div>
           ) : (
             <>

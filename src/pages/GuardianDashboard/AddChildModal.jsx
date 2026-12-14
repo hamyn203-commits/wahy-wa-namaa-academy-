@@ -2,96 +2,34 @@ import { useId, useState } from 'react';
 import { CheckCircle2, ChevronDown, Loader2, UserPlus, Link2 } from 'lucide-react';
 import Modal from '../../components/shared/Modal';
 import api from '../../lib/api';
+import { useI18n } from '../../i18n';
+import { getFamilyPortalCopy } from '../../i18n/familyPortalLocales';
 
 const AVATARS = ['⭐', '🌙', '🌸', '🚀', '🐱', '🦁', '🐦', '📖', '💚', '👑'];
 const AVATAR_IDS = ['star', 'moon', 'flower', 'rocket', 'cat', 'lion', 'bird', 'book', 'heart', 'crown'];
-
-const COPY = {
-  ar: {
-    title: 'إضافة طفل جديد',
-    desc: 'ملف الطفل يُنشأ من حسابك مباشرة — بدون بريد إلكتروني أو رقم هاتف للطفل.',
-    name: 'اسم الطفل',
-    namePh: 'مثال: عمر أحمد',
-    age: 'العمر',
-    gender: 'النوع',
-    male: 'ولد',
-    female: 'بنت',
-    track: 'المسار',
-    tracks: {
-      kids_foundation: 'تأسيس ونور البيان',
-      memorization: 'حفظ القرآن الكريم',
-      tajweed_ijazah: 'التجويد والإجازة',
-    },
-    level: 'المستوى التقريبي',
-    levels: { beginner: 'مبتدئ', intermediate: 'متوسط', advanced: 'متقدم', ijazah: 'مجاز' },
-    avatar: 'صورة رمزية',
-    save: 'حفظ ملف الطفل',
-    saveAnother: 'حفظ وإضافة أخ/أخت',
-    saving: 'جاري حفظ ملف الطفل…',
-    cancel: 'إغلاق',
-    saved: 'تم إنشاء ملف الطفل وربطه بحسابك تلقائياً',
-    err: 'تعذر إنشاء ملف الطفل. راجع الاسم والعمر.',
-    linkToggle: 'لديّ ابن بالغ (18+) أنشأ حسابه بنفسه — ربط بكود الطالب',
-    linkDesc: 'أدخل كود الربط الظاهر في حساب ابنك (مثال: WN-7F3A91C2). يظل حساب الشاب مستقلاً ويظهر لك للمتابعة فقط.',
-    linkCode: 'كود ربط الطالب',
-    relationship: 'صلة القرابة',
-    relFather: 'أب',
-    relMother: 'أم',
-    relGuardian: 'ولي أمر / وصي',
-    linkSubmit: 'تأكيد الربط',
-    linking: 'جاري الربط…',
-    linkErr: 'تعذر ربط الحساب. تأكد من الكود وصلتك.',
-    limit: 'يمكن إضافة حتى {max} أبناء لحساب الأسرة الواحد.',
-  },
-  en: {
-    title: 'Add a new child',
-    desc: 'The child profile is created from your account — no email or phone number needed for the child.',
-    name: "Child's name",
-    namePh: 'Example: Omar Ahmed',
-    age: 'Age',
-    gender: 'Gender',
-    male: 'Boy',
-    female: 'Girl',
-    track: 'Track',
-    tracks: {
-      kids_foundation: 'Foundation & Noor Al-Bayan',
-      memorization: 'Quran memorization',
-      tajweed_ijazah: 'Tajweed & Ijazah',
-    },
-    level: 'Approximate level',
-    levels: { beginner: 'Beginner', intermediate: 'Intermediate', advanced: 'Advanced', ijazah: 'Ijazah' },
-    avatar: 'Avatar',
-    save: 'Save child profile',
-    saveAnother: 'Save & add a sibling',
-    saving: 'Saving child profile…',
-    cancel: 'Close',
-    saved: 'Child profile created and linked to your account automatically',
-    err: 'Could not create the child profile. Check the name and age.',
-    linkToggle: 'I have an adult child (18+) with their own account — link by student code',
-    linkDesc: 'Enter the link code shown in your child account (e.g. WN-7F3A91C2). Their account stays independent and is visible to you for follow-up.',
-    linkCode: 'Student link code',
-    relationship: 'Relationship',
-    relFather: 'Father',
-    relMother: 'Mother',
-    relGuardian: 'Guardian',
-    linkSubmit: 'Confirm link',
-    linking: 'Linking…',
-    linkErr: 'Could not link the account. Check the code and your phone match.',
-    limit: 'Up to {max} children per family account.',
-  },
-};
 
 const emptyChild = {
   name: '',
   age: '',
   gender: 'male',
+  relationship: 'guardian',
   preferredTrack: 'kids_foundation',
   currentLevel: 'beginner',
   avatarPreset: 'star',
 };
 
-export default function AddChildModal({ isOpen, onClose, onChanged, isRTL }) {
-  const copy = isRTL ? COPY.ar : COPY.en;
+export default function AddChildModal({ isOpen, onClose, onChanged, maxChildren = 10 }) {
+  const { locale } = useI18n();
+  const familyCopy = getFamilyPortalCopy(locale);
+  const copy = {
+    ...familyCopy.addChild,
+    tracks: familyCopy.tracks,
+    levels: familyCopy.levels,
+    relFather: familyCopy.relationships.father,
+    relMother: familyCopy.relationships.mother,
+    relGuardian: familyCopy.relationships.guardian,
+  };
+  const avatarLabels = familyCopy.avatars;
   const nameId = useId();
   const ageId = useId();
   const trackId = useId();
@@ -129,11 +67,11 @@ export default function AddChildModal({ isOpen, onClose, onChanged, isRTL }) {
   const saveChild = async (keepOpen) => {
     const age = Number(child.age);
     if (child.name.trim().length < 2) {
-      setError(isRTL ? 'اكتب اسم الطفل (حرفان على الأقل).' : 'Enter the child name (at least 2 characters).');
+      setError(copy.nameErr);
       return;
     }
     if (!Number.isInteger(age) || age < 4 || age > 17) {
-      setError(isRTL ? 'عمر الطفل يجب أن يكون بين 4 و 17 سنة.' : 'Child age must be between 4 and 17.');
+      setError(copy.ageErr);
       return;
     }
     setBusy(true);
@@ -145,13 +83,19 @@ export default function AddChildModal({ isOpen, onClose, onChanged, isRTL }) {
         name: child.name.trim(),
         age,
         gender: child.gender,
+        relationship: child.relationship || 'guardian',
         preferredTrack: child.preferredTrack,
         currentLevel: child.currentLevel,
         avatarPreset: child.avatarPreset,
       }, { auth: true });
       const created = result?.child;
       setNotice(`${copy.saved}: ${created?.name || child.name.trim()}`);
-      setChild((current) => ({ ...emptyChild, gender: current.gender, preferredTrack: current.preferredTrack }));
+      setChild((current) => ({
+        ...emptyChild,
+        gender: current.gender,
+        relationship: current.relationship,
+        preferredTrack: current.preferredTrack,
+      }));
       savedOk = true;
       if (onChanged) await onChanged(created);
     } catch (err) {
@@ -166,7 +110,7 @@ export default function AddChildModal({ isOpen, onClose, onChanged, isRTL }) {
     event.preventDefault();
     if (busy) return;
     if (!link.code.trim()) {
-      setError(isRTL ? 'أدخل كود ربط الطالب.' : 'Enter the student link code.');
+      setError(copy.linkErr);
       return;
     }
     setBusy(true);
@@ -244,23 +188,37 @@ export default function AddChildModal({ isOpen, onClose, onChanged, isRTL }) {
               {Object.entries(copy.levels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
             </select>
           </div>
+          <div className="sm:col-span-2">
+            <label htmlFor={`${relId}-child`} className={labelClass}>{copy.relationship}</label>
+            <select
+              id={`${relId}-child`}
+              className={fieldClass}
+              value={child.relationship || 'guardian'}
+              onChange={(event) => update('relationship', event.target.value)}
+            >
+              <option value="father">{copy.relFather}</option>
+              <option value="mother">{copy.relMother}</option>
+              <option value="guardian">{copy.relGuardian}</option>
+            </select>
+          </div>
         </div>
 
         <fieldset>
           <legend className={labelClass}>{copy.avatar}</legend>
-          <div className="mt-2 grid grid-cols-5 gap-2 sm:grid-cols-10">
+          <div className="mt-2 grid grid-cols-5 gap-2 sm:grid-cols-10" role="radiogroup" aria-label={copy.avatar}>
             {AVATAR_IDS.map((id, index) => (
-              <button
-                key={id}
-                type="button"
-                aria-pressed={child.avatarPreset === id}
-                aria-label={id}
-                onClick={() => update('avatarPreset', id)}
-                className={`flex h-11 items-center justify-center rounded-xl border text-xl transition ${child.avatarPreset === id ? 'border-[var(--wn-emerald)] bg-[var(--wn-emerald-soft)]' : 'border-[var(--wn-border)] bg-[var(--wn-surface)]'}`}
-              >
-                {AVATARS[index]}
-              </button>
-            ))}
+                <button
+                  key={id}
+                  type="button"
+                  role="radio"
+                  aria-checked={child.avatarPreset === id}
+                  aria-label={avatarLabels[id] || id}
+                  onClick={() => update('avatarPreset', id)}
+                  className={`flex h-11 items-center justify-center rounded-xl border text-xl transition ${child.avatarPreset === id ? 'border-[var(--wn-emerald)] bg-[var(--wn-emerald-soft)]' : 'border-[var(--wn-border)] bg-[var(--wn-surface)]'}`}
+                >
+                  {AVATARS[index]}
+                </button>
+              ))}
           </div>
         </fieldset>
 
@@ -273,7 +231,7 @@ export default function AddChildModal({ isOpen, onClose, onChanged, isRTL }) {
             {copy.saveAnother}
           </button>
         </div>
-        <p className="text-[11px] leading-5 text-[var(--wn-text-tertiary)]">{copy.limit.replace('{max}', '10')}</p>
+        <p className="text-[11px] leading-5 text-[var(--wn-text-tertiary)]">{copy.limit.replace('{max}', String(maxChildren || 10))}</p>
       </form>
 
       <div className="mt-5 border-t border-[var(--wn-border)] pt-4">

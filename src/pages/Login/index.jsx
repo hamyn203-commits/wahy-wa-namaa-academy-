@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import {
@@ -15,6 +15,7 @@ import {
   Route,
   Sparkles,
   KeyRound,
+  X,
 } from 'lucide-react';
 import BrandLogo from '../../components/BrandLogo';
 import GoogleSignIn from '../../components/GoogleSignIn';
@@ -23,6 +24,12 @@ import { useI18n } from '../../i18n';
 import { localizedPath } from '../../lib/locale';
 import { postAuthDestination } from '../../lib/navigation';
 import { useAuth } from '../../hooks/useAuth.jsx';
+import { getAvatarEmoji } from '../../utils/childDisplay';
+import {
+  readSavedTabletChildren,
+  removeSavedTabletChild,
+  saveTabletChild,
+} from '../../utils/savedTabletChildren';
 import '../../styles/public-experience.css';
 
 const LOGIN_COPY = {
@@ -41,7 +48,7 @@ const LOGIN_COPY = {
     roleStudent: 'طالب',
     roleGuardian: 'ولي أمر',
     roleHint: 'إذا كان لديك حساب بالفعل (طالب، معلم، ولي أمر، أو إدارة)، أدخل البريد الإلكتروني أو رقم الهاتف وكلمة المرور بالأسفل وسيتم تحويلك مباشرة إلى لوحتك.',
-    accountTab: 'دخول ولي الأمر أو الطالب',
+    accountTab: 'دخول الأعضاء (طالب / معلم / إدارة)',
     childTab: 'دخول الأبناء (كود + رقم سري)',
     childTitle: 'مساحة الطفل',
     childSubtitle: 'للأبناء من 4 إلى 12 سنة: اكتب كود الطفل ورمزه السري فقط. لا يحتاج الطفل إلى بريد أو هاتف.',
@@ -54,11 +61,13 @@ const LOGIN_COPY = {
     childErr: 'تعذر دخول الطفل. تحقق من الكود والرمز السري.',
     childQrSigningIn: 'جاري فتح مساحة الطفل من رمز QR...',
     emailLabel: 'البريد الإلكتروني أو رقم الهاتف',
-    emailPlaceholder: 'example@email.com أو 010XXXXXXXX',
+    emailPlaceholder: 'example@email.com / 01012345678',
     passwordLabel: 'كلمة المرور',
     forgotPassword: 'نسيت كلمة المرور؟',
     showPassword: 'إظهار كلمة المرور',
     hidePassword: 'إخفاء كلمة المرور',
+    showPin: 'إظهار الرمز السري',
+    hidePin: 'إخفاء الرمز السري',
     submitBtn: 'دخول إلى حسابي',
     signingIn: 'جاري تسجيل الدخول...',
     newAccountDivider: 'حساب جديد',
@@ -105,6 +114,8 @@ const LOGIN_COPY = {
     forgotPassword: 'Forgot password?',
     showPassword: 'Show password',
     hidePassword: 'Hide password',
+    showPin: 'Show PIN',
+    hidePin: 'Hide PIN',
     submitBtn: 'Sign in to my account',
     signingIn: 'Signing in...',
     newAccountDivider: 'New account',
@@ -291,7 +302,7 @@ const LOGIN_COPY = {
 export default function Login() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const { login: signIn, childLogin } = useAuth();
+  const { login: signIn, childLogin, isAuthenticated, user, clearManualLogoutTarget } = useAuth();
   const { locale, isRTL, dir } = useI18n();
   const baseCopy = isRTL ? LOGIN_COPY.ar : LOGIN_COPY.en;
   const copy = { ...baseCopy, ...(LOGIN_COPY[locale] || {}) };
@@ -303,17 +314,45 @@ export default function Login() {
 
   const [googleRole, setGoogleRole] = useState('student');
   const [showPassword, setShowPassword] = useState(false);
+  const [showChildPin, setShowChildPin] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [loginNotice, setLoginNotice] = useState(null);
   const [formData, setFormData] = useState({ email: '', password: '' });
   const initialChildCode = searchParams.get('child') || '';
   const initialQrToken = searchParams.get('qr') || '';
-  const [mode, setMode] = useState(initialChildCode || initialQrToken ? 'child' : 'account');
+  const initialModeParam = String(searchParams.get('mode') || '').trim().toLowerCase();
+  const [mode, setMode] = useState(
+    initialChildCode || initialQrToken || initialModeParam === 'child' ? 'child' : 'account'
+  );
   const [childForm, setChildForm] = useState({ code: initialChildCode, pin: '' });
-  const qrAttemptedRef = useRef(false);
+  const [savedChildren, setSavedChildren] = useState(() => readSavedTabletChildren());
+  const [qrSucceededToken, setQrSucceededToken] = useState('');
+  const childPinInputRef = useRef(null);
+  const isMountedRef = useRef(true);
+  const qrAttemptedTokenRef = useRef('');
 
-  const childDestination = () => postAuthDestination({ role: 'student', locale });
+  useEffect(() => {
+    clearManualLogoutTarget?.();
+  }, [clearManualLogoutTarget]);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (String(searchParams.get('mode') || '').trim().toLowerCase() === 'child') {
+      setMode('child');
+    }
+  }, [searchParams]);
+
+  const childDestination = useCallback(
+    () => postAuthDestination({ role: 'student', locale }),
+    [locale]
+  );
 
   const handleChildChange = (event) => {
     const { name, value } = event.target;
@@ -329,8 +368,9 @@ export default function Login() {
     if (loading) return;
     setLoading(true);
     setError('');
+    const submittedCode = childForm.code.trim();
     const result = await childLogin({
-      childLoginCode: childForm.code.trim(),
+      childLoginCode: submittedCode,
       pin: childForm.pin.trim(),
     });
     if (!result.success) {
@@ -338,32 +378,55 @@ export default function Login() {
       setLoading(false);
       return;
     }
+    const updatedList = saveTabletChild({
+      code: result.user?.childLoginCode || submittedCode,
+      name: result.user?.name || '',
+      avatarPreset: result.user?.avatarPreset || '',
+    });
+    setSavedChildren(updatedList);
     setLoading(false);
     navigate(childDestination(), { replace: true });
   };
 
   useEffect(() => {
-    if (!initialQrToken || qrAttemptedRef.current) return undefined;
-    qrAttemptedRef.current = true;
-    let cancelled = false;
+    if (!initialQrToken || qrAttemptedTokenRef.current === initialQrToken) return;
+    qrAttemptedTokenRef.current = initialQrToken;
     (async () => {
+      if (!isMountedRef.current) return;
       setMode('child');
       setLoading(true);
       setError('');
       const result = await childLogin({ qrToken: initialQrToken });
-      if (cancelled) return;
+      if (!isMountedRef.current) return;
       setLoading(false);
       if (!result.success) {
         setError(result.error || copy.childErr);
         return;
       }
+      if (result.user?.childLoginCode || initialChildCode) {
+        setSavedChildren(
+          saveTabletChild({
+            code: result.user?.childLoginCode || initialChildCode,
+            name: result.user?.name || '',
+            avatarPreset: result.user?.avatarPreset || '',
+          })
+        );
+      }
+      setQrSucceededToken(initialQrToken);
       navigate(childDestination(), { replace: true });
     })();
-    return () => {
-      cancelled = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialQrToken]);
+  }, [initialQrToken, initialChildCode, childLogin, copy.childErr, navigate, childDestination]);
+
+  useEffect(() => {
+    if (
+      isAuthenticated
+      && user?.role === 'student'
+      && initialQrToken
+      && qrSucceededToken === initialQrToken
+    ) {
+      navigate(childDestination(), { replace: true });
+    }
+  }, [isAuthenticated, user?.role, initialQrToken, qrSucceededToken, navigate, childDestination]);
 
   const handleChange = (event) => {
     setFormData((current) => ({ ...current, [event.target.name]: event.target.value }));
@@ -384,8 +447,8 @@ export default function Login() {
           TEACHER_APPROVAL_PENDING: {
             title: isRTL ? 'طلبك في انتظار موافقة الإدارة' : 'Your application is awaiting approval',
             text: isRTL
-              ? 'تم استلام طلبك بنجاح، ولن يتم فتح لوحة المعلم إلا بعد مراجعة الإدارة واعتماد الطلب.'
-              : 'Your application was received. Teacher access will open only after administration review and approval.',
+              ? 'تم استلام طلبك بنجاح، ولن يتم فتح لوحة المعلم إلا بعد مراجعة الإدارة واعتماد الطلب. إذا أرسل لك مدير الأكاديمية رابط «غرفة تدريب فورية» على واتساب، افتح الرابط مباشرة للدخول بحسابك الآن.'
+              : 'Your application was received. Teacher dashboard opens after admin approval. If the academy director sent you an Instant Training Room link, open that link directly to join now.',
           },
           TEACHER_APPLICATION_UNDER_REVIEW: {
             title: isRTL ? 'طلبك ما زال قيد المراجعة' : 'Your application is still under review',
@@ -532,30 +595,34 @@ export default function Login() {
 
             {mode === 'account' && (
               <>
-            <div className="mb-3">
-              <p className="text-sm font-semibold mb-2 text-[var(--wn-text-primary)]">{copy.rolePrompt}</p>
-              <div className="grid grid-cols-2 gap-2" role="group" aria-label={copy.roleGroupLabel}>
-                {[
-                  ['student', copy.roleStudent],
-                  ['guardian', copy.roleGuardian]
-                ].map(([value, label]) => (
-                  <button
-                    key={value}
-                    type="button"
-                    onClick={() => setGoogleRole(value)}
-                    aria-pressed={googleRole === value}
-                    className={`min-h-[44px] rounded-xl border p-2 text-sm font-bold transition ${
-                      googleRole === value
-                        ? 'border-[var(--wn-emerald)] bg-[var(--wn-emerald-soft)] text-[var(--wn-heading)]'
-                        : 'border-[var(--wn-border-strong)] bg-[var(--wn-surface)] text-[var(--wn-text-secondary)] hover:text-[var(--wn-text-primary)]'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
+            {import.meta.env.VITE_GOOGLE_CLIENT_ID ? (
+              <div className="mb-3">
+                <p className="text-sm font-semibold mb-2 text-[var(--wn-text-primary)]">{copy.rolePrompt}</p>
+                <div className="grid grid-cols-2 gap-2" role="group" aria-label={copy.roleGroupLabel}>
+                  {[
+                    ['student', copy.roleStudent],
+                    ['guardian', copy.roleGuardian]
+                  ].map(([value, label]) => (
+                    <button
+                      key={value}
+                      type="button"
+                      onClick={() => setGoogleRole(value)}
+                      aria-pressed={googleRole === value}
+                      className={`min-h-[44px] rounded-xl border p-2 text-sm font-bold transition ${
+                        googleRole === value
+                          ? 'border-[var(--wn-emerald)] bg-[var(--wn-emerald-soft)] text-[var(--wn-heading)]'
+                          : 'border-[var(--wn-border-strong)] bg-[var(--wn-surface)] text-[var(--wn-text-secondary)] hover:text-[var(--wn-text-primary)]'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <p className="mt-2 text-xs text-[var(--wn-text-secondary)]">{copy.roleHint}</p>
               </div>
-              <p className="mt-2 text-xs text-[var(--wn-text-secondary)]">{copy.roleHint}</p>
-            </div>
+            ) : (
+              <p className="mb-3 text-xs text-[var(--wn-text-secondary)] leading-relaxed">{copy.roleHint}</p>
+            )}
 
             <GoogleSignIn context="signin" role={googleRole} />
 
@@ -579,7 +646,7 @@ export default function Login() {
                     autoCapitalize="none"
                     spellCheck={false}
                     placeholder={copy.emailPlaceholder || 'example@email.com / +2010XXXXXXXX'}
-                    dir="auto"
+                    dir="ltr"
                   />
                 </div>
               </div>
@@ -594,7 +661,7 @@ export default function Login() {
                     {copy.forgotPassword}
                   </Link>
                 </div>
-                <div className="wn-field__control">
+                <div className="wn-field__control wn-field__control--with-eye">
                   <Lock size={18} aria-hidden="true" />
                   <input
                     id="login-password"
@@ -676,6 +743,52 @@ export default function Login() {
                   <p className="mt-1 text-xs leading-6 text-[var(--wn-text-secondary)]">{copy.childSubtitle}</p>
                 </div>
 
+                {savedChildren.length > 0 && (
+                  <div className="space-y-2 rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] p-3">
+                    <span className="block text-xs font-bold text-[var(--wn-heading)]">
+                      {isRTL ? 'الأبناء على هذا التابلت' : 'Children on this tablet'}
+                    </span>
+                    <div className="flex flex-wrap gap-2">
+                      {savedChildren.map((saved) => {
+                        const isSelected = childForm.code.trim().toUpperCase() === saved.code;
+                        const emoji = getAvatarEmoji(saved.avatarPreset, (saved.name || '⭐').charAt(0));
+                        return (
+                          <div
+                            key={saved.code}
+                            className={`inline-flex items-center rounded-xl border transition ${
+                              isSelected
+                                ? 'border-[var(--wn-emerald)] bg-[var(--wn-emerald-soft)]'
+                                : 'border-[var(--wn-border)] bg-[var(--wn-surface)]'
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setChildForm({ code: saved.code, pin: '' });
+                                setError('');
+                                window.setTimeout(() => childPinInputRef.current?.focus(), 30);
+                              }}
+                              className="min-h-[44px] inline-flex items-center gap-2 ps-3 pe-2 text-xs font-bold text-[var(--wn-heading)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wn-focus)] rounded-s-xl"
+                            >
+                              <span className="text-base" aria-hidden="true">{emoji}</span>
+                              <span>{saved.name || saved.code}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setSavedChildren(removeSavedTabletChild(saved.code))}
+                              aria-label={isRTL ? `إزالة ${saved.name || saved.code} من هذا الجهاز` : `Remove ${saved.name || saved.code} from this device`}
+                              title={isRTL ? 'إزالة من هذا الجهاز' : 'Remove from this device'}
+                              className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center text-[var(--wn-text-tertiary)] hover:text-[var(--wn-text-danger)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wn-focus)] rounded-e-xl"
+                            >
+                              <X size={14} aria-hidden="true" />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
                 <div className="wn-field">
                   <label htmlFor="child-login-code">{copy.childCodeLabel}</label>
                   <div className="wn-field__control">
@@ -700,11 +813,12 @@ export default function Login() {
 
                 <div className="wn-field">
                   <label htmlFor="child-login-pin">{copy.childPinLabel}</label>
-                  <div className="wn-field__control">
+                  <div className="wn-field__control wn-field__control--with-eye">
                     <Lock size={18} aria-hidden="true" />
                     <input
+                      ref={childPinInputRef}
                       id="child-login-pin"
-                      type="password"
+                      type={showChildPin ? 'text' : 'password'}
                       name="pin"
                       value={childForm.pin}
                       onChange={handleChildChange}
@@ -718,6 +832,15 @@ export default function Login() {
                       placeholder={copy.childPinPlaceholder}
                       dir="ltr"
                     />
+                    <button
+                      type="button"
+                      onClick={() => setShowChildPin((visible) => !visible)}
+                      className="wn-field__eye min-h-[44px] min-w-[44px] inline-flex items-center justify-center"
+                      aria-pressed={showChildPin}
+                      aria-label={showChildPin ? copy.hidePin : copy.showPin}
+                    >
+                      {showChildPin ? <EyeOff size={17} aria-hidden="true" /> : <Eye size={17} aria-hidden="true" />}
+                    </button>
                   </div>
                 </div>
 

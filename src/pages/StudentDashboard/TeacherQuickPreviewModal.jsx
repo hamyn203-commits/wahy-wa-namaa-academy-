@@ -17,6 +17,7 @@ import TeacherAvatar from '../../components/shared/TeacherAvatar';
 import Skeleton from '../../components/shared/Skeleton';
 import { teacherPublicImage, teacherPublicVideo } from '../../lib/teacherMedia';
 import { fetchTeacherBundle } from '../../lib/teacherProfileCache';
+import { getBookingPolicySummary } from '../../lib/bookingPolicy';
 import { localizedPath, resolveIntlLocale } from '../../lib/locale';
 import { languageName, specName } from '../TeacherProfile/teacherLabels';
 
@@ -91,6 +92,7 @@ export default function TeacherQuickPreviewModal({
   const recitationUrl = teacherPublicVideo(activeTeacher.media?.recitationVideo);
   const activeVideoUrl = playingKind === 'intro' ? introUrl : playingKind === 'recitation' ? recitationUrl : '';
   const nearestSlots = Array.isArray(bundle.availability?.slots) ? bundle.availability.slots.slice(0, 4) : [];
+  const policySummary = getBookingPolicySummary(bundle.availability, activeTeacher, activeLocale);
   const intlLocale = resolveIntlLocale(activeLocale);
 
   const resolveSpecLabel = (spec) => {
@@ -289,7 +291,7 @@ export default function TeacherQuickPreviewModal({
             </div>
           ) : (
             <p className="text-xs text-[var(--wn-text-secondary)]">
-              {mp.suggestTimeNote || 'You can suggest your preferred time on the booking page.'}
+              {policySummary.noSlotsMessage || mp.suggestTimeNote || 'You can suggest your preferred time on the booking page.'}
             </p>
           )}
         </div>

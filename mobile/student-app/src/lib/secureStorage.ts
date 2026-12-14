@@ -66,6 +66,10 @@ function compactUserSnapshot<T extends Record<string, unknown>>(user: T): string
     guardianContact: user.guardianContact,
     learningTrack: user.learningTrack,
     avatar: typeof user.avatar === 'string' && user.avatar.length <= 320 ? user.avatar : undefined,
+    avatarPreset: typeof user.avatarPreset === 'string' ? user.avatarPreset : undefined,
+    isManagedChild: user.isManagedChild === true ? true : undefined,
+    managedByGuardian: user.managedByGuardian ?? undefined,
+    hasRealEmail: typeof user.hasRealEmail === 'boolean' ? user.hasRealEmail : undefined,
     emailVerified: user.emailVerified,
     isActive: user.isActive,
   };

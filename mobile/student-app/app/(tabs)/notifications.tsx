@@ -10,6 +10,7 @@ import {
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Bell, BookOpen, CalendarClock, CheckCheck, MessageCircle } from 'lucide-react-native';
+import { useAuth } from '../../src/context/AuthContext';
 import { useI18n } from '../../src/i18n/I18nProvider';
 import { api } from '../../src/lib/api';
 import { IslamicHero } from '../../src/components/IslamicHero';
@@ -24,8 +25,24 @@ function pickText(value: string | LocalizedText | undefined, locale: 'ar' | 'en'
   return value[locale] || value.ar || value.en || '';
 }
 
+function extractNotificationStudentId(item: NotificationItem): string {
+  const fromMeta = String(item.data?.metadata?.studentId || '').trim();
+  if (fromMeta) return fromMeta;
+  const rawUrl = String(item.data?.actionUrl || '');
+  const match = rawUrl.match(/[?&]child=([^&#]+)/i);
+  if (match?.[1]) {
+    try {
+      return decodeURIComponent(match[1]).trim();
+    } catch {
+      return match[1].trim();
+    }
+  }
+  return '';
+}
+
 export default function NotificationsScreen() {
   const router = useRouter();
+  const { user } = useAuth();
   const { locale, isRTL, t } = useI18n();
   const [items, setItems] = useState<NotificationItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -72,14 +89,35 @@ export default function NotificationsScreen() {
     if (!item.isRead) void markRead(item._id);
     const type = String(item.type || '').toLowerCase();
     const actionUrl = String(item.data?.actionUrl || '').toLowerCase();
+    const isGuardian = user?.role === 'guardian';
+    const studentId = extractNotificationStudentId(item);
+
     if (type.includes('support') || actionUrl.includes('support')) {
       router.push('/support');
     } else if (type.includes('homework') || actionUrl.includes('homework')) {
-      router.push('/(tabs)/homework');
+      if (isGuardian && studentId) {
+        router.push({ pathname: '/(tabs)/homework', params: { studentId } } as never);
+      } else {
+        router.push('/(tabs)/homework');
+      }
     } else if (type.includes('session') || type.includes('live') || actionUrl.includes('session')) {
       router.push('/(tabs)/sessions');
-    } else if (type.includes('certificate') || type.includes('badge')) {
-      router.push('/progress');
+    } else if (
+      type.includes('certificate')
+      || type.includes('badge')
+      || type.includes('report')
+      || actionUrl.includes('report')
+      || actionUrl.includes('guardian')
+    ) {
+      if (isGuardian) {
+        if (studentId) {
+          router.push({ pathname: '/guardian-child', params: { studentId } } as never);
+        } else {
+          router.push('/guardian-child');
+        }
+      } else {
+        router.push('/progress');
+      }
     }
   };
 

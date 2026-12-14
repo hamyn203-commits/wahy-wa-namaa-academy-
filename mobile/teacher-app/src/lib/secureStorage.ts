@@ -5,6 +5,8 @@ const ACCESS_TOKEN_KEY = 'wn_teacher_access_token';
 const REFRESH_TOKEN_KEY = 'wn_teacher_refresh_token';
 const USER_CACHE_KEY = 'wn_teacher_user_cache';
 const LOCALE_KEY = 'wn_teacher_locale';
+const PAYOUT_PROFILE_KEY = 'wn_teacher_payout_profile';
+const MONTHLY_GOAL_KEY_PREFIX = 'wn_teacher_monthly_goal_';
 
 const memoryFallback = new Map<string, string>();
 
@@ -29,13 +31,19 @@ async function safeSet(key: string, value: string): Promise<void> {
   if (Platform.OS === 'web') return;
   try {
     await SecureStore.setItemAsync(key, value, {
-      keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK,
+      keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY,
     });
   } catch {
     try {
-      await SecureStore.setItemAsync(key, value);
+      await SecureStore.setItemAsync(key, value, {
+        keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK,
+      });
     } catch {
-      // Memory fallback preserves active session if keystore is temporarily locked.
+      try {
+        await SecureStore.setItemAsync(key, value);
+      } catch {
+        // Memory fallback preserves active session if keystore is temporarily locked.
+      }
     }
   }
 }
@@ -51,19 +59,30 @@ async function safeDelete(key: string): Promise<void> {
 }
 
 function compactUserSnapshot<T extends Record<string, unknown>>(user: T): string {
+  const rawChanges = Array.isArray(user.teacherRequestedChanges) ? user.teacherRequestedChanges : [];
+  const cappedChanges = rawChanges.slice(0, 8).map((item) => {
+    if (!item || typeof item !== 'object') return null;
+    const o = item as Record<string, unknown>;
+    return {
+      key: String(o.key || '').slice(0, 40),
+      label: String(o.label || '').slice(0, 80),
+      note: o.note ? String(o.note).slice(0, 100) : undefined,
+    };
+  }).filter(Boolean);
+
   const safe = {
     _id: user._id,
     id: user.id,
-    name: user.name,
-    email: user.email,
-    phone: user.phone,
+    name: typeof user.name === 'string' ? user.name.slice(0, 100) : undefined,
+    email: typeof user.email === 'string' ? user.email.slice(0, 120) : undefined,
+    phone: typeof user.phone === 'string' ? user.phone.slice(0, 32) : undefined,
     role: user.role,
     teacherApproved: user.teacherApproved,
     teacherApprovalStatus: user.teacherApprovalStatus,
-    teacherReviewNote: user.teacherReviewNote,
-    teacherRequestedChanges: user.teacherRequestedChanges,
+    teacherReviewNote: typeof user.teacherReviewNote === 'string' ? user.teacherReviewNote.slice(0, 260) : undefined,
+    teacherRequestedChanges: cappedChanges.length > 0 ? cappedChanges : undefined,
     onboarding: user.onboarding,
-    avatar: typeof user.avatar === 'string' && user.avatar.length <= 320 ? user.avatar : undefined,
+    avatar: typeof user.avatar === 'string' && user.avatar.length <= 240 ? user.avatar : undefined,
     emailVerified: user.emailVerified,
     isActive: user.isActive,
   };
@@ -105,4 +124,23 @@ export const secureStorage = {
   },
   getLocale: () => safeGet(LOCALE_KEY),
   setLocale: (locale: string) => safeSet(LOCALE_KEY, locale),
+  getSavedPayoutProfile: async <T = Record<string, string>>(): Promise<T | null> => {
+    const raw = await safeGet(PAYOUT_PROFILE_KEY);
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? (parsed as T) : null;
+    } catch {
+      return null;
+    }
+  },
+  setSavedPayoutProfile: (profile: Record<string, string>) =>
+    safeSet(PAYOUT_PROFILE_KEY, JSON.stringify(profile)),
+  getSavedMonthlyGoal: async (currency: 'EGP' | 'USD'): Promise<number | null> => {
+    const raw = await safeGet(`${MONTHLY_GOAL_KEY_PREFIX}${currency}`);
+    const num = Number(raw);
+    return Number.isFinite(num) && num > 0 ? num : null;
+  },
+  setSavedMonthlyGoal: (currency: 'EGP' | 'USD', amount: number) =>
+    safeSet(`${MONTHLY_GOAL_KEY_PREFIX}${currency}`, String(amount)),
 };

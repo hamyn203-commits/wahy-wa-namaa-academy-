@@ -26,6 +26,7 @@ const NotificationSchema = new mongoose.Schema({
       'session-reminder',
       'session-cancelled',
       'session-rescheduled',
+      'session-no-show',
       'session-chat-message',
       'chat-message',
       'support-message',
@@ -219,11 +220,13 @@ NotificationSchema.methods.send = async function(channel) {
 };
 
 const dispatcher = require('../services/notificationDispatcher');
+const { isSyntheticAccountEmail } = require('../utils/phone');
 
 NotificationSchema.methods.sendEmail = async function() {
   const User = mongoose.model('User');
   const user = await User.findById(this.user);
   if (!user?.email) throw new Error('User email not found');
+  if (isSyntheticAccountEmail(user.email)) return true;
 
   const result = await dispatcher.sendEmail({
     to: user.email,

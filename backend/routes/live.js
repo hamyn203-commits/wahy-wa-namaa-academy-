@@ -1,6 +1,8 @@
 const crypto = require('crypto');
 const express = require('express');
 const mongoose = require('mongoose');
+const bcrypt = require('bcryptjs');
+const jwt = require('jsonwebtoken');
 const router = express.Router();
 const { AccessToken, TrackSource, RoomServiceClient } = require('livekit-server-sdk');
 const LiveSession = require('../models/LiveSession');
@@ -10,8 +12,25 @@ const Teacher = require('../models/Teacher');
 const Guardian = require('../models/Guardian');
 const GroupCircle = require('../models/GroupCircle');
 const AdminAuditLog = require('../models/AdminAuditLog');
-const { verifyAccessToken, requireRole } = require('../middleware/auth');
+const {
+  verifyAccessToken,
+  verifyAccessTokenString,
+  verifyLiveSessionPrincipal,
+  getAccessSecret,
+  requireRole,
+} = require('../middleware/auth');
+const { createScopedRateLimiter } = require('../middleware/userRateLimit');
+const { logAdminAction } = require('../services/adminAudit');
+const { notifyUser } = require('../utils/notify');
+const {
+  generateInviteToken,
+  verifyInviteTokenHash,
+  signTrainingRoomToken,
+  verifyTrainingRoomToken,
+  isEligibleTrainingTeacherStatus,
+} = require('../services/trainingInviteService');
 const { sessionParticipantWindow } = require('../services/sessionAccess');
+const { isMinorStudent } = require('../services/managedChildren');
 const {
   buildInitialClassroomState,
   ensureClassroomStarted,
@@ -33,6 +52,89 @@ const {
 const LIVEKIT_API_KEY = process.env.LIVEKIT_API_KEY || '';
 const LIVEKIT_API_SECRET = process.env.LIVEKIT_API_SECRET || '';
 const LIVEKIT_URL = process.env.LIVEKIT_URL || '';
+
+const trainingJoinLimiter = createScopedRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 30,
+  scope: 'live-training-join',
+  message: 'محاولات انضمام كثيرة مؤقتاً — انتظر قليلاً ثم أعد المحاولة.',
+});
+
+function extractRequestInvite(req) {
+  return String(
+    req?.headers?.['x-room-invite']
+    || req?.body?.invite
+    || req?.query?.invite
+    || ''
+  ).trim().slice(0, 200);
+}
+
+function isTrainingInviteValid(liveSession, rawInvite) {
+  if (!liveSession || liveSession.kind !== 'teacher_training') return false;
+  const tr = liveSession.training || {};
+  if (tr.inviteRevokedAt) return false;
+  if (tr.inviteExpiresAt && new Date(tr.inviteExpiresAt).getTime() <= Date.now()) return false;
+  return verifyInviteTokenHash(rawInvite, tr.inviteHash);
+}
+
+async function verifyLiveRoomAuth(req, res, next) {
+  const authHeader = String(req.headers?.authorization || '');
+  if (authHeader.startsWith('Bearer ')) {
+    const rawToken = authHeader.slice(7).trim();
+    const decodedTraining = verifyTrainingRoomToken(rawToken);
+    if (decodedTraining) {
+      const targetRoom = String(
+        req.params?.roomId
+        || req.body?.roomName
+        || req.query?.roomId
+        || ''
+      ).trim();
+      if (!targetRoom || targetRoom !== String(decodedTraining.roomId)) {
+        return res.status(403).json({
+          error: 'تذكرة التدريب مخصصة لغرفة تدريب أخرى فقط',
+          code: 'TRAINING_TOKEN_ROOM_MISMATCH',
+        });
+      }
+      try {
+        const principalOk = await verifyLiveSessionPrincipal(
+          decodedTraining.id,
+          'teacher',
+          decodedTraining.iat,
+          decodedTraining.v
+        );
+        if (!principalOk) {
+          return res.status(401).json({ error: 'انتهت صلاحية جلسة التدريب', code: 'TRAINING_SESSION_REVOKED' });
+        }
+        const teacher = await Teacher.findOne({ user: decodedTraining.id }).select('_id status').lean();
+        if (!teacher || !isEligibleTrainingTeacherStatus(teacher.status)) {
+          return res.status(403).json({
+            error: 'حساب المعلم غير مؤهل حالياً لدخول غرفة التدريب',
+            code: 'TEACHER_NOT_ELIGIBLE_FOR_TRAINING',
+          });
+        }
+        req.user = {
+          id: String(decodedTraining.id),
+          role: 'teacher',
+          name: String(decodedTraining.name || ''),
+        };
+        req.trainingRoomId = String(decodedTraining.roomId);
+        req.isTrainingTicket = true;
+        return next();
+      } catch {
+        return res.status(503).json({ error: 'تعذر التحقق من جلسة التدريب حالياً' });
+      }
+    }
+  }
+  return verifyAccessToken(req, res, next);
+}
+
+function canPerformLearnerSandboxAction(liveSession, access, user) {
+  if (!liveSession || !access?.allowed || access?.isObserver || !user) return false;
+  if (liveSession.kind === 'teacher_training') {
+    return user.role === 'teacher' || user.role === 'admin';
+  }
+  return user.role === 'student' && !access.isHost;
+}
 
 let customRoomServiceFactory = null;
 
@@ -64,13 +166,145 @@ async function closeLiveKitRoomIfActive(roomName) {
   await withSfuTimeout(roomService.deleteRoom(String(roomName)), 1200);
 }
 
-function collectStudentIdsForPolicy(bookedSession, normState, sfuParticipants = []) {
+function parseRequestedStudentIds(raw) {
+  const items = Array.isArray(raw)
+    ? raw
+    : (typeof raw === 'string' ? raw.split(',') : []);
+  const seen = new Set();
+  const out = [];
+  for (const entry of items) {
+    const clean = String(entry || '').replace(/^student:/, '').trim();
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+  }
+  return out;
+}
+
+function parseFamilyIdentityMembers(rawIdentity) {
+  const str = String(rawIdentity || '').trim();
+  if (!str.startsWith('family:')) return [];
+  return [...new Set(
+    str.slice('family:'.length).split('+').map((s) => s.trim()).filter(Boolean)
+  )];
+}
+
+function computeUnionStudentCapabilities(
+  rawState,
+  studentIds = [],
+  { sessionEnded = false, sessionType = '' } = {}
+) {
+  const normState = normalizeClassroomState(rawState, { sessionType });
+  const removedSet = new Set(normState.moderation.removedStudentIds || []);
+  const cleanIds = [...new Set(
+    (Array.isArray(studentIds) ? studentIds : [])
+      .map((id) => String(id || '').replace(/^student:/, '').trim())
+      .filter(Boolean)
+  )];
+  const activeMemberIds = cleanIds.filter((sid) => !removedSet.has(sid));
+  if (activeMemberIds.length === 0) {
+    return {
+      activeMemberIds: [],
+      capabilities: {
+        canPublishMic: false,
+        canPublishCamera: false,
+        canScreenShare: false,
+        canPublishData: false,
+        canChat: false,
+        canRaiseHand: false,
+        canUsePointer: false,
+        canDrawWhiteboard: false,
+        isMutedByHost: true,
+        isRemoved: true,
+      },
+    };
+  }
+  const perMember = activeMemberIds.map((sid) =>
+    computeParticipantCapabilities(normState, {
+      role: 'student',
+      userId: sid,
+      isHost: false,
+      isObserver: false,
+      sessionEnded,
+      sessionType,
+    })
+  );
+  return {
+    activeMemberIds,
+    capabilities: {
+      canPublishMic: perMember.some((c) => c.canPublishMic),
+      canPublishCamera: perMember.some((c) => c.canPublishCamera),
+      canScreenShare: false,
+      canPublishData: perMember.some((c) => c.canPublishData),
+      canChat: perMember.some((c) => c.canChat),
+      canRaiseHand: perMember.some((c) => c.canRaiseHand),
+      canUsePointer: perMember.some((c) => c.canUsePointer),
+      canDrawWhiteboard: perMember.some((c) => c.canDrawWhiteboard),
+      isMutedByHost: perMember.every((c) => c.isMutedByHost),
+      isRemoved: false,
+    },
+  };
+}
+
+function resolveSfuIdentityCapabilities(
+  rawState,
+  rawIdentity,
+  { sessionEnded = false, sessionType = '', practiceHostId = '' } = {}
+) {
+  const identity = String(rawIdentity || '').trim();
+  if (identity.startsWith('family:')) {
+    const memberIds = parseFamilyIdentityMembers(identity);
+    if (memberIds.length === 0) return null;
+    const { activeMemberIds, capabilities } = computeUnionStudentCapabilities(rawState, memberIds, {
+      sessionEnded,
+      sessionType,
+    });
+    return {
+      kind: 'family',
+      identity,
+      memberIds,
+      activeMemberIds,
+      capabilities,
+    };
+  }
+  if (identity.startsWith('student:')) {
+    const sid = identity.slice('student:'.length).trim();
+    if (!sid) return null;
+    const isPracticeHost = Boolean(practiceHostId && String(sid) === String(practiceHostId));
+    const capabilities = computeParticipantCapabilities(rawState, {
+      role: isPracticeHost ? 'teacher' : 'student',
+      userId: sid,
+      isHost: isPracticeHost,
+      isObserver: false,
+      sessionEnded,
+      sessionType,
+    });
+    return {
+      kind: 'student',
+      identity,
+      memberIds: [sid],
+      activeMemberIds: capabilities.isRemoved ? [] : [sid],
+      capabilities,
+    };
+  }
+  return null;
+}
+
+function collectStudentIdsForPolicy(bookedSession, normState, sfuParticipants = [], liveSession = null) {
   const set = new Set();
   if (bookedSession?.student) set.add(String(bookedSession.student));
   if (Array.isArray(bookedSession?.attendance)) {
     for (const entry of bookedSession.attendance) {
       if (entry?.student) set.add(String(entry.student));
     }
+  }
+  if (liveSession?.kind === 'teacher_training' && Array.isArray(liveSession?.training?.participants)) {
+    for (const p of liveSession.training.participants) {
+      if (p?.user) set.add(String(p.user));
+    }
+  }
+  if (normState?.controls?.practiceHostId) {
+    set.add(String(normState.controls.practiceHostId));
   }
   for (const sid of normState?.moderation?.admittedStudentIds || []) {
     if (sid) set.add(String(sid));
@@ -109,30 +343,39 @@ async function enforceRoomMediaPolicy(liveSession, rawState, bookedSession) {
   const sessionType = bookedSession?.type || '';
   const normState = normalizeClassroomState(rawState, { sessionType });
   const sessionEnded = Boolean(liveSession.endedAt || normState.controls.sessionEnded);
+  const practiceHostId = liveSession.kind === 'teacher_training'
+    ? String(liveSession.training?.practiceHostId || normState.controls?.practiceHostId || '')
+    : '';
   const sfuParticipants = typeof roomService.listParticipants === 'function'
     ? await withSfuTimeout(roomService.listParticipants(roomName), 1200)
     : null;
-  const studentIds = collectStudentIdsForPolicy(
-    bookedSession,
-    normState,
-    Array.isArray(sfuParticipants) ? sfuParticipants : []
-  );
-  if (studentIds.length === 0) return;
+  const participantList = Array.isArray(sfuParticipants) ? sfuParticipants : [];
+  const studentIds = collectStudentIdsForPolicy(bookedSession, normState, participantList, liveSession);
+  const familyIdentities = [...new Set(
+    participantList
+      .map((p) => String(p?.identity || '').trim())
+      .filter((id) => id.startsWith('family:') && parseFamilyIdentityMembers(id).length > 0)
+  )];
+
+  const targetIdentities = [
+    ...studentIds.map((sid) => `student:${sid}`),
+    ...familyIdentities,
+  ];
+  if (targetIdentities.length === 0) return;
 
   await Promise.all(
-    studentIds.map((sid) => {
-      const caps = computeParticipantCapabilities(normState, {
-        role: 'student',
-        userId: sid,
-        isHost: false,
-        isObserver: false,
+    targetIdentities.map((identity) => {
+      const resolved = resolveSfuIdentityCapabilities(normState, identity, {
         sessionEnded,
         sessionType,
+        practiceHostId,
       });
+      if (!resolved) return Promise.resolve(null);
+      const caps = resolved.capabilities;
       const publishSources = buildPublishSourcesFromCapabilities(caps);
       const canPublish = publishSources.length > 0;
       return withSfuTimeout(
-        roomService.updateParticipant(roomName, `student:${sid}`, {
+        roomService.updateParticipant(roomName, identity, {
           permission: {
             canSubscribe: true,
             canPublish,
@@ -189,9 +432,122 @@ async function sessionIncludesStudent(session, studentId) {
   return false;
 }
 
-async function getRoomAccess(liveSession, user, { allowEndedStateRead = false, allowHostReopen = false } = {}) {
+async function getRoomAccess(
+  liveSession,
+  user,
+  { allowEndedStateRead = false, allowHostReopen = false, trainingRoomId = '', inviteToken = '' } = {}
+) {
   if (!liveSession || !user) {
     return { allowed: false, isHost: false, isObserver: false, bookedSession: null, sessionEnded: false };
+  }
+
+  if (liveSession.kind === 'teacher_training') {
+    const sessionEnded = Boolean(
+      liveSession.endedAt || liveSession.classroomState?.controls?.sessionEnded
+    );
+    const practiceHostId = String(
+      liveSession.training?.practiceHostId || liveSession.classroomState?.controls?.practiceHostId || ''
+    );
+    const practiceHostName = String(
+      liveSession.training?.practiceHostName || liveSession.classroomState?.controls?.practiceHostName || ''
+    );
+
+    if (user.role === 'admin') {
+      return {
+        allowed: true,
+        isHost: true,
+        isSuperHost: true,
+        isPracticeHost: false,
+        isObserver: false,
+        isTrainingRoom: true,
+        classroomRole: 'admin',
+        practiceHostId,
+        practiceHostName,
+        bookedSession: null,
+        sessionEnded,
+      };
+    }
+
+    if (user.role === 'teacher') {
+      const participants = Array.isArray(liveSession.training?.participants)
+        ? liveSession.training.participants
+        : [];
+      const isParticipant = participants.some((p) => String(p?.user) === String(user.id));
+      const hasTicketForRoom = Boolean(trainingRoomId && String(trainingRoomId) === String(liveSession.roomId));
+      let hasValidInvite = false;
+      if (!isParticipant && !hasTicketForRoom && inviteToken) {
+        const hashDoc = liveSession.training?.inviteHash
+          ? liveSession
+          : await LiveSession.findById(liveSession._id).select('+training.inviteHash kind training').lean().catch(() => null);
+        hasValidInvite = Boolean(hashDoc && isTrainingInviteValid(hashDoc, inviteToken));
+      }
+
+      if (!isParticipant && !hasTicketForRoom && !hasValidInvite) {
+        return {
+          allowed: false,
+          isHost: false,
+          isSuperHost: false,
+          isPracticeHost: false,
+          isObserver: false,
+          isTrainingRoom: true,
+          bookedSession: null,
+          sessionEnded,
+        };
+      }
+
+      const teacher = await Teacher.findOne({ user: user.id }).select('_id status').lean().catch(() => null);
+      if (!teacher || !isEligibleTrainingTeacherStatus(teacher.status)) {
+        return {
+          allowed: false,
+          isHost: false,
+          isSuperHost: false,
+          isPracticeHost: false,
+          isObserver: false,
+          isTrainingRoom: true,
+          bookedSession: null,
+          sessionEnded,
+        };
+      }
+
+      if (sessionEnded && !allowEndedStateRead) {
+        return {
+          allowed: false,
+          isHost: false,
+          isSuperHost: false,
+          isPracticeHost: false,
+          isObserver: false,
+          isTrainingRoom: true,
+          bookedSession: null,
+          sessionEnded: true,
+        };
+      }
+
+      const isPracticeHost = Boolean(practiceHostId && String(user.id) === practiceHostId);
+      return {
+        allowed: true,
+        isHost: isPracticeHost,
+        isSuperHost: false,
+        isPracticeHost,
+        isObserver: false,
+        isTrainingRoom: true,
+        classroomRole: isPracticeHost ? 'teacher' : 'student',
+        practiceHostId,
+        practiceHostName,
+        bookedSession: null,
+        sessionEnded,
+      };
+    }
+
+    return {
+      allowed: false,
+      isHost: false,
+      isSuperHost: false,
+      isPracticeHost: false,
+      isObserver: false,
+      isTrainingRoom: true,
+      bookedSession: null,
+      sessionEnded,
+    };
   }
 
   if (user.role === 'admin') {
@@ -203,7 +559,7 @@ async function getRoomAccess(liveSession, user, { allowEndedStateRead = false, a
       liveSession.classroomState?.controls?.sessionEnded ||
       bookedSession?.status === 'completed'
     );
-    return { allowed: true, isHost: true, isObserver: false, bookedSession, sessionEnded };
+    return { allowed: true, isHost: true, isSuperHost: true, isObserver: false, bookedSession, sessionEnded };
   }
 
   if (!liveSession.session) {
@@ -252,7 +608,7 @@ async function getRoomAccess(liveSession, user, { allowEndedStateRead = false, a
   }
 
   if (user.role === 'guardian') {
-    const guardian = await Guardian.findOne({ user: user.id, isActive: true }).select('children.student children.permissions');
+    const guardian = await Guardian.findOne({ user: user.id, isActive: { $ne: false } }).select('children.student children.permissions');
     if (!guardian) {
       return { allowed: false, isHost: false, isObserver: true, observedChildIds: [], bookedSession, sessionEnded };
     }
@@ -293,7 +649,7 @@ async function resolveGuardianChildParticipant(user, studentId, bookedSession) {
 
   const guardian = await Guardian.findOne({
     user: user.id,
-    isActive: true,
+    isActive: { $ne: false },
     'children.student': targetId,
   }).select('children.student children.permissions').lean();
   if (!guardian) {
@@ -301,16 +657,13 @@ async function resolveGuardianChildParticipant(user, studentId, bookedSession) {
   }
 
   const child = await User.findOne({ _id: targetId, role: 'student', isActive: { $ne: false } })
-    .select('name age isManagedChild managedByGuardian avatar')
+    .select('name age isManagedChild managedByGuardian avatar avatarPreset')
     .lean();
   if (!child) {
     return { ok: false, status: 404, code: 'CHILD_NOT_FOUND', message: 'ملف الطفل غير موجود' };
   }
 
-  const age = Number(child.age);
-  const isMinor = child.isManagedChild === true
-    || (Number.isFinite(age) && age > 0 && age < 18);
-  if (!isMinor) {
+  if (!isMinorStudent(child)) {
     return {
       ok: false,
       status: 403,
@@ -325,22 +678,94 @@ async function resolveGuardianChildParticipant(user, studentId, bookedSession) {
   return { ok: true, child };
 }
 
+async function resolveGuardianSharedChildren(user, studentIds, bookedSession) {
+  if (!user || user.role !== 'guardian') {
+    return { ok: false, status: 403, code: 'CHILD_PARTICIPANT_GUARDIAN_ONLY', message: 'هذا الوضع متاح لحساب ولي الأمر فقط' };
+  }
+  const cleanIds = parseRequestedStudentIds(studentIds);
+  if (cleanIds.length === 0) {
+    return { ok: false, status: 400, code: 'INVALID_STUDENT_ID', message: 'معرّف الطفل غير صالح' };
+  }
+  if (cleanIds.length > 3) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'TOO_MANY_SHARED_STUDENTS',
+      message: 'يمكن دخول حتى 3 إخوة فقط من نفس الجهاز المشترك',
+    };
+  }
+  const children = [];
+  for (const sid of cleanIds) {
+    const ticket = await resolveGuardianChildParticipant(user, sid, bookedSession);
+    if (!ticket.ok) return ticket;
+    children.push(ticket.child);
+  }
+  return { ok: true, children };
+}
+
 function presentLiveSession(liveSession, access) {
   const value = typeof liveSession.toObject === 'function'
     ? liveSession.toObject()
     : { ...liveSession };
 
+  if (value.training && typeof value.training === 'object') {
+    const { inviteHash: _omittedHash, ...safeTraining } = value.training;
+    value.training = safeTraining;
+  }
+
   return {
     ...value,
+    kind: value.kind || 'booked',
+    isTrainingRoom: value.kind === 'teacher_training',
     scheduledAt: access?.bookedSession?.scheduledAt || value.scheduledAt,
     timezone: access?.bookedSession?.timezone || value.timezone || 'Africa/Cairo',
     canManage: Boolean(access?.isHost),
+    canEndRoom: value.kind === 'teacher_training' ? Boolean(access?.isSuperHost) : Boolean(access?.isHost),
+    isSuperHost: Boolean(access?.isSuperHost),
+    isPracticeHost: Boolean(access?.isPracticeHost),
     isObserver: Boolean(access?.isObserver),
   };
 }
 
 async function buildSessionContext(liveSession, bookedSession) {
   if (!liveSession) return null;
+  if (liveSession.kind === 'teacher_training') {
+    const participants = Array.isArray(liveSession.training?.participants)
+      ? liveSession.training.participants
+      : [];
+    const roster = participants.map((p) => {
+      const displayName = String(p?.name || 'معلم متدرب').trim();
+      return {
+        id: `student:${p.user}`,
+        userId: String(p.user),
+        name: displayName,
+        avatar: displayName.charAt(0) || 'م',
+        teacherStatus: String(p?.teacherStatus || 'pending'),
+      };
+    });
+    const practiceHostId = String(
+      liveSession.training?.practiceHostId || liveSession.classroomState?.controls?.practiceHostId || ''
+    );
+    const practiceHostName = String(
+      liveSession.training?.practiceHostName || liveSession.classroomState?.controls?.practiceHostName || ''
+    );
+    return {
+      sessionId: null,
+      kind: 'teacher_training',
+      sessionType: 'teacher_training',
+      isTrainingRoom: true,
+      practiceHostId,
+      practiceHostName,
+      inviteExpiresAt: liveSession.training?.inviteExpiresAt || null,
+      teacherId: null,
+      teacherName: practiceHostName || 'مدير الأكاديمية',
+      title: liveSession.title || 'غرفة تدريب المعلمين الفورية',
+      subject: liveSession.subject || 'quran',
+      scheduledAt: liveSession.createdAt || null,
+      duration: 90,
+      roster,
+    };
+  }
   const studentIds = new Set();
   if (bookedSession?.student) {
     studentIds.add(String(bookedSession.student));
@@ -473,7 +898,495 @@ router.post('/demo-room', verifyAccessToken, requireRole('admin'), async (req, r
   }
 });
 
-router.post('/token', verifyAccessToken, async (req, res) => {
+// ════════════════════════════════════════════════════════════════════════════
+// Instant Teacher Onboarding & Training Rooms (kind: 'teacher_training')
+// ════════════════════════════════════════════════════════════════════════════
+
+router.post('/training/rooms', verifyAccessToken, requireRole('admin'), async (req, res) => {
+  try {
+    const rawTitle = String(req.body?.title || '').trim().slice(0, 140);
+    const title = rawTitle || 'غرفة استقبال وتدريب المعلمين الجدد — وَحْيٌ وَنَمَاء';
+    const description = String(req.body?.description || 'غرفة تدريبية فورية لشرح أدوات الفصل المباشر والمصحف والسبورة').trim().slice(0, 500);
+    const expiresHours = Math.max(1, Math.min(24, Number.parseInt(String(req.body?.expiresHours || 6), 10) || 6));
+    const maxParticipants = Math.max(2, Math.min(50, Number.parseInt(String(req.body?.maxParticipants || 25), 10) || 25));
+    const notifyPendingTeachers = Boolean(req.body?.notifyPendingTeachers);
+    const notifyTeacherIds = Array.isArray(req.body?.notifyTeacherIds)
+      ? req.body.notifyTeacherIds.map((id) => String(id || '').trim()).filter((id) => mongoose.Types.ObjectId.isValid(id)).slice(0, 30)
+      : [];
+
+    const roomId = `training_${crypto.randomBytes(10).toString('hex')}`;
+    const { token: inviteToken, hash: inviteHash } = generateInviteToken();
+    const inviteExpiresAt = new Date(Date.now() + expiresHours * 60 * 60 * 1000);
+
+    const initialState = buildInitialClassroomState({ sessionType: 'group_circle' });
+    initialState.controls.micPolicy = 'open';
+    initialState.controls.cameraPolicy = 'open';
+    initialState.controls.chatMode = 'everyone';
+    initialState.controls.startedAtMs = Date.now();
+
+    // IMPORTANT: Omit `session` (undefined, never null) to respect LiveSession's unique+sparse index.
+    const liveSession = await LiveSession.create({
+      roomId,
+      kind: 'teacher_training',
+      createdBy: req.user.id,
+      title,
+      description,
+      subject: 'quran',
+      isLive: true,
+      participants: 0,
+      training: {
+        practiceHostId: null,
+        practiceHostName: '',
+        inviteHash,
+        inviteExpiresAt,
+        inviteRevokedAt: null,
+        allowPendingTeachers: true,
+        maxParticipants,
+        participants: [],
+      },
+      classroomState: initialState,
+    });
+
+    const invitePath = `/live/${roomId}?invite=${encodeURIComponent(inviteToken)}`;
+
+    let notifiedCount = 0;
+    try {
+      const targetUserIds = new Set();
+      if (notifyPendingTeachers) {
+        const pendingTeachers = await Teacher.find({ status: { $in: ['pending', 'under-review'] } })
+          .select('user')
+          .limit(30)
+          .lean()
+          .catch(() => []);
+        for (const tDoc of pendingTeachers || []) {
+          if (tDoc?.user) targetUserIds.add(String(tDoc.user));
+        }
+      }
+      if (notifyTeacherIds.length > 0) {
+        const explicitTeachers = await Teacher.find({
+          $or: [{ _id: { $in: notifyTeacherIds } }, { user: { $in: notifyTeacherIds } }],
+          status: { $in: ['approved', 'pending', 'under-review'] },
+        })
+          .select('user')
+          .limit(30)
+          .lean()
+          .catch(() => []);
+        for (const tDoc of explicitTeachers || []) {
+          if (tDoc?.user) targetUserIds.add(String(tDoc.user));
+        }
+      }
+      for (const uid of targetUserIds) {
+        await notifyUser(uid, {
+          type: 'system',
+          title: {
+            ar: 'دعوة فورية لغرفة تدريب المعلمين 🎓',
+            en: 'Instant Teacher Training Room Invite 🎓',
+          },
+          message: {
+            ar: `دعاك مدير الأكاديمية للانضمام فوراً إلى «${title}». اضغط للدخول المباشر.`,
+            en: `Academy leadership invited you to join "${title}" now.`,
+          },
+          data: {
+            actionUrl: invitePath,
+            metadata: { roomId, invite: inviteToken, kind: 'teacher_training' },
+          },
+          priority: 'high',
+        }).catch(() => {});
+        notifiedCount += 1;
+      }
+    } catch {
+      // Non-blocking notifications
+    }
+
+    await logAdminAction(req, {
+      action: 'training_room.create',
+      entityType: 'live_session',
+      entityId: roomId,
+      metadata: { title, expiresHours, maxParticipants, notifiedCount },
+    }).catch(() => {});
+
+    return res.status(201).json({
+      ok: true,
+      roomId,
+      inviteToken,
+      invitePath,
+      expiresAt: inviteExpiresAt.toISOString(),
+      notifiedCount,
+      configured: isLiveKitConfigured(),
+      room: presentLiveSession(liveSession, {
+        allowed: true,
+        isHost: true,
+        isSuperHost: true,
+        isObserver: false,
+        isTrainingRoom: true,
+      }),
+    });
+  } catch (error) {
+    console.error('Create training room error:', error?.message);
+    return res.status(500).json({ error: 'تعذر إنشاء غرفة التدريب الفورية' });
+  }
+});
+
+router.get('/training/rooms', verifyAccessToken, requireRole('admin'), async (_req, res) => {
+  try {
+    const rooms = await LiveSession.find({ kind: 'teacher_training' })
+      .sort({ createdAt: -1 })
+      .limit(30)
+      .lean();
+
+    const items = (rooms || []).map((r) => {
+      const tr = r.training || {};
+      const ended = Boolean(r.endedAt || r.classroomState?.controls?.sessionEnded);
+      const expired = Boolean(tr.inviteExpiresAt && new Date(tr.inviteExpiresAt).getTime() <= Date.now());
+      return {
+        _id: String(r._id),
+        roomId: r.roomId,
+        title: r.title,
+        description: r.description || '',
+        isLive: Boolean(r.isLive && !ended),
+        sessionEnded: ended,
+        inviteExpired: expired,
+        inviteRevoked: Boolean(tr.inviteRevokedAt),
+        inviteExpiresAt: tr.inviteExpiresAt || null,
+        maxParticipants: tr.maxParticipants || 25,
+        participantsCount: Array.isArray(tr.participants) ? tr.participants.length : 0,
+        participants: Array.isArray(tr.participants)
+          ? tr.participants.map((p) => ({
+              userId: String(p.user),
+              name: p.name || 'معلم',
+              teacherStatus: p.teacherStatus || 'pending',
+              joinedAt: p.joinedAt,
+            }))
+          : [],
+        practiceHostId: tr.practiceHostId ? String(tr.practiceHostId) : '',
+        practiceHostName: tr.practiceHostName || '',
+        roomLocked: Boolean(r.classroomState?.moderation?.roomLocked),
+        createdAt: r.createdAt,
+        endedAt: r.endedAt || null,
+      };
+    });
+
+    return res.json({ rooms: items, configured: isLiveKitConfigured() });
+  } catch {
+    return res.status(500).json({ error: 'تعذر تحميل غرف التدريب' });
+  }
+});
+
+router.post('/sessions/:roomId/training/rotate-invite', verifyAccessToken, requireRole('admin'), async (req, res) => {
+  try {
+    const liveSession = await LiveSession.findOne({ roomId: String(req.params.roomId || '').trim(), kind: 'teacher_training' })
+      .select('+training.inviteHash');
+    if (!liveSession) return res.status(404).json({ error: 'غرفة التدريب غير موجودة' });
+    if (liveSession.endedAt) return res.status(409).json({ error: 'تم إنهاء غرفة التدريب بالفعل' });
+
+    const expiresHours = Math.max(1, Math.min(24, Number.parseInt(String(req.body?.expiresHours || 6), 10) || 6));
+    const { token: inviteToken, hash: inviteHash } = generateInviteToken();
+    const inviteExpiresAt = new Date(Date.now() + expiresHours * 60 * 60 * 1000);
+
+    liveSession.training = {
+      ...(liveSession.training?.toObject ? liveSession.training.toObject() : (liveSession.training || {})),
+      inviteHash,
+      inviteExpiresAt,
+      inviteRevokedAt: null,
+    };
+    await liveSession.save();
+
+    await logAdminAction(req, {
+      action: 'training_room.rotate_invite',
+      entityType: 'live_session',
+      entityId: liveSession.roomId,
+      metadata: { expiresHours },
+    }).catch(() => {});
+
+    return res.json({
+      ok: true,
+      roomId: liveSession.roomId,
+      inviteToken,
+      invitePath: `/live/${liveSession.roomId}?invite=${encodeURIComponent(inviteToken)}`,
+      expiresAt: inviteExpiresAt.toISOString(),
+    });
+  } catch {
+    return res.status(500).json({ error: 'تعذر تجديد رابط الدعوة' });
+  }
+});
+
+router.post('/sessions/:roomId/training/practice-host', verifyAccessToken, requireRole('admin'), async (req, res) => {
+  return withRoomStateLock(req.params.roomId, async () => {
+    try {
+      const liveSession = await LiveSession.findOne({
+        roomId: String(req.params.roomId || '').trim(),
+        kind: 'teacher_training',
+      });
+      if (!liveSession) return res.status(404).json({ error: 'غرفة التدريب غير موجودة' });
+      if (liveSession.endedAt || liveSession.classroomState?.controls?.sessionEnded) {
+        return res.status(409).json({ error: 'غرفة التدريب منتهية بالفعل' });
+      }
+
+      const requestedId = String(req.body?.userId || '').replace(/^student:/, '').trim();
+      let nextPracticeHostId = null;
+      let nextPracticeHostName = '';
+
+      if (requestedId) {
+        if (!mongoose.Types.ObjectId.isValid(requestedId)) {
+          return res.status(400).json({ error: 'معرّف المعلم المتدرب غير صالح' });
+        }
+        const participants = Array.isArray(liveSession.training?.participants) ? liveSession.training.participants : [];
+        const match = participants.find((p) => String(p.user) === requestedId);
+        if (!match) {
+          return res.status(404).json({ error: 'هذا المعلم غير منضم لغرفة التدريب حالياً' });
+        }
+        nextPracticeHostId = match.user;
+        nextPracticeHostName = String(match.name || 'معلم متدرب').trim().slice(0, 80);
+      }
+
+      const prevState = liveSession.classroomState;
+      const nextState = normalizeClassroomState(prevState, { sessionType: 'group_circle' });
+      nextState.controls.practiceHostId = nextPracticeHostId ? String(nextPracticeHostId) : '';
+      nextState.controls.practiceHostName = nextPracticeHostName;
+      nextState.updatedAtMs = Date.now();
+
+      liveSession.training.practiceHostId = nextPracticeHostId;
+      liveSession.training.practiceHostName = nextPracticeHostName;
+      if (typeof liveSession.markModified === 'function') {
+        liveSession.markModified('training');
+      }
+
+      const auditEvents = diffClassroomAuditEvents(prevState, nextState, { sessionType: 'group_circle' });
+      await appendClassroomAuditEntries(liveSession, req.user, auditEvents, req);
+      await persistClassroomState(liveSession, nextState);
+      await enforceRoomMediaPolicy(liveSession, nextState, null);
+
+      const sessionContext = await buildSessionContext(liveSession, null);
+      return res.json({
+        ok: true,
+        roomId: liveSession.roomId,
+        practiceHostId: nextPracticeHostId ? String(nextPracticeHostId) : '',
+        practiceHostName: nextPracticeHostName,
+        sessionContext,
+        classroomState: presentClassroomState(nextState, {
+          isHost: true,
+          viewerUserId: req.user.id,
+          viewerRole: 'admin',
+          observerPresent: false,
+          sessionEnded: false,
+          sessionType: 'group_circle',
+        }),
+      });
+    } catch {
+      return res.status(500).json({ error: 'تعذر تحديث المعلم المتدرب' });
+    }
+  });
+});
+
+router.get('/training/invite-info', trainingJoinLimiter, async (req, res) => {
+  try {
+    const roomId = String(req.query?.roomId || '').trim();
+    const invite = extractRequestInvite(req);
+    if (!roomId || !invite) {
+      return res.status(400).json({ valid: false, error: 'رابط الدعوة غير مكتمل' });
+    }
+
+    const liveSession = await LiveSession.findOne({ roomId, kind: 'teacher_training' })
+      .select('+training.inviteHash roomId kind title description isLive endedAt training.inviteExpiresAt training.inviteRevokedAt classroomState.controls.sessionEnded classroomState.moderation.roomLocked')
+      .lean();
+    if (!liveSession) {
+      return res.status(404).json({ valid: false, error: 'غرفة التدريب غير موجودة' });
+    }
+    const ended = Boolean(liveSession.endedAt || liveSession.classroomState?.controls?.sessionEnded);
+    if (ended) {
+      return res.status(410).json({ valid: false, sessionEnded: true, error: 'انتهت جلسة التدريب بالفعل' });
+    }
+    if (!isTrainingInviteValid(liveSession, invite)) {
+      return res.status(403).json({ valid: false, error: 'رابط الدعوة غير صالح أو انتهت صلاحيته' });
+    }
+
+    return res.json({
+      valid: true,
+      roomId: liveSession.roomId,
+      title: liveSession.title,
+      description: liveSession.description || '',
+      isLive: Boolean(liveSession.isLive),
+      roomLocked: Boolean(liveSession.classroomState?.moderation?.roomLocked),
+      expiresAt: liveSession.training?.inviteExpiresAt || null,
+    });
+  } catch {
+    return res.status(500).json({ valid: false, error: 'تعذر التحقق من رابط الدعوة' });
+  }
+});
+
+router.post('/training/join', trainingJoinLimiter, async (req, res) => {
+  try {
+    const roomId = String(req.body?.roomId || '').trim();
+    const invite = extractRequestInvite(req);
+    if (!roomId) {
+      return res.status(400).json({ error: 'معرّف غرفة التدريب مطلوب', code: 'MISSING_ROOM_ID' });
+    }
+
+    const liveSession = await LiveSession.findOne({ roomId, kind: 'teacher_training' })
+      .select('+training.inviteHash');
+    if (!liveSession) {
+      return res.status(404).json({ error: 'غرفة التدريب غير موجودة', code: 'TRAINING_ROOM_NOT_FOUND' });
+    }
+    const ended = Boolean(liveSession.endedAt || liveSession.classroomState?.controls?.sessionEnded);
+    if (ended) {
+      return res.status(410).json({ error: 'انتهت جلسة التدريب بالفعل', code: 'SESSION_ENDED' });
+    }
+
+    // Resolve user via (A) existing Bearer access token, (B) teacher-application-status token, or (C) email/phone + password
+    let userDoc = null;
+    const authHeader = String(req.headers?.authorization || '');
+    if (authHeader.startsWith('Bearer ')) {
+      const rawBearer = authHeader.slice(7).trim();
+      try {
+        const { decoded } = await verifyAccessTokenString(rawBearer);
+        userDoc = await User.findById(decoded.id).select('_id name role isActive lockUntil refreshTokenVersion').lean();
+      } catch {
+        // Fall through to credential / applicationStatusToken auth if provided
+      }
+    }
+
+    if (!userDoc && req.body?.applicationStatusToken) {
+      try {
+        const decodedApp = jwt.verify(String(req.body.applicationStatusToken), getAccessSecret(), { algorithms: ['HS256'] });
+        if (decodedApp?.purpose === 'teacher-application-status' && decodedApp?.userId) {
+          userDoc = await User.findById(decodedApp.userId).select('_id name role isActive lockUntil refreshTokenVersion').lean();
+        }
+      } catch {
+        // Invalid application status token
+      }
+    }
+
+    if (!userDoc && req.body?.identifier && req.body?.password) {
+      const rawIdent = String(req.body.identifier || '').trim();
+      const rawPassword = String(req.body.password || '');
+      const identLower = rawIdent.toLowerCase();
+      const candidate = await User.findOne({
+        $or: [{ email: identLower }, { phone: rawIdent }],
+      }).select('+password _id name role isActive lockUntil refreshTokenVersion');
+
+      if (!candidate || !candidate.password) {
+        return res.status(401).json({ error: 'بيانات الدخول غير صحيحة', code: 'INVALID_CREDENTIALS' });
+      }
+      if (candidate.isActive === false) {
+        return res.status(403).json({ error: 'تم تعطيل هذا الحساب', code: 'ACCOUNT_DEACTIVATED' });
+      }
+      if (candidate.lockUntil && new Date(candidate.lockUntil).getTime() > Date.now()) {
+        return res.status(423).json({ error: 'الحساب مقفل مؤقتاً بسبب محاولات دخول متكررة', code: 'ACCOUNT_LOCKED' });
+      }
+      const passwordOk = await bcrypt.compare(rawPassword, candidate.password);
+      if (!passwordOk) {
+        return res.status(401).json({ error: 'بيانات الدخول غير صحيحة', code: 'INVALID_CREDENTIALS' });
+      }
+      userDoc = candidate;
+    }
+
+    if (!userDoc) {
+      return res.status(401).json({
+        error: 'يرجى تسجيل الدخول بحساب المعلم للانضمام لغرفة التدريب',
+        code: 'TRAINING_AUTH_REQUIRED',
+      });
+    }
+
+    if (userDoc.isActive === false) {
+      return res.status(403).json({ error: 'تم تعطيل هذا الحساب', code: 'ACCOUNT_DEACTIVATED' });
+    }
+
+    if (userDoc.role === 'admin') {
+      return res.json({
+        ok: true,
+        roomId: liveSession.roomId,
+        isSuperHost: true,
+        trainingToken: null,
+        user: { id: String(userDoc._id), name: userDoc.name, role: 'admin' },
+      });
+    }
+
+    if (userDoc.role !== 'teacher') {
+      return res.status(403).json({
+        error: 'غرفة التدريب مخصصة للمعلمين وإدارة الأكاديمية فقط',
+        code: 'TRAINING_ROOM_TEACHERS_ONLY',
+      });
+    }
+
+    if (!isTrainingInviteValid(liveSession, invite)) {
+      return res.status(403).json({
+        error: 'رابط الدعوة غير صالح أو انتهت صلاحيته',
+        code: 'INVALID_TRAINING_INVITE',
+      });
+    }
+
+    const teacher = await Teacher.findOne({ user: userDoc._id })
+      .select('_id status personalInfo.fullName')
+      .lean();
+    if (!teacher || !isEligibleTrainingTeacherStatus(teacher.status)) {
+      return res.status(403).json({
+        error: 'حساب المعلم غير مؤهل لدخول غرفة التدريب (مرفوض أو موقوف)',
+        code: 'TEACHER_NOT_ELIGIBLE_FOR_TRAINING',
+        applicationStatus: teacher?.status || 'none',
+      });
+    }
+
+    const participants = Array.isArray(liveSession.training?.participants) ? liveSession.training.participants : [];
+    const alreadyIn = participants.some((p) => String(p.user) === String(userDoc._id));
+    const roomLocked = Boolean(liveSession.classroomState?.moderation?.roomLocked);
+    if (roomLocked && !alreadyIn) {
+      return res.status(403).json({
+        error: 'غرفة التدريب مقفلة حالياً بواسطة المدير',
+        code: 'ROOM_LOCKED',
+      });
+    }
+    const maxP = Number(liveSession.training?.maxParticipants || 25);
+    if (!alreadyIn && participants.length >= maxP) {
+      return res.status(409).json({
+        error: 'اكتمل العدد الأقصى للمتدربين في هذه الغرفة',
+        code: 'TRAINING_ROOM_FULL',
+      });
+    }
+
+    const displayName = String(teacher.personalInfo?.fullName || userDoc.name || 'معلم متدرب').trim().slice(0, 120);
+    if (!alreadyIn) {
+      participants.push({
+        user: userDoc._id,
+        teacher: teacher._id,
+        name: displayName,
+        teacherStatus: teacher.status,
+        joinedAt: new Date(),
+      });
+      liveSession.training.participants = participants;
+      liveSession.participants = participants.length;
+      if (typeof liveSession.markModified === 'function') {
+        liveSession.markModified('training');
+      }
+      await liveSession.save();
+      broadcastClassroomSseState(liveSession, liveSession.classroomState);
+    }
+
+    const trainingToken = signTrainingRoomToken({
+      userId: userDoc._id,
+      roomId: liveSession.roomId,
+      name: displayName,
+      refreshTokenVersion: userDoc.refreshTokenVersion || 0,
+    });
+
+    return res.json({
+      ok: true,
+      roomId: liveSession.roomId,
+      isSuperHost: false,
+      trainingToken,
+      user: {
+        id: String(userDoc._id),
+        name: displayName,
+        role: 'teacher',
+        teacherStatus: teacher.status,
+      },
+    });
+  } catch (error) {
+    console.error('Training join error:', error?.message);
+    return res.status(500).json({ error: 'تعذر الانضمام لغرفة التدريب حالياً' });
+  }
+});
+
+router.post('/token', verifyLiveRoomAuth, async (req, res) => {
   try {
     const { roomName } = req.body;
     if (!roomName) return res.status(400).json({ message: 'Room name is required' });
@@ -517,14 +1430,26 @@ router.post('/token', verifyAccessToken, async (req, res) => {
 
     if (!liveSession) return res.status(404).json({ message: 'Session not found' });
 
-    const baseAccess = await getRoomAccess(liveSession, req.user, { allowHostReopen: true });
+    const baseAccess = await getRoomAccess(liveSession, req.user, {
+      allowHostReopen: true,
+      trainingRoomId: req.trainingRoomId || '',
+      inviteToken: extractRequestInvite(req),
+    });
 
     let access = baseAccess;
     let childParticipant = null;
+    let sharedChildrenDocs = [];
     const requestedMode = String(req.body?.mode || '').trim();
+    const rawSharedInput = req.body?.studentIds !== undefined
+      ? req.body.studentIds
+      : req.body?.asStudents;
+    const requestedSharedIds = rawSharedInput !== undefined ? parseRequestedStudentIds(rawSharedInput) : [];
     const requestedStudentId = String(req.body?.studentId || req.body?.asStudent || '').trim();
+    const isChildParticipantRequest = requestedMode === 'child_participant'
+      || rawSharedInput !== undefined
+      || (req.user.role === 'guardian' && Boolean(requestedStudentId));
 
-    if (requestedMode === 'child_participant') {
+    if (isChildParticipantRequest) {
       if (baseAccess.sessionEnded) {
         return res.status(403).json({
           message: 'انتهت هذه الحصة بالفعل',
@@ -532,12 +1457,12 @@ router.post('/token', verifyAccessToken, async (req, res) => {
           sessionEnded: true,
         });
       }
-      // Child mode is authorized by the guardian→child link and the child's own
-      // seat; a restrictive observer permission must not block a parent who owns
-      // the child profile from helping them join.
-      const ticket = await resolveGuardianChildParticipant(
+      const targetIds = requestedSharedIds.length > 0
+        ? requestedSharedIds
+        : (requestedStudentId ? [requestedStudentId] : []);
+      const ticket = await resolveGuardianSharedChildren(
         req.user,
-        requestedStudentId,
+        targetIds,
         baseAccess.bookedSession,
       );
       if (!ticket.ok) {
@@ -554,14 +1479,14 @@ router.post('/token', verifyAccessToken, async (req, res) => {
           code: 'LIVE_OUTSIDE_JOIN_WINDOW',
         });
       }
-      childParticipant = ticket.child;
-      // Same LiveKit room, student identity, full mic/camera/recitation rights.
+      sharedChildrenDocs = ticket.children;
+      childParticipant = sharedChildrenDocs[0];
       access = {
         ...baseAccess,
         allowed: true,
         isObserver: false,
         isChildParticipant: true,
-        observedChildIds: [String(childParticipant._id)],
+        observedChildIds: sharedChildrenDocs.map((c) => String(c._id)),
       };
     } else if (!baseAccess.allowed) {
       return res.status(403).json({
@@ -570,7 +1495,9 @@ router.post('/token', verifyAccessToken, async (req, res) => {
       });
     }
 
-    // The effective actor is the child when a guardian starts the lesson for them.
+    const isSharedFamilyDevice = sharedChildrenDocs.length >= 2;
+
+    // The effective actor is the primary child when a guardian starts the lesson for them.
     const effectiveUser = childParticipant
       ? {
         ...req.user,
@@ -581,8 +1508,11 @@ router.post('/token', verifyAccessToken, async (req, res) => {
       : req.user;
     const role = effectiveUser.role;
     const effectiveUserId = String(effectiveUser.id);
+    const isTrainingRoom = Boolean(access.isTrainingRoom || liveSession.kind === 'teacher_training');
+    const classroomRole = isTrainingRoom ? (access.classroomRole || (access.isHost ? role : 'student')) : role;
+    const liveKitIdentityRole = isTrainingRoom && !access.isSuperHost ? 'student' : role;
 
-    const sessionType = access.bookedSession?.type || '';
+    const sessionType = isTrainingRoom ? 'group_circle' : (access.bookedSession?.type || '');
 
     if (access.isHost && access.sessionEnded && access.bookedSession?.status === 'accepted') {
       const reopenedState = applyHostStatePatch(
@@ -595,17 +1525,39 @@ router.post('/token', verifyAccessToken, async (req, res) => {
       await persistClassroomState(liveSession, reopenedState);
     }
 
-    const moderationGate = evaluateClassroomModerationGate(
-      liveSession.classroomState,
-      access,
-      effectiveUser,
-      { sessionType, allowEndedRead: false }
-    );
-    if (moderationGate.blocked) {
-      return res.status(moderationGate.status).json({
-        message: moderationGate.message,
-        code: moderationGate.code,
-      });
+    let activeSharedChildren = sharedChildrenDocs;
+    if (isSharedFamilyDevice) {
+      const normState = normalizeClassroomState(liveSession.classroomState, { sessionType });
+      const removedSet = new Set(normState.moderation.removedStudentIds || []);
+      activeSharedChildren = sharedChildrenDocs.filter((c) => !removedSet.has(String(c._id)));
+      if (activeSharedChildren.length === 0) {
+        return res.status(403).json({
+          message: 'تم إخراجك من هذه الحلقة بواسطة المعلم',
+          code: 'STUDENT_REMOVED_FROM_ROOM',
+        });
+      }
+      if (
+        normState.moderation.roomLocked
+        && !activeSharedChildren.some((c) => normState.moderation.admittedStudentIds.includes(String(c._id)))
+      ) {
+        return res.status(403).json({
+          message: 'الغرفة مقفلة حالياً بعد بدء التسميع — استأذن المعلم لفتحها',
+          code: 'ROOM_LOCKED',
+        });
+      }
+    } else {
+      const moderationGate = evaluateClassroomModerationGate(
+        liveSession.classroomState,
+        access,
+        effectiveUser,
+        { sessionType, allowEndedRead: false }
+      );
+      if (moderationGate.blocked) {
+        return res.status(moderationGate.status).json({
+          message: moderationGate.message,
+          code: moderationGate.code,
+        });
+      }
     }
 
     if (access.isHost) {
@@ -614,10 +1566,21 @@ router.post('/token', verifyAccessToken, async (req, res) => {
         await persistClassroomState(liveSession, started.state);
       }
     }
-    if (role === 'student' && !access.isObserver) {
-      const admission = registerAdmittedStudent(liveSession.classroomState, effectiveUserId, { sessionType });
-      if (admission.changed) {
-        await persistClassroomState(liveSession, admission.state);
+    if ((role === 'student' || (isTrainingRoom && !access.isSuperHost)) && !access.isObserver) {
+      const idsToAdmit = isSharedFamilyDevice
+        ? activeSharedChildren.map((c) => String(c._id))
+        : [effectiveUserId];
+      let nextState = liveSession.classroomState;
+      let anyChanged = false;
+      for (const sid of idsToAdmit) {
+        const admission = registerAdmittedStudent(nextState, sid, { sessionType });
+        if (admission.changed) {
+          nextState = admission.state;
+          anyChanged = true;
+        }
+      }
+      if (anyChanged) {
+        await persistClassroomState(liveSession, nextState);
       }
     }
 
@@ -628,25 +1591,45 @@ router.post('/token', verifyAccessToken, async (req, res) => {
       }
     }
 
-    const capabilities = computeParticipantCapabilities(liveSession.classroomState, {
-      role,
-      userId: effectiveUserId,
-      isHost: Boolean(access.isHost),
-      isObserver: Boolean(access.isObserver),
-      sessionEnded: false,
-      sessionType,
-    });
+    const activeSharedIds = activeSharedChildren.map((c) => String(c._id));
+    const useFamilyIdentity = activeSharedChildren.length >= 2;
+    const capabilities = useFamilyIdentity
+      ? computeUnionStudentCapabilities(liveSession.classroomState, activeSharedIds, {
+          sessionEnded: false,
+          sessionType,
+        }).capabilities
+      : computeParticipantCapabilities(liveSession.classroomState, {
+          role: classroomRole,
+          userId: useFamilyIdentity ? activeSharedIds[0] : (activeSharedChildren[0] ? String(activeSharedChildren[0]._id) : effectiveUserId),
+          isHost: Boolean(access.isHost),
+          isObserver: Boolean(access.isObserver),
+          sessionEnded: false,
+          sessionType,
+        });
     const publishSources = buildPublishSourcesFromCapabilities(capabilities);
     const canPublish = !access.isObserver && publishSources.length > 0;
 
     // Never expose the account email to other participants; use the display name.
-    const participantUser = childParticipant
-      ? childParticipant
-      : await User.findById(effectiveUserId).select('name').lean().catch(() => null);
-    const participantName = String(
-      participantUser?.name || req.body?.participantName || role
-    ).trim().slice(0, 80) || role;
-    const identity = `${role}:${effectiveUserId}`;
+    let participantName;
+    let identity;
+    if (useFamilyIdentity) {
+      const sortedIds = [...activeSharedIds].sort();
+      identity = `family:${sortedIds.join('+')}`;
+      const firstNames = activeSharedChildren.map(
+        (c) => String(c.name || '').trim().split(/\s+/)[0] || String(c.name || 'طالب').trim()
+      );
+      participantName = firstNames.join(' + ').slice(0, 80) || 'عائلة';
+    } else {
+      const singleChild = activeSharedChildren[0] || childParticipant;
+      const singleId = singleChild ? String(singleChild._id) : effectiveUserId;
+      const participantUser = singleChild
+        ? singleChild
+        : await User.findById(singleId).select('name').lean().catch(() => null);
+      participantName = String(
+        participantUser?.name || req.body?.participantName || role
+      ).trim().slice(0, 80) || role;
+      identity = `${liveKitIdentityRole}:${singleId}`;
+    }
 
     const token = await createToken({
       roomName: liveSession.roomId,
@@ -657,30 +1640,62 @@ router.post('/token', verifyAccessToken, async (req, res) => {
       ttlMinutes: 60,
     });
     const sessionContext = await buildSessionContext(liveSession, access.bookedSession);
+    const primaryActiveChild = activeSharedChildren[0] || childParticipant;
+    const primaryActiveId = primaryActiveChild ? String(primaryActiveChild._id) : effectiveUserId;
+    const presentedState = presentClassroomState(liveSession.classroomState, {
+      isHost: access.isHost,
+      isObserver: access.isObserver,
+      viewerUserId: primaryActiveId,
+      viewerRole: classroomRole,
+      observedChildIds: access.observedChildIds || [],
+      observerPresent: isObserverPresentInRoom(liveSession.roomId),
+      sessionEnded: false,
+      sessionType,
+    });
+    if (useFamilyIdentity) {
+      presentedState.capabilities = {
+        ...(presentedState.capabilities || {}),
+        canPublishMic: Boolean(capabilities.canPublishMic),
+        canPublishCamera: Boolean(capabilities.canPublishCamera),
+        canPublishData: Boolean(capabilities.canPublishData),
+        canScreenShare: false,
+        isMutedByHost: Boolean(capabilities.isMutedByHost),
+        isRemoved: Boolean(capabilities.isRemoved),
+      };
+    }
+    const sharedChildrenPayload = useFamilyIdentity
+      ? activeSharedChildren.map((c) => ({
+          id: String(c._id),
+          name: String(c.name || '').trim(),
+          avatarPreset: String(c.avatarPreset || ''),
+        }))
+      : undefined;
+
     return res.json({
       token,
       roomId: liveSession.roomId,
       serverUrl: LIVEKIT_URL,
       sessionContext,
-      classroomState: presentClassroomState(liveSession.classroomState, {
-        isHost: access.isHost,
-        isObserver: access.isObserver,
-        viewerUserId: effectiveUserId,
-        viewerRole: role,
-        observedChildIds: access.observedChildIds || [],
-        observerPresent: isObserverPresentInRoom(liveSession.roomId),
-        sessionEnded: false,
-        sessionType,
-      }),
+      classroomState: presentedState,
       permissions: {
-        role,
-        isHost: access.isHost,
-        isObserver: access.isObserver,
+        role: classroomRole,
+        actualRole: role,
+        isHost: Boolean(access.isHost),
+        isSuperHost: Boolean(access.isSuperHost),
+        canEndRoom: isTrainingRoom ? Boolean(access.isSuperHost) : Boolean(access.isHost),
+        isTrainingRoom,
+        isPracticeHost: Boolean(access.isPracticeHost),
+        practiceHostId: access.practiceHostId || '',
+        practiceHostName: access.practiceHostName || '',
+        isObserver: Boolean(access.isObserver),
         isChildParticipant: Boolean(childParticipant),
         ...(childParticipant ? {
-          studentId: effectiveUserId,
-          childName: participantName,
+          studentId: primaryActiveId,
+          activeStudentId: primaryActiveId,
+          childName: String(primaryActiveChild?.name || participantName),
           guardianId: String(req.user.id),
+          isSharedFamilyDevice: Boolean(useFamilyIdentity),
+          ...(sharedChildrenPayload ? { sharedChildren: sharedChildrenPayload } : {}),
         } : {}),
         displayName: participantName,
         canPublish,
@@ -755,7 +1770,7 @@ router.get('/sessions', verifyAccessToken, async (req, res) => {
         ? Teacher.findOne({ user: req.user.id }).select('_id').lean()
         : Promise.resolve(null),
       req.user.role === 'guardian'
-        ? Guardian.findOne({ user: req.user.id, isActive: true }).select('children.student children.permissions').lean()
+        ? Guardian.findOne({ user: req.user.id, isActive: { $ne: false } }).select('children.student children.permissions').lean()
         : Promise.resolve(null),
     ]);
 
@@ -929,12 +1944,16 @@ router.post('/sessions', verifyAccessToken, requireRole('teacher', 'admin'), asy
   }
 });
 
-router.get('/sessions/:roomId', verifyAccessToken, async (req, res) => {
+router.get('/sessions/:roomId', verifyLiveRoomAuth, async (req, res) => {
   try {
     const liveSession = await findLiveSessionByRoomOrSession(req.params.roomId);
     if (!liveSession) return res.status(404).json({ message: 'Session not found' });
 
-    const access = await getRoomAccess(liveSession, req.user, { allowEndedStateRead: true });
+    const access = await getRoomAccess(liveSession, req.user, {
+      allowEndedStateRead: true,
+      trainingRoomId: req.trainingRoomId || '',
+      inviteToken: extractRequestInvite(req),
+    });
     if (!access.allowed) {
       return res.status(403).json({ message: 'You are not assigned to this live session' });
     }
@@ -954,7 +1973,10 @@ router.delete('/sessions/:roomId', verifyAccessToken, requireRole('teacher', 'ad
   try {
     const { liveSession, access } = await canManageRoom(req.params.roomId, req.user);
     if (!liveSession) return res.status(404).json({ message: 'Session not found' });
-    if (!access?.allowed || !access?.isHost) return res.status(403).json({ message: 'Not authorized' });
+    const canDelete = liveSession.kind === 'teacher_training'
+      ? Boolean(access?.allowed && access?.isSuperHost)
+      : Boolean(access?.allowed && access?.isHost);
+    if (!canDelete) return res.status(403).json({ message: 'Not authorized' });
 
     const linkedSessionId = liveSession.session;
     const deletedRoomPath = `/live/${liveSession.roomId}`;
@@ -992,18 +2014,25 @@ async function endLiveSessionRoom(liveSession, actorUser = null, req = null, ses
   return nextState;
 }
 
-router.patch('/sessions/:roomId/live', verifyAccessToken, requireRole('teacher', 'admin'), async (req, res) => {
+router.patch('/sessions/:roomId/live', verifyLiveRoomAuth, requireRole('teacher', 'admin'), async (req, res) => {
   try {
     const wantsLive = Boolean(req.body.isLive);
     const { liveSession, access, notFound } = await resolveAuthorizedRoomForState(
       req.params.roomId,
       req.user,
-      { allowEndedStateRead: !wantsLive }
+      {
+        allowEndedStateRead: !wantsLive,
+        trainingRoomId: req.trainingRoomId || '',
+        inviteToken: extractRequestInvite(req),
+      }
     );
     if (notFound || !liveSession) return res.status(404).json({ message: 'Session not found' });
-    if (!access?.allowed || !access?.isHost) return res.status(403).json({ message: 'Not authorized' });
+    const canToggleLive = liveSession.kind === 'teacher_training'
+      ? Boolean(access?.allowed && access?.isSuperHost)
+      : Boolean(access?.allowed && access?.isHost);
+    if (!canToggleLive) return res.status(403).json({ message: 'Not authorized' });
 
-    const sessionType = access.bookedSession?.type || '';
+    const sessionType = liveSession.kind === 'teacher_training' ? 'group_circle' : (access.bookedSession?.type || '');
     if (!wantsLive && req.body.endSession !== false) {
       await endLiveSessionRoom(liveSession, req.user, req, sessionType);
     } else {
@@ -1034,19 +2063,26 @@ router.patch('/sessions/:roomId/live', verifyAccessToken, requireRole('teacher',
   }
 });
 
-router.post('/sessions/:roomId/end', verifyAccessToken, requireRole('teacher', 'admin'), async (req, res) => {
+router.post('/sessions/:roomId/end', verifyLiveRoomAuth, requireRole('teacher', 'admin'), async (req, res) => {
   try {
     const { liveSession, access, notFound } = await resolveAuthorizedRoomForState(
       req.params.roomId,
       req.user,
-      { allowEndedStateRead: true }
+      {
+        allowEndedStateRead: true,
+        trainingRoomId: req.trainingRoomId || '',
+        inviteToken: extractRequestInvite(req),
+      }
     );
     if (notFound || !liveSession) return res.status(404).json({ message: 'Session not found' });
-    if (!access?.allowed || !access?.isHost) {
+    const canEnd = liveSession.kind === 'teacher_training'
+      ? Boolean(access?.allowed && access?.isSuperHost)
+      : Boolean(access?.allowed && access?.isHost);
+    if (!canEnd) {
       return res.status(403).json({ message: 'Not authorized to end this live session' });
     }
 
-    const sessionType = access.bookedSession?.type || '';
+    const sessionType = liveSession.kind === 'teacher_training' ? 'group_circle' : (access.bookedSession?.type || '');
     const nextState = await endLiveSessionRoom(liveSession, req.user, req, sessionType);
     const sessionContext = await buildSessionContext(liveSession, access.bookedSession);
 
@@ -1176,7 +2212,8 @@ function evaluateClassroomModerationGate(
   user,
   { sessionType = '', allowEndedRead = false } = {}
 ) {
-  if (!user || access?.isHost || user.role !== 'student') {
+  const isTrainingLearner = Boolean(access?.isTrainingRoom && !access?.isHost && !access?.isSuperHost && !access?.isObserver);
+  if (!user || access?.isHost || (user.role !== 'student' && !isTrainingLearner)) {
     return { blocked: false };
   }
   const norm = normalizeClassroomState(rawState, { sessionType });
@@ -1276,6 +2313,7 @@ function didMediaOrTurnPolicyChange(prevRaw, nextRaw, sessionType = '') {
     prev.controls.cameraPolicy !== next.controls.cameraPolicy ||
     prev.controls.chatMode !== next.controls.chatMode ||
     prev.controls.sessionEnded !== next.controls.sessionEnded ||
+    prev.controls.practiceHostId !== next.controls.practiceHostId ||
     prevReciter !== nextReciter
   );
 }
@@ -1310,19 +2348,49 @@ function broadcastClassroomSseState(liveSession, nextState) {
     liveSession.endedAt || nextState?.controls?.sessionEnded
   );
   const observerPresent = isObserverPresentInRoom(liveSession.roomId);
+  const isTrainingRoom = liveSession.kind === 'teacher_training';
+  const practiceHostId = isTrainingRoom
+    ? String(nextState?.controls?.practiceHostId || liveSession.training?.practiceHostId || '')
+    : '';
+  const practiceHostName = isTrainingRoom
+    ? String(nextState?.controls?.practiceHostName || liveSession.training?.practiceHostName || '')
+    : '';
 
   for (const client of subs) {
     try {
+      const effectiveIsHost = isTrainingRoom
+        ? Boolean(client.isSuperHost || (practiceHostId && String(client.userId) === practiceHostId))
+        : Boolean(client.isHost);
+      const effectiveIsPracticeHost = Boolean(isTrainingRoom && !client.isSuperHost && practiceHostId && String(client.userId) === practiceHostId);
+      const effectiveViewerRole = isTrainingRoom
+        ? (effectiveIsHost ? (client.actualRole || client.role || 'teacher') : 'student')
+        : (client.role || '');
+
       const presented = presentClassroomState(nextState, {
-        isHost: client.isHost,
+        isHost: effectiveIsHost,
         isObserver: client.isObserver,
         viewerUserId: client.userId,
-        viewerRole: client.role || '',
+        viewerRole: effectiveViewerRole,
         observedChildIds: client.observedChildIds || [],
         observerPresent,
         sessionEnded,
         sessionType: client.sessionType || '',
       });
+      if (Array.isArray(client.sharedChildIds) && client.sharedChildIds.length >= 2) {
+        const union = computeUnionStudentCapabilities(nextState, client.sharedChildIds, {
+          sessionEnded,
+          sessionType: client.sessionType || '',
+        }).capabilities;
+        presented.capabilities = {
+          ...(presented.capabilities || {}),
+          canPublishMic: Boolean(union.canPublishMic),
+          canPublishCamera: Boolean(union.canPublishCamera),
+          canPublishData: Boolean(union.canPublishData),
+          canScreenShare: false,
+          isMutedByHost: Boolean(union.isMutedByHost),
+          isRemoved: Boolean(union.isRemoved),
+        };
+      }
       if (sessionEnded) {
         presented.controls = {
           ...(presented.controls || {}),
@@ -1332,14 +2400,59 @@ function broadcastClassroomSseState(liveSession, nextState) {
             (liveSession.endedAt ? new Date(liveSession.endedAt).getTime() : Date.now()),
         };
       }
+      const caps = presented.capabilities || {};
+      const trainingPermissions = isTrainingRoom
+        ? {
+            role: effectiveViewerRole,
+            actualRole: client.actualRole || client.role || 'teacher',
+            isHost: effectiveIsHost,
+            isSuperHost: Boolean(client.isSuperHost),
+            canEndRoom: Boolean(client.isSuperHost),
+            isTrainingRoom: true,
+            isPracticeHost: effectiveIsPracticeHost,
+            practiceHostId,
+            practiceHostName,
+            isObserver: Boolean(client.isObserver),
+            canPublishMic: Boolean(caps.canPublishMic),
+            canPublishCamera: Boolean(caps.canPublishCamera),
+            canScreenShare: Boolean(caps.canScreenShare),
+          }
+        : undefined;
+      const trainingRoster = isTrainingRoom && Array.isArray(liveSession.training?.participants)
+        ? liveSession.training.participants.map((p) => {
+            const displayName = String(p?.name || 'معلم متدرب').trim();
+            return {
+              id: `student:${p.user}`,
+              userId: String(p.user),
+              name: displayName,
+              avatar: displayName.charAt(0) || 'م',
+              teacherStatus: String(p?.teacherStatus || 'pending'),
+            };
+          })
+        : undefined;
       client.res.write(
         `event: classroom_state\ndata: ${JSON.stringify({
           roomId: liveSession.roomId,
           sessionEnded,
           classroomState: presented,
+          ...(trainingPermissions ? { permissions: trainingPermissions } : {}),
+          ...(trainingRoster ? {
+            sessionContext: {
+              sessionId: null,
+              kind: 'teacher_training',
+              sessionType: 'teacher_training',
+              isTrainingRoom: true,
+              practiceHostId,
+              practiceHostName,
+              teacherName: practiceHostName || 'مدير الأكاديمية',
+              title: liveSession.title || 'غرفة تدريب المعلمين الفورية',
+              subject: liveSession.subject || 'quran',
+              roster: trainingRoster,
+            },
+          } : {}),
         })}\n\n`
       );
-      if (!client.isHost && presented.capabilities?.isRemoved) {
+      if (!effectiveIsHost && presented.capabilities?.isRemoved) {
         subs.delete(client);
         try {
           client.res.end();
@@ -1393,58 +2506,86 @@ async function persistClassroomState(liveSession, nextState) {
  */
 async function allowGuardianAsChild(req, res, next) {
   if (req.user?.role !== 'guardian') return next();
+  const rawShared = req.query?.asStudents
+    || req.body?.asStudents
+    || req.get?.('X-Shared-Children')
+    || '';
+  const sharedIds = parseRequestedStudentIds(rawShared);
   const rawTarget = req.query?.asStudent
     || req.body?.asStudent
     || req.body?.studentId
-    || req.get('X-Child-Participant');
-  const studentId = String(rawTarget || '').trim();
-  if (!studentId) return next();
+    || req.get?.('X-Child-Participant');
+  const explicitTargetId = String(rawTarget || '').trim();
 
-  if (!mongoose.Types.ObjectId.isValid(studentId)) {
+  if (sharedIds.length === 0 && !explicitTargetId) return next();
+
+  if (sharedIds.length > 3) {
+    return res.status(400).json({
+      code: 'TOO_MANY_SHARED_STUDENTS',
+      message: 'يمكن دخول حتى 3 إخوة فقط من نفس الجهاز المشترك',
+    });
+  }
+
+  const idsToVerify = sharedIds.length > 0
+    ? [...new Set([...sharedIds, ...(explicitTargetId ? [explicitTargetId] : [])])]
+    : [explicitTargetId];
+
+  if (idsToVerify.some((sid) => !mongoose.Types.ObjectId.isValid(sid))) {
     return res.status(400).json({ code: 'INVALID_STUDENT_ID', message: 'معرّف الطفل غير صالح' });
   }
 
   try {
-    const guardianLinked = await Guardian.exists({
-      user: req.user.id,
-      isActive: true,
-      'children.student': studentId,
-    });
-    if (!guardianLinked) {
-      return res.status(403).json({
-        code: 'CHILD_NOT_LINKED',
-        message: 'هذا الطفل غير مرتبط بحساب ولي الأمر',
+    const verifiedChildren = [];
+    for (const sid of idsToVerify) {
+      const guardianLinked = await Guardian.exists({
+        user: req.user.id,
+        isActive: { $ne: false },
+        'children.student': sid,
       });
-    }
-    const child = await User.findOne({ _id: studentId, role: 'student', isActive: { $ne: false } })
-      .select('name age isManagedChild managedByGuardian')
-      .lean();
-    if (!child) {
-      return res.status(404).json({ code: 'CHILD_NOT_FOUND', message: 'ملف الطفل غير موجود' });
-    }
-    const age = Number(child.age);
-    const isMinor = child.isManagedChild === true
-      || (Number.isFinite(age) && age > 0 && age < 18);
-    if (!isMinor) {
-      return res.status(403).json({
-        code: 'CHILD_PARTICIPANT_ADULT_NOT_ALLOWED',
-        message: 'الدخول باسم الطالب مخصص للأبناء القُصّر فقط.',
-      });
-    }
-    if (child.managedByGuardian && String(child.managedByGuardian) !== String(req.user.id)) {
-      return res.status(403).json({
-        code: 'CHILD_NOT_LINKED',
-        message: 'هذا الطفل غير مرتبط بحساب ولي الأمر',
-      });
+      if (!guardianLinked) {
+        return res.status(403).json({
+          code: 'CHILD_NOT_LINKED',
+          message: 'هذا الطفل غير مرتبط بحساب ولي الأمر',
+        });
+      }
+      const child = await User.findOne({ _id: sid, role: 'student', isActive: { $ne: false } })
+        .select('name age isManagedChild managedByGuardian avatarPreset')
+        .lean();
+      if (!child) {
+        return res.status(404).json({ code: 'CHILD_NOT_FOUND', message: 'ملف الطفل غير موجود' });
+      }
+      if (!isMinorStudent(child)) {
+        return res.status(403).json({
+          code: 'CHILD_PARTICIPANT_ADULT_NOT_ALLOWED',
+          message: 'الدخول باسم الطالب مخصص للأبناء القُصّر فقط.',
+        });
+      }
+      if (child.managedByGuardian && String(child.managedByGuardian) !== String(req.user.id)) {
+        return res.status(403).json({
+          code: 'CHILD_NOT_LINKED',
+          message: 'هذا الطفل غير مرتبط بحساب ولي الأمر',
+        });
+      }
+      verifiedChildren.push(child);
     }
 
+    const activeChildId = explicitTargetId || sharedIds[0];
+    const activeChild = verifiedChildren.find((c) => String(c._id) === String(activeChildId))
+      || verifiedChildren[0];
+
     req.guardianUserId = String(req.user.id);
-    req.childParticipant = child;
+    req.childParticipant = activeChild;
+    if (sharedIds.length >= 2) {
+      req.sharedChildIds = sharedIds;
+      req.sharedChildParticipants = sharedIds
+        .map((sid) => verifiedChildren.find((c) => String(c._id) === String(sid)))
+        .filter(Boolean);
+    }
     req.user = {
       ...req.user,
-      id: String(child._id),
+      id: String(activeChild._id),
       role: 'student',
-      name: child.name,
+      name: activeChild.name,
     };
     return next();
   } catch {
@@ -1452,12 +2593,16 @@ async function allowGuardianAsChild(req, res, next) {
   }
 }
 
-router.get('/sessions/:roomId/stream', verifyAccessToken, allowGuardianAsChild, async (req, res) => {
+router.get('/sessions/:roomId/stream', verifyLiveRoomAuth, allowGuardianAsChild, async (req, res) => {
   try {
     const { liveSession, access, notFound } = await resolveAuthorizedRoomForState(
       req.params.roomId,
       req.user,
-      { allowEndedStateRead: true }
+      {
+        allowEndedStateRead: true,
+        trainingRoomId: req.trainingRoomId || '',
+        inviteToken: extractRequestInvite(req),
+      }
     );
     if (notFound) return res.status(404).json({ message: 'Session not found' });
     if (!access?.allowed) {
@@ -1470,13 +2615,44 @@ router.get('/sessions/:roomId/stream', verifyAccessToken, allowGuardianAsChild, 
         liveSession.classroomState?.controls?.sessionEnded ||
         access.bookedSession?.status === 'completed'
     );
-    const sessionType = access.bookedSession?.type || '';
-    const moderationGate = evaluateClassroomModerationGate(
-      liveSession.classroomState,
-      { ...access, sessionEnded },
-      req.user,
-      { sessionType, allowEndedRead: sessionEnded }
-    );
+    const isTrainingRoom = Boolean(access.isTrainingRoom || liveSession.kind === 'teacher_training');
+    const sessionType = isTrainingRoom ? 'group_circle' : (access.bookedSession?.type || '');
+    const viewerRole = isTrainingRoom ? (access.classroomRole || (access.isHost ? req.user.role : 'student')) : req.user.role;
+    const sharedChildIds = Array.isArray(req.sharedChildIds) && req.sharedChildIds.length >= 2
+      ? req.sharedChildIds
+      : [];
+    if (sharedChildIds.length >= 2 && access.bookedSession) {
+      for (const sid of sharedChildIds) {
+        if (!(await sessionIncludesStudent(access.bookedSession, sid))) {
+          return res.status(403).json({
+            code: 'CHILD_NOT_IN_SESSION',
+            message: 'أحد الأطفال غير مسجل في هذه الحصة',
+          });
+        }
+      }
+    }
+    const moderationGate = sharedChildIds.length >= 2
+      ? (() => {
+          const unionRes = computeUnionStudentCapabilities(liveSession.classroomState, sharedChildIds, {
+            sessionEnded,
+            sessionType,
+          });
+          if (unionRes.activeMemberIds.length === 0) {
+            return {
+              blocked: true,
+              status: 403,
+              code: 'STUDENT_REMOVED_FROM_ROOM',
+              message: 'تم إخراجك من هذه الحلقة بواسطة المعلم',
+            };
+          }
+          return { blocked: false };
+        })()
+      : evaluateClassroomModerationGate(
+          liveSession.classroomState,
+          { ...access, sessionEnded },
+          req.user,
+          { sessionType, allowEndedRead: sessionEnded }
+        );
     if (moderationGate.blocked) {
       return res.status(moderationGate.status).json({
         message: moderationGate.message,
@@ -1505,10 +2681,13 @@ router.get('/sessions/:roomId/stream', verifyAccessToken, allowGuardianAsChild, 
     const subEntry = {
       res,
       userId: String(req.user.id),
-      role: req.user.role,
+      role: viewerRole,
+      actualRole: req.user.role,
       isHost: Boolean(access.isHost),
+      isSuperHost: Boolean(access.isSuperHost),
       isObserver: Boolean(access.isObserver),
-      observedChildIds: access.observedChildIds || [],
+      observedChildIds: sharedChildIds.length >= 2 ? sharedChildIds : (access.observedChildIds || []),
+      sharedChildIds,
       sessionType,
     };
     subs.add(subEntry);
@@ -1522,12 +2701,27 @@ router.get('/sessions/:roomId/stream', verifyAccessToken, allowGuardianAsChild, 
       isHost: Boolean(access.isHost),
       isObserver: Boolean(access.isObserver),
       viewerUserId: req.user.id,
-      viewerRole: req.user.role,
-      observedChildIds: access.observedChildIds || [],
+      viewerRole,
+      observedChildIds: sharedChildIds.length >= 2 ? sharedChildIds : (access.observedChildIds || []),
       observerPresent: isObserverPresentInRoom(roomKey),
       sessionEnded,
       sessionType,
     });
+    if (sharedChildIds.length >= 2) {
+      const unionCaps = computeUnionStudentCapabilities(liveSession.classroomState, sharedChildIds, {
+        sessionEnded,
+        sessionType,
+      }).capabilities;
+      initialPresented.capabilities = {
+        ...(initialPresented.capabilities || {}),
+        canPublishMic: Boolean(unionCaps.canPublishMic),
+        canPublishCamera: Boolean(unionCaps.canPublishCamera),
+        canPublishData: Boolean(unionCaps.canPublishData),
+        canScreenShare: false,
+        isMutedByHost: Boolean(unionCaps.isMutedByHost),
+        isRemoved: Boolean(unionCaps.isRemoved),
+      };
+    }
     if (sessionEnded) {
       initialPresented.controls = {
         ...(initialPresented.controls || {}),
@@ -1538,12 +2732,31 @@ router.get('/sessions/:roomId/stream', verifyAccessToken, allowGuardianAsChild, 
       };
     }
     const sessionContext = await buildSessionContext(liveSession, access.bookedSession);
+    const initialCaps = initialPresented.capabilities || {};
+    const initialTrainingPerms = isTrainingRoom
+      ? {
+          role: viewerRole,
+          actualRole: req.user.role,
+          isHost: Boolean(access.isHost),
+          isSuperHost: Boolean(access.isSuperHost),
+          canEndRoom: Boolean(access.isSuperHost),
+          isTrainingRoom: true,
+          isPracticeHost: Boolean(access.isPracticeHost),
+          practiceHostId: access.practiceHostId || '',
+          practiceHostName: access.practiceHostName || '',
+          isObserver: Boolean(access.isObserver),
+          canPublishMic: Boolean(initialCaps.canPublishMic),
+          canPublishCamera: Boolean(initialCaps.canPublishCamera),
+          canScreenShare: Boolean(initialCaps.canScreenShare),
+        }
+      : undefined;
     res.write(
       `event: classroom_state\ndata: ${JSON.stringify({
         roomId: liveSession.roomId,
         sessionEnded,
         sessionContext,
         classroomState: initialPresented,
+        ...(initialTrainingPerms ? { permissions: initialTrainingPerms } : {}),
       })}\n\n`
     );
 
@@ -1577,12 +2790,16 @@ router.get('/sessions/:roomId/stream', verifyAccessToken, allowGuardianAsChild, 
   }
 });
 
-router.get('/sessions/:roomId/state', verifyAccessToken, allowGuardianAsChild, async (req, res) => {
+router.get('/sessions/:roomId/state', verifyLiveRoomAuth, allowGuardianAsChild, async (req, res) => {
   try {
     const { liveSession, access, notFound } = await resolveAuthorizedRoomForState(
       req.params.roomId,
       req.user,
-      { allowEndedStateRead: true }
+      {
+        allowEndedStateRead: true,
+        trainingRoomId: req.trainingRoomId || '',
+        inviteToken: extractRequestInvite(req),
+      }
     );
     if (notFound) return res.status(404).json({ message: 'Session not found' });
     if (!access?.allowed) {
@@ -1595,13 +2812,44 @@ router.get('/sessions/:roomId/state', verifyAccessToken, allowGuardianAsChild, a
       liveSession.classroomState?.controls?.sessionEnded ||
       access.bookedSession?.status === 'completed'
     );
-    const sessionType = access.bookedSession?.type || '';
-    const moderationGate = evaluateClassroomModerationGate(
-      liveSession.classroomState,
-      { ...access, sessionEnded },
-      req.user,
-      { sessionType, allowEndedRead: sessionEnded }
-    );
+    const isTrainingRoom = Boolean(access.isTrainingRoom || liveSession.kind === 'teacher_training');
+    const sessionType = isTrainingRoom ? 'group_circle' : (access.bookedSession?.type || '');
+    const viewerRole = isTrainingRoom ? (access.classroomRole || (access.isHost ? req.user.role : 'student')) : req.user.role;
+    const sharedChildIds = Array.isArray(req.sharedChildIds) && req.sharedChildIds.length >= 2
+      ? req.sharedChildIds
+      : [];
+    if (sharedChildIds.length >= 2 && access.bookedSession) {
+      for (const sid of sharedChildIds) {
+        if (!(await sessionIncludesStudent(access.bookedSession, sid))) {
+          return res.status(403).json({
+            code: 'CHILD_NOT_IN_SESSION',
+            message: 'أحد الأطفال غير مسجل في هذه الحصة',
+          });
+        }
+      }
+    }
+    const moderationGate = sharedChildIds.length >= 2
+      ? (() => {
+          const unionRes = computeUnionStudentCapabilities(liveSession.classroomState, sharedChildIds, {
+            sessionEnded,
+            sessionType,
+          });
+          if (unionRes.activeMemberIds.length === 0) {
+            return {
+              blocked: true,
+              status: 403,
+              code: 'STUDENT_REMOVED_FROM_ROOM',
+              message: 'تم إخراجك من هذه الحلقة بواسطة المعلم',
+            };
+          }
+          return { blocked: false };
+        })()
+      : evaluateClassroomModerationGate(
+          liveSession.classroomState,
+          { ...access, sessionEnded },
+          req.user,
+          { sessionType, allowEndedRead: sessionEnded }
+        );
     if (moderationGate.blocked) {
       return res.status(moderationGate.status).json({
         message: moderationGate.message,
@@ -1620,12 +2868,27 @@ router.get('/sessions/:roomId/state', verifyAccessToken, allowGuardianAsChild, a
       isHost: Boolean(access.isHost),
       isObserver: Boolean(access.isObserver),
       viewerUserId: req.user.id,
-      viewerRole: req.user.role,
-      observedChildIds: access.observedChildIds || [],
+      viewerRole,
+      observedChildIds: sharedChildIds.length >= 2 ? sharedChildIds : (access.observedChildIds || []),
       observerPresent: isObserverPresentInRoom(liveSession.roomId),
       sessionEnded,
       sessionType,
     });
+    if (sharedChildIds.length >= 2) {
+      const unionCaps = computeUnionStudentCapabilities(liveSession.classroomState, sharedChildIds, {
+        sessionEnded,
+        sessionType,
+      }).capabilities;
+      presentedState.capabilities = {
+        ...(presentedState.capabilities || {}),
+        canPublishMic: Boolean(unionCaps.canPublishMic),
+        canPublishCamera: Boolean(unionCaps.canPublishCamera),
+        canPublishData: Boolean(unionCaps.canPublishData),
+        canScreenShare: false,
+        isMutedByHost: Boolean(unionCaps.isMutedByHost),
+        isRemoved: Boolean(unionCaps.isRemoved),
+      };
+    }
     if (sessionEnded) {
       presentedState.controls = {
         ...(presentedState.controls || {}),
@@ -1640,6 +2903,14 @@ router.get('/sessions/:roomId/state', verifyAccessToken, allowGuardianAsChild, a
       !sessionEnded &&
       Boolean(caps.canPublishMic || caps.canPublishCamera || caps.canScreenShare);
 
+    const sharedChildrenPayload = Array.isArray(req.sharedChildParticipants) && req.sharedChildParticipants.length >= 2
+      ? req.sharedChildParticipants.map((c) => ({
+          id: String(c._id),
+          name: String(c.name || '').trim(),
+          avatarPreset: String(c.avatarPreset || ''),
+        }))
+      : undefined;
+
     const sessionContext = await buildSessionContext(liveSession, access.bookedSession);
     return res.json({
       roomId: liveSession.roomId,
@@ -1647,9 +2918,25 @@ router.get('/sessions/:roomId/state', verifyAccessToken, allowGuardianAsChild, a
       canManage: Boolean(access.isHost),
       isObserver: Boolean(access.isObserver),
       permissions: {
-        role: req.user.role,
+        role: viewerRole,
+        actualRole: req.user.role,
         isHost: Boolean(access.isHost),
+        isSuperHost: Boolean(access.isSuperHost),
+        canEndRoom: isTrainingRoom ? Boolean(access.isSuperHost) : Boolean(access.isHost),
+        isTrainingRoom,
+        isPracticeHost: Boolean(access.isPracticeHost),
+        practiceHostId: access.practiceHostId || '',
+        practiceHostName: access.practiceHostName || '',
         isObserver: Boolean(access.isObserver),
+        ...(req.childParticipant ? {
+          isChildParticipant: true,
+          studentId: String(req.childParticipant._id),
+          activeStudentId: String(req.childParticipant._id),
+          childName: req.childParticipant.name,
+          displayName: req.childParticipant.name,
+          isSharedFamilyDevice: Boolean(sharedChildrenPayload),
+          ...(sharedChildrenPayload ? { sharedChildren: sharedChildrenPayload } : {}),
+        } : {}),
         canPublish,
         canPublishMic: Boolean(caps.canPublishMic),
         canPublishCamera: Boolean(caps.canPublishCamera),
@@ -1663,18 +2950,28 @@ router.get('/sessions/:roomId/state', verifyAccessToken, allowGuardianAsChild, a
   }
 });
 
-router.patch('/sessions/:roomId/state', verifyAccessToken, requireRole('teacher', 'admin'), async (req, res) => {
+router.patch('/sessions/:roomId/state', verifyLiveRoomAuth, requireRole('teacher', 'admin'), async (req, res) => {
   return withRoomStateLock(req.params.roomId, async () => {
     try {
-      const { liveSession, access, notFound } = await resolveAuthorizedRoomForState(req.params.roomId, req.user);
+      const { liveSession, access, notFound } = await resolveAuthorizedRoomForState(req.params.roomId, req.user, {
+        trainingRoomId: req.trainingRoomId || '',
+        inviteToken: extractRequestInvite(req),
+      });
       if (notFound) return res.status(404).json({ message: 'Session not found' });
       if (!access?.allowed || !access?.isHost) {
         return res.status(403).json({ message: 'Not authorized to manage classroom state' });
       }
 
-      const sessionType = access.bookedSession?.type || '';
+      const isTrainingRoom = Boolean(access.isTrainingRoom || liveSession.kind === 'teacher_training');
+      const sessionType = isTrainingRoom ? 'group_circle' : (access.bookedSession?.type || '');
       const prevState = liveSession.classroomState;
-      const nextState = applyHostStatePatch(prevState, req.body || {}, { sessionType });
+      const sanitizedPatch = { ...(req.body || {}) };
+      if (isTrainingRoom && !access.isSuperHost && sanitizedPatch.controls && typeof sanitizedPatch.controls === 'object') {
+        // Delegated practiceHost cannot end the training room via PATCH /state
+        delete sanitizedPatch.controls.sessionEnded;
+        delete sanitizedPatch.controls.endedAtMs;
+      }
+      const nextState = applyHostStatePatch(prevState, sanitizedPatch, { sessionType });
       const auditEvents = diffClassroomAuditEvents(prevState, nextState, { sessionType });
       const shouldEnforceSfu = didMediaOrTurnPolicyChange(prevState, nextState, sessionType);
 
@@ -1703,12 +3000,15 @@ router.patch('/sessions/:roomId/state', verifyAccessToken, requireRole('teacher'
 
 router.post(
   ['/sessions/:roomId/participants/:studentId/mute', '/sessions/:roomId/participant/:studentId/mute'],
-  verifyAccessToken,
+  verifyLiveRoomAuth,
   requireRole('teacher', 'admin'),
   async (req, res) => {
     return withRoomStateLock(req.params.roomId, async () => {
       try {
-        const { liveSession, access, notFound } = await resolveAuthorizedRoomForState(req.params.roomId, req.user);
+        const { liveSession, access, notFound } = await resolveAuthorizedRoomForState(req.params.roomId, req.user, {
+          trainingRoomId: req.trainingRoomId || '',
+          inviteToken: extractRequestInvite(req),
+        });
         if (notFound || !liveSession) return res.status(404).json({ message: 'Session not found' });
         if (!access?.allowed || !access?.isHost) {
           return res.status(403).json({ message: 'Not authorized to moderate classroom participants' });
@@ -1718,11 +3018,20 @@ router.post(
         if (!cleanStudentId) {
           return res.status(400).json({ message: 'معرّف الطالب مطلوب' });
         }
+        if (liveSession.kind === 'teacher_training') {
+          if (cleanStudentId === String(req.user.id) || cleanStudentId === String(liveSession.createdBy)) {
+            return res.status(403).json({ message: 'لا يمكن كتم مدير غرفة التدريب' });
+          }
+          const inTraining = (liveSession.training?.participants || []).some((p) => String(p.user) === cleanStudentId);
+          if (!inTraining) {
+            return res.status(404).json({ message: 'المتدرب غير مسجل في هذه الغرفة' });
+          }
+        }
         if (access.bookedSession && !(await sessionIncludesStudent(access.bookedSession, cleanStudentId))) {
           return res.status(404).json({ message: 'الطالب غير مسجل في هذه الحلقة' });
         }
 
-        const sessionType = access.bookedSession?.type || '';
+        const sessionType = liveSession.kind === 'teacher_training' ? 'group_circle' : (access.bookedSession?.type || '');
         const muted = req.body?.muted !== undefined ? Boolean(req.body.muted) : true;
         const prevNorm = normalizeClassroomState(liveSession.classroomState, { sessionType });
         const wasMuted = prevNorm.moderation.mutedStudentIds.includes(cleanStudentId);
@@ -1753,35 +3062,55 @@ router.post(
 
         const roomService = getLiveKitRoomService();
         if (muted && roomService && typeof roomService.mutePublishedTrack === 'function') {
-          let tracks = [];
-          if (typeof roomService.getParticipant === 'function') {
-            const pInfo = await withSfuTimeout(
-              roomService.getParticipant(String(liveSession.roomId), `student:${cleanStudentId}`),
-              1200
-            );
-            tracks = Array.isArray(pInfo?.tracks) ? pInfo.tracks : [];
+          const muteTargets = [`student:${cleanStudentId}`];
+          if (typeof roomService.listParticipants === 'function') {
+            const sfuList = await withSfuTimeout(roomService.listParticipants(String(liveSession.roomId)), 1200);
+            for (const p of Array.isArray(sfuList) ? sfuList : []) {
+              const rawId = String(p?.identity || '').trim();
+              if (!rawId.startsWith('family:')) continue;
+              const members = parseFamilyIdentityMembers(rawId);
+              if (!members.includes(cleanStudentId)) continue;
+              const famCaps = resolveSfuIdentityCapabilities(outcome.state, rawId, {
+                sessionEnded: false,
+                sessionType,
+              });
+              // Only mute the shared device track if NO remaining sibling is allowed to speak.
+              if (!famCaps?.capabilities?.canPublishMic) {
+                muteTargets.push(rawId);
+              }
+            }
           }
-          const audioTracks = tracks.filter(
-            (t) =>
-              t?.sid &&
-              (t.source === TrackSource.MICROPHONE ||
-                t.source === 'MICROPHONE' ||
-                t.type === 0 ||
-                t.type === 'AUDIO')
-          );
-          await Promise.all(
-            audioTracks.map((t) =>
-              withSfuTimeout(
-                roomService.mutePublishedTrack(
-                  String(liveSession.roomId),
-                  `student:${cleanStudentId}`,
-                  t.sid,
-                  true
-                ),
+          for (const targetIdentity of muteTargets) {
+            let tracks = [];
+            if (typeof roomService.getParticipant === 'function') {
+              const pInfo = await withSfuTimeout(
+                roomService.getParticipant(String(liveSession.roomId), targetIdentity),
                 1200
+              );
+              tracks = Array.isArray(pInfo?.tracks) ? pInfo.tracks : [];
+            }
+            const audioTracks = tracks.filter(
+              (t) =>
+                t?.sid &&
+                (t.source === TrackSource.MICROPHONE ||
+                  t.source === 'MICROPHONE' ||
+                  t.type === 0 ||
+                  t.type === 'AUDIO')
+            );
+            await Promise.all(
+              audioTracks.map((t) =>
+                withSfuTimeout(
+                  roomService.mutePublishedTrack(
+                    String(liveSession.roomId),
+                    targetIdentity,
+                    t.sid,
+                    true
+                  ),
+                  1200
+                )
               )
-            )
-          );
+            );
+          }
         }
         await enforceRoomMediaPolicy(liveSession, outcome.state, access.bookedSession);
 
@@ -1807,14 +3136,20 @@ router.post(
 
 router.post(
   ['/sessions/:roomId/participants/:studentId/remove', '/sessions/:roomId/participant/:studentId/remove'],
-  verifyAccessToken,
+  verifyLiveRoomAuth,
   requireRole('teacher', 'admin'),
   async (req, res) => {
     return withRoomStateLock(req.params.roomId, async () => {
       try {
-        const { liveSession, access, notFound } = await resolveAuthorizedRoomForState(req.params.roomId, req.user);
+        const { liveSession, access, notFound } = await resolveAuthorizedRoomForState(req.params.roomId, req.user, {
+          trainingRoomId: req.trainingRoomId || '',
+          inviteToken: extractRequestInvite(req),
+        });
         if (notFound || !liveSession) return res.status(404).json({ message: 'Session not found' });
-        if (!access?.allowed || !access?.isHost) {
+        const canRemove = liveSession.kind === 'teacher_training'
+          ? Boolean(access?.allowed && access?.isSuperHost)
+          : Boolean(access?.allowed && access?.isHost);
+        if (!canRemove) {
           return res.status(403).json({ message: 'Not authorized to remove classroom participants' });
         }
 
@@ -1822,11 +3157,20 @@ router.post(
         if (!cleanStudentId) {
           return res.status(400).json({ message: 'معرّف الطالب مطلوب' });
         }
+        if (liveSession.kind === 'teacher_training') {
+          if (cleanStudentId === String(req.user.id) || cleanStudentId === String(liveSession.createdBy)) {
+            return res.status(403).json({ message: 'لا يمكن إخراج مدير غرفة التدريب' });
+          }
+          const inTraining = (liveSession.training?.participants || []).some((p) => String(p.user) === cleanStudentId);
+          if (!inTraining) {
+            return res.status(404).json({ message: 'المتدرب غير مسجل في هذه الغرفة' });
+          }
+        }
         if (access.bookedSession && !(await sessionIncludesStudent(access.bookedSession, cleanStudentId))) {
           return res.status(404).json({ message: 'الطالب غير مسجل في هذه الحلقة' });
         }
 
-        const sessionType = access.bookedSession?.type || '';
+        const sessionType = liveSession.kind === 'teacher_training' ? 'group_circle' : (access.bookedSession?.type || '');
         const restore = Boolean(req.body?.restore);
         const prevNorm = normalizeClassroomState(liveSession.classroomState, { sessionType });
         const wasRemoved = prevNorm.moderation.removedStudentIds.includes(cleanStudentId);
@@ -1866,6 +3210,31 @@ router.post(
             roomService.removeParticipant(String(liveSession.roomId), `student:${cleanStudentId}`),
             1400
           );
+          let hasActiveSiblingOnFamilyDevice = false;
+          if (typeof roomService.listParticipants === 'function') {
+            const sfuList = await withSfuTimeout(roomService.listParticipants(String(liveSession.roomId)), 1200);
+            for (const p of Array.isArray(sfuList) ? sfuList : []) {
+              const rawId = String(p?.identity || '').trim();
+              if (!rawId.startsWith('family:')) continue;
+              const members = parseFamilyIdentityMembers(rawId);
+              if (!members.includes(cleanStudentId)) continue;
+              const famInfo = resolveSfuIdentityCapabilities(nextState, rawId, {
+                sessionEnded: false,
+                sessionType,
+              });
+              if (!famInfo || famInfo.activeMemberIds.length === 0) {
+                await withSfuTimeout(
+                  roomService.removeParticipant(String(liveSession.roomId), rawId),
+                  1400
+                );
+              } else {
+                hasActiveSiblingOnFamilyDevice = true;
+              }
+            }
+          }
+          if (hasActiveSiblingOnFamilyDevice) {
+            await enforceRoomMediaPolicy(liveSession, nextState, access.bookedSession);
+          }
         } else if (restore) {
           await enforceRoomMediaPolicy(liveSession, nextState, access.bookedSession);
         }
@@ -1907,16 +3276,76 @@ router.get('/sessions/:roomId/audit', verifyAccessToken, requireRole('admin'), a
   }
 });
 
-router.post('/sessions/:roomId/game-answer', verifyAccessToken, allowGuardianAsChild, requireRole('student'), async (req, res) => {
+async function resolveValidatedSharedChildrenForAction(req, access) {
+  const sharedChildIds = !access?.isHost && Array.isArray(req.sharedChildIds) && req.sharedChildIds.length >= 2
+    ? req.sharedChildIds
+    : [];
+  if (sharedChildIds.length >= 2 && access?.bookedSession) {
+    for (const sid of sharedChildIds) {
+      if (!(await sessionIncludesStudent(access.bookedSession, sid))) {
+        return {
+          ok: false,
+          status: 403,
+          code: 'CHILD_NOT_IN_SESSION',
+          message: 'أحد الأطفال غير مسجل في هذه الحصة',
+        };
+      }
+    }
+  }
+  return { ok: true, sharedChildIds };
+}
+
+function presentActionClassroomState(state, {
+  req,
+  liveSession,
+  sharedChildIds = [],
+  sessionType = '',
+  isHost = false,
+  observerPresent = false,
+}) {
+  const presented = presentClassroomState(state, {
+    isHost,
+    viewerUserId: req.user.id,
+    viewerRole: isHost ? req.user.role : 'student',
+    ...(observerPresent ? { observerPresent: true } : {}),
+    sessionType,
+  });
+  if (!isHost && sharedChildIds.length >= 2) {
+    const sessionEnded = Boolean(liveSession?.endedAt || state?.controls?.sessionEnded);
+    const unionCaps = computeUnionStudentCapabilities(state, sharedChildIds, {
+      sessionEnded,
+      sessionType,
+    }).capabilities;
+    presented.capabilities = {
+      ...(presented.capabilities || {}),
+      canPublishMic: Boolean(unionCaps.canPublishMic),
+      canPublishCamera: Boolean(unionCaps.canPublishCamera),
+      canPublishData: Boolean(unionCaps.canPublishData),
+      canScreenShare: false,
+      isMutedByHost: Boolean(unionCaps.isMutedByHost),
+      isRemoved: Boolean(unionCaps.isRemoved),
+    };
+  }
+  return presented;
+}
+
+router.post('/sessions/:roomId/game-answer', verifyLiveRoomAuth, allowGuardianAsChild, requireRole('student', 'teacher', 'admin'), async (req, res) => {
   return withRoomStateLock(req.params.roomId, async () => {
     try {
-      const { liveSession, access, notFound } = await resolveAuthorizedRoomForState(req.params.roomId, req.user);
+      const { liveSession, access, notFound } = await resolveAuthorizedRoomForState(req.params.roomId, req.user, {
+        trainingRoomId: req.trainingRoomId || '',
+        inviteToken: extractRequestInvite(req),
+      });
       if (notFound) return res.status(404).json({ message: 'Session not found' });
-      if (!access?.allowed || access?.isObserver) {
+      if (!canPerformLearnerSandboxAction(liveSession, access, req.user)) {
         return res.status(403).json({ message: 'You are not assigned as an active learner in this session' });
       }
+      const sharedCheck = await resolveValidatedSharedChildrenForAction(req, access);
+      if (!sharedCheck.ok) {
+        return res.status(sharedCheck.status).json({ code: sharedCheck.code, message: sharedCheck.message });
+      }
 
-      const sessionType = access.bookedSession?.type || '';
+      const sessionType = liveSession.kind === 'teacher_training' ? 'group_circle' : (access.bookedSession?.type || '');
       const moderationGate = evaluateClassroomModerationGate(liveSession.classroomState, access, req.user, {
         sessionType,
       });
@@ -1947,11 +3376,12 @@ router.post('/sessions/:roomId/game-answer', verifyAccessToken, allowGuardianAsC
 
       return res.status(201).json({
         submission: outcome.submission,
-        classroomState: presentClassroomState(outcome.state, {
-          isHost: false,
-          viewerUserId: req.user.id,
-          viewerRole: 'student',
+        classroomState: presentActionClassroomState(outcome.state, {
+          req,
+          liveSession,
+          sharedChildIds: sharedCheck.sharedChildIds,
           sessionType,
+          isHost: false,
         }),
       });
     } catch {
@@ -1960,16 +3390,23 @@ router.post('/sessions/:roomId/game-answer', verifyAccessToken, allowGuardianAsC
   });
 });
 
-router.post('/sessions/:roomId/listener-bell', verifyAccessToken, allowGuardianAsChild, requireRole('student'), async (req, res) => {
+router.post('/sessions/:roomId/listener-bell', verifyLiveRoomAuth, allowGuardianAsChild, requireRole('student', 'teacher', 'admin'), async (req, res) => {
   return withRoomStateLock(req.params.roomId, async () => {
     try {
-      const { liveSession, access, notFound } = await resolveAuthorizedRoomForState(req.params.roomId, req.user);
+      const { liveSession, access, notFound } = await resolveAuthorizedRoomForState(req.params.roomId, req.user, {
+        trainingRoomId: req.trainingRoomId || '',
+        inviteToken: extractRequestInvite(req),
+      });
       if (notFound) return res.status(404).json({ message: 'Session not found' });
-      if (!access?.allowed || access?.isObserver) {
+      if (!canPerformLearnerSandboxAction(liveSession, access, req.user)) {
         return res.status(403).json({ message: 'You are not assigned as an active learner in this session' });
       }
+      const sharedCheck = await resolveValidatedSharedChildrenForAction(req, access);
+      if (!sharedCheck.ok) {
+        return res.status(sharedCheck.status).json({ code: sharedCheck.code, message: sharedCheck.message });
+      }
 
-      const sessionType = access.bookedSession?.type || '';
+      const sessionType = liveSession.kind === 'teacher_training' ? 'group_circle' : (access.bookedSession?.type || '');
       const moderationGate = evaluateClassroomModerationGate(liveSession.classroomState, access, req.user, {
         sessionType,
       });
@@ -2001,11 +3438,12 @@ router.post('/sessions/:roomId/listener-bell', verifyAccessToken, allowGuardianA
 
       return res.status(201).json({
         alert: outcome.alert,
-        classroomState: presentClassroomState(outcome.state, {
-          isHost: false,
-          viewerUserId: req.user.id,
-          viewerRole: 'student',
+        classroomState: presentActionClassroomState(outcome.state, {
+          req,
+          liveSession,
+          sharedChildIds: sharedCheck.sharedChildIds,
           sessionType,
+          isHost: false,
         }),
       });
     } catch {
@@ -2014,16 +3452,23 @@ router.post('/sessions/:roomId/listener-bell', verifyAccessToken, allowGuardianA
   });
 });
 
-router.post('/sessions/:roomId/whiteboard-action', verifyAccessToken, allowGuardianAsChild, requireRole('student'), async (req, res) => {
+router.post('/sessions/:roomId/whiteboard-action', verifyLiveRoomAuth, allowGuardianAsChild, requireRole('student', 'teacher', 'admin'), async (req, res) => {
   return withRoomStateLock(req.params.roomId, async () => {
     try {
-      const { liveSession, access, notFound } = await resolveAuthorizedRoomForState(req.params.roomId, req.user);
+      const { liveSession, access, notFound } = await resolveAuthorizedRoomForState(req.params.roomId, req.user, {
+        trainingRoomId: req.trainingRoomId || '',
+        inviteToken: extractRequestInvite(req),
+      });
       if (notFound) return res.status(404).json({ message: 'Session not found' });
-      if (!access?.allowed || access?.isObserver) {
+      if (!canPerformLearnerSandboxAction(liveSession, access, req.user)) {
         return res.status(403).json({ message: 'You are not assigned as an active learner in this session' });
       }
+      const sharedCheck = await resolveValidatedSharedChildrenForAction(req, access);
+      if (!sharedCheck.ok) {
+        return res.status(sharedCheck.status).json({ code: sharedCheck.code, message: sharedCheck.message });
+      }
 
-      const sessionType = access.bookedSession?.type || '';
+      const sessionType = liveSession.kind === 'teacher_training' ? 'group_circle' : (access.bookedSession?.type || '');
       const moderationGate = evaluateClassroomModerationGate(liveSession.classroomState, access, req.user, {
         sessionType,
       });
@@ -2053,11 +3498,12 @@ router.post('/sessions/:roomId/whiteboard-action', verifyAccessToken, allowGuard
       await persistClassroomState(liveSession, outcome.state);
 
       return res.status(201).json({
-        classroomState: presentClassroomState(outcome.state, {
-          isHost: false,
-          viewerUserId: req.user.id,
-          viewerRole: 'student',
+        classroomState: presentActionClassroomState(outcome.state, {
+          req,
+          liveSession,
+          sharedChildIds: sharedCheck.sharedChildIds,
           sessionType,
+          isHost: false,
         }),
       });
     } catch {
@@ -2066,16 +3512,23 @@ router.post('/sessions/:roomId/whiteboard-action', verifyAccessToken, allowGuard
   });
 });
 
-router.post('/sessions/:roomId/student-pointer', verifyAccessToken, allowGuardianAsChild, requireRole('student'), async (req, res) => {
+router.post('/sessions/:roomId/student-pointer', verifyLiveRoomAuth, allowGuardianAsChild, requireRole('student', 'teacher', 'admin'), async (req, res) => {
   return withRoomStateLock(req.params.roomId, async () => {
     try {
-      const { liveSession, access, notFound } = await resolveAuthorizedRoomForState(req.params.roomId, req.user);
+      const { liveSession, access, notFound } = await resolveAuthorizedRoomForState(req.params.roomId, req.user, {
+        trainingRoomId: req.trainingRoomId || '',
+        inviteToken: extractRequestInvite(req),
+      });
       if (notFound) return res.status(404).json({ message: 'Session not found' });
-      if (!access?.allowed || access?.isObserver) {
+      if (!canPerformLearnerSandboxAction(liveSession, access, req.user)) {
         return res.status(403).json({ message: 'You are not assigned as an active learner in this session' });
       }
+      const sharedCheck = await resolveValidatedSharedChildrenForAction(req, access);
+      if (!sharedCheck.ok) {
+        return res.status(sharedCheck.status).json({ code: sharedCheck.code, message: sharedCheck.message });
+      }
 
-      const sessionType = access.bookedSession?.type || '';
+      const sessionType = liveSession.kind === 'teacher_training' ? 'group_circle' : (access.bookedSession?.type || '');
       const moderationGate = evaluateClassroomModerationGate(liveSession.classroomState, access, req.user, {
         sessionType,
       });
@@ -2105,11 +3558,12 @@ router.post('/sessions/:roomId/student-pointer', verifyAccessToken, allowGuardia
       await persistClassroomState(liveSession, outcome.state);
 
       return res.status(201).json({
-        classroomState: presentClassroomState(outcome.state, {
-          isHost: false,
-          viewerUserId: req.user.id,
-          viewerRole: 'student',
+        classroomState: presentActionClassroomState(outcome.state, {
+          req,
+          liveSession,
+          sharedChildIds: sharedCheck.sharedChildIds,
           sessionType,
+          isHost: false,
         }),
       });
     } catch {
@@ -2118,16 +3572,23 @@ router.post('/sessions/:roomId/student-pointer', verifyAccessToken, allowGuardia
   });
 });
 
-router.post('/sessions/:roomId/hand-raise', verifyAccessToken, allowGuardianAsChild, requireRole('student'), async (req, res) => {
+router.post('/sessions/:roomId/hand-raise', verifyLiveRoomAuth, allowGuardianAsChild, requireRole('student', 'teacher', 'admin'), async (req, res) => {
   return withRoomStateLock(req.params.roomId, async () => {
     try {
-      const { liveSession, access, notFound } = await resolveAuthorizedRoomForState(req.params.roomId, req.user);
+      const { liveSession, access, notFound } = await resolveAuthorizedRoomForState(req.params.roomId, req.user, {
+        trainingRoomId: req.trainingRoomId || '',
+        inviteToken: extractRequestInvite(req),
+      });
       if (notFound) return res.status(404).json({ message: 'Session not found' });
-      if (!access?.allowed || access?.isObserver) {
+      if (!canPerformLearnerSandboxAction(liveSession, access, req.user)) {
         return res.status(403).json({ message: 'You are not assigned as an active learner in this session' });
       }
+      const sharedCheck = await resolveValidatedSharedChildrenForAction(req, access);
+      if (!sharedCheck.ok) {
+        return res.status(sharedCheck.status).json({ code: sharedCheck.code, message: sharedCheck.message });
+      }
 
-      const sessionType = access.bookedSession?.type || '';
+      const sessionType = liveSession.kind === 'teacher_training' ? 'group_circle' : (access.bookedSession?.type || '');
       const moderationGate = evaluateClassroomModerationGate(liveSession.classroomState, access, req.user, {
         sessionType,
       });
@@ -2162,11 +3623,12 @@ router.post('/sessions/:roomId/hand-raise', verifyAccessToken, allowGuardianAsCh
         inQueue: outcome.inQueue,
         queuePosition: outcome.queuePosition,
         alreadyReciting: Boolean(outcome.alreadyReciting),
-        classroomState: presentClassroomState(outcome.state, {
-          isHost: false,
-          viewerUserId: req.user.id,
-          viewerRole: 'student',
+        classroomState: presentActionClassroomState(outcome.state, {
+          req,
+          liveSession,
+          sharedChildIds: sharedCheck.sharedChildIds,
           sessionType,
+          isHost: false,
         }),
       });
     } catch {
@@ -2175,16 +3637,23 @@ router.post('/sessions/:roomId/hand-raise', verifyAccessToken, allowGuardianAsCh
   });
 });
 
-router.post('/sessions/:roomId/chat', verifyAccessToken, allowGuardianAsChild, requireRole('student', 'teacher', 'admin'), async (req, res) => {
+router.post('/sessions/:roomId/chat', verifyLiveRoomAuth, allowGuardianAsChild, requireRole('student', 'teacher', 'admin'), async (req, res) => {
   return withRoomStateLock(req.params.roomId, async () => {
     try {
-      const { liveSession, access, notFound } = await resolveAuthorizedRoomForState(req.params.roomId, req.user);
+      const { liveSession, access, notFound } = await resolveAuthorizedRoomForState(req.params.roomId, req.user, {
+        trainingRoomId: req.trainingRoomId || '',
+        inviteToken: extractRequestInvite(req),
+      });
       if (notFound) return res.status(404).json({ message: 'Session not found' });
       if (!access?.allowed || access?.isObserver) {
         return res.status(403).json({ message: 'You are not authorized to send chat messages in this session' });
       }
+      const sharedCheck = await resolveValidatedSharedChildrenForAction(req, access);
+      if (!sharedCheck.ok) {
+        return res.status(sharedCheck.status).json({ code: sharedCheck.code, message: sharedCheck.message });
+      }
 
-      const sessionType = access.bookedSession?.type || '';
+      const sessionType = liveSession.kind === 'teacher_training' ? 'group_circle' : (access.bookedSession?.type || '');
       const moderationGate = evaluateClassroomModerationGate(liveSession.classroomState, access, req.user, {
         sessionType,
       });
@@ -2221,12 +3690,13 @@ router.post('/sessions/:roomId/chat', verifyAccessToken, allowGuardianAsChild, r
 
       return res.status(201).json({
         messageItem: outcome.messageItem,
-        classroomState: presentClassroomState(outcome.state, {
-          isHost: Boolean(access.isHost),
-          viewerUserId: req.user.id,
-          viewerRole: req.user.role,
-          observerPresent: isObserverPresentInRoom(liveSession.roomId),
+        classroomState: presentActionClassroomState(outcome.state, {
+          req,
+          liveSession,
+          sharedChildIds: sharedCheck.sharedChildIds,
           sessionType,
+          isHost: Boolean(access.isHost),
+          observerPresent: isObserverPresentInRoom(liveSession.roomId),
         }),
       });
     } catch {
@@ -2246,5 +3716,7 @@ router.__resetClassroomRuntimeStateForTests = () => {
 };
 
 module.exports = router;
+module.exports.resolveSfuIdentityCapabilities = resolveSfuIdentityCapabilities;
+module.exports.__enforceRoomMediaPolicyForTests = enforceRoomMediaPolicy;
 module.exports.__resolveGuardianChildParticipantForTests = resolveGuardianChildParticipant;
 module.exports.__allowGuardianAsChildForTests = allowGuardianAsChild;

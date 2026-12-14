@@ -7,6 +7,7 @@ const Guardian = require('../models/Guardian');
 const { protect, authorize } = require('../middleware/auth');
 const meetingService = require('../services/meetingService');
 const { sessionParticipantWindow } = require('../services/sessionAccess');
+const { isMinorStudent } = require('../services/managedChildren');
 
 async function sessionIncludesStudent(session, studentId) {
   if (!session || !studentId) return false;
@@ -48,7 +49,7 @@ router.get('/session/:id', protect, async (req, res) => {
     let isGuardianObserver = false;
     let childParticipantId = '';
     if (req.user.role === 'guardian') {
-      const guardian = await Guardian.findOne({ user: req.user.id, isActive: true })
+      const guardian = await Guardian.findOne({ user: req.user.id, isActive: { $ne: false } })
         .select('children.student children.permissions')
         .lean();
       for (const child of guardian?.children || []) {
@@ -64,12 +65,10 @@ router.get('/session/:id', protect, async (req, res) => {
       if (requestedChild && guardian?.children?.some((child) => String(child.student) === requestedChild)) {
         const User = require('../models/User');
         const childUser = await User.findOne({ _id: requestedChild, role: 'student', isActive: { $ne: false } })
-          .select('age isManagedChild')
+          .select('age isManagedChild managedByGuardian')
           .lean();
-        const age = Number(childUser?.age);
-        const isMinor = childUser?.isManagedChild === true
-          || (Number.isFinite(age) && age > 0 && age < 18);
-        if (isMinor && (await sessionIncludesStudent(session, requestedChild))) {
+        const ownsManaged = !childUser?.managedByGuardian || String(childUser.managedByGuardian) === String(req.user.id);
+        if (ownsManaged && isMinorStudent(childUser) && (await sessionIncludesStudent(session, requestedChild))) {
           childParticipantId = requestedChild;
           isStudent = true;
           isGuardianObserver = false;

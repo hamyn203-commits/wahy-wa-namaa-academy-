@@ -75,7 +75,8 @@ function resolveMessagesHref(role, locale) {
 
 export default function MessengerHeaderPill({ user }) {
   const { locale, isRTL } = useI18n();
-  const enabled = Boolean(user && ['student', 'teacher', 'guardian', 'admin'].includes(user.role));
+  const isManagedKid = Boolean(user?.isManagedChild || user?.managedByGuardian);
+  const enabled = Boolean(!isManagedKid && user && ['student', 'teacher', 'guardian', 'admin'].includes(user.role));
   const { unreadCount } = useUnreadChatCount(enabled);
 
   if (!enabled) return null;

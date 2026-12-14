@@ -3,6 +3,7 @@ import {
   CalendarClock,
   CheckCircle2,
   Clock3,
+  Share2,
   ShieldCheck,
   Sparkles,
   UserRoundCheck,
@@ -10,6 +11,14 @@ import {
 import { useI18n } from '../../i18n';
 import { resolveIntlLocale } from '../../lib/locale';
 import TeacherAvatar from '../../components/shared/TeacherAvatar';
+import {
+  formatLocalizedTeacherName,
+  formatSafeDate,
+  formatSafeTime,
+  formatSessionStatus,
+  formatStudentLevel,
+} from '../../utils/childDisplay';
+import { shareFamilyWeeklySummary } from '../../utils/familySummaryShare';
 
 function formatMsg(template, vars = {}) {
   let out = String(template || '');
@@ -19,20 +28,12 @@ function formatMsg(template, vars = {}) {
   return out;
 }
 
-const DEFAULT_SESSION_STATUS_LABELS = {
-  pending: 'بانتظار التأكيد',
-  accepted: 'مؤكدة',
-  rejected: 'مرفوضة',
-  completed: 'مكتملة',
-  cancelled: 'ملغاة',
-};
-
-function statusLabel(status, labels = {}) {
-  return labels[status] || DEFAULT_SESSION_STATUS_LABELS[status] || status || '—';
+function statusLabel(status, labels = {}, isRTL = true) {
+  return formatSessionStatus(status, labels, isRTL);
 }
 
 export default function GuardianOverviewCenter({ child, nextSession }) {
-  const { locale, t } = useI18n();
+  const { locale, isRTL, t } = useI18n();
 
   if (!child) return null;
 
@@ -68,9 +69,19 @@ export default function GuardianOverviewCenter({ child, nextSession }) {
               {formatMsg(oc.journeyTitle || 'رحلة {name} الآن', { name: child.name })}
             </h3>
           </div>
-          <span className="rounded-full bg-[var(--wn-emerald-soft)] px-3 py-1 text-xs font-bold text-[var(--wn-badge-emerald-text)]">
-            {child.studentProfile?.level || oc.levelFallback || 'المستوى غير محدد'}
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="rounded-full bg-[var(--wn-emerald-soft)] px-3 py-1 text-xs font-bold text-[var(--wn-badge-emerald-text)]">
+              {formatStudentLevel(child.studentProfile?.level || child.currentLevel, locale)}
+            </span>
+            <button
+              type="button"
+              onClick={() => shareFamilyWeeklySummary({ child, nextSession, locale, intlLocale })}
+              className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl border border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)] hover:bg-[var(--wn-surface-mint)] px-3.5 text-xs font-bold text-[var(--wn-badge-emerald-text)] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wn-focus)]"
+            >
+              <Share2 size={14} aria-hidden="true" />
+              <span>{isRTL ? 'مشاركة ملخص الأسبوع للأسرة' : 'Share weekly summary'}</span>
+            </button>
+          </div>
         </div>
 
         <div className="grid sm:grid-cols-2 gap-3">
@@ -81,25 +92,32 @@ export default function GuardianOverviewCenter({ child, nextSession }) {
             </div>
             {nextSession ? (
               <>
-                <p className="font-bold text-[var(--wn-heading)]">
-                  {new Date(nextSession.scheduledAt).toLocaleDateString(intlLocale, {
+                {(() => {
+                  const sessionDateText = formatSafeDate(nextSession.scheduledAt, intlLocale, {
                     weekday: 'long',
                     day: 'numeric',
                     month: 'long',
-                  })}
-                </p>
-                <p className="mt-1 text-sm text-[var(--wn-text-secondary)]">
-                  {new Date(nextSession.scheduledAt).toLocaleTimeString(intlLocale, {
+                  });
+                  const sessionTimeText = formatSafeTime(nextSession.scheduledAt, intlLocale, {
                     hour: '2-digit',
                     minute: '2-digit',
-                  })}
-                  {' · '}
-                  {nextSession.type === 'trial'
-                    ? (oc.trialSession || 'حصة تجريبية')
-                    : (oc.regularSession || 'حصة منتظمة')}
-                </p>
+                  });
+                  const sessionKind = nextSession.type === 'trial'
+                    ? (oc.trialSession || (isRTL ? 'حصة تجريبية' : 'Trial session'))
+                    : (oc.regularSession || (isRTL ? 'حصة منتظمة' : 'Regular session'));
+                  return (
+                    <>
+                      <p className="font-bold text-[var(--wn-heading)]">
+                        {sessionDateText || '—'}
+                      </p>
+                      <p className="mt-1 text-sm text-[var(--wn-text-secondary)]">
+                        {sessionTimeText ? `${sessionTimeText} · ${sessionKind}` : sessionKind}
+                      </p>
+                    </>
+                  );
+                })()}
                 <span className="mt-2 inline-flex rounded-full bg-[var(--wn-gold-soft)] px-2.5 py-0.5 text-[11px] font-bold text-[var(--wn-text-gold)]">
-                  {statusLabel(nextSession.status, gp.sessionStatuses)}
+                  {statusLabel(nextSession.status, gp.sessionStatuses, isRTL)}
                 </span>
               </>
             ) : (
@@ -114,26 +132,29 @@ export default function GuardianOverviewCenter({ child, nextSession }) {
               <UserRoundCheck size={15} aria-hidden="true" />
               <span>{oc.currentTutorLabel || 'المعلم الحالي'}</span>
             </div>
-            {nextSession?.teacher?.name ? (
-              <div className="flex items-center gap-3">
-                <TeacherAvatar
-                  src={nextSession.teacher.avatar}
-                  name={nextSession.teacher.name}
-                  size="sm"
-                  className="h-11 w-11 rounded-full shrink-0"
-                />
-                <div className="min-w-0">
-                  <p className="font-bold text-[var(--wn-heading)] truncate">{nextSession.teacher.name}</p>
-                  <p className="text-xs text-[var(--wn-text-tertiary)]">
-                    {oc.internalCommHint || 'التواصل يتم داخل الأكاديمية'}
-                  </p>
+            {(() => {
+              const teacherDisplayName = formatLocalizedTeacherName(nextSession?.teacher, locale);
+              return teacherDisplayName ? (
+                <div className="flex items-center gap-3">
+                  <TeacherAvatar
+                    src={nextSession.teacher?.avatar}
+                    name={teacherDisplayName}
+                    size="sm"
+                    className="h-11 w-11 rounded-full shrink-0"
+                  />
+                  <div className="min-w-0">
+                    <p className="font-bold text-[var(--wn-heading)] truncate">{teacherDisplayName}</p>
+                    <p className="text-xs text-[var(--wn-text-tertiary)]">
+                      {oc.internalCommHint || 'التواصل يتم داخل الأكاديمية'}
+                    </p>
+                  </div>
                 </div>
-              </div>
-            ) : (
-              <p className="text-sm text-[var(--wn-text-secondary)]">
-                {oc.tutorPlaceholder || 'سيظهر المعلم هنا عند تأكيد الحجز.'}
-              </p>
-            )}
+              ) : (
+                <p className="text-sm text-[var(--wn-text-secondary)]">
+                  {oc.tutorPlaceholder || 'سيظهر المعلم هنا عند تأكيد الحجز.'}
+                </p>
+              );
+            })()}
           </div>
 
           <div className="rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] p-4">
@@ -212,33 +233,45 @@ export default function GuardianOverviewCenter({ child, nextSession }) {
           </h3>
         </div>
 
-        <div className="space-y-2">
-          {permissionItems.map(([key, label]) => {
-            const enabled = Boolean(permissions[key]);
-            return (
-              <div
-                key={key}
-                className="flex items-center justify-between gap-2 rounded-lg bg-[var(--wn-surface)] px-3 py-2 border border-[var(--wn-border)]"
-              >
-                <span className="text-sm text-[var(--wn-text-primary)]">{label}</span>
-                <span
-                  className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-bold shrink-0 ${
-                    enabled
-                      ? 'bg-[var(--wn-emerald-soft)] text-[var(--wn-badge-emerald-text)]'
-                      : 'bg-[var(--wn-surface-sunken)] text-[var(--wn-text-tertiary)]'
-                  }`}
+        {child.isManagedChild === true ? (
+          <div className="rounded-xl border border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)] p-4 space-y-2">
+            <div className="flex items-center gap-2 text-[var(--wn-badge-emerald-text)]">
+              <CheckCircle2 size={18} className="shrink-0" aria-hidden="true" />
+              <strong className="text-sm font-black">
+                {isRTL ? 'حساب مُدار أسرياً بالكامل' : 'Fully family-managed account'}
+              </strong>
+            </div>
+            <p className="text-xs leading-6 text-[var(--wn-text-secondary)]">
+              {isRTL
+                ? 'تمتلك كامل صلاحيات المتابعة لهذا الطفل: الحضور، الواجبات الصوتية، التقييمات، الاشتراك، والتواصل المباشر مع المعلم.'
+                : 'You have full guardian oversight for this child: attendance, voice homework, evaluations, billing, and direct tutor messaging.'}
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-2">
+            {permissionItems.map(([key, label]) => {
+              const enabled = Boolean(permissions[key]);
+              return (
+                <div
+                  key={key}
+                  className="flex items-center justify-between gap-2 rounded-lg bg-[var(--wn-surface)] px-3 py-2 border border-[var(--wn-border)]"
                 >
-                  <CheckCircle2 size={13} aria-hidden="true" />
-                  <span>{enabled ? (oc.enabledBadge || 'مفعّل') : (oc.restrictedBadge || 'مقيد')}</span>
-                </span>
-              </div>
-            );
-          })}
-        </div>
-
-        <p className="mt-4 text-[11px] leading-5 text-[var(--wn-text-tertiary)]">
-          {oc.chatPrivacyNote || 'المحادثات الصوتية والنصية ستُربط بصلاحية مستقلة في مرحلة الشات حتى نحافظ على خصوصية الطالب والمعلم.'}
-        </p>
+                  <span className="text-sm text-[var(--wn-text-primary)]">{label}</span>
+                  <span
+                    className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-bold shrink-0 ${
+                      enabled
+                        ? 'bg-[var(--wn-emerald-soft)] text-[var(--wn-badge-emerald-text)]'
+                        : 'bg-[var(--wn-surface-sunken)] text-[var(--wn-text-tertiary)]'
+                    }`}
+                  >
+                    <CheckCircle2 size={13} aria-hidden="true" />
+                    <span>{enabled ? (oc.enabledBadge || 'مفعّل') : (oc.restrictedBadge || 'مقيد')}</span>
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </aside>
     </div>
   );

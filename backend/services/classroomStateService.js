@@ -441,6 +441,8 @@ function normalizeClassroomState(raw = {}, options = {}) {
         startedAtMs: Math.max(0, Number(ctrl.startedAtMs) || 0),
         sessionEnded: Boolean(ctrl.sessionEnded),
         endedAtMs: Number(ctrl.endedAtMs) || 0,
+        practiceHostId: stripStudentPrefix(ctrl.practiceHostId),
+        practiceHostName: cleanStr(ctrl.practiceHostName, 80, ''),
       };
     })(),
     moderation: {
@@ -1559,6 +1561,17 @@ function diffClassroomAuditEvents(prevRaw = {}, nextRaw = {}, { sessionType = ''
         roundId: next.activeGame.roundId,
         mode: next.activeGame.mode,
         durationSec: next.activeGame.durationSec,
+      },
+    });
+  }
+  if (prev.controls.practiceHostId !== next.controls.practiceHostId) {
+    events.push({
+      action: 'practice_host_changed',
+      targetId: next.controls.practiceHostId || '',
+      before: prev.controls.practiceHostId || '',
+      after: {
+        practiceHostId: next.controls.practiceHostId || '',
+        practiceHostName: next.controls.practiceHostName || '',
       },
     });
   }

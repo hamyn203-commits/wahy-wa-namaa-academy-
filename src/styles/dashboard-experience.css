@@ -149,9 +149,11 @@
 }
 
 .wn-dashboard-tabs {
+  max-width: 100%;
   margin-bottom: 1.25rem;
   padding: .35rem;
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
   border: 1px solid rgba(212,175,107,.16);
   border-radius: var(--wn-radius-md);
   background: rgba(255,255,255,.66);
@@ -210,6 +212,21 @@
 @media (max-width: 640px) {
   .wn-dashboard-header__inner {
     min-height: 68px;
+    flex-wrap: wrap;
+    row-gap: .5rem;
+    padding-block: .5rem;
+  }
+
+  .wn-dashboard-header__inner > div:first-child {
+    flex: 1 1 12rem;
+    min-width: 0;
+  }
+
+  .wn-dashboard-header__inner .wn-dashboard-title {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    line-height: 1.3;
   }
 
   .wn-dashboard-brand {
@@ -229,6 +246,8 @@
 
 
 .wn-dashboard-surface {
+  min-width: 0;
+  max-width: 100%;
   padding: clamp(1rem, 2.5vw, 1.5rem);
   border: 1px solid rgba(212,175,107,.16);
   border-radius: var(--wn-radius-lg);
@@ -1407,11 +1426,11 @@
   }
 
   .wn-student-command__item {
-    min-width: 86px;
+    min-width: max-content;
     min-height: 54px;
     flex: 0 0 auto;
     scroll-snap-align: start;
-    padding: .42rem .48rem;
+    padding: .42rem .6rem;
   }
 
   .wn-student-command__more-button {
@@ -1421,6 +1440,9 @@
 
   .wn-student-command__item-copy strong {
     font-size: var(--wn-text-2xs);
+    overflow: visible;
+    text-overflow: clip;
+    line-height: 1.25;
   }
 
   .wn-student-command__item-icon {
@@ -1442,14 +1464,26 @@
 
 @media (max-width: 520px) {
   .wn-student-command__item {
-    min-width: 74px;
+    min-width: max-content;
     flex-direction: column;
     gap: .2rem;
-    padding: .38rem .35rem;
+    padding: .4rem .55rem;
+  }
+
+  .wn-student-command__more-button {
+    min-width: 0;
+    width: 100%;
   }
 
   .wn-student-command__item-copy {
     text-align: center;
+  }
+
+  .wn-student-command__item-copy strong {
+    overflow: visible;
+    text-overflow: clip;
+    white-space: nowrap;
+    line-height: 1.25;
   }
 
   .wn-student-command__badge {
@@ -3957,9 +3991,74 @@
 
 
 /* T11 — Guardian Family Hub */
+.wn-guardian-stage {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.wn-guardian-stage > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.wn-guardian-child-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--wn-space-2);
+  min-height: var(--wn-control-md);
+  padding: 0.375rem 0.875rem;
+  border-radius: var(--wn-radius-pill);
+  border: 1px solid color-mix(in srgb, var(--wn-mint) 24%, transparent);
+  background: color-mix(in srgb, var(--wn-emerald-dark) 88%, transparent);
+  color: var(--wn-text-inverse);
+  font-size: var(--wn-text-sm);
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    background-color var(--wn-dur-fast) var(--wn-ease),
+    color var(--wn-dur-fast) var(--wn-ease),
+    border-color var(--wn-dur-fast) var(--wn-ease),
+    box-shadow var(--wn-dur-fast) var(--wn-ease);
+}
+
+.wn-guardian-child-pill:hover {
+  background: var(--wn-emerald);
+  color: var(--wn-text-inverse);
+}
+
+.wn-guardian-child-pill:focus-visible {
+  outline: none;
+  box-shadow: var(--wn-focus-ring);
+}
+
+.wn-guardian-child-pill.is-active {
+  background: var(--wn-btn-light-bg);
+  color: var(--wn-emerald-deep);
+  font-weight: 700;
+  border: 2px solid var(--wn-gold);
+  box-shadow: var(--wn-shadow-sm);
+}
+
+.wn-guardian-child-pill.is-active:hover {
+  background: var(--wn-btn-light-bg);
+  color: var(--wn-emerald-deep);
+}
+
+.wn-guardian-child-pill.is-active .wn-guardian-child-pill__name {
+  color: var(--wn-emerald-deep);
+}
+
 .wn-guardian-family-hub {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 1rem;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.wn-guardian-family-hub > * {
+  min-width: 0;
+  max-width: 100%;
 }
 
 .wn-guardian-family-summary {
@@ -4275,7 +4374,7 @@
 @media (max-width: 520px) {
   .wn-guardian-family-summary,
   .wn-guardian-family-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .wn-guardian-child-card__metrics {

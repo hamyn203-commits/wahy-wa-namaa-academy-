@@ -25,6 +25,7 @@ import {
 import { normalizeDisplayWaRef, openWhatsAppCta, whatsappNumber } from '../../lib/whatsapp';
 import './plans.css';
 import { PLANS_EXTRA_COPY, resolvePlanText } from './plansI18n';
+import FamilyBundleSelector from './FamilyBundleSelector';
 
 const LIVE_ONLINE_LABEL = {
   ar: 'مباشر أونلاين',
@@ -528,8 +529,12 @@ export default function PlansPage() {
   const [audience, setAudience] = useState(() => (
     searchParams.get('section') === 'women' || searchParams.get('section') === 'ladies' ? 'women' : 'general'
   ));
-  const enrolledSection = user?.role === 'student' && ['men_children', 'ladies'].includes(user?.enrollmentSection)
+  const [targetStudent, setTargetStudent] = useState(null);
+  const studentOwnSection = user?.role === 'student' && ['men_children', 'ladies'].includes(user?.enrollmentSection)
     ? user.enrollmentSection : null;
+  const guardianTargetSection = user?.role === 'guardian' && ['men_children', 'ladies'].includes(targetStudent?.enrollmentSection)
+    ? targetStudent.enrollmentSection : null;
+  const enrolledSection = studentOwnSection || guardianTargetSection;
   const [sessionCount, setSessionCount] = useState(() => {
     const requestedSessions = Number(searchParams.get('sessions'));
     return [4, 8, 12, 24].includes(requestedSessions) ? requestedSessions : 12;
@@ -539,6 +544,8 @@ export default function PlansPage() {
   const [whatsAppRefNote, setWhatsAppRefNote] = useState(null);
   const [selectingPlan, setSelectingPlan] = useState('');
   const [renewalSource, setRenewalSource] = useState(null);
+  const [guardianChildren, setGuardianChildren] = useState([]);
+  const [bundleModeOpen, setBundleModeOpen] = useState(false);
   const generalTabRef = useRef(null);
   const womenTabRef = useRef(null);
   const didAutoScrollPlanRef = useRef(false);
@@ -592,16 +599,33 @@ export default function PlansPage() {
   }, []);
 
   useEffect(() => {
-    if (!renewalId || !isAuthenticated || !['student', 'guardian'].includes(user?.role)) {
+    const isGuardianForChild = user?.role === 'guardian' && Boolean(targetStudentId);
+    const shouldFetchSubscriptions = isAuthenticated
+      && (isGuardianForChild || (user?.role === 'student' && Boolean(renewalId)));
+
+    if (!shouldFetchSubscriptions) {
       setRenewalSource(null);
+      setTargetStudent(null);
       return undefined;
     }
 
     let cancelled = false;
-    api.get('/api/subscriptions/me', { auth: true })
+    const endpoint = isGuardianForChild
+      ? `/api/subscriptions/me?studentId=${encodeURIComponent(targetStudentId)}`
+      : '/api/subscriptions/me';
+
+    api.get(endpoint, { auth: true })
       .then((data) => {
         if (cancelled) return;
-        const found = (data?.subscriptions || []).find((item) => String(item._id) === renewalId) || null;
+        if (data?.targetStudent) {
+          setTargetStudent(data.targetStudent);
+          if (data.targetStudent.enrollmentSection) {
+            setAudience(data.targetStudent.enrollmentSection === 'ladies' ? 'women' : 'general');
+          }
+        }
+        const found = renewalId
+          ? ((data?.subscriptions || []).find((item) => String(item._id) === renewalId) || null)
+          : null;
         setRenewalSource(found);
         if (found) {
           setAudience(found.section === 'ladies' ? 'women' : 'general');
@@ -611,13 +635,33 @@ export default function PlansPage() {
         }
       })
       .catch((error) => {
-        if (!cancelled) toast.error(error.message || (isArabic ? 'تعذر تحميل بيانات التجديد.' : 'Could not load renewal details.'));
+        if (!cancelled && renewalId) {
+          toast.error(error.message || (isArabic ? 'تعذر تحميل بيانات التجديد.' : 'Could not load renewal details.'));
+        }
       });
 
     return () => {
       cancelled = true;
     };
-  }, [renewalId, isAuthenticated, user?.role, toast, isArabic]);
+  }, [renewalId, targetStudentId, isAuthenticated, user?.role, toast, isArabic]);
+
+  useEffect(() => {
+    if (!isAuthenticated || user?.role !== 'guardian' || renewalId) {
+      setGuardianChildren([]);
+      return undefined;
+    }
+    let cancelled = false;
+    api.get('/api/guardian/children', { auth: true })
+      .then((data) => {
+        if (!cancelled) {
+          setGuardianChildren(Array.isArray(data?.children) ? data.children : []);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthenticated, user?.role, renewalId]);
 
   const serverPlans = useMemo(
     () => new Map((catalog?.plans || []).map((plan) => [plan.key, plan])),
@@ -732,6 +776,18 @@ export default function PlansPage() {
   const visiblePlans = renewalSource
     ? plans.filter((plan) => plan.id === renewalSource.planKey)
     : plans;
+  const miniPlan = plans.find((plan) => plan.id === 'mini') || null;
+  const canUseFamilyBundle = isAuthenticated
+    && user?.role === 'guardian'
+    && !renewalSource
+    && guardianChildren.length >= 2;
+
+  const openFamilyBundle = () => {
+    setBundleModeOpen(true);
+    window.setTimeout(() => {
+      document.getElementById('family-bundle-selector')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 80);
+  };
 
   const handleSegmentKeyDown = (e) => {
     if (renewalSource || enrolledSection) return;
@@ -752,8 +808,19 @@ export default function PlansPage() {
       return;
     }
 
+    if (plan.id === 'mini' && canUseFamilyBundle && !targetStudentId) {
+      openFamilyBundle();
+      return;
+    }
+
     if (user?.role !== 'student' && !(user?.role === 'guardian' && (targetStudentId || renewalId))) {
-      toast.warning(isArabic ? 'اختيار باقات الطلاب متاح من حساب الطالب.' : 'Student packages can only be selected from a student account.');
+      toast.warning(
+        user?.role === 'guardian'
+          ? (isArabic
+              ? 'اختر طفلاً من لوحة ولي الأمر أولاً، أو اختر «باقة العيلة والإخوة» لحجز 2–3 إخوة معاً.'
+              : 'Pick a child from the Guardian Dashboard first, or use the Family Bundle for 2–3 siblings.')
+          : (isArabic ? 'اختيار باقات الطلاب متاح من حساب الطالب.' : 'Student packages can only be selected from a student account.')
+      );
       return;
     }
 
@@ -952,6 +1019,28 @@ export default function PlansPage() {
               </aside>
             )}
 
+            {targetStudent?.name && (
+              <aside className="wn-plans-selection mb-4" role="status">
+                <Users size={20} aria-hidden="true" />
+                <div>
+                  <strong>
+                    {isArabic
+                      ? `${renewalSource ? 'تجديد باقة الطالب' : 'اختيار باقة الطالب'}: ${targetStudent.name}`
+                      : `${renewalSource ? 'Renewing package for' : 'Selecting package for'}: ${targetStudent.name}`}
+                  </strong>
+                  <p>
+                    {isArabic
+                      ? (targetStudent.enrollmentSection === 'ladies'
+                          ? 'تم ضبط الباقات تلقائيًا على قسم السيدات والبنات بما يناسب ملف الطالبة.'
+                          : 'تم ضبط الباقات تلقائيًا على قسم الرجال والأطفال بما يناسب ملف الطالب.')
+                      : (targetStudent.enrollmentSection === 'ladies'
+                          ? 'Packages are automatically matched to the Ladies & Girls division.'
+                          : 'Packages are automatically matched to the Men & Children division.')}
+                  </p>
+                </div>
+              </aside>
+            )}
+
             <div className="wn-plans-controls">
               <div
                 className="wn-plans-segment"
@@ -1048,6 +1137,60 @@ export default function PlansPage() {
                 </div>
               </aside>
             )}
+
+            {canUseFamilyBundle && !bundleModeOpen ? (
+              <aside className="mt-4 mb-4 rounded-2xl border border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)] p-4 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <Users size={22} className="text-[var(--wn-emerald-dark)] shrink-0" aria-hidden="true" />
+                  <div>
+                    <strong className="block text-sm font-extrabold text-[var(--wn-heading)]">
+                      {isArabic ? 'احجز حلقة واحدة لـ 2 أو 3 إخوة معاً (باقة العيلة)' : 'Book one shared circle for 2–3 siblings (Family Bundle)'}
+                    </strong>
+                    <p className="text-xs text-[var(--wn-text-secondary)]">
+                      {isArabic
+                        ? 'اشتراك موحد لإخوتك في حلقة الإخوة والثنائية بإيصال تحويل واحد وموحد.'
+                        : 'One unified transfer receipt and shared mini-circle for your siblings.'}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={openFamilyBundle}
+                  className="wn-btn wn-btn--primary min-h-[44px] inline-flex items-center justify-center gap-2 px-4 text-xs font-bold"
+                >
+                  <Users size={15} aria-hidden="true" />
+                  <span>{isArabic ? 'اختيار الإخوة لباقة العيلة' : 'Select Siblings for Bundle'}</span>
+                </button>
+              </aside>
+            ) : null}
+
+            {canUseFamilyBundle && bundleModeOpen && miniPlan ? (
+              <div className="mt-4">
+                <FamilyBundleSelector
+                  siblings={guardianChildren}
+                  sessionCount={miniPlan.effectiveSessionCount || sessionCount}
+                  allowedPacks={miniPlan.allowedPacks || [8, 12, 24]}
+                  perStudentSessionMinor={miniPlan.priceMinor}
+                  currency={billingCurrency}
+                  locale={locale}
+                  isRTL={isRTL}
+                  initialSelectedId={targetStudentId}
+                  onCancel={() => setBundleModeOpen(false)}
+                  onSuccess={(data) => {
+                    toast.success(
+                      isArabic
+                        ? 'تم تجهيز باقة العيلة بنجاح. اختر المعلم وارفع إيصال التحويل الموحد.'
+                        : 'Family bundle prepared. Choose your tutor and upload one unified transfer proof.'
+                    );
+                    navigate(
+                      localizedPath('/payment/manual', locale)
+                      + '?bundle='
+                      + encodeURIComponent(data.familyBundleId)
+                    );
+                  }}
+                />
+              </div>
+            ) : null}
 
             {audience === 'women' && (
               <aside className="wn-plans-women-banner">
@@ -1201,6 +1344,17 @@ export default function PlansPage() {
                         </>
                       )}
                     </button>
+
+                    {plan.id === 'mini' && canUseFamilyBundle ? (
+                      <button
+                        type="button"
+                        onClick={openFamilyBundle}
+                        className="mt-2.5 inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-[var(--wn-radius-md)] border border-[var(--wn-emerald)] bg-[var(--wn-emerald-soft)] px-4 text-xs font-extrabold text-[var(--wn-emerald-dark)] transition hover:bg-[var(--wn-surface-mint)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wn-focus)]"
+                      >
+                        <Users size={16} aria-hidden="true" />
+                        <span>{isArabic ? 'حجز لـ 2–3 إخوة معاً (باقة العيلة)' : 'Book for 2–3 siblings (Family Bundle)'}</span>
+                      </button>
+                    ) : null}
 
                     {hasWhatsApp ? (
                       <>

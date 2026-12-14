@@ -2,6 +2,12 @@ const mongoose = require('mongoose');
 
 const LiveSessionSchema = new mongoose.Schema({
   roomId: { type: String, required: true, unique: true, index: true },
+  kind: {
+    type: String,
+    enum: ['booked', 'demo', 'teacher_training'],
+    default: 'booked',
+    index: true,
+  },
   session: {
     type: mongoose.Schema.Types.ObjectId,
     ref: 'Session',
@@ -26,6 +32,26 @@ const LiveSessionSchema = new mongoose.Schema({
     default: null,
   },
   participants: { type: Number, default: 0 },
+  training: {
+    practiceHostId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
+    },
+    practiceHostName: { type: String, default: '', maxlength: 120 },
+    inviteHash: { type: String, default: '', select: false },
+    inviteExpiresAt: { type: Date, default: null },
+    inviteRevokedAt: { type: Date, default: null },
+    allowPendingTeachers: { type: Boolean, default: true },
+    maxParticipants: { type: Number, default: 25, min: 2, max: 50 },
+    participants: [{
+      user: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+      teacher: { type: mongoose.Schema.Types.ObjectId, ref: 'Teacher', default: null },
+      name: { type: String, default: '', maxlength: 120 },
+      teacherStatus: { type: String, default: 'pending', maxlength: 40 },
+      joinedAt: { type: Date, default: Date.now },
+    }],
+  },
   classroomState: {
     type: mongoose.Schema.Types.Mixed,
     default: () => ({}),

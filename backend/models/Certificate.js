@@ -2,6 +2,11 @@ const crypto = require('crypto');
 const mongoose = require('mongoose');
 
 const CertificateSchema = new mongoose.Schema({
+  kind: {
+    type: String,
+    enum: ['course', 'quran_juz', 'quran_khatmah'],
+    default: 'course'
+  },
   student: {
     type: mongoose.Schema.Types.ObjectId,
     ref: 'User',
@@ -10,12 +15,24 @@ const CertificateSchema = new mongoose.Schema({
   course: {
     type: mongoose.Schema.Types.ObjectId,
     ref: 'Course',
-    required: true
+    required() {
+      return !this.kind || this.kind === 'course';
+    }
   },
   enrollment: {
     type: mongoose.Schema.Types.ObjectId,
     ref: 'Enrollment',
-    required: true
+    required() {
+      return !this.kind || this.kind === 'course';
+    }
+  },
+  quranMilestone: {
+    juzNumber: { type: Number, min: 0, max: 30 },
+    titleAr: { type: String, maxlength: 200 },
+    titleEn: { type: String, maxlength: 200 },
+    surahRange: { type: String, maxlength: 200 },
+    notes: { type: String, maxlength: 500 },
+    teacherName: { type: String, maxlength: 140 },
   },
   certificateId: {
     type: String,
@@ -69,7 +86,17 @@ const CertificateSchema = new mongoose.Schema({
 
 CertificateSchema.index(
   { student: 1, course: 1 },
-  { unique: true, partialFilterExpression: { status: 'active' } }
+  { unique: true, partialFilterExpression: { status: 'active', course: { $exists: true, $type: 'objectId' } } }
+);
+CertificateSchema.index(
+  { student: 1, kind: 1, 'quranMilestone.juzNumber': 1 },
+  {
+    unique: true,
+    partialFilterExpression: {
+      status: 'active',
+      kind: { $in: ['quran_juz', 'quran_khatmah'] },
+    },
+  }
 );
 CertificateSchema.index({ status: 1 });
 

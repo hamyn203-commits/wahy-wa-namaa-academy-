@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef, useMemo, lazy, Suspense } from 'react';
-import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
+import { useParams, useNavigate, useSearchParams, useLocation } from 'react-router-dom';
 import {
   LiveKitRoom,
   RoomAudioRenderer,
@@ -46,29 +46,69 @@ import CrescentHalaqahDock from '../../components/classroom/CrescentHalaqahDock'
 import useClassroomSync from '../../components/classroom/useClassroomSync';
 import { inspectMessage } from '../../components/classroom/ChatSafetyFilter';
 import { resolveTajweedVisibility, nextTajweedDismissed } from '../../components/classroom/tajweedDismiss.js';
+import FamilySharedDeviceBar from './FamilySharedDeviceBar';
+import {
+  TrainingRoomControlBar,
+  TrainingRoomJoinGate,
+  TrainingRoomWrapUpScreen,
+} from '../../components/classroom/TrainingRoomControlBar';
 
 const SmartQuranWhiteboard = lazy(() => import('../../components/classroom/SmartQuranWhiteboard'));
 
 const inflightRoomTokenRequests = new Map();
 
-function fetchRoomBootstrapDeduped(roomId, participantName, retryNonce, asStudent = '') {
-  const key = `${roomId}::${retryNonce}::${asStudent || 'self'}`;
+function fetchRoomBootstrapDeduped(
+  roomId,
+  participantName,
+  retryNonce,
+  asStudent = '',
+  sharedStudentIds = [],
+  inviteToken = '',
+  authTokenOverride = ''
+) {
+  const cleanShared = Array.isArray(sharedStudentIds)
+    ? sharedStudentIds.map((id) => String(id || '').trim()).filter(Boolean)
+    : [];
+  const cleanInvite = String(inviteToken || '').trim();
+  const cleanAuthOverride = String(authTokenOverride || '').trim();
+  const scopeKey = cleanShared.length >= 2 ? `shared:${cleanShared.join(',')}` : (asStudent || 'self');
+  const key = `${roomId}::${retryNonce}::${scopeKey}::${cleanInvite ? 'inv' : ''}::${cleanAuthOverride ? 'tkt' : ''}`;
   if (inflightRoomTokenRequests.has(key)) {
     return inflightRoomTokenRequests.get(key);
   }
-  const childQuery = asStudent ? `?asStudent=${encodeURIComponent(asStudent)}` : '';
+  const params = new URLSearchParams();
+  if (cleanShared.length >= 2) {
+    params.set('asStudents', cleanShared.join(','));
+    params.set('asStudent', cleanShared[0]);
+  } else if (asStudent) {
+    params.set('asStudent', asStudent);
+  }
+  if (cleanInvite) params.set('invite', cleanInvite);
+  const childQuery = params.toString() ? `?${params.toString()}` : '';
+  const extraHeaders = {};
+  if (cleanInvite) extraHeaders['X-Room-Invite'] = cleanInvite;
+  if (cleanAuthOverride) extraHeaders.Authorization = `Bearer ${cleanAuthOverride}`;
+  const reqOpts = {
+    auth: !cleanAuthOverride,
+    ...(Object.keys(extraHeaders).length > 0 ? { headers: extraHeaders } : {}),
+  };
   const promise = api
     .post('/api/live/token', {
       roomName: roomId,
       participantName,
-      ...(asStudent ? { mode: 'child_participant', studentId: asStudent } : {}),
-    }, { auth: true })
+      ...(cleanInvite ? { invite: cleanInvite } : {}),
+      ...(cleanShared.length >= 2
+        ? { mode: 'child_participant', studentIds: cleanShared }
+        : asStudent
+          ? { mode: 'child_participant', studentId: asStudent }
+          : {}),
+    }, reqOpts)
     .then((data) => ({ ok: true, data }))
     .catch(async (err) => {
       try {
         const fallbackState = await api.get(
           '/api/live/sessions/' + encodeURIComponent(roomId) + '/state' + childQuery,
-          { auth: true }
+          reqOpts
         );
         return { ok: false, err, fallbackState };
       } catch {
@@ -88,6 +128,8 @@ export function ClassroomStageCore({
   participants = [],
   isHost,
   isObserver,
+  isChildParticipant = false,
+  isChildExperience = false,
   currentUserId = '',
   participantName,
   roomId,
@@ -100,10 +142,23 @@ export function ClassroomStageCore({
   hasLiveKitMedia = false,
   isEmbeddedMobile = false,
   asStudent = '',
+  asStudentId = '',
+  asStudentsIds = [],
+  sharedChildren = [],
+  activeChildId = '',
+  onSelectActiveChild = null,
+  initialPermissions = null,
+  inviteToken = '',
+  authTokenOverride = '',
 }) {
   const { locale, dir, isRTL, t } = useI18n();
   const toast = useToast();
 
+  const [studentPreviewMode, setStudentPreviewMode] = useState(false);
+  const [assigningPracticeHost, setAssigningPracticeHost] = useState(false);
+  const [confirmEndTraining, setConfirmEndTraining] = useState(false);
+  const [activeInviteToken, setActiveInviteToken] = useState(() => inviteToken || '');
+  const [rotatingInvite, setRotatingInvite] = useState(false);
   const [activeTab, setActiveTab] = useState('mushaf');
   const [localDisplayMode, setLocalDisplayMode] = useState(
     () => initialServerState?.mushaf?.displayMode || 'stream'
@@ -158,12 +213,14 @@ export function ClassroomStageCore({
   const [endingRoom, setEndingRoom] = useState(false);
 
   const lastAutoSwitchedRoundRef = useRef('');
+  const lastAutoReciterChildRef = useRef('');
   const lastTeleportNonceRef = useRef(initialServerState?.whiteboard?.teleportNonce || 0);
   const lastBoardPermRef = useRef(initialServerState?.whiteboard?.permission || 'teacher_only');
 
+  const resolvedAsStudentId = String(asStudentId || activeChildId || asStudent || '').trim();
   const cleanUserId = useMemo(
-    () => String(currentUserId || '').replace(/^student:/, ''),
-    [currentUserId]
+    () => String(currentUserId || resolvedAsStudentId || '').replace(/^student:/, ''),
+    [currentUserId, resolvedAsStudentId]
   );
 
   const initialReciterId = initialServerState?.circleQueue?.activeReciterId;
@@ -178,14 +235,30 @@ export function ClassroomStageCore({
     return '';
   }, [isHost, isObserver, cleanUserId, initialReciterId, sessionContext]);
 
+  const [livePermsState, setLivePermsState] = useState(() => initialPermissions || null);
+  const effectivePerms = livePermsState || initialPermissions;
+  const isTrainingRoom = Boolean(
+    effectivePerms?.isTrainingRoom
+    || sessionContext?.isTrainingRoom
+    || sessionContext?.kind === 'teacher_training'
+  );
+  const canManageRoom = effectivePerms?.isHost !== undefined ? Boolean(effectivePerms.isHost) : Boolean(isHost);
+  const isSuperHost = Boolean(effectivePerms?.isSuperHost);
+  const isPracticeHost = Boolean(effectivePerms?.isPracticeHost);
+  const canEndRoom = isTrainingRoom ? isSuperHost : canManageRoom;
+  const uiIsHost = canManageRoom && !studentPreviewMode;
+  const canActAsLearner = !isObserver && (!canManageRoom || (isTrainingRoom && studentPreviewMode));
+
   const {
     classroomState,
     sessionEnded,
     removedFromRoom,
     syncedSessionContext,
+    syncedPermissions,
     syncConnected,
     sseConnected,
     studentOpenMistakes,
+    applyExternalSnapshot,
     updateClassroomState,
     muteClassroomStudent,
     removeClassroomStudent,
@@ -202,14 +275,154 @@ export function ClassroomStageCore({
     roomId,
     room,
     localParticipant,
-    isHost,
+    isHost: canManageRoom,
+    canHostMutate: canManageRoom,
+    canActAsLearner,
+    isTrainingRoom,
+    inviteToken,
+    authTokenOverride,
     isObserver,
     initialServerState,
     primaryStudentUserId,
-    asStudent,
+    asStudent: resolvedAsStudentId,
+    asStudentId: resolvedAsStudentId,
+    asStudentsIds,
   });
 
+  useEffect(() => {
+    if (syncedPermissions) {
+      setLivePermsState(syncedPermissions);
+    }
+  }, [syncedPermissions]);
+
+  useEffect(() => {
+    if (inviteToken) {
+      setActiveInviteToken(inviteToken);
+    }
+  }, [inviteToken]);
+
+  useEffect(() => {
+    if (!canManageRoom && studentPreviewMode) {
+      setStudentPreviewMode(false);
+    }
+  }, [canManageRoom, studentPreviewMode]);
+
+  const toggleStudentPreviewMode = useCallback(() => {
+    setStudentPreviewMode((prev) => {
+      const next = !prev;
+      if (typeof window !== 'undefined' && window.ReactNativeWebView?.postMessage) {
+        try {
+          window.ReactNativeWebView.postMessage(
+            JSON.stringify({ type: 'WWN_STUDENT_PREVIEW', active: next })
+          );
+        } catch {
+          // ignore WebView bridge failure
+        }
+      }
+      return next;
+    });
+  }, []);
+
+  const handleAssignPracticeHost = useCallback(async (targetUserId) => {
+    if (!isSuperHost || !roomId || assigningPracticeHost) return;
+    setAssigningPracticeHost(true);
+    try {
+      const res = await api.post(
+        `/api/live/sessions/${encodeURIComponent(roomId)}/training/practice-host`,
+        { userId: targetUserId || '' },
+        { auth: true }
+      );
+      if (res?.ok) {
+        applyExternalSnapshot({
+          classroomState: res.classroomState,
+          sessionContext: res.sessionContext,
+        });
+        toast.success(
+          targetUserId
+            ? (isRTL ? `تم منح دور المعلم المتدرب لـ ${res.practiceHostName || 'المعلم'}` : `Practice Host handed to ${res.practiceHostName || 'trainee'}`)
+            : (isRTL ? 'تمت استعادة التحكم الكامل للمدير' : 'Admin reclaimed full host control')
+        );
+      }
+    } catch (err) {
+      toast.error(err?.message || (isRTL ? 'تعذر تبديل المعلم المتدرب' : 'Failed to switch practice host'));
+    } finally {
+      setAssigningPracticeHost(false);
+    }
+  }, [isSuperHost, roomId, assigningPracticeHost, applyExternalSnapshot, toast, isRTL]);
+
+  const handleRotateInviteFromRoom = useCallback(async () => {
+    if (!isSuperHost || !roomId || rotatingInvite) return '';
+    setRotatingInvite(true);
+    try {
+      const res = await api.post(
+        `/api/live/sessions/${encodeURIComponent(roomId)}/training/rotate-invite`,
+        { expiresHours: 6 },
+        { auth: true }
+      );
+      if (res?.inviteToken) {
+        setActiveInviteToken(res.inviteToken);
+        const fullUrl = `${window.location.origin}${localizedPath(`/live/${roomId}?invite=${encodeURIComponent(res.inviteToken)}`, locale)}`;
+        try {
+          await navigator.clipboard.writeText(fullUrl);
+        } catch {
+          // clipboard may be blocked in some contexts
+        }
+        toast.success(
+          isRTL
+            ? 'تم توليد رابط دعوة جديد ونسخه للحافظة (الرابط القديم لم يعد يعمل)'
+            : 'New training invite link generated & copied (previous link revoked)'
+        );
+        return fullUrl;
+      }
+      return '';
+    } catch (err) {
+      toast.error(err?.message || (isRTL ? 'تعذر تجديد رابط الدعوة' : 'Could not rotate invite link'));
+      return '';
+    } finally {
+      setRotatingInvite(false);
+    }
+  }, [isSuperHost, roomId, rotatingInvite, locale, toast, isRTL]);
+
+  const activeInviteUrl = useMemo(() => {
+    if (!isTrainingRoom || !roomId || !activeInviteToken || typeof window === 'undefined') return '';
+    return `${window.location.origin}${localizedPath(`/live/${roomId}?invite=${encodeURIComponent(activeInviteToken)}`, locale)}`;
+  }, [isTrainingRoom, roomId, activeInviteToken, locale]);
+
+  const onlineUserIds = useMemo(() => {
+    const ids = new Set();
+    if (cleanUserId) ids.add(cleanUserId);
+    for (const p of Array.isArray(participants) ? participants : []) {
+      const raw = String(p?.identity || '');
+      if (!raw) continue;
+      ids.add(raw.replace(/^(student|teacher|admin|guardian|supervisor):/, ''));
+    }
+    return ids;
+  }, [participants, cleanUserId]);
+
   const effectiveSessionContext = syncedSessionContext || sessionContext;
+
+  useEffect(() => {
+    if (!isTrainingRoom || typeof document === 'undefined') return undefined;
+    const prevTitle = document.title;
+    const roomLabel = effectiveSessionContext?.title || t.live.trainingRoom?.defaultTitle || 'Teacher Training Room';
+    const brandLabel = isRTL ? 'أكاديمية وَحْيٌ وَنَمَاء' : 'Wahy Wa Namaa Academy';
+    document.title = `${roomLabel} | ${brandLabel}`;
+    return () => {
+      document.title = prevTitle;
+    };
+  }, [isTrainingRoom, effectiveSessionContext?.title, t.live.trainingRoom?.defaultTitle, isRTL]);
+  const practiceHostId = String(
+    classroomState?.controls?.practiceHostId
+    || effectivePerms?.practiceHostId
+    || effectiveSessionContext?.practiceHostId
+    || ''
+  );
+  const practiceHostName = String(
+    classroomState?.controls?.practiceHostName
+    || effectivePerms?.practiceHostName
+    || effectiveSessionContext?.practiceHostName
+    || ''
+  );
   const controls = classroomState?.controls || {};
   const moderation = classroomState?.moderation || {};
   const capabilities = classroomState?.capabilities || null;
@@ -221,7 +434,7 @@ export function ClassroomStageCore({
   const allowHandRaise = controls.allowHandRaise !== false;
   const studentPointerAllowed = Boolean(controls.studentPointerAllowed);
   const roomLocked = Boolean(moderation.roomLocked);
-  const observerPresent = Boolean(isHost && classroomState?.hostSignals?.observerPresent);
+  const observerPresent = Boolean(canManageRoom && classroomState?.hostSignals?.observerPresent);
   const startedAtMs = Number(controls.startedAtMs) || 0;
   const endedAtMs = Number(controls.endedAtMs) || 0;
   const effectiveEndMs = (sessionEnded || controls.sessionEnded) && endedAtMs > 0 ? endedAtMs : clockNowMs;
@@ -232,7 +445,7 @@ export function ClassroomStageCore({
   // Sync displayMode ('stream' | 'manuscript') from teacher unless learner has independent navigation
   const serverDisplayMode = classroomState?.mushaf?.displayMode || 'stream';
   const effectiveDisplayMode =
-    !isHost && followTeacherTab && !classroomState?.mushaf?.allowIndependent
+    !uiIsHost && followTeacherTab && !classroomState?.mushaf?.allowIndependent
       ? serverDisplayMode
       : localDisplayMode;
 
@@ -245,7 +458,7 @@ export function ClassroomStageCore({
   const handleChangeDisplayMode = useCallback(
     (nextMode) => {
       setLocalDisplayMode(nextMode);
-      if (isHost) {
+      if (uiIsHost) {
         updateClassroomState({
           mushaf: { displayMode: nextMode },
           controls: { activeStageTab: 'mushaf' },
@@ -253,7 +466,7 @@ export function ClassroomStageCore({
       }
       setActiveTab('mushaf');
     },
-    [isHost, updateClassroomState]
+    [uiIsHost, updateClassroomState]
   );
 
   // اختصار لوحة المفاتيح العالمي لبوصلة الحلقة (Ctrl+K / Cmd+K)
@@ -273,30 +486,44 @@ export function ClassroomStageCore({
   ).replace(/^student:/, '');
   const isActiveReciter = Boolean(cleanUserId && activeReciterId && cleanUserId === activeReciterId);
 
+  // Auto-switch the active sibling on a shared family device when the tutor
+  // calls on one of the siblings sitting at this device.
+  useEffect(() => {
+    if (!activeReciterId || !Array.isArray(sharedChildren) || sharedChildren.length < 2) return;
+    if (lastAutoReciterChildRef.current === activeReciterId) return;
+    const matched = sharedChildren.find((c) => String(c?.id || '') === activeReciterId);
+    if (matched) {
+      lastAutoReciterChildRef.current = activeReciterId;
+      if (String(matched.id) !== String(activeChildId || '')) {
+        onSelectActiveChild?.(String(matched.id));
+      }
+    }
+  }, [activeReciterId, sharedChildren, activeChildId, onSelectActiveChild]);
+
   const waitingQueue = useMemo(
     () => (Array.isArray(circleQueue.queue) ? circleQueue.queue : []),
     [circleQueue.queue]
   );
 
   const isMutedByHost = Boolean(capabilities?.isMutedByHost);
-  const isRemovedByHost = Boolean(!isHost && (removedFromRoom || capabilities?.isRemoved));
+  const isRemovedByHost = Boolean(!canManageRoom && (removedFromRoom || capabilities?.isRemoved));
 
   const canUseMic =
-    isHost ||
+    canManageRoom ||
     (!isObserver &&
       (capabilities?.canPublishMic !== undefined
         ? Boolean(capabilities.canPublishMic)
         : !isMutedByHost && (micPolicy === 'open' || (micPolicy === 'reciter_only' && isActiveReciter))));
 
   const canUseCamera =
-    isHost ||
+    canManageRoom ||
     (!isObserver &&
       (capabilities?.canPublishCamera !== undefined
         ? Boolean(capabilities.canPublishCamera)
         : cameraPolicy === 'open' || (cameraPolicy === 'reciter_only' && isActiveReciter)));
 
   const handleHostEndRoom = useCallback(async () => {
-    if (!isHost || endingRoom) return;
+    if (!canEndRoom || endingRoom) return;
     setEndingRoom(true);
     await endClassroomForAll();
     try {
@@ -307,7 +534,7 @@ export function ClassroomStageCore({
     if (onEndAndEvaluate) {
       await onEndAndEvaluate({ alreadyEndedOnServer: true });
     }
-  }, [isHost, endingRoom, endClassroomForAll, room, onEndAndEvaluate]);
+  }, [canEndRoom, endingRoom, endClassroomForAll, room, onEndAndEvaluate]);
 
   const handleLearnerLeave = useCallback(() => {
     onStudentVoluntaryLeave?.();
@@ -319,8 +546,29 @@ export function ClassroomStageCore({
     onBackToDashboard?.();
   }, [onStudentVoluntaryLeave, room, onBackToDashboard]);
 
+  const handleEndOrLeaveAction = useCallback(() => {
+    if (isTrainingRoom && canEndRoom) {
+      if (studentPreviewMode) {
+        setStudentPreviewMode(false);
+        toast.info(
+          isRTL
+            ? 'أنت في وضع معاينة شاشة الطالب — تمت العودة لشاشة المعلم بأمان دون إنهاء الغرفة'
+            : 'Exited Student Preview safely — training room remains live'
+        );
+        return;
+      }
+      setConfirmEndTraining(true);
+      return;
+    }
+    if (canEndRoom) {
+      void handleHostEndRoom();
+    } else {
+      handleLearnerLeave();
+    }
+  }, [isTrainingRoom, canEndRoom, studentPreviewMode, toast, isRTL, handleHostEndRoom, handleLearnerLeave]);
+
   useEffect(() => {
-    if (!sessionEnded || isHost) return;
+    if (!sessionEnded || canEndRoom) return;
     try {
       room?.disconnect();
     } catch {
@@ -330,10 +578,10 @@ export function ClassroomStageCore({
       ...(effectiveSessionContext || {}),
       classroomStateSnapshot: classroomState,
     });
-  }, [sessionEnded, isHost, room, onRemoteSessionEnded, effectiveSessionContext, classroomState]);
+  }, [sessionEnded, canEndRoom, room, onRemoteSessionEnded, effectiveSessionContext, classroomState]);
 
   useEffect(() => {
-    if (!isRemovedByHost || isHost) return;
+    if (!isRemovedByHost || canManageRoom) return;
     try {
       room?.disconnect();
     } catch {
@@ -341,18 +589,18 @@ export function ClassroomStageCore({
     }
     toast.error(t.live.room.removedFromCircleToast || 'You were removed from this circle by the tutor.');
     onBackToDashboard?.();
-  }, [isRemovedByHost, isHost, room, toast, onBackToDashboard, t]);
+  }, [isRemovedByHost, canManageRoom, room, toast, onBackToDashboard, t]);
 
   // Enforce Follow-Teacher-Screen lock on learners
   useEffect(() => {
-    if (isHost || !followTeacherTab) return;
+    if (canManageRoom || !followTeacherTab) return;
     const hostTab = controls.activeStageTab || 'mushaf';
     const resolvedTab = hostTab === 'video' && !hasLiveKitMedia ? 'mushaf' : hostTab;
     setActiveTab(resolvedTab);
-  }, [isHost, followTeacherTab, controls.activeStageTab, hasLiveKitMedia]);
+  }, [canManageRoom, followTeacherTab, controls.activeStageTab, hasLiveKitMedia]);
 
   useEffect(() => {
-    if (isHost || !localParticipant?.localParticipant) return;
+    if (canManageRoom || !localParticipant?.localParticipant) return;
     if (!canUseMic) {
       try {
         localParticipant.localParticipant.setMicrophoneEnabled(false);
@@ -360,10 +608,10 @@ export function ClassroomStageCore({
         // ignore
       }
     }
-  }, [isHost, canUseMic, localParticipant]);
+  }, [canManageRoom, canUseMic, localParticipant]);
 
   useEffect(() => {
-    if (isHost || !localParticipant?.localParticipant) return;
+    if (canManageRoom || !localParticipant?.localParticipant) return;
     if (!canUseCamera) {
       try {
         localParticipant.localParticipant.setCameraEnabled(false);
@@ -371,28 +619,28 @@ export function ClassroomStageCore({
         // ignore
       }
     }
-  }, [isHost, canUseCamera, localParticipant]);
+  }, [canManageRoom, canUseCamera, localParticipant]);
 
   const selectStageTab = useCallback(
     (nextTab, optionalStyle) => {
       if (optionalStyle) {
         setLocalDisplayMode(optionalStyle);
       }
-      if (!isHost && followTeacherTab) {
+      if (!uiIsHost && followTeacherTab) {
         if (nextTab === 'mushaf') {
           setActiveTab('mushaf');
         }
         return;
       }
       setActiveTab(nextTab);
-      if (isHost) {
+      if (uiIsHost) {
         updateClassroomState({
           controls: { activeStageTab: nextTab },
           ...(optionalStyle ? { mushaf: { displayMode: optionalStyle } } : {}),
         });
       }
     },
-    [isHost, followTeacherTab, updateClassroomState]
+    [uiIsHost, followTeacherTab, updateClassroomState]
   );
 
   // Auto-focus learners onto Live Challenges when teacher launches a round
@@ -400,9 +648,9 @@ export function ClassroomStageCore({
     const g = classroomState?.activeGame;
     if (g?.status === 'active' && g?.roundId && g.roundId !== lastAutoSwitchedRoundRef.current) {
       lastAutoSwitchedRoundRef.current = g.roundId;
-      if (!isHost) setActiveTab('games');
+      if (!canManageRoom) setActiveTab('games');
     }
-  }, [classroomState?.activeGame, isHost]);
+  }, [classroomState?.activeGame, canManageRoom]);
 
   // Auto-focus learners onto Smart Whiteboard when teacher teleports a verse or opens mini-boards
   useEffect(() => {
@@ -412,15 +660,15 @@ export function ClassroomStageCore({
     const nextPerm = wb.permission || 'teacher_only';
     if (nextNonce > lastTeleportNonceRef.current) {
       lastTeleportNonceRef.current = nextNonce;
-      if (!isHost) setActiveTab('whiteboard');
+      if (!canManageRoom) setActiveTab('whiteboard');
     }
     if (nextPerm !== lastBoardPermRef.current) {
       lastBoardPermRef.current = nextPerm;
-      if (!isHost && (nextPerm === 'all_miniboards' || nextPerm === 'delegated')) {
+      if (!canManageRoom && (nextPerm === 'all_miniboards' || nextPerm === 'delegated')) {
         setActiveTab('whiteboard');
       }
     }
-  }, [classroomState?.whiteboard, isHost]);
+  }, [classroomState?.whiteboard, canManageRoom]);
 
   useEffect(() => {
     const timer = setInterval(() => {
@@ -431,10 +679,10 @@ export function ClassroomStageCore({
   }, []);
 
   useEffect(() => {
-    if (isHost && roomId) {
+    if (canEndRoom && roomId) {
       api.patch('/api/live/sessions/' + encodeURIComponent(roomId) + '/live', { isLive: true }, { auth: true }).catch(() => {});
     }
-  }, [isHost, roomId]);
+  }, [canEndRoom, roomId]);
 
   useEffect(() => {
     if (!room) return undefined;
@@ -457,7 +705,7 @@ export function ClassroomStageCore({
             ...prev.slice(-30),
             {
               id: message.id || `dc_${message.timestamp || Date.now()}`,
-              senderId: senderIdentity.replace(/^(student|teacher|admin):/, ''),
+              senderId: senderIdentity.replace(/^(student|teacher|admin|family):/, ''),
               senderName: participant?.name || t.live.room.unknownSender,
               senderRole: fromTeacher ? 'teacher' : 'student',
               text: String(message.text).trim().slice(0, 600),
@@ -476,10 +724,12 @@ export function ClassroomStageCore({
   const persistedChatMessages = classroomState?.chat?.messages;
   const mergedMessages = useMemo(() => {
     const persisted = Array.isArray(persistedChatMessages) ? persistedChatMessages : [];
+    const seenIds = new Set(persisted.map((m) => m.id).filter(Boolean));
     const seenKeys = new Set(
       persisted.map((m) => `${m.senderId}:${m.text}:${Math.floor((m.createdAt || 0) / 5000)}`)
     );
     const extras = liveDataChat.filter((dc) => {
+      if (dc.id && seenIds.has(dc.id)) return false;
       const k = `${dc.senderId}:${dc.text}:${Math.floor((dc.createdAt || 0) / 5000)}`;
       return !seenKeys.has(k);
     });
@@ -515,7 +765,7 @@ export function ClassroomStageCore({
       }
       if (room && localParticipant?.localParticipant && saved) {
         const hostIdentities =
-          !isHost && chatMode === 'teacher_only'
+          !canManageRoom && chatMode === 'teacher_only'
             ? participants
                 .map((p) => p.identity)
                 .filter((id) => id && (String(id).startsWith('teacher:') || String(id).startsWith('admin:')))
@@ -540,20 +790,20 @@ export function ClassroomStageCore({
         }
       }
     },
-    [sendClassroomChatMessage, effectiveSessionContext, isObserver, locale, room, localParticipant, isHost, chatMode, participants]
+    [sendClassroomChatMessage, effectiveSessionContext, isObserver, locale, room, localParticipant, canManageRoom, chatMode, participants]
   );
 
   const handleHostQueueAction = useCallback(
     (queuePatch) => {
-      if (!isHost) return;
+      if (!canManageRoom) return;
       updateClassroomState({ circleQueue: queuePatch });
     },
-    [isHost, updateClassroomState]
+    [canManageRoom, updateClassroomState]
   );
 
   const handleToggleRoomLock = useCallback(
     async (nextLocked) => {
-      if (!isHost) return;
+      if (!canManageRoom) return;
       const updated = await updateClassroomState({ moderation: { roomLocked: Boolean(nextLocked) } });
       if (updated) {
         toast.info(
@@ -563,12 +813,12 @@ export function ClassroomStageCore({
         );
       }
     },
-    [isHost, updateClassroomState, toast, t]
+    [canManageRoom, updateClassroomState, toast, t]
   );
 
   const handleMuteStudent = useCallback(
     async (studentId, nextMuted = true) => {
-      if (!isHost || !studentId) return;
+      if (!canManageRoom || !studentId) return;
       try {
         await muteClassroomStudent(studentId, nextMuted);
         toast.info(
@@ -580,12 +830,12 @@ export function ClassroomStageCore({
         toast.error(err?.message || t.live.room.studentAudioUpdateError || 'Could not update student audio state');
       }
     },
-    [isHost, muteClassroomStudent, toast, t]
+    [canManageRoom, muteClassroomStudent, toast, t]
   );
 
   const handleRemoveStudent = useCallback(
     async (studentId, restore = false) => {
-      if (!isHost || !studentId) return;
+      if (!canEndRoom || !studentId) return;
       try {
         await removeClassroomStudent(studentId, restore);
         toast.info(
@@ -597,12 +847,12 @@ export function ClassroomStageCore({
         toast.error(err?.message || t.live.room.studentMembershipUpdateError || 'Could not update circle membership');
       }
     },
-    [isHost, removeClassroomStudent, toast, t]
+    [canEndRoom, removeClassroomStudent, toast, t]
   );
 
   const handleStudentHandToggle = useCallback(
     async (nextRaised) => {
-      if (isObserver || isHost) return;
+      if (isObserver || uiIsHost) return;
       try {
         await toggleStudentHandRaise(nextRaised);
         toast.success(
@@ -614,7 +864,7 @@ export function ClassroomStageCore({
         toast.error(err?.message || t.live.room.handUpdateError || 'Could not update turn request');
       }
     },
-    [isObserver, isHost, toggleStudentHandRaise, toast, t]
+    [isObserver, uiIsHost, toggleStudentHandRaise, toast, t]
   );
 
   const mushafPageForBell = classroomState?.mushaf?.page || 1;
@@ -683,7 +933,7 @@ export function ClassroomStageCore({
 
   const handlePlayQariFromCompass = useCallback(
     (repeatCount = 1) => {
-      if (!isHost) return;
+      if (!canManageRoom) return;
       const ayahKey = String(mushafAyahForBell || '');
       const parsedAyah = ayahKey.includes(':') ? Number.parseInt(ayahKey.split(':')[1], 10) || 1 : 1;
       updateClassroomState({
@@ -699,11 +949,11 @@ export function ClassroomStageCore({
         },
       });
     },
-    [isHost, mushafAyahForBell, updateClassroomState, selectedReciter, currentSurahObj.id, pauseForStudentRepeat]
+    [canManageRoom, mushafAyahForBell, updateClassroomState, selectedReciter, currentSurahObj.id, pauseForStudentRepeat]
   );
 
   const handleStopQariFromCompass = useCallback(() => {
-    if (!isHost) return;
+    if (!canManageRoom) return;
     updateClassroomState({
       mushaf: {
         qariAudio: {
@@ -715,7 +965,12 @@ export function ClassroomStageCore({
         },
       },
     });
-  }, [isHost, updateClassroomState, selectedReciter, currentSurahObj.id]);
+  }, [canManageRoom, updateClassroomState, selectedReciter, currentSurahObj.id]);
+
+  const isMacShortcut = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent || '');
+  const whiteboardOpenForLearners = Boolean(
+    classroomState?.whiteboard?.permission && classroomState.whiteboard.permission !== 'teacher_only'
+  );
 
   const isInStreamSanctuary = activeTab === 'mushaf' && effectiveDisplayMode === 'stream';
   const isInManuscript = activeTab === 'mushaf' && effectiveDisplayMode === 'manuscript';
@@ -727,7 +982,40 @@ export function ClassroomStageCore({
       }`}
       dir={dir}
     >
+      {/* شريط التبديل الفوري بين الإخوة على الجهاز العائلي المشترك */}
+      {isChildParticipant && Array.isArray(sharedChildren) && sharedChildren.length >= 2 && (
+        <FamilySharedDeviceBar
+          sharedChildren={sharedChildren}
+          activeChildId={activeChildId || cleanUserId}
+          activeReciterId={activeReciterId}
+          onSelectChild={onSelectActiveChild}
+          isRTL={isRTL}
+        />
+      )}
+
       {/* شريط المراقب الصامت لولي الأمر فقط */}
+      {isTrainingRoom && (
+        <TrainingRoomControlBar
+          isSuperHost={isSuperHost}
+          isPracticeHost={isPracticeHost}
+          canManageRoom={canManageRoom}
+          studentPreviewMode={studentPreviewMode}
+          onToggleStudentPreview={toggleStudentPreviewMode}
+          practiceHostId={practiceHostId}
+          practiceHostName={practiceHostName}
+          rosterStudents={effectiveSessionContext?.roster || []}
+          onlineUserIds={onlineUserIds}
+          activeInviteUrl={activeInviteUrl}
+          roomTitle={effectiveSessionContext?.title || ''}
+          onRotateInvite={handleRotateInviteFromRoom}
+          rotatingInvite={rotatingInvite}
+          whiteboardOpenForLearners={whiteboardOpenForLearners}
+          onAssignPracticeHost={handleAssignPracticeHost}
+          assigningPracticeHost={assigningPracticeHost}
+          dir={dir}
+        />
+      )}
+
       {isObserver && (
         <div className="observer-banner">
           <div className="flex items-center gap-2 min-w-0">
@@ -755,7 +1043,7 @@ export function ClassroomStageCore({
 
       {/* طبقة الشارات الروحانية العائمة + نافذة الأدعية + تنبيهات المستمع اليقظ (بدون شريط علوي دائم!) */}
       <LiveEncouragementOverlay
-        isTeacher={isHost}
+        isTeacher={uiIsHost}
         hideTeacherToolbar
         engagement={classroomState?.engagement}
         tajweedLabState={classroomState?.tajweedLab}
@@ -799,20 +1087,33 @@ export function ClassroomStageCore({
               )}
               <button
                 type="button"
-                disabled={!isHost && !classroomState?.mushaf?.allowIndependent}
+                disabled={!uiIsHost && !classroomState?.mushaf?.allowIndependent}
                 onClick={() => setOpenIndexNonce((n) => n + 1)}
                 className="wn-whisper-surah-btn"
-                title={isHost ? t.live.mushaf.surahIndexTitle : undefined}
+                title={uiIsHost ? t.live.mushaf.surahIndexTitle : undefined}
               >
                 <span>
                   {t.live.mushaf.surahPrefix} {currentSurahObj.name} • {t.live.mushaf.pageAbbr} {currentPageNum}
                 </span>
-                {(isHost || classroomState?.mushaf?.allowIndependent) && <span className="opacity-60">▾</span>}
+                {(uiIsHost || classroomState?.mushaf?.allowIndependent) && <span className="opacity-60">▾</span>}
               </button>
               <span className="wn-whisper-dot" aria-hidden="true" />
               <span className="wn-whisper-timer">{formatElapsed(elapsedSeconds)}</span>
-              <span className="wn-whisper-stars">★ {totalStars}</span>
-              {isHost && observerPresent && (
+              {!isTrainingRoom && <span className="wn-whisper-stars">★ {totalStars}</span>}
+              {isChildParticipant && (
+                <span
+                  role="status"
+                  className="inline-flex items-center gap-1.5 rounded-full bg-[var(--wn-emerald-soft)] text-[var(--wn-badge-emerald-text)] border border-[var(--wn-border-mint)] px-2.5 py-0.5 text-[11px] font-bold"
+                >
+                  <Shield size={12} aria-hidden="true" />
+                  <span>
+                    {isRTL
+                      ? `أنت داخل الحلقة باسم ${participantName} (صوت وكاميرا)`
+                      : `In class as ${participantName} (mic & camera)`}
+                  </span>
+                </span>
+              )}
+              {uiIsHost && observerPresent && (
                 <span
                   className="wn-whisper-pill"
                   role="status"
@@ -822,22 +1123,22 @@ export function ClassroomStageCore({
                   <span>{t.live.dock?.guardianWatchingBadge || 'Guardian watching'}</span>
                 </span>
               )}
-              {isHost && roomLocked && (
+              {uiIsHost && roomLocked && (
                 <span className="wn-whisper-pill" title={t.live.dock?.roomLockedTitle || 'Room is locked against late entry'}>
                   <Lock size={13} aria-hidden="true" />
                   <span>{t.live.dock?.lockedCameraLabel || 'Locked'}</span>
                 </span>
               )}
-              {!isHost && studentPointerAllowed && (
+              {!uiIsHost && studentPointerAllowed && (
                 <span className="wn-whisper-pill">{t.live.room.pointerAvailablePill || '👆 Pointer enabled'}</span>
               )}
-              {!isHost && classroomState?.mushaf?.allowIndependent && (
+              {!uiIsHost && classroomState?.mushaf?.allowIndependent && (
                 <span className="wn-whisper-pill">{t.live.room.freeBrowsingPill || '🔓 Free browsing'}</span>
               )}
             </div>
 
             <div className="wn-whisper-actions">
-              {(isHost || classroomState?.mushaf?.allowIndependent) && (
+              {(uiIsHost || classroomState?.mushaf?.allowIndependent) && (
                 <button
                   type="button"
                   onClick={() => handleChangeDisplayMode('manuscript')}
@@ -858,7 +1159,9 @@ export function ClassroomStageCore({
                 <Sparkles size={14} aria-hidden="true" />
                 <span>{t.live.room.circleCompassBtn || 'Circle Compass'}</span>
                 {isGameActive && <span className="wn-compass-ping" aria-hidden="true" />}
-                <kbd className="wn-kbd-badge hidden sm:inline" dir="ltr">⌘K</kbd>
+                {!(isChildExperience || isChildParticipant) && (
+                  <kbd className="wn-kbd-badge hidden sm:inline" dir="ltr">{isMacShortcut ? '⌘K' : 'Ctrl+K'}</kbd>
+                )}
               </button>
             </div>
           </header>
@@ -869,6 +1172,7 @@ export function ClassroomStageCore({
               <HalaqahVideoStage
                 participants={participants}
                 activeReciterId={activeReciterId}
+                isTrainingRoom={isTrainingRoom}
                 variant="sidebar"
                 dir={dir}
               />
@@ -880,7 +1184,7 @@ export function ClassroomStageCore({
             <SyncedMushaf
               room={room}
               localParticipant={localParticipant}
-              isTeacher={isHost}
+              isTeacher={uiIsHost}
               isObserver={isObserver}
               displayMode="stream"
               onChangeDisplayMode={handleChangeDisplayMode}
@@ -924,7 +1228,9 @@ export function ClassroomStageCore({
 
           {/* قوس الحلقة الهلالي في أسفل المحراب */}
           <CrescentHalaqahDock
-            isHost={isHost}
+            isHost={uiIsHost}
+            canEndRoom={canEndRoom}
+            isTrainingRoom={isTrainingRoom}
             isObserver={isObserver}
             hasLiveKitMedia={hasLiveKitMedia}
             currentUserId={cleanUserId}
@@ -952,7 +1258,7 @@ export function ClassroomStageCore({
             onOpenPermissions={() => setShowPermissionsModal(true)}
             onExplainLockedMic={explainLockedMic}
             onExplainLockedCamera={explainLockedCamera}
-            onEndOrLeave={!isEmbeddedMobile ? (isHost ? handleHostEndRoom : handleLearnerLeave) : null}
+            onEndOrLeave={!isEmbeddedMobile ? handleEndOrLeaveAction : null}
             dir={dir}
           />
         </div>
@@ -964,11 +1270,11 @@ export function ClassroomStageCore({
           <SyncedMushaf
             room={room}
             localParticipant={localParticipant}
-            isTeacher={isHost}
+            isTeacher={uiIsHost}
             isObserver={isObserver}
             displayMode="manuscript"
             onChangeDisplayMode={
-              isHost || classroomState?.mushaf?.allowIndependent ? handleChangeDisplayMode : null
+              uiIsHost || classroomState?.mushaf?.allowIndependent ? handleChangeDisplayMode : null
             }
             mushafState={classroomState?.mushaf}
             studentOpenMistakes={studentOpenMistakes}
@@ -1011,7 +1317,7 @@ export function ClassroomStageCore({
             onSelectStageTab={(tab) => selectStageTab(tab)}
             onOpenChat={() => setShowChatSheet(true)}
             onOpenCompass={() => setShowCompassModal(true)}
-            onEndOrLeave={!isEmbeddedMobile ? (isHost ? handleHostEndRoom : handleLearnerLeave) : null}
+            onEndOrLeave={!isEmbeddedMobile ? handleEndOrLeaveAction : null}
             openIndexNonce={openIndexNonce}
             selectedReciter={selectedReciter}
             onSelectedReciterChange={setSelectedReciter}
@@ -1049,7 +1355,20 @@ export function ClassroomStageCore({
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
-              {isHost && observerPresent && (
+              {isChildParticipant && (
+                <span
+                  role="status"
+                  className="inline-flex items-center gap-1.5 rounded-full bg-[var(--wn-emerald-soft)] text-[var(--wn-badge-emerald-text)] border border-[var(--wn-border-mint)] px-2.5 py-0.5 text-[11px] font-bold"
+                >
+                  <Shield size={12} aria-hidden="true" />
+                  <span className="truncate max-w-[220px] sm:max-w-none">
+                    {isRTL
+                      ? `أنت داخل الحلقة باسم ${participantName} (صوت وكاميرا)`
+                      : `In class as ${participantName} (mic & camera)`}
+                  </span>
+                </span>
+              )}
+              {uiIsHost && observerPresent && (
                 <span
                   className="wn-whisper-pill"
                   role="status"
@@ -1082,12 +1401,14 @@ export function ClassroomStageCore({
                 <button
                   type="button"
                   disabled={endingRoom}
-                  onClick={isHost ? handleHostEndRoom : handleLearnerLeave}
+                  onClick={handleEndOrLeaveAction}
                   className="wn-whisper-pill is-leave"
                 >
-                  {isHost ? <CheckCircle2 size={14} aria-hidden="true" /> : <PhoneOff size={14} aria-hidden="true" />}
+                  {canEndRoom && (!isTrainingRoom || uiIsHost) ? <CheckCircle2 size={14} aria-hidden="true" /> : <PhoneOff size={14} aria-hidden="true" />}
                   <span className="hidden sm:inline">
-                    {isHost ? (t.live.dock?.endSessionBtn || t.live.endAndEvaluate) : t.live.leave}
+                    {canEndRoom && (!isTrainingRoom || uiIsHost)
+                      ? (isTrainingRoom ? (t.live.trainingRoom?.endTrainingBtn || 'End training') : (t.live.dock?.endSessionBtn || t.live.endAndEvaluate))
+                      : (isTrainingRoom ? (t.live.trainingRoom?.leaveTrainingBtn || t.live.leave) : t.live.leave)}
                   </span>
                 </button>
               )}
@@ -1104,7 +1425,7 @@ export function ClassroomStageCore({
                 }
               >
                 <SmartQuranWhiteboard
-                  isTeacher={isHost}
+                  isTeacher={uiIsHost}
                   isObserver={isObserver}
                   currentUserId={cleanUserId}
                   rosterStudents={effectiveSessionContext?.roster || []}
@@ -1118,7 +1439,7 @@ export function ClassroomStageCore({
 
             {activeTab === 'games' && (
               <LiveQuranGameArena
-                isTeacher={isHost}
+                isTeacher={uiIsHost}
                 isObserver={isObserver}
                 currentUserId={cleanUserId}
                 activeGame={classroomState?.activeGame}
@@ -1136,7 +1457,7 @@ export function ClassroomStageCore({
               <div className="w-full h-full p-3 flex flex-col overflow-y-auto min-h-0 bg-[var(--wn-bg)]">
                 <CircleTurnManager
                   participants={participants}
-                  isTeacher={isHost}
+                  isTeacher={uiIsHost}
                   isObserver={isObserver}
                   currentUserId={cleanUserId}
                   currentUserName={participantName}
@@ -1168,6 +1489,7 @@ export function ClassroomStageCore({
               <HalaqahVideoStage
                 participants={participants}
                 activeReciterId={activeReciterId}
+                isTrainingRoom={isTrainingRoom}
                 variant="full"
                 dir={dir}
               />
@@ -1183,7 +1505,7 @@ export function ClassroomStageCore({
         isOpen={showChatSheet}
         onClose={() => setShowChatSheet(false)}
         mode="sheet"
-        isHost={isHost}
+        isHost={uiIsHost}
         isObserver={isObserver}
         currentUserId={cleanUserId}
         chatMode={chatMode}
@@ -1200,8 +1522,11 @@ export function ClassroomStageCore({
       <ClassroomCompassModal
         isOpen={showCompassModal}
         onClose={() => setShowCompassModal(false)}
-        isHost={isHost}
+        isHost={uiIsHost}
+        canEndRoom={canEndRoom}
+        isTrainingRoom={isTrainingRoom}
         isObserver={isObserver}
+        isChildMode={isChildExperience || isChildParticipant}
         hasLiveKitMedia={hasLiveKitMedia}
         activeTab={activeTab}
         displayMode={effectiveDisplayMode}
@@ -1244,31 +1569,31 @@ export function ClassroomStageCore({
         onChangeFontScale={setMushafFontScale}
         onChangeSurfaceTone={setLearnerSurfaceTone}
         onChangeQariVolume={setQariVolume}
-        onEndOrLeave={!isEmbeddedMobile ? (isHost ? handleHostEndRoom : handleLearnerLeave) : null}
+        onEndOrLeave={!isEmbeddedMobile ? handleEndOrLeaveAction : null}
         dir={dir}
       />
 
       {/* مختبر التجويد ومخارج الحروف */}
       <TajweedMakharijModal
         isOpen={resolveTajweedVisibility({
-          isHost,
+          isHost: uiIsHost,
           serverOpen: isTajweedModalOpen,
           dismissed: learnerTajweedDismissed,
         })}
         onClose={() => {
-          if (isHost) {
+          if (uiIsHost) {
             updateClassroomState({ tajweedLab: { activeModal: 'none' } });
           } else {
             setLearnerTajweedDismissed(true);
           }
         }}
-        isTeacher={isHost}
+        isTeacher={uiIsHost}
         tajweedLabState={classroomState?.tajweedLab}
         onUpdateLab={(labPatch) => updateClassroomState({ tajweedLab: labPatch })}
         dir={dir}
       />
 
-      {isHost && (
+      {canManageRoom && (
         <TeacherPermissionsModal
           isOpen={showPermissionsModal}
           onClose={() => setShowPermissionsModal(false)}
@@ -1282,6 +1607,49 @@ export function ClassroomStageCore({
           onRemoveStudent={handleRemoveStudent}
           dir={dir}
         />
+      )}
+
+      {/* تأكيد إنهاء غرفة التدريب للجميع (للمدير فقط — يمنع الإغلاق بالخطأ) */}
+      {confirmEndTraining && isTrainingRoom && canEndRoom && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-sm p-4"
+          role="dialog"
+          aria-modal="true"
+          dir={dir}
+          onClick={() => setConfirmEndTraining(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-[var(--wn-border-mint)] bg-[var(--wn-surface)] p-6 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="text-base font-extrabold text-[var(--wn-heading)]">
+              {t.live.trainingRoom?.confirmEndTitle || 'End training room for everyone?'}
+            </h3>
+            <p className="text-xs leading-relaxed text-[var(--wn-text-secondary)]">
+              {t.live.trainingRoom?.confirmEndDesc || 'This will close the live room for all connected teachers and deactivate its invite link.'}
+            </p>
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setConfirmEndTraining(false)}
+                className="wn-btn wn-btn--secondary min-h-[44px] px-4 text-xs font-bold"
+              >
+                {t.common?.cancel || 'Cancel'}
+              </button>
+              <button
+                type="button"
+                disabled={endingRoom}
+                onClick={() => {
+                  setConfirmEndTraining(false);
+                  void handleHostEndRoom();
+                }}
+                className="min-h-[44px] px-4 rounded-xl bg-[var(--wn-danger)] text-white text-xs font-extrabold hover:opacity-90 disabled:opacity-50 cursor-pointer"
+              >
+                {t.live.trainingRoom?.confirmEndBtn || 'Yes, End for Everyone'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );
@@ -1305,6 +1673,7 @@ function LiveKitConnectedStage(props) {
 export default function LiveRoom() {
   const { roomId } = useParams();
   const [searchParams] = useSearchParams();
+  const location = useLocation();
   const navigate = useNavigate();
   const { locale, dir, isRTL, t } = useI18n();
   const { user, isAuthenticated, isLoading: authLoading } = useAuth();
@@ -1312,8 +1681,21 @@ export default function LiveRoom() {
   const isEmbeddedMobile =
     searchParams.get('embed') === 'mobile' ||
     (typeof window !== 'undefined' && Boolean(window.ReactNativeWebView));
-  const asStudent = String(searchParams.get('asStudent') || '').trim();
+  const rawAsStudentsParam = String(searchParams.get('asStudents') || '').trim();
+  const inviteParam = String(
+    searchParams.get('invite') || location.state?.trainingInviteToken || ''
+  ).trim();
+  const isTrainingUrl = String(roomId || '').startsWith('training_');
+  const sharedIdsFromUrl = useMemo(() => {
+    if (!rawAsStudentsParam) return [];
+    return [...new Set(rawAsStudentsParam.split(',').map((s) => s.trim()).filter(Boolean))].slice(0, 3);
+  }, [rawAsStudentsParam]);
+  const sharedIdsKey = sharedIdsFromUrl.join(',');
+  const asStudentParam = String(searchParams.get('asStudent') || '').trim();
+  const asStudent = sharedIdsFromUrl[0] || asStudentParam;
 
+  const [trainingTicket, setTrainingTicket] = useState('');
+  const [trainingUser, setTrainingUser] = useState(null);
   const [token, setToken] = useState(null);
   const [resolvedRoomId, setResolvedRoomId] = useState(roomId);
   const [loading, setLoading] = useState(true);
@@ -1325,18 +1707,92 @@ export default function LiveRoom() {
   const [standalonePreview, setStandalonePreview] = useState(false);
   const [retryNonce, setRetryNonce] = useState(0);
   const [endedForLearnerContext, setEndedForLearnerContext] = useState(null);
+  const [trainingExitState, setTrainingExitState] = useState(null);
+  const [selectedSharedChildId, setSelectedSharedChildId] = useState('');
   const studentVoluntaryLeaveRef = useRef(false);
   const postedNativeEndRef = useRef(false);
   const toast = useToast();
 
-  const role = serverPermissions?.role || user?.role || '';
-  const isHost = serverPermissions?.isHost ?? (role === 'teacher' || role === 'admin');
+  const activeUser = trainingUser || user;
+  const isRoleMismatchForTraining = Boolean(
+    isTrainingUrl &&
+    inviteParam &&
+    !trainingTicket &&
+    isAuthenticated &&
+    user?.role &&
+    user.role !== 'teacher' &&
+    user.role !== 'admin'
+  );
+  const effectiveAuthenticated = Boolean((isAuthenticated && !isRoleMismatchForTraining) || trainingTicket);
+  const role = serverPermissions?.actualRole || serverPermissions?.role || activeUser?.role || '';
+  const isTrainingRoom = Boolean(
+    serverPermissions?.isTrainingRoom
+    || sessionContext?.isTrainingRoom
+    || sessionContext?.kind === 'teacher_training'
+    || isTrainingUrl
+  );
+  const isHost = serverPermissions?.isHost !== undefined
+    ? Boolean(serverPermissions.isHost)
+    : (!isTrainingRoom && (role === 'teacher' || role === 'admin'));
+  const canEndRoom = isTrainingRoom ? Boolean(serverPermissions?.isSuperHost) : isHost;
   const isObserver = serverPermissions?.isObserver ?? (role === 'guardian' || role === 'supervisor');
   const isChildParticipant = serverPermissions?.isChildParticipant === true;
+  const isManagedKid = Boolean(user?.isManagedChild || user?.managedByGuardian);
+  const isChildExperience = isChildParticipant || isManagedKid;
+  const sharedChildren = useMemo(
+    () => (Array.isArray(serverPermissions?.sharedChildren) ? serverPermissions.sharedChildren : []),
+    [serverPermissions]
+  );
+  const effectiveSharedIds = useMemo(() => {
+    if (sharedChildren.length >= 2) {
+      return sharedChildren.map((c) => String(c.id)).filter(Boolean);
+    }
+    return sharedIdsFromUrl;
+  }, [sharedChildren, sharedIdsFromUrl]);
+
+  const activeChildId = useMemo(() => {
+    if (sharedChildren.length >= 2) {
+      if (selectedSharedChildId && sharedChildren.some((c) => String(c.id) === String(selectedSharedChildId))) {
+        return String(selectedSharedChildId);
+      }
+      return String(serverPermissions?.activeStudentId || sharedChildren[0]?.id || asStudent || '');
+    }
+    return String(serverPermissions?.studentId || asStudent || '');
+  }, [sharedChildren, selectedSharedChildId, serverPermissions, asStudent]);
+
+  const activeSharedChild = useMemo(
+    () => sharedChildren.find((c) => String(c.id) === String(activeChildId)) || null,
+    [sharedChildren, activeChildId]
+  );
+
+  const handleSelectActiveChild = useCallback((nextChildId) => {
+    const cleanId = String(nextChildId || '').trim();
+    if (!cleanId) return;
+    setSelectedSharedChildId(cleanId);
+    if (typeof window !== 'undefined' && window.ReactNativeWebView?.postMessage) {
+      const matched = sharedChildren.find((c) => String(c.id) === cleanId);
+      try {
+        window.ReactNativeWebView.postMessage(
+          JSON.stringify({
+            type: 'WWN_ACTIVE_CHILD_CHANGED',
+            childId: cleanId,
+            childName: matched?.name || '',
+          })
+        );
+      } catch {
+        // ignore WebView bridge failure
+      }
+    }
+  }, [sharedChildren]);
+
+  const effectiveUserId = isChildParticipant
+    ? activeChildId
+    : String(activeUser?.id || activeUser?._id || '');
+  const bootstrapParticipantName = activeUser?.name || activeUser?.email || '';
   const participantName = isChildParticipant
-    ? (serverPermissions?.childName || serverPermissions?.displayName || t.live.room.roleStudent)
-    : (user?.name
-      || user?.email
+    ? (activeSharedChild?.name || serverPermissions?.childName || serverPermissions?.displayName || t.live.room.roleStudent)
+    : (activeUser?.name
+      || activeUser?.email
       || (isObserver ? t.live.room.roleObserver : isHost ? t.live.room.roleTeacher : t.live.room.roleStudent));
 
   const navigateAfterLearnerExit = useCallback(
@@ -1346,6 +1802,10 @@ export default function LiveRoom() {
           localizedPath(`/guardian/dashboard?child=${encodeURIComponent(asStudent)}`, locale),
           { replace: true }
         );
+        return;
+      }
+      if (isManagedKid) {
+        navigate(localizedPath('/student/dashboard?tab=overview', locale), { replace: true });
         return;
       }
       const targetCtx = ctx || sessionContext;
@@ -1365,12 +1825,42 @@ export default function LiveRoom() {
       }
       navigate(dashboardPathForRole(role, locale), { replace: true });
     },
-    [sessionContext, role, navigate, locale, isChildParticipant, asStudent]
+    [sessionContext, role, navigate, locale, isChildParticipant, isManagedKid, asStudent]
   );
 
   const handleRemoteSessionEnded = useCallback(
     (ctx) => {
       const mergedCtx = ctx || sessionContext || {};
+      const isTrainingEnd = Boolean(
+        isTrainingRoom || mergedCtx?.isTrainingRoom || mergedCtx?.kind === 'teacher_training'
+      );
+      if (typeof window !== 'undefined' && window.ReactNativeWebView?.postMessage) {
+        if (!postedNativeEndRef.current) {
+          postedNativeEndRef.current = true;
+          try {
+            window.ReactNativeWebView.postMessage(
+              JSON.stringify({
+                type: 'WWN_SESSION_ENDED',
+                isTrainingRoom: isTrainingEnd,
+                sessionContext: mergedCtx,
+              })
+            );
+            return;
+          } catch {
+            // fall through to web wrap-up
+          }
+        } else {
+          return;
+        }
+      }
+      if (isTrainingEnd) {
+        toast.success(t.live.trainingRoom?.sessionEndedToast || 'Training session has ended.');
+        setTrainingExitState({
+          reason: 'ended',
+          roomTitle: mergedCtx?.title || sessionContext?.title || '',
+        });
+        return;
+      }
       if (isChildParticipant) {
         toast.success(t.live.room.sessionEndedBanner);
         navigate(
@@ -1379,37 +1869,37 @@ export default function LiveRoom() {
         );
         return;
       }
+      if (isManagedKid) {
+        toast.success(
+          isRTL
+            ? 'أحسنت يا بطل القرآن! بارك الله في تلاوتك اليوم 🌟'
+            : 'Great job, Quran champion! May Allah bless your recitation 🌟'
+        );
+        navigate(localizedPath('/student/dashboard?tab=overview', locale), { replace: true });
+        return;
+      }
       if (isObserver) {
         toast.success(t.live.room.sessionEndedBanner);
         navigate(dashboardPathForRole(role, locale), { replace: true });
         return;
       }
-      if (typeof window !== 'undefined' && window.ReactNativeWebView?.postMessage) {
-        if (!postedNativeEndRef.current) {
-          postedNativeEndRef.current = true;
-          try {
-            window.ReactNativeWebView.postMessage(
-              JSON.stringify({
-                type: 'WWN_SESSION_ENDED',
-                sessionContext: mergedCtx,
-              })
-            );
-          } catch {
-            setEndedForLearnerContext(mergedCtx);
-          }
-        }
-        return;
-      }
       setEndedForLearnerContext(mergedCtx);
     },
-    [sessionContext, isObserver, toast, t, navigate, role, locale, isChildParticipant, asStudent]
+    [sessionContext, isTrainingRoom, isObserver, toast, t, navigate, role, locale, isChildParticipant, isManagedKid, isRTL, asStudent]
   );
 
   useEffect(() => {
     if (authLoading) return undefined;
 
-    if (!isAuthenticated) {
-      navigate(localizedPath('/login', locale), { replace: true });
+    if (!effectiveAuthenticated) {
+      if (isTrainingUrl && inviteParam) {
+        setLoading(false);
+        return undefined;
+      }
+      const nextUrl = encodeURIComponent(
+        `${window.location.pathname}${window.location.search}${window.location.hash}`
+      );
+      navigate(`${localizedPath('/login', locale)}?redirect=${nextUrl}`, { replace: true });
       return undefined;
     }
 
@@ -1419,7 +1909,33 @@ export default function LiveRoom() {
         setLoading(true);
         setError(null);
 
-        const result = await fetchRoomBootstrapDeduped(roomId, participantName, retryNonce, asStudent);
+        let activeAuthOverride = trainingTicket;
+        if (isTrainingUrl && inviteParam && isAuthenticated && !activeAuthOverride && user?.role === 'teacher') {
+          try {
+            const joined = await api.post(
+              '/api/live/training/join',
+              { roomId, invite: inviteParam },
+              { auth: true }
+            );
+            if (joined?.trainingToken) {
+              activeAuthOverride = joined.trainingToken;
+              if (!cancelled) setTrainingTicket(joined.trainingToken);
+            }
+          } catch {
+            // Let /token surface exact error if join failed
+          }
+        }
+
+        const sharedList = sharedIdsKey ? sharedIdsKey.split(',').filter(Boolean) : [];
+        const result = await fetchRoomBootstrapDeduped(
+          roomId,
+          bootstrapParticipantName,
+          retryNonce,
+          asStudentParam,
+          sharedList,
+          inviteParam,
+          activeAuthOverride
+        );
         if (cancelled) return;
 
         if (result.ok) {
@@ -1440,6 +1956,44 @@ export default function LiveRoom() {
           if (fallbackState.sessionContext) setSessionContext(fallbackState.sessionContext);
           if (fallbackState.classroomState) setInitialClassroomState(fallbackState.classroomState);
           if (fallbackState.sessionEnded || fallbackState.classroomState?.controls?.sessionEnded) {
+            if (fallbackState.permissions?.isChildParticipant && asStudent) {
+              toast.success(t.live.room.sessionEndedBanner);
+              navigate(
+                localizedPath(`/guardian/dashboard?child=${encodeURIComponent(asStudent)}`, locale),
+                { replace: true }
+              );
+              return;
+            }
+            if (isManagedKid) {
+              toast.success(
+                isRTL
+                  ? 'أحسنت يا بطل القرآن! بارك الله في تلاوتك اليوم 🌟'
+                  : 'Great job, Quran champion! May Allah bless your recitation 🌟'
+              );
+              navigate(localizedPath('/student/dashboard?tab=overview', locale), { replace: true });
+              return;
+            }
+            if (fallbackState.permissions?.isTrainingRoom || fallbackState.sessionContext?.kind === 'teacher_training') {
+              if (typeof window !== 'undefined' && window.ReactNativeWebView?.postMessage) {
+                try {
+                  window.ReactNativeWebView.postMessage(
+                    JSON.stringify({
+                      type: 'WWN_SESSION_ENDED',
+                      isTrainingRoom: true,
+                      sessionContext: fallbackState.sessionContext || {},
+                    })
+                  );
+                  return;
+                } catch {
+                  // fall through to web wrap-up
+                }
+              }
+              setTrainingExitState({
+                reason: 'ended',
+                roomTitle: fallbackState.sessionContext?.title || '',
+              });
+              return;
+            }
             if (fallbackState.permissions?.role === 'student') {
               const endedCtx = {
                 ...(fallbackState.sessionContext || {}),
@@ -1474,7 +2028,67 @@ export default function LiveRoom() {
     return () => {
       cancelled = true;
     };
-  }, [roomId, participantName, authLoading, isAuthenticated, navigate, locale, retryNonce, t, asStudent]);
+  }, [roomId, bootstrapParticipantName, authLoading, effectiveAuthenticated, isAuthenticated, isTrainingUrl, inviteParam, trainingTicket, user?.role, role, navigate, locale, retryNonce, t, asStudent, asStudentParam, sharedIdsKey, isManagedKid, isRTL, toast]);
+
+  if (!authLoading && (!effectiveAuthenticated || isRoleMismatchForTraining) && isTrainingUrl && inviteParam) {
+    return (
+      <TrainingRoomJoinGate
+        roomId={roomId}
+        inviteToken={inviteParam}
+        roleMismatchRole={isRoleMismatchForTraining ? user?.role : ''}
+        dir={dir}
+        onBackHome={() => navigate(localizedPath('/', locale), { replace: true })}
+        onJoined={(res) => {
+          if (res?.user) setTrainingUser(res.user);
+          if (res?.trainingToken) {
+            setTrainingTicket(res.trainingToken);
+            if (typeof window !== 'undefined' && window.ReactNativeWebView?.postMessage) {
+              try {
+                window.ReactNativeWebView.postMessage(
+                  JSON.stringify({
+                    type: 'WWN_TRAINING_TICKET',
+                    roomId,
+                    trainingToken: res.trainingToken,
+                    user: res.user || null,
+                  })
+                );
+              } catch {
+                // ignore bridge error
+              }
+            }
+          }
+          setRetryNonce((n) => n + 1);
+        }}
+      />
+    );
+  }
+
+  if (trainingExitState) {
+    const canReenter = trainingExitState.reason === 'left';
+    const isPendingTicket = Boolean(trainingTicket && (!isAuthenticated || isRoleMismatchForTraining));
+    return (
+      <TrainingRoomWrapUpScreen
+        reason={trainingExitState.reason}
+        roomTitle={trainingExitState.roomTitle || sessionContext?.title || ''}
+        isPendingTeacher={isPendingTicket}
+        canReenter={canReenter}
+        onReenter={() => {
+          studentVoluntaryLeaveRef.current = false;
+          setTrainingExitState(null);
+          setRetryNonce((n) => n + 1);
+        }}
+        onGoDashboard={() => {
+          if (isPendingTicket) {
+            navigate(localizedPath('/register/teacher', locale), { replace: true });
+          } else {
+            navigate(dashboardPathForRole(role, locale), { replace: true });
+          }
+        }}
+        onGoHome={() => navigate(localizedPath('/', locale), { replace: true })}
+        dir={dir}
+      />
+    );
+  }
 
   if (endedForLearnerContext) {
     return (
@@ -1500,7 +2114,7 @@ export default function LiveRoom() {
 
   const handleEndAndEvaluate = async (opts = {}) => {
     const activeRoom = resolvedRoomId || roomId;
-    if (isHost && activeRoom && !opts?.alreadyEndedOnServer) {
+    if (canEndRoom && activeRoom && !opts?.alreadyEndedOnServer) {
       await api
         .post('/api/live/sessions/' + encodeURIComponent(activeRoom) + '/end', {}, { auth: true })
         .catch(() =>
@@ -1513,7 +2127,7 @@ export default function LiveRoom() {
             .catch(() => {})
         );
     }
-    if (role === 'teacher' && sessionContext?.sessionId) {
+    if (!isTrainingRoom && role === 'teacher' && sessionContext?.sessionId) {
       navigate(
         localizedPath(
           `/teacher/dashboard?tab=sessions&evaluate=${encodeURIComponent(sessionContext.sessionId)}`,
@@ -1522,7 +2136,9 @@ export default function LiveRoom() {
       );
       return;
     }
-    navigate(dashboardPathForRole(role, locale));
+    navigate(
+      trainingTicket && !isAuthenticated ? localizedPath('/', locale) : dashboardPathForRole(role, locale)
+    );
   };
 
   if (standalonePreview) {
@@ -1530,17 +2146,45 @@ export default function LiveRoom() {
       <ClassroomStageCore
         isHost={isHost}
         isObserver={isObserver}
-        currentUserId={user?.id || user?._id || ''}
+        isChildParticipant={isChildParticipant}
+        isChildExperience={isChildExperience}
+        currentUserId={effectiveUserId}
         participantName={participantName}
         roomId={resolvedRoomId || roomId}
         sessionContext={sessionContext}
         initialServerState={initialClassroomState}
-        onEndAndEvaluate={isHost ? handleEndAndEvaluate : null}
+        initialPermissions={serverPermissions}
+        inviteToken={inviteParam}
+        authTokenOverride={trainingTicket}
+        onEndAndEvaluate={canEndRoom ? handleEndAndEvaluate : null}
         onRemoteSessionEnded={handleRemoteSessionEnded}
-        onBackToDashboard={() => navigate(dashboardPathForRole(role, locale))}
+        onBackToDashboard={() => {
+          if (isTrainingRoom && !canEndRoom) {
+            setTrainingExitState({
+              reason: 'left',
+              roomTitle: sessionContext?.title || '',
+            });
+          } else if (trainingTicket && !isAuthenticated) {
+            navigate(localizedPath('/', locale), { replace: true });
+          } else if (isChildParticipant && asStudent) {
+            navigate(
+              localizedPath(`/guardian/dashboard?child=${encodeURIComponent(asStudent)}`, locale),
+              { replace: true }
+            );
+          } else if (isManagedKid) {
+            navigate(localizedPath('/student/dashboard?tab=overview', locale), { replace: true });
+          } else {
+            navigate(dashboardPathForRole(role, locale));
+          }
+        }}
         hasLiveKitMedia={false}
         isEmbeddedMobile={isEmbeddedMobile}
-        asStudent={asStudent}
+        asStudent={activeChildId || asStudent}
+        asStudentId={activeChildId || asStudent}
+        asStudentsIds={effectiveSharedIds}
+        sharedChildren={sharedChildren}
+        activeChildId={activeChildId}
+        onSelectActiveChild={handleSelectActiveChild}
       />
     );
   }
@@ -1587,17 +2231,37 @@ export default function LiveRoom() {
     resolvedServerUrl || import.meta.env.VITE_LIVEKIT_URL || 'wss://your-livekit-server.livekit.cloud';
 
   const handleLiveKitDisconnected = async () => {
-    if (isHost) {
+    if (canEndRoom) {
       navigate(dashboardPathForRole(role, locale));
       return;
     }
     if (studentVoluntaryLeaveRef.current) {
-      navigateAfterLearnerExit(sessionContext);
+      if (isTrainingRoom && !canEndRoom) {
+        setTrainingExitState({
+          reason: 'left',
+          roomTitle: sessionContext?.title || '',
+        });
+      } else if (trainingTicket && !isAuthenticated) {
+        navigate(localizedPath('/', locale), { replace: true });
+      } else {
+        navigateAfterLearnerExit(sessionContext);
+      }
       return;
     }
     try {
       const activeRoom = resolvedRoomId || roomId;
-      const st = await api.get('/api/live/sessions/' + encodeURIComponent(activeRoom) + '/state' + (asStudent ? `?asStudent=${encodeURIComponent(asStudent)}` : ''), { auth: true });
+      const stateParams = new URLSearchParams();
+      if (activeChildId || asStudent) stateParams.set('asStudent', activeChildId || asStudent);
+      if (effectiveSharedIds.length >= 2) stateParams.set('asStudents', effectiveSharedIds.join(','));
+      if (inviteParam) stateParams.set('invite', inviteParam);
+      const querySuffix = stateParams.toString() ? `?${stateParams.toString()}` : '';
+      const extraHeaders = {};
+      if (inviteParam) extraHeaders['X-Room-Invite'] = inviteParam;
+      if (trainingTicket) extraHeaders.Authorization = `Bearer ${trainingTicket}`;
+      const st = await api.get(
+        '/api/live/sessions/' + encodeURIComponent(activeRoom) + '/state' + querySuffix,
+        { auth: !trainingTicket, ...(Object.keys(extraHeaders).length > 0 ? { headers: extraHeaders } : {}) }
+      );
       if (st?.sessionEnded || st?.classroomState?.controls?.sessionEnded) {
         handleRemoteSessionEnded(st.sessionContext || sessionContext);
         return;
@@ -1605,7 +2269,16 @@ export default function LiveRoom() {
     } catch {
       // ignore
     }
-    navigateAfterLearnerExit(sessionContext);
+    if (isTrainingRoom && !canEndRoom) {
+      setTrainingExitState({
+        reason: 'ended',
+        roomTitle: sessionContext?.title || '',
+      });
+    } else if (trainingTicket && !isAuthenticated) {
+      navigate(localizedPath('/', locale), { replace: true });
+    } else {
+      navigateAfterLearnerExit(sessionContext);
+    }
   };
 
   return (
@@ -1621,19 +2294,40 @@ export default function LiveRoom() {
       <LiveKitConnectedStage
         isHost={isHost}
         isObserver={isObserver}
-        currentUserId={user?.id || user?._id || ''}
+        isChildParticipant={isChildParticipant}
+        isChildExperience={isChildExperience}
+        currentUserId={effectiveUserId}
         participantName={participantName}
         roomId={resolvedRoomId || roomId}
         sessionContext={sessionContext}
         initialServerState={initialClassroomState}
-        onEndAndEvaluate={isHost ? handleEndAndEvaluate : null}
+        initialPermissions={serverPermissions}
+        inviteToken={inviteParam}
+        authTokenOverride={trainingTicket}
+        onEndAndEvaluate={canEndRoom ? handleEndAndEvaluate : null}
         onStudentVoluntaryLeave={() => {
           studentVoluntaryLeaveRef.current = true;
         }}
-        onBackToDashboard={() => navigateAfterLearnerExit(sessionContext)}
+        onBackToDashboard={() => {
+          if (isTrainingRoom && !canEndRoom) {
+            setTrainingExitState({
+              reason: 'left',
+              roomTitle: sessionContext?.title || '',
+            });
+          } else if (trainingTicket && !isAuthenticated) {
+            navigate(localizedPath('/', locale), { replace: true });
+          } else {
+            navigateAfterLearnerExit(sessionContext);
+          }
+        }}
         onRemoteSessionEnded={handleRemoteSessionEnded}
         isEmbeddedMobile={isEmbeddedMobile}
-        asStudent={asStudent}
+        asStudent={activeChildId || asStudent}
+        asStudentId={activeChildId || asStudent}
+        asStudentsIds={effectiveSharedIds}
+        sharedChildren={sharedChildren}
+        activeChildId={activeChildId}
+        onSelectActiveChild={handleSelectActiveChild}
       />
     </LiveKitRoom>
   );

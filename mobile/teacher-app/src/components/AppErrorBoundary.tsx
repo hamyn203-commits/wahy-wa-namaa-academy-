@@ -18,6 +18,12 @@ export class AppErrorBoundary extends React.Component<
     return { hasError: true };
   }
 
+  componentDidCatch(error: Error, info: React.ErrorInfo) {
+    if (__DEV__) {
+      console.error('[TeacherAppErrorBoundary]', error?.message || 'Unknown error', info?.componentStack);
+    }
+  }
+
   handleReset = () => {
     this.setState({ hasError: false });
   };
@@ -27,11 +33,14 @@ export class AppErrorBoundary extends React.Component<
       return (
         <SafeAreaView style={styles.safe}>
           <View style={styles.card}>
-            <Text style={styles.title}>حدث خطأ غير متوقع</Text>
+            <Text style={styles.title}>حدث خطأ غير متوقع / Unexpected Error</Text>
             <Text style={styles.desc}>
               نعتذر عن هذا الخلل. اضغط على إعادة المحاولة لاستئناف استخدام تطبيق المعلم.
             </Text>
-            <PrimaryButton label="إعادة المحاولة" onPress={this.handleReset} />
+            <Text style={styles.descEn}>
+              Something went wrong. Tap retry to continue using the Teacher App.
+            </Text>
+            <PrimaryButton label="إعادة المحاولة / Retry" onPress={this.handleReset} />
           </View>
         </SafeAreaView>
       );
@@ -67,5 +76,12 @@ const styles = StyleSheet.create({
     color: colors.textSecondary,
     textAlign: 'center',
     lineHeight: 22,
+  },
+  descEn: {
+    fontSize: 12,
+    fontFamily: fonts.regular,
+    color: colors.textTertiary,
+    textAlign: 'center',
+    lineHeight: 19,
   },
 });

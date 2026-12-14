@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import {
   User, Users, Lock, Mail, Phone, Eye, EyeOff, ArrowRight, CheckCircle,
@@ -478,10 +478,23 @@ export default function Register() {
   const [whatsappSame, setWhatsappSame] = useState(true);
   const [studentPhoto, setStudentPhoto] = useState(null);
   const [photoNotice, setPhotoNotice] = useState('');
-  const [formData, setFormData] = useState({
-    name: '',
-    email: '',
-    phone: '',
+  const [prefillChild, setPrefillChild] = useState(() => {
+    const childName = String(searchParams.get('childName') || '').trim();
+    const childAge = String(searchParams.get('childAge') || '').trim();
+    const childGender = String(searchParams.get('childGender') || '').trim();
+    const childTrack = String(searchParams.get('childTrack') || '').trim();
+    if (!childName && !childAge) return null;
+    return {
+      name: childName,
+      age: childAge,
+      gender: ['male', 'female'].includes(childGender) ? childGender : '',
+      preferredTrack: childTrack,
+    };
+  });
+  const [formData, setFormData] = useState(() => ({
+    name: String(searchParams.get('guardianName') || searchParams.get('name') || '').trim(),
+    email: String(searchParams.get('email') || '').trim(),
+    phone: String(searchParams.get('phone') || '').trim(),
     guardianPhone: '',
     guardianRelationship: 'father',
     whatsappPhone: '',
@@ -494,7 +507,28 @@ export default function Register() {
     customLevel: '',
     password: '',
     confirmPassword: ''
-  });
+  }));
+
+  const convertYoungChildToGuardianFlow = () => {
+    setPrefillChild({
+      name: formData.name.trim(),
+      age: formData.age,
+      gender: formData.gender || (selectedSection === 'women' ? 'female' : 'male'),
+      preferredTrack: formData.preferredTrack || 'kids_foundation',
+      currentLevel: formData.currentLevel === 'other' ? 'beginner' : (formData.currentLevel || 'beginner'),
+    });
+    setFormData((prev) => ({
+      ...prev,
+      name: '',
+      phone: prev.phone || prev.guardianPhone,
+      guardianPhone: '',
+      age: '',
+    }));
+    setRole('guardian');
+    setError('');
+    setErrorField('');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
 
   useEffect(() => {
     if (!error || !errorRef.current) return;
@@ -678,6 +712,8 @@ export default function Register() {
         dir={dir}
         navigate={navigate}
         guardianName={formData.name}
+        defaultSection={selectedSection}
+        prefillChild={prefillChild}
       />
     );
   }
@@ -895,6 +931,26 @@ export default function Register() {
               </p>
             </div>
 
+            {role === 'student' && (
+              <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)] px-4 py-3">
+                <div className="flex items-center gap-2 text-xs font-bold text-[var(--wn-heading)]">
+                  <Users size={16} className="text-[var(--wn-emerald)] shrink-0" aria-hidden="true" />
+                  <span>
+                    {isRTL
+                      ? 'تسجّل لطفل (4–17 سنة)؟ أنشئ حساب ولي أمر بضغطة واحدة — مثالي للأعمار 4–12 سنة'
+                      : 'Registering a child (ages 4–17)? Create a guardian account in one click — ideal for ages 4–12'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={convertYoungChildToGuardianFlow}
+                  className="min-h-[44px] inline-flex items-center justify-center rounded-xl bg-[var(--wn-emerald)] hover:bg-[var(--wn-emerald-hover)] px-3.5 text-xs font-bold text-[var(--wn-text-inverse)] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wn-focus)]"
+                >
+                  {isRTL ? 'التحويل لحساب ولي أمر' : 'Switch to Guardian'}
+                </button>
+              </div>
+            )}
+
             <form
               onSubmit={handleSubmit}
               onInvalidCapture={(event) => {
@@ -991,7 +1047,7 @@ export default function Register() {
                     inputMode="email"
                     value={formData.email}
                     onChange={handleChange}
-                    required={!formData.phone.trim()}
+                    required={role !== 'guardian' && !formData.phone.trim()}
                     aria-invalid={errorField === 'contact' || errorField === 'email'}
                     aria-describedby={(errorField === 'contact' || errorField === 'email') && error ? 'register-error' : undefined}
                     placeholder="example@email.com"
@@ -1109,6 +1165,30 @@ export default function Register() {
                       <label className={fieldLabelClass}>{copy.ageLabel}
                         <input className={fieldClass} type="number" min="4" max="100" inputMode="numeric" name="age" value={formData.age} onChange={handleChange} />
                       </label>
+                      {Number(formData.age) >= 4 && Number(formData.age) <= 12 && (
+                        <div className="sm:col-span-2 rounded-xl border border-[var(--wn-gold)]/50 bg-[var(--wn-gold-soft)] p-3.5 text-xs leading-6 text-[var(--wn-heading)] space-y-2" role="status">
+                          <p className="font-bold">
+                            {isRTL
+                              ? '👨‍👩‍👧 هل تسجّل لطفلك (4–12 سنة)؟ الأطفال في هذا العمر لا يحتاجون لبريد أو رقم هاتف مستقل.'
+                              : '👨‍👩‍👧 Registering for a child (ages 4–12)? Young children do not need their own email or phone.'}
+                          </p>
+                          <p className="text-[var(--wn-text-secondary)]">
+                            {isRTL
+                              ? 'أنشئ حساب ولي أمر ببياناتك أنت، وسننقل بيانات طفلك تلقائياً للخطوة التالية لتتمكن من متابعته وإضافة إخوته بسهولة.'
+                              : 'Switch to a Family Guardian account in one tap — we will keep the child details ready for the next step.'}
+                          </p>
+                          <button
+                            type="button"
+                            onClick={convertYoungChildToGuardianFlow}
+                            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-[var(--wn-emerald)] px-3.5 py-2 text-xs font-bold text-[var(--wn-text-inverse)] hover:bg-[var(--wn-emerald-hover)] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wn-focus)]"
+                          >
+                            <Users size={14} aria-hidden="true" />
+                            <span>
+                              {isRTL ? 'التحويل لحساب ولي أمر (موصى به للأطفال)' : 'Switch to Family Guardian Account (Recommended)'}
+                            </span>
+                          </button>
+                        </div>
+                      )}
                       <label className={fieldLabelClass}>{copy.genderLabel}
                         <select className={fieldClass} name="gender" value={formData.gender} onChange={handleChange}>
                           <option value="">{copy.selectOpt}</option>
@@ -1246,6 +1326,34 @@ export default function Register() {
                   </div>
                 </motion.div>
               )}
+
+              <p className="text-xs leading-6 text-[var(--wn-text-secondary)]">
+                {locale === 'ar' ? (
+                  <>
+                    بإنشاء الحساب فإنك توافق على{' '}
+                    <Link to={localizedPath('/terms', locale)} className="font-bold text-[var(--wn-link)] underline underline-offset-2">
+                      شروط الاستخدام
+                    </Link>{' '}
+                    و{' '}
+                    <Link to={localizedPath('/privacy', locale)} className="font-bold text-[var(--wn-link)] underline underline-offset-2">
+                      سياسة الخصوصية وحماية بيانات القُصّر
+                    </Link>
+                    .
+                  </>
+                ) : (
+                  <>
+                    By creating an account, you agree to our{' '}
+                    <Link to={localizedPath('/terms', locale)} className="font-bold text-[var(--wn-link)] underline underline-offset-2">
+                      Terms of Use
+                    </Link>{' '}
+                    and{' '}
+                    <Link to={localizedPath('/privacy', locale)} className="font-bold text-[var(--wn-link)] underline underline-offset-2">
+                      Privacy & Minor Safeguarding Policy
+                    </Link>
+                    .
+                  </>
+                )}
+              </p>
 
               {/* Submit Button */}
               <button

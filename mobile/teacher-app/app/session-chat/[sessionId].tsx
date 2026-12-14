@@ -19,6 +19,7 @@ import { useAuth } from '../../src/context/AuthContext';
 import { useI18n } from '../../src/i18n/I18nProvider';
 import { useTheme } from '../../src/context/ThemeContext';
 import { api } from '../../src/lib/api';
+import { resolveAudioFileExtension } from '../../src/lib/contracts';
 import { uploadSessionChatAudioDirect } from '../../src/lib/directUpload';
 import { formatDateTime, formatSeconds } from '../../src/lib/formatters';
 import { SessionChatMessage } from '../../src/types/teacher';
@@ -42,13 +43,15 @@ export default function SessionChatScreen() {
   const [sending, setSending] = useState(false);
   const [playingId, setPlayingId] = useState('');
 
-  // Native Voice Recording in Session Chat
+  // Native Voice Recording in Session Chat (ref-driven to avoid stale closure bugs)
   const [recording, setRecording] = useState(false);
   const [recordSec, setRecordSec] = useState(0);
   const recRef = useRef<Audio.Recording | null>(null);
   const recTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const recSecRef = useRef(0);
+  const stoppingRef = useRef(false);
   const soundRef = useRef<Audio.Sound | null>(null);
+  const listRef = useRef<FlatList<SessionChatMessage>>(null);
 
   useEffect(() => {
     return () => {
@@ -67,7 +70,13 @@ export default function SessionChatScreen() {
           `/api/sessions/${encodeURIComponent(String(sessionId))}/translate/messages?lang=${encodeURIComponent(locale)}`,
           { auth: true }
         );
-        setMessages(res.messages || []);
+        const list = res.messages || [];
+        setMessages((prev) => {
+          if (list.length > prev.length) {
+            setTimeout(() => listRef.current?.scrollToEnd({ animated: silent }), 80);
+          }
+          return list;
+        });
         setError('');
       } catch (err) {
         if (!silent) setError(err instanceof Error ? err.message : t.common.errorGeneric);
@@ -118,53 +127,63 @@ export default function SessionChatScreen() {
     }
   };
 
-  const toggleRecordVoice = async () => {
-    if (!sessionId) return;
-    if (recording) {
-      if (recTimerRef.current) {
-        clearInterval(recTimerRef.current);
-        recTimerRef.current = null;
-      }
-      const activeRec = recRef.current;
-      recRef.current = null;
-      setRecording(false);
-      if (!activeRec) return;
-
-      setSending(true);
-      try {
-        await activeRec.stopAndUnloadAsync();
-        const uri = activeRec.getURI();
-        await Audio.setAudioModeAsync({ allowsRecordingIOS: false });
-        if (uri) {
-          const uploaded = await uploadSessionChatAudioDirect({
-            uri,
-            ownerId: String(user?._id || user?.id || ''),
-          });
-          await api.post(
-            `/api/sessions/${encodeURIComponent(String(sessionId))}/translate/messages`,
-            {
-              kind: 'audio',
-              lang: locale,
-              storageFile: uploaded,
-              durationSeconds: Math.max(1, recSecRef.current),
-            },
-            { auth: true }
-          );
-          void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-          await loadMessages(true);
-        }
-      } catch (err) {
-        Alert.alert(t.common.errorTitle, err instanceof Error ? err.message : t.common.errorGeneric);
-      } finally {
-        setSending(false);
-      }
+  const stopAndSendRecording = useCallback(async () => {
+    if (stoppingRef.current) return;
+    stoppingRef.current = true;
+    if (recTimerRef.current) {
+      clearInterval(recTimerRef.current);
+      recTimerRef.current = null;
+    }
+    const activeRec = recRef.current;
+    recRef.current = null;
+    setRecording(false);
+    if (!activeRec || !sessionId) {
+      stoppingRef.current = false;
       return;
     }
 
+    setSending(true);
+    try {
+      await activeRec.stopAndUnloadAsync();
+      const uri = activeRec.getURI();
+      await Audio.setAudioModeAsync({ allowsRecordingIOS: false, playsInSilentModeIOS: true });
+      if (uri) {
+        const uploaded = await uploadSessionChatAudioDirect({
+          uri,
+          ownerId: String(user?._id || user?.id || ''),
+        });
+        await api.post(
+          `/api/sessions/${encodeURIComponent(String(sessionId))}/translate/messages`,
+          {
+            kind: 'audio',
+            lang: locale,
+            storageFile: uploaded,
+            durationSeconds: Math.max(1, recSecRef.current),
+          },
+          { auth: true }
+        );
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+        await loadMessages(true);
+      }
+    } catch (err) {
+      Alert.alert(t.common.errorTitle, err instanceof Error ? err.message : t.common.errorGeneric);
+    } finally {
+      setSending(false);
+      stoppingRef.current = false;
+    }
+  }, [loadMessages, locale, sessionId, t.common.errorGeneric, t.common.errorTitle, user?._id, user?.id]);
+
+  const startRecording = async () => {
+    if (!sessionId || recRef.current || sending) return;
     try {
       const perm = await Audio.requestPermissionsAsync();
       if (!perm.granted) {
-        Alert.alert(t.common.errorTitle, 'يرجى السماح بصلاحية الميكروفون لإرسال رسالة صوتية.');
+        Alert.alert(
+          t.common.errorTitle,
+          locale === 'ar'
+            ? 'يرجى السماح بصلاحية الميكروفون لإرسال رسالة صوتية.'
+            : 'Please grant microphone permission to send a voice note.'
+        );
         return;
       }
       await Audio.setAudioModeAsync({ allowsRecordingIOS: true, playsInSilentModeIOS: true });
@@ -180,10 +199,11 @@ export default function SessionChatScreen() {
         recSecRef.current += 1;
         setRecordSec(recSecRef.current);
         if (recSecRef.current >= 120) {
-          void toggleRecordVoice();
+          void stopAndSendRecording();
         }
       }, 1000);
     } catch {
+      setRecording(false);
       Alert.alert(t.common.errorTitle, t.common.errorGeneric);
     }
   };
@@ -204,8 +224,10 @@ export default function SessionChatScreen() {
         await soundRef.current.unloadAsync().catch(() => {});
         soundRef.current = null;
       }
+      await Audio.setAudioModeAsync({ allowsRecordingIOS: false, playsInSilentModeIOS: true });
       const audioPath = msg.audioUrl.startsWith('/') ? msg.audioUrl : `/${msg.audioUrl}`;
-      const uri = await api.downloadAuthenticatedFile(audioPath, `chat-${msg._id}.m4a`);
+      const ext = resolveAudioFileExtension(msg.audioContentType, msg.audioUrl);
+      const uri = await api.downloadAuthenticatedFile(audioPath, `sess-chat-${msg._id}${ext}`, false, `sess_${msg._id}`);
       const { sound } = await Audio.Sound.createAsync(
         { uri },
         { shouldPlay: true },
@@ -227,25 +249,38 @@ export default function SessionChatScreen() {
   const renderMessage = useCallback(
     ({ item }: { item: SessionChatMessage }) => {
       const isMe = Boolean(item.isMe || item.senderRole === 'teacher');
-      const body = item.originalText || item.text || '';
+      const senderLabel = item.userName || item.senderName || '';
+      const body = item.text || item.originalText || '';
+      const translated = item.translation || item.translatedText || '';
+      const durationSec = Number(item.audioDurationSeconds ?? item.audioDuration ?? 0);
       const isPlaying = playingId === item._id;
 
       return (
-        <View style={[styles.bubbleWrap, isMe ? styles.bubbleWrapMe : styles.bubbleWrapOther]}>
+        <View
+          style={[
+            styles.bubbleWrap,
+            { alignItems: isMe ? (isRTL ? 'flex-start' : 'flex-end') : (isRTL ? 'flex-end' : 'flex-start') },
+          ]}
+        >
           <View
             style={[
               styles.bubble,
               isMe ? styles.bubbleMe : { backgroundColor: palette.surface, borderWidth: 1, borderColor: palette.border },
             ]}
           >
-            {item.senderName ? (
+            {senderLabel ? (
               <Text style={[styles.senderName, isMe && styles.senderNameMe, { textAlign: align }]}>
-                {item.senderName}
+                {senderLabel}
               </Text>
             ) : null}
             {body ? (
               <Text style={[styles.msgText, isMe ? styles.msgTextMe : { color: palette.text }, { textAlign: align }]}>
                 {body}
+              </Text>
+            ) : null}
+            {translated && translated !== body ? (
+              <Text style={[styles.transText, isMe ? { color: colors.mint } : { color: palette.textSecondary }, { textAlign: align }]}>
+                🌐 {translated}
               </Text>
             ) : null}
             {item.audioUrl ? (
@@ -259,7 +294,7 @@ export default function SessionChatScreen() {
                   <Play size={14} color={isMe ? colors.white : colors.emeraldDark} />
                 )}
                 <Text style={[styles.voiceText, isMe && styles.msgTextMe]}>
-                  {item.audioDuration ? formatSeconds(item.audioDuration) : 'رسالة صوتية'}
+                  {durationSec > 0 ? formatSeconds(durationSec) : (locale === 'ar' ? 'رسالة صوتية' : 'Voice Note')}
                 </Text>
               </Pressable>
             ) : null}
@@ -271,7 +306,7 @@ export default function SessionChatScreen() {
       );
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [align, locale, playingId, palette]
+    [align, isRTL, locale, playingId, palette]
   );
 
   return (
@@ -285,7 +320,7 @@ export default function SessionChatScreen() {
 
       <KeyboardAvoidingView
         style={styles.flex}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       >
         {loading ? (
           <View style={styles.pad}>
@@ -303,6 +338,7 @@ export default function SessionChatScreen() {
           </View>
         ) : (
           <FlatList
+            ref={listRef}
             data={messages}
             keyExtractor={(item) => item._id}
             renderItem={renderMessage}
@@ -323,10 +359,11 @@ export default function SessionChatScreen() {
           ]}
         >
           <Pressable
-            onPress={() => void toggleRecordVoice()}
+            onPress={() => void (recording ? stopAndSendRecording() : startRecording())}
             disabled={sending}
             style={[styles.micBtn, recording && styles.micBtnActive]}
             accessibilityRole="button"
+            accessibilityLabel={recording ? t.homework.stopRecording : t.homework.recordVoice}
           >
             {recording ? <Square size={17} color={colors.white} /> : <Mic size={18} color={colors.emeraldDark} />}
           </Pressable>
@@ -355,6 +392,7 @@ export default function SessionChatScreen() {
                 disabled={sending || !text.trim()}
                 style={[styles.sendBtn, (!text.trim() || sending) && styles.disabled]}
                 accessibilityRole="button"
+                accessibilityLabel={t.common.submit}
               >
                 <Send size={18} color={colors.white} />
               </Pressable>
@@ -372,8 +410,6 @@ const styles = StyleSheet.create({
   pad: { padding: spacing.lg },
   listContent: { padding: spacing.lg, gap: spacing.sm, paddingBottom: spacing.lg },
   bubbleWrap: { width: '100%' },
-  bubbleWrapMe: { alignItems: 'flex-end' },
-  bubbleWrapOther: { alignItems: 'flex-start' },
   bubble: {
     maxWidth: '82%',
     borderRadius: radius.lg,
@@ -386,6 +422,7 @@ const styles = StyleSheet.create({
   senderNameMe: { color: colors.goldBright },
   msgText: { fontSize: 14, fontFamily: fonts.medium, lineHeight: 21 },
   msgTextMe: { color: colors.white },
+  transText: { fontSize: 12, fontFamily: fonts.regular, lineHeight: 18 },
   voicePill: {
     flexDirection: 'row',
     alignItems: 'center',

@@ -120,7 +120,15 @@ const TAB_NAV_FALLBACKS = {
   ku: 'ڕێنیشاندەری داشبۆرد',
 };
 
-export default function DashboardLayout({ title, user, onLogout, children }) {
+export default function DashboardLayout({
+  title,
+  user,
+  onLogout,
+  children,
+  headerAvatar = '',
+  logoutLabelOverride = '',
+  hideMessenger = false,
+}) {
   const { locale, dir, isRTL, t } = useI18n();
   const roleHomeHref = dashboardPathForRole(user?.role, locale);
   const resolvedDir = dir || (isRTL ? 'rtl' : 'ltr');
@@ -145,7 +153,8 @@ export default function DashboardLayout({ title, user, onLogout, children }) {
     || t?.common?.dashboard
     || roleFallbacks.default;
 
-  const logoutLabel = t?.dashboard?.logout
+  const logoutLabel = logoutLabelOverride
+    || t?.dashboard?.logout
     || t?.common?.logout
     || LOGOUT_FALLBACKS[locale]
     || LOGOUT_FALLBACKS.en;
@@ -159,6 +168,14 @@ export default function DashboardLayout({ title, user, onLogout, children }) {
             <div className="wn-dashboard-brand shrink-0">
               <BrandLogo size={42} to={roleHomeHref} />
             </div>
+            {headerAvatar ? (
+              <span
+                className="grid h-11 w-11 shrink-0 place-items-center rounded-xl border border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)] text-2xl"
+                aria-hidden="true"
+              >
+                {headerAvatar}
+              </span>
+            ) : null}
             <div className="min-w-0">
               <h1 className="wn-dashboard-title truncate">{title}</h1>
               {userName ? <p className="wn-dashboard-greeting truncate">{greeting}</p> : null}
@@ -167,7 +184,7 @@ export default function DashboardLayout({ title, user, onLogout, children }) {
 
           <div className="wn-dashboard-actions shrink-0 max-w-full flex-wrap justify-end">
             <ThemeToggle />
-            <MessengerHeaderPill user={user} />
+            {!hideMessenger && <MessengerHeaderPill user={user} />}
             <NotificationBell />
             <Link
               to={roleHomeHref}

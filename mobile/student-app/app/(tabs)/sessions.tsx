@@ -15,7 +15,7 @@ import {
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { Calendar, Clock, MessageCircle, Star, Video, X } from 'lucide-react-native';
+import { Calendar, Clock, MessageCircle, Star, Users, Video, X } from 'lucide-react-native';
 import { useAuth } from '../../src/context/AuthContext';
 import { useI18n } from '../../src/i18n/I18nProvider';
 import { api } from '../../src/lib/api';
@@ -24,6 +24,15 @@ import { PrimaryButton } from '../../src/components/PrimaryButton';
 import { SkeletonCard } from '../../src/components/SkeletonCard';
 import { StateView } from '../../src/components/StateView';
 import { colors, fonts, radius, shadows, spacing, TOUCH_MIN } from '../../src/theme/tokens';
+import {
+  getMobileAvatarEmoji,
+  GroupedGuardianSession,
+  groupGuardianSessions,
+  isManagedKidUser,
+  resolveGuardianAsStudentId,
+  resolveMobileSessionTitle,
+  resolveSessionRoomId,
+} from '../../src/lib/childHelpers';
 import { SessionItem } from '../../src/types/academy';
 
 type FilterTab = 'upcoming' | 'completed' | 'all';
@@ -47,6 +56,7 @@ export default function SessionsScreen() {
   const { user } = useAuth();
   const { locale, isRTL, t } = useI18n();
   const isGuardian = user?.role === 'guardian';
+  const isManagedKid = isManagedKidUser(user);
 
   const [filter, setFilter] = useState<FilterTab>('upcoming');
   const [sessions, setSessions] = useState<SessionItem[]>([]);
@@ -97,9 +107,43 @@ export default function SessionsScreen() {
     return sorted;
   }, [filter, sessions]);
 
-  const joinLive = (session: SessionItem) => {
-    const room = session.roomId || session._id;
-    router.push({ pathname: '/live/[roomId]', params: { roomId: room } });
+  const displayItems = useMemo<GroupedGuardianSession[]>(() => {
+    if (isGuardian) {
+      return groupGuardianSessions(filtered, t.common.student);
+    }
+    return filtered.map((session) => ({
+      key: session.instanceKey || `${session._id}:${session.child?.id || session.child?._id || ''}`,
+      session,
+      children: [],
+      minorChildren: [],
+    }));
+  }, [filtered, isGuardian, t.common.student]);
+
+  const joinLive = (session: SessionItem, opts?: { asStudent?: string; asStudents?: string; silent?: boolean }) => {
+    const room = resolveSessionRoomId(session);
+    if (opts?.asStudents) {
+      router.push({ pathname: '/live/[roomId]', params: { roomId: room, asStudents: opts.asStudents } });
+      return;
+    }
+    if (opts?.silent) {
+      router.push({ pathname: '/live/[roomId]', params: { roomId: room } });
+      return;
+    }
+    const asStudentId = opts?.asStudent ?? resolveGuardianAsStudentId(session, isGuardian);
+    router.push({
+      pathname: '/live/[roomId]',
+      params: { roomId: room, ...(asStudentId ? { asStudent: asStudentId } : {}) },
+    });
+  };
+
+  const getJoinLabel = (session: SessionItem): string => {
+    if (!isGuardian) return t.sessions.joinClassroom;
+    const asStudentId = resolveGuardianAsStudentId(session, true);
+    if (asStudentId) {
+      const childName = session.child?.name || t.common.student;
+      return locale === 'ar' ? `بدء الحصة باسم ${childName}` : `Start lesson as ${childName}`;
+    }
+    return locale === 'ar' ? 'متابعة صامتة' : 'Watch silently';
   };
 
   const openSessionChat = async (session: SessionItem) => {
@@ -183,7 +227,7 @@ export default function SessionsScreen() {
 
       <View style={styles.filterWrap}>
         <View style={[styles.filterBar, { flexDirection: rowDir }]}>
-          {(['upcoming', 'completed', 'all'] as FilterTab[]).map((tab) => {
+          {((isGuardian ? ['upcoming', 'all'] : ['upcoming', 'completed', 'all']) as FilterTab[]).map((tab) => {
             const active = filter === tab;
             const label =
               tab === 'upcoming'
@@ -203,12 +247,23 @@ export default function SessionsScreen() {
               </Pressable>
             );
           })}
+          {isGuardian ? (
+            <Pressable
+              onPress={() => router.push('/guardian-child')}
+              style={styles.filterTab}
+              accessibilityRole="button"
+            >
+              <Text style={styles.filterText}>
+                {locale === 'ar' ? 'تقارير الحصص السابقة' : 'Past Reports'}
+              </Text>
+            </Pressable>
+          ) : null}
         </View>
       </View>
 
       <FlatList
-        data={loading || error ? [] : filtered}
-        keyExtractor={(item) => item._id}
+        data={loading || error ? [] : displayItems}
+        keyExtractor={(group) => group.key}
         contentContainerStyle={styles.listContent}
         showsVerticalScrollIndicator={false}
         refreshControl={
@@ -238,26 +293,46 @@ export default function SessionsScreen() {
               mode="empty"
               title={t.sessions.emptyTitle}
               description={t.sessions.emptyDesc}
-              actionLabel={t.sessions.bookNow}
-              onAction={() => router.push({ pathname: '/teachers', params: { tab: 'trial' } })}
+              actionLabel={
+                isManagedKid
+                  ? undefined
+                  : isGuardian
+                    ? (locale === 'ar' ? 'إدارة الأبناء وحجز تجربة' : 'Manage Children & Book Trial')
+                    : t.sessions.bookNow
+              }
+              onAction={
+                isManagedKid
+                  ? undefined
+                  : isGuardian
+                    ? () => router.push('/guardian-child')
+                    : () => router.push({ pathname: '/teachers', params: { tab: 'trial' } })
+              }
             />
           )
         }
-        renderItem={({ item }) => {
+        renderItem={({ item: group }) => {
+          const item = group.session;
           const canJoin = ['accepted', 'scheduled'].includes(item.status);
-          const teacherName =
-            item.circle?.name
-            || item.teacher?.personalInfo?.fullName
-            || item.teacher?.user?.name
-            || t.sessions.teacherFallback;
+          const teacherName = resolveMobileSessionTitle(item, locale, t.sessions.teacherFallback);
           const statusLabel = t.sessions.status[item.status] || item.status;
           const typeLabel = t.sessions.type[item.type] || item.type;
+          const sharedMinors = isGuardian && group.minorChildren.length >= 2 && group.minorChildren.length <= 3
+            ? group.minorChildren
+            : [];
+          const sharedNames = sharedMinors
+            .map((c) => c.name.split(/\s+/)[0] || c.name)
+            .join(' + ');
+          const sharedIds = sharedMinors.map((c) => c.id).join(',');
 
           return (
             <View style={styles.card}>
               <View style={[styles.cardTop, { flexDirection: rowDir }]}>
                 <View style={styles.typePill}>
-                  <Text style={styles.typeText}>{typeLabel}</Text>
+                  <Text style={styles.typeText}>
+                    {sharedMinors.length >= 2
+                      ? (locale === 'ar' ? 'حلقة مشتركة للإخوة' : 'Shared Siblings Circle')
+                      : typeLabel}
+                  </Text>
                 </View>
                 <View style={[styles.statusPill, canJoin && styles.statusPillActive]}>
                   <Text style={[styles.statusText, canJoin && styles.statusTextActive]}>
@@ -265,6 +340,16 @@ export default function SessionsScreen() {
                   </Text>
                 </View>
               </View>
+
+              {isGuardian && group.children.length > 1 ? (
+                <Text style={[styles.metaText, { textAlign: align, color: colors.emeraldDark, fontFamily: fonts.bold }]}>
+                  {group.children.map((c) => `${getMobileAvatarEmoji(c.avatarPreset, '⭐')} ${c.name}`).join('  +  ')}
+                </Text>
+              ) : isGuardian && item.child?.name ? (
+                <Text style={[styles.metaText, { textAlign: align, color: colors.emeraldDark, fontFamily: fonts.bold }]}>
+                  {getMobileAvatarEmoji(item.child.avatarPreset, '⭐')} {item.child.name}
+                </Text>
+              ) : null}
 
               <Text style={[styles.teacherName, { textAlign: align }]}>{teacherName}</Text>
 
@@ -284,15 +369,69 @@ export default function SessionsScreen() {
               ) : null}
 
               {canJoin ? (
-                <PrimaryButton
-                  label={t.sessions.joinClassroom}
-                  icon={<Video size={17} color={colors.textInverse} />}
-                  onPress={() => joinLive(item)}
-                  style={styles.joinBtn}
-                />
+                sharedMinors.length >= 2 ? (
+                  <View style={styles.sharedActionsWrap}>
+                    <PrimaryButton
+                      label={
+                        locale === 'ar'
+                          ? `دخول الإخوة معاً من هذا الهاتف (${sharedNames})`
+                          : `Join siblings together on this phone (${sharedNames})`
+                      }
+                      icon={<Users size={17} color={colors.textInverse} />}
+                      onPress={() => joinLive(item, { asStudents: sharedIds })}
+                      style={styles.joinBtn}
+                    />
+                    <View style={[styles.sharedSubRow, { flexDirection: rowDir }]}>
+                      {sharedMinors.map((child) => {
+                        const shortName = child.name.split(/\s+/)[0] || child.name;
+                        return (
+                          <Pressable
+                            key={child.id}
+                            onPress={() => joinLive(item, { asStudent: child.id })}
+                            style={styles.sharedSubBtn}
+                            accessibilityRole="button"
+                          >
+                            <Text style={styles.sharedSubBtnText} numberOfLines={1}>
+                              {locale === 'ar' ? `باسم ${shortName}` : `As ${shortName}`}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                      <Pressable
+                        onPress={() => joinLive(item, { silent: true })}
+                        style={styles.silentWatchBtn}
+                        accessibilityRole="button"
+                      >
+                        <Text style={styles.silentWatchText}>
+                          {locale === 'ar' ? 'متابعة صامتة' : 'Watch silently'}
+                        </Text>
+                      </Pressable>
+                    </View>
+                  </View>
+                ) : (
+                  <View style={styles.sharedActionsWrap}>
+                    <PrimaryButton
+                      label={getJoinLabel(item)}
+                      icon={<Video size={17} color={colors.textInverse} />}
+                      onPress={() => joinLive(item)}
+                      style={styles.joinBtn}
+                    />
+                    {isGuardian && resolveGuardianAsStudentId(item, true) ? (
+                      <Pressable
+                        onPress={() => joinLive(item, { silent: true })}
+                        style={styles.silentWatchBtn}
+                        accessibilityRole="button"
+                      >
+                        <Text style={styles.silentWatchText}>
+                          {locale === 'ar' ? 'متابعة صامتة' : 'Watch silently'}
+                        </Text>
+                      </Pressable>
+                    ) : null}
+                  </View>
+                )
               ) : null}
 
-              {['accepted', 'scheduled', 'completed'].includes(item.status) ? (
+              {!isManagedKid && ['accepted', 'scheduled', 'completed'].includes(item.status) ? (
                 <Pressable
                   onPress={() => void openSessionChat(item)}
                   style={({ pressed }) => [
@@ -319,7 +458,7 @@ export default function SessionsScreen() {
                 </Pressable>
               ) : null}
 
-              {!isGuardian && item.status === 'completed' ? (
+              {!isGuardian && !isManagedKid && item.status === 'completed' ? (
                 (item.myFeedback?.rating || item.studentFeedback?.rating) ? (
                   <View style={[styles.ratedBadge, { flexDirection: rowDir }]}>
                     <Star size={14} color={colors.goldDark} fill={colors.gold} />
@@ -518,6 +657,31 @@ const styles = StyleSheet.create({
   metaText: { fontSize: 13, fontFamily: fonts.medium, color: colors.textSecondary },
   notes: { fontSize: 13, fontFamily: fonts.regular, color: colors.textSecondary, lineHeight: 20 },
   joinBtn: { marginTop: spacing.xs },
+  sharedActionsWrap: { gap: spacing.xs },
+  sharedSubRow: { flexWrap: 'wrap', gap: spacing.xs },
+  sharedSubBtn: {
+    flexGrow: 1,
+    minHeight: TOUCH_MIN,
+    paddingHorizontal: spacing.sm,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.borderMint,
+    backgroundColor: colors.emeraldSoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sharedSubBtnText: { fontSize: 12, fontFamily: fonts.bold, color: colors.emeraldDark },
+  silentWatchBtn: {
+    minHeight: TOUCH_MIN,
+    paddingHorizontal: spacing.md,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.borderStrong,
+    backgroundColor: colors.ivory,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  silentWatchText: { fontSize: 12, fontFamily: fonts.bold, color: colors.textSecondary },
   rateBtn: {
     marginTop: spacing.xs,
     minHeight: TOUCH_MIN - 4,

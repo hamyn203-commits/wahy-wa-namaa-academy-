@@ -21,6 +21,11 @@ const {
   teacherAvailabilityDecision,
   generateTeacherSlotStarts,
   overlaps,
+  conflictsWithGroupCircles,
+  countSessionsOnLocalDate,
+  normalizeAvailabilityRules,
+  localDateString,
+  zonedParts,
   safeTimeZone,
 } = require('../services/sessionScheduling');
 const { sessionParticipantWindow } = require('../services/sessionAccess');
@@ -449,10 +454,29 @@ async function createTrialRequest(req, res) {
         req.body.timezone || chosenTeacher.availabilityTimezone || 'Africa/Cairo'
       );
 
-      const activeSessions = await Session.find({
-        teacher: chosenTeacher._id,
-        status: { $in: ['pending', 'accepted', 'completed'] },
-      }).select('scheduledAt duration');
+      const loadActiveCirclesForTrial = async (teacherId) => {
+        if (!teacherId) return [];
+        if (!mongoose.connection?.db && GroupCircle.find === mongoose.Model.find) return [];
+        try {
+          const q = GroupCircle.find({ teacher: teacherId, status: { $in: ['active', 'full'] } });
+          const sel = q && typeof q.select === 'function' ? q.select('_id name schedule timezone') : q;
+          const resCircles = sel && typeof sel.lean === 'function' ? sel.lean() : sel;
+          const rows = await resCircles;
+          return Array.isArray(rows) ? rows : [];
+        } catch {
+          return [];
+        }
+      };
+
+      const [activeSessions, activeCircles] = await Promise.all([
+        Session.find({
+          teacher: chosenTeacher._id,
+          status: { $in: ['pending', 'accepted', 'completed'] },
+        }).select('scheduledAt duration'),
+        loadActiveCirclesForTrial(chosenTeacher._id),
+      ]);
+
+      const rules = normalizeAvailabilityRules(chosenTeacher.availabilityRules);
 
       let sessionDate = null;
       if (req.body.scheduledAt) {
@@ -465,35 +489,62 @@ async function createTrialRequest(req, res) {
         }
         const availability = teacherAvailabilityDecision(chosenTeacher, sessionDate, 30);
         if (!availability.allowed) {
+          const availCode = availability.code || 'TEACHER_UNAVAILABLE';
+          const availMessages = {
+            TEACHER_ON_VACATION: 'المعلم في إجازة مؤقتة خلال هذا التاريخ — يرجى اختيار موعد آخر',
+            TEACHER_DATE_BLOCKED: 'المعلم غير متاح في هذا التاريخ المحدد — يرجى اختيار يوم آخر',
+            BOOKING_MIN_NOTICE: `يجب الحجز قبل الموعد بـ ${availability.minNoticeHours || 1} ساعة على الأقل`,
+          };
           return res.status(409).json({
-            error: 'هذا الموعد خارج أوقات توفر المعلم المختار — يرجى اختيار وقت آخر',
-            code: availability.code || 'TEACHER_UNAVAILABLE',
+            error: availMessages[availCode] || 'هذا الموعد خارج أوقات توفر المعلم المختار — يرجى اختيار وقت آخر',
+            code: availCode,
           });
         }
+        if (rules.maxDailySessions > 0) {
+          const teacherTz = safeTimeZone(chosenTeacher.availabilityTimezone);
+          const localDayKey = localDateString(zonedParts(sessionDate, teacherTz));
+          const bookedCount = countSessionsOnLocalDate(activeSessions, localDayKey, teacherTz);
+          if (bookedCount >= rules.maxDailySessions) {
+            return res.status(409).json({
+              error: 'اكتمل الحد الأقصى لحصص المعلم في هذا اليوم — يرجى اختيار يوم آخر',
+              code: 'TEACHER_DAILY_CAP_REACHED',
+            });
+          }
+        }
         const hasConflict = (activeSessions || []).some((s) =>
-          overlaps(sessionDate, 30, s.scheduledAt, s.duration || 60)
+          overlaps(sessionDate, 30, s.scheduledAt, s.duration || 60, rules.bufferMinutes)
         );
         if (hasConflict) {
           return res.status(409).json({
-            error: 'هذا الموعد محجوز بالفعل لدى المعلم — يرجى اختيار موعد آخر',
+            error: rules.bufferMinutes > 0
+              ? `هذا الموعد يتعارض مع حصة أخرى أو فترة الراحة (${rules.bufferMinutes} دقيقة) لدى المعلم`
+              : 'هذا الموعد محجوز بالفعل لدى المعلم — يرجى اختيار موعد آخر',
             code: 'TEACHER_SLOT_CONFLICT',
+          });
+        }
+        if (conflictsWithGroupCircles(activeCircles, sessionDate, 30, rules.bufferMinutes)) {
+          return res.status(409).json({
+            error: 'هذا الموعد يتعارض مع موعد حلقة جماعية منتظمة لدى المعلم',
+            code: 'TEACHER_CIRCLE_CONFLICT',
           });
         }
       } else {
         // Auto-select the nearest open slot for this teacher matching preferredDate / preferredTimeSlot
         const hasConfiguredAvailability =
           Array.isArray(chosenTeacher.availability) && chosenTeacher.availability.length > 0;
-        if (hasConfiguredAvailability) {
+        const hasBookingRules = Boolean(
+          rules.vacationMode.enabled
+          || rules.maxDailySessions > 0
+          || (Array.isArray(chosenTeacher.availabilityOverrides) && chosenTeacher.availabilityOverrides.length > 0)
+        );
+        if (hasConfiguredAvailability || hasBookingRules) {
           const generated = generateTeacherSlotStarts(chosenTeacher, {
             days: 14,
             intervalMinutes: 30,
             durationMinutes: 30,
-          }).filter(
-            (slot) =>
-              !(activeSessions || []).some((s) =>
-                overlaps(slot.startsAt, 30, s.scheduledAt, s.duration || 60)
-              )
-          );
+            existingSessions: activeSessions || [],
+            groupCircles: activeCircles || [],
+          });
           if (generated.length > 0) {
             const targetDateKey = preferredDate
               ? preferredDate.toISOString().slice(0, 10)
@@ -502,6 +553,14 @@ async function createTrialRequest(req, res) {
               ? generated.find((slot) => slot.teacherLocalDate === targetDateKey)
               : null;
             sessionDate = (sameDay || generated[0]).startsAt;
+          } else {
+            return res.status(409).json({
+              error: rules.vacationMode.enabled
+                ? 'المعلم في إجازة مؤقتة ولا توجد مواعيد متاحة خلال الـ 14 يوماً القادمة — يرجى اختيار معلم آخر أو موعد بعد الإجازة'
+                : 'لا توجد مواعيد متاحة لدى المعلم المختار خلال الـ 14 يوماً القادمة — يرجى اختيار معلم آخر',
+              code: rules.vacationMode.enabled ? 'TEACHER_ON_VACATION' : 'NO_AVAILABLE_SLOTS',
+              vacationMode: rules.vacationMode,
+            });
           }
         }
         if (!sessionDate) {
@@ -518,8 +577,8 @@ async function createTrialRequest(req, res) {
           for (let attempt = 0; attempt < 8; attempt += 1) {
             const candidate = new Date(baseDay.getTime() + attempt * 30 * 60 * 1000);
             const occupied = (activeSessions || []).some((s) =>
-              overlaps(candidate, 30, s.scheduledAt, s.duration || 60)
-            );
+              overlaps(candidate, 30, s.scheduledAt, s.duration || 60, rules.bufferMinutes)
+            ) || conflictsWithGroupCircles(activeCircles, candidate, 30, rules.bufferMinutes);
             if (!occupied) {
               sessionDate = candidate;
               break;

@@ -224,7 +224,7 @@ export default function KidsProgram() {
           <div className="wn-program-hero__icon"><Gamepad2 size={42} aria-hidden="true" /></div>
           <h1 className="text-4xl font-bold mb-4 text-[var(--wn-heading)]">{copy.title}</h1>
           <p className="text-[var(--wn-text-secondary)] text-lg mb-8">{copy.subtitle}</p>
-          <Link to={localizedPath('/register/student', locale)} className="btn-primary min-h-[44px] inline-flex items-center gap-2">
+          <Link to={localizedPath('/register/guardian', locale)} className="btn-primary min-h-[44px] inline-flex items-center gap-2">
             {copy.cta} <ArrowIcon size={18} aria-hidden="true" />
           </Link>
         </section>

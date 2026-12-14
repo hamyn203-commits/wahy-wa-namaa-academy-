@@ -222,16 +222,24 @@ router.post('/student/:studentId/annotations', protect, authorize('teacher', 'ad
 
     const typeLabelAr =
       type === 'memorization' ? 'ملاحظة حفظ' : type === 'tajweed' ? 'ملاحظة تجويد' : 'ملاحظة تشكيل';
-    notifyUser(studentId, {
-      type: 'homework-assigned',
-      title: { ar: `${typeLabelAr} على المصحف`, en: 'New Mushaf correction note' },
-      message: {
-        ar: `${surahName || `سورة ${surahNumber}`} — آية ${ayahNumber}${wordText ? ` (${wordText})` : ''}`,
-        en: `Surah ${surahNumber}, Ayah ${ayahNumber}`,
-      },
-      data: { actionUrl: '/student/dashboard', metadata: { surahNumber, ayahNumber, type } },
-      priority: 'normal',
-    }).catch(() => {});
+    const noteSummaryAr = `${surahName || `سورة ${surahNumber}`} — آية ${ayahNumber}${wordText ? ` (${wordText})` : ''}`;
+    const noteSummaryEn = `Surah ${surahNumber}, Ayah ${ayahNumber}`;
+    await Promise.allSettled([
+      notifyUser(studentId, {
+        type: 'homework-assigned',
+        title: { ar: `${typeLabelAr} على المصحف`, en: 'New Mushaf correction note' },
+        message: { ar: noteSummaryAr, en: noteSummaryEn },
+        data: { actionUrl: '/student/dashboard', metadata: { surahNumber, ayahNumber, type } },
+        priority: 'normal',
+      }),
+      notifyGuardiansForStudent(studentId, {
+        type: 'homework-assigned',
+        title: { ar: `${typeLabelAr} على مصحف الطالب`, en: 'New Mushaf correction note' },
+        message: { ar: `${access.teacherName}: ${noteSummaryAr}`, en: `${access.teacherName}: ${noteSummaryEn}` },
+        data: { actionUrl: '/guardian/dashboard', metadata: { surahNumber, ayahNumber, type, studentId } },
+        priority: 'normal',
+      }),
+    ]);
 
     return res.status(201).json({ success: true, annotation: doc.annotations[0], ...presentProgress(studentId, doc) });
   } catch (error) {

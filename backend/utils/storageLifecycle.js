@@ -15,11 +15,17 @@ function assertLocalReference(reference, localRoot) {
   return absolute;
 }
 
-async function deleteStoredReference({ reference, purpose, owner, localRoot }) {
+async function deleteStoredReference({ reference, purpose, owner, alternateOwners = [], localRoot }) {
   if (!reference) return { deleted: false, reason: 'missing-reference' };
 
-  if (objectStorage.referenceMatches(reference, purpose, owner)) {
-    await objectStorage.deleteOwnedObject(reference, purpose, owner);
+  const owners = [
+    ...(Array.isArray(owner) ? owner : [owner]),
+    ...(Array.isArray(alternateOwners) ? alternateOwners : [alternateOwners]),
+  ].filter(Boolean);
+  const matchedOwner = owners.find((candidate) => objectStorage.referenceMatches(reference, purpose, candidate));
+
+  if (matchedOwner) {
+    await objectStorage.deleteOwnedObject(reference, purpose, matchedOwner);
     return { deleted: true, driver: objectStorage.getDriver() };
   }
 

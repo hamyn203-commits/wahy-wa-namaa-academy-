@@ -25,11 +25,13 @@ import {
   Smartphone,
   Star,
   UserCheck,
+  Users,
   Wallet,
 } from 'lucide-react-native';
 import { useAuth } from '../src/context/AuthContext';
 import { useI18n } from '../src/i18n/I18nProvider';
 import { api } from '../src/lib/api';
+import { getMobileAvatarEmoji } from '../src/lib/childHelpers';
 import { uploadPaymentProofDirect } from '../src/lib/directUpload';
 import { IslamicHero } from '../src/components/IslamicHero';
 import { PrimaryButton } from '../src/components/PrimaryButton';
@@ -51,6 +53,37 @@ interface PaymentPublicConfig {
   methods?: PaymentMethodConfig[];
 }
 
+interface BundleSiblingInfo {
+  id?: string;
+  _id?: string;
+  name?: string;
+  age?: number;
+  gender?: string;
+  avatarPreset?: string;
+}
+
+interface BundleDetailResponse {
+  familyBundleId?: string;
+  bundleSize?: number;
+  section?: string;
+  planKey?: string;
+  currency?: string;
+  sessionCount?: number;
+  perStudentTotalAmountMinor?: number;
+  bundleTotalAmountMinor?: number;
+  preferredTeacher?: PublicTeacher | null;
+  subscriptions?: Array<{
+    _id?: string;
+    student?: BundleSiblingInfo | null;
+  }>;
+}
+
+function formatMinorMajor(minorUnits?: number): string {
+  const major = Number(minorUnits || 0) / 100;
+  if (!Number.isFinite(major)) return '0';
+  return Number.isInteger(major) ? String(major) : major.toFixed(2).replace(/0$/, '');
+}
+
 const FALLBACK_METHODS: PaymentMethodConfig[] = [
   { id: 'instapay', label: 'InstaPay', destination: '01151814312' },
   { id: 'mobile_wallet', label: 'Vodafone Cash', destination: '01557891330' },
@@ -60,6 +93,7 @@ export default function ManualPaymentScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<{
     subscriptionId?: string;
+    bundleId?: string;
     courseSlug?: string;
     planName?: string;
     sessionCount?: string;
@@ -69,8 +103,12 @@ export default function ManualPaymentScreen() {
   }>();
   const { user } = useAuth();
   const { locale, isRTL, t } = useI18n();
-  const isCoursePayment = Boolean(params.courseSlug && !params.subscriptionId);
+  const cleanBundleId = String(Array.isArray(params.bundleId) ? params.bundleId[0] || '' : params.bundleId || '').trim();
+  const isBundlePayment = Boolean(cleanBundleId);
+  const isCoursePayment = Boolean(params.courseSlug && !params.subscriptionId && !cleanBundleId);
 
+  const [bundleDetail, setBundleDetail] = useState<BundleDetailResponse | null>(null);
+  const [bundleLoadError, setBundleLoadError] = useState('');
   const [methods, setMethods] = useState<PaymentMethodConfig[]>(FALLBACK_METHODS);
   const [recipientName, setRecipientName] = useState('');
   const [selectedMethodId, setSelectedMethodId] = useState<string>('instapay');
@@ -90,15 +128,21 @@ export default function ManualPaymentScreen() {
   const [submitting, setSubmitting] = useState(false);
   const [submittedDone, setSubmittedDone] = useState(false);
 
-  const isLadiesSection = params.section === 'ladies' || user?.enrollmentSection === 'ladies' || user?.gender === 'female';
+  const isLadiesSection = bundleDetail?.section
+    ? bundleDetail.section === 'ladies'
+    : params.section
+      ? params.section === 'ladies'
+      : (user?.enrollmentSection === 'ladies' || user?.gender === 'female');
 
   const loadConfigAndTeachers = useCallback(async () => {
     setLoadingInit(true);
+    setBundleLoadError('');
     try {
-      const genderParam = isLadiesSection ? 'female' : 'male';
-      const [payRes, teacherRes] = await Promise.allSettled([
+      const [payRes, bundleRes] = await Promise.allSettled([
         api.get<PaymentPublicConfig>('/api/payments/config'),
-        api.get<{ teachers?: PublicTeacher[] }>(`/api/teachers?gender=${genderParam}&limit=30`),
+        isBundlePayment
+          ? api.get<BundleDetailResponse>(`/api/subscriptions/bundle/${encodeURIComponent(cleanBundleId)}`, { auth: true })
+          : Promise.resolve(null),
       ]);
 
       if (payRes.status === 'fulfilled' && payRes.value.methods?.length) {
@@ -107,15 +151,59 @@ export default function ManualPaymentScreen() {
         setRecipientName(payRes.value.recipientName || '');
       }
 
-      if (teacherRes.status === 'fulfilled') {
-        const list = teacherRes.value.teachers ?? [];
-        setTeachers(list);
-        if (list[0]?._id) setSelectedTeacherId(list[0]._id);
+      let resolvedBundle: BundleDetailResponse | null = null;
+      if (isBundlePayment) {
+        if (bundleRes.status === 'fulfilled' && bundleRes.value) {
+          resolvedBundle = bundleRes.value;
+          setBundleDetail(resolvedBundle);
+        } else {
+          setBundleDetail(null);
+          setBundleLoadError(
+            locale === 'ar' ? 'تعذر تحميل تفاصيل باقة العيلة حالياً.' : 'Could not load family bundle details.'
+          );
+          return;
+        }
       }
+
+      if (resolvedBundle?.preferredTeacher?._id) {
+        setTeachers([resolvedBundle.preferredTeacher]);
+        setSelectedTeacherId(resolvedBundle.preferredTeacher._id);
+        return;
+      }
+
+      if (isCoursePayment) return;
+
+      const effectiveSection = resolvedBundle?.section
+        || (params.section || (user?.enrollmentSection === 'ladies' || user?.gender === 'female' ? 'ladies' : 'men_children'));
+      const bundleSibs = (resolvedBundle?.subscriptions || [])
+        .map((s) => s.student)
+        .filter((s): s is BundleSiblingInfo => Boolean(s));
+      const requiresMaleTeacher = bundleSibs.some(
+        (s) => String(s.gender || '').toLowerCase() === 'male' && Number(s.age) >= 13
+      );
+      const teacherUrl = effectiveSection === 'ladies'
+        ? '/api/teachers?gender=female&limit=40'
+        : resolvedBundle && !requiresMaleTeacher
+          ? '/api/teachers?limit=40'
+          : '/api/teachers?gender=male&limit=40';
+
+      const teacherRes = await api.get<{ teachers?: PublicTeacher[] }>(teacherUrl);
+      const rawList = teacherRes.teachers ?? [];
+      const list = resolvedBundle
+        ? rawList.filter((item) => {
+            const tg = String(item.personalInfo?.gender || '').toLowerCase();
+            if (tg !== 'male' && tg !== 'female') return false;
+            if (effectiveSection === 'ladies') return tg === 'female';
+            if (requiresMaleTeacher) return tg === 'male';
+            return true;
+          })
+        : rawList;
+      setTeachers(list);
+      if (list[0]?._id) setSelectedTeacherId(list[0]._id);
     } finally {
       setLoadingInit(false);
     }
-  }, [isLadiesSection]);
+  }, [cleanBundleId, isBundlePayment, isCoursePayment, locale, params.section, user?.enrollmentSection, user?.gender]);
 
   useEffect(() => {
     void loadConfigAndTeachers();
@@ -179,8 +267,12 @@ export default function ManualPaymentScreen() {
   const handleSubmitPayment = async () => {
     const subId = String(params.subscriptionId || '').trim();
     const courseSlug = String(params.courseSlug || '').trim();
-    if (!isCoursePayment && !subId) {
+    if (!isCoursePayment && !isBundlePayment && !subId) {
       Alert.alert(t.brandShort, locale === 'ar' ? 'معرّف الاشتراك غير موجود.' : 'Missing subscription ID.');
+      return;
+    }
+    if (isBundlePayment && !bundleDetail) {
+      Alert.alert(t.brandShort, locale === 'ar' ? 'تعذر التحقق من تفاصيل باقة العيلة.' : 'Family bundle details are not loaded.');
       return;
     }
     if (isCoursePayment && !courseSlug) {
@@ -236,6 +328,20 @@ export default function ManualPaymentScreen() {
           },
           { auth: true }
         );
+      } else if (isBundlePayment) {
+        await api.post(
+          `/api/payments/subscription-bundle/${encodeURIComponent(cleanBundleId)}/manual`,
+          {
+            method: selectedMethodId,
+            preferredTeacherId: selectedTeacherId,
+            transferReference: cleanRef,
+            proofReference: uploaded.url,
+            proofFilename: uploaded.name,
+            proofContentType: uploaded.contentType,
+            proofSize: uploaded.size,
+          },
+          { auth: true }
+        );
       } else {
         await api.post(
           `/api/payments/subscription/${encodeURIComponent(subId)}/manual`,
@@ -262,6 +368,17 @@ export default function ManualPaymentScreen() {
 
   const align = isRTL ? 'right' : 'left';
   const rowDir = isRTL ? 'row-reverse' : 'row';
+  const bundleSiblings = (bundleDetail?.subscriptions || [])
+    .map((s) => s.student)
+    .filter((s): s is BundleSiblingInfo => Boolean(s));
+  const bundleCount = bundleDetail?.bundleSize || bundleSiblings.length;
+  const orderCurrency = isBundlePayment ? (bundleDetail?.currency || 'EGP') : (params.currency || 'EGP');
+  const orderTotalDisplay = isBundlePayment
+    ? (bundleDetail ? formatMinorMajor(bundleDetail.bundleTotalAmountMinor) : '—')
+    : (params.totalAmount || '—');
+  const orderSessionsDisplay = isBundlePayment
+    ? String(bundleDetail?.sessionCount || '')
+    : String(params.sessionCount || '');
 
   const getMethodTitle = (m: PaymentMethodConfig) => {
     if (m.id === 'instapay') return locale === 'ar' ? 'إنستا باي (InstaPay)' : 'InstaPay';
@@ -334,24 +451,54 @@ export default function ManualPaymentScreen() {
           {/* Order Summary Banner */}
           <View style={styles.orderCard}>
             <Text style={[styles.orderPlan, { textAlign: align }]}>
-              {params.planName || (isCoursePayment
-                ? (locale === 'ar' ? 'دورة تعليمية' : 'Academy Course')
-                : (locale === 'ar' ? 'باقة الحلقات' : 'Circle Plan'))}
+              {isBundlePayment
+                ? (locale === 'ar'
+                  ? `باقة العيلة والإخوة (${bundleCount || 2} إخوة)`
+                  : `Family & Siblings Bundle (${bundleCount || 2} siblings)`)
+                : (params.planName || (isCoursePayment
+                  ? (locale === 'ar' ? 'دورة تعليمية' : 'Academy Course')
+                  : (locale === 'ar' ? 'باقة الحلقات' : 'Circle Plan')))}
             </Text>
+            {isBundlePayment && bundleSiblings.length > 0 ? (
+              <View style={[styles.siblingStrip, { flexDirection: rowDir }]}>
+                {bundleSiblings.map((sib) => (
+                  <View key={sib.id || sib._id || sib.name} style={styles.siblingBadge}>
+                    <Users size={11} color={colors.goldBright} />
+                    <Text style={styles.siblingBadgeText}>
+                      {getMobileAvatarEmoji(sib.avatarPreset, '⭐')} {sib.name}
+                      {sib.age ? ` (${sib.age})` : ''}
+                    </Text>
+                  </View>
+                ))}
+              </View>
+            ) : null}
+            {isBundlePayment && bundleDetail?.perStudentTotalAmountMinor ? (
+              <Text style={[styles.orderBreakdown, { textAlign: align }]}>
+                {formatMinorMajor(bundleDetail.perStudentTotalAmountMinor)} {orderCurrency} × {bundleCount} = {orderTotalDisplay} {orderCurrency}
+              </Text>
+            ) : null}
             <View style={[styles.orderRow, { flexDirection: rowDir }]}>
               <Text style={styles.orderMeta}>
                 {isCoursePayment
                   ? (locale === 'ar' ? 'وصول مفتوح لكامل دروس الدورة' : 'Full lifetime course access')
-                  : (params.sessionCount ? `${params.sessionCount} ${locale === 'ar' ? 'حصص' : 'sessions'}` : '')}
+                  : (orderSessionsDisplay ? `${orderSessionsDisplay} ${locale === 'ar' ? 'حصص' : 'sessions'}` : '')}
               </Text>
               <Text style={styles.orderTotal}>
-                {params.totalAmount || '—'} {params.currency || 'EGP'}
+                {orderTotalDisplay} {orderCurrency}
               </Text>
             </View>
           </View>
 
           {loadingInit ? (
             <SkeletonCard lines={3} />
+          ) : bundleLoadError ? (
+            <View style={styles.card}>
+              <Text style={[styles.helperText, { color: colors.danger, textAlign: align }]}>{bundleLoadError}</Text>
+              <PrimaryButton
+                label={t.common.retry}
+                onPress={() => void loadConfigAndTeachers()}
+              />
+            </View>
           ) : (
             <>
               {/* Step 1: Select Transfer Method & Copy Number */}
@@ -536,6 +683,20 @@ const styles = StyleSheet.create({
   orderPlan: { fontSize: 18, fontFamily: fonts.extraBold, color: colors.textInverse },
   orderRow: { alignItems: 'center', justifyContent: 'space-between' },
   orderMeta: { fontSize: 13, fontFamily: fonts.semiBold, color: colors.mint },
+  orderBreakdown: { fontSize: 12, fontFamily: fonts.bold, color: colors.goldBright },
+  siblingStrip: { flexWrap: 'wrap', gap: 6, marginVertical: 4 },
+  siblingBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: radius.pill,
+    backgroundColor: 'rgba(255,255,255,0.12)',
+    borderWidth: 1,
+    borderColor: 'rgba(212,175,107,0.4)',
+  },
+  siblingBadgeText: { fontSize: 12, fontFamily: fonts.bold, color: colors.textInverse },
   orderTotal: { fontSize: 22, fontFamily: fonts.extraBold, color: colors.goldBright },
   card: {
     backgroundColor: colors.white,

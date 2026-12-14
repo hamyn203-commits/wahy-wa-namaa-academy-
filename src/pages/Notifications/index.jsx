@@ -22,7 +22,7 @@ import { useAuth } from '../../hooks/useAuth';
 import { useToast } from '../../context/ToastProvider';
 import { useI18n } from '../../i18n';
 import { localizedPath, resolveIntlLocale } from '../../lib/locale';
-import { isSafeInternalRedirect } from '../../lib/navigation';
+import { dashboardPathForRole, isSafeInternalRedirect } from '../../lib/navigation';
 import '../../styles/public-experience.css';
 
 const TRUSTED_ACADEMY_HOSTS = new Set(['wahywanamaa.com', 'www.wahywanamaa.com']);
@@ -88,7 +88,7 @@ function getNotificationMeta(type, nt) {
 }
 
 export default function NotificationsPage() {
-  const { isAuthenticated } = useAuth();
+  const { isAuthenticated, user } = useAuth();
   const { locale, dir, isRTL, t } = useI18n();
   const toast = useToast();
   const navigate = useNavigate();
@@ -318,7 +318,7 @@ export default function NotificationsPage() {
             title={filter === 'all' ? (nt.empty || 'No notifications right now') : (nt.emptyFiltered || 'No notifications in this category')}
             action={
               <Link
-                to={localizedPath('/student/dashboard', locale)}
+                to={dashboardPathForRole(user?.role, locale)}
                 className="wn-btn wn-btn--secondary min-h-[44px] inline-flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wn-focus)]"
               >
                 {nt.emptyCta || 'Back to dashboard'}

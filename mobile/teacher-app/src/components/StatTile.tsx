@@ -1,5 +1,6 @@
 import React, { ReactNode } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { useTheme } from '../context/ThemeContext';
 import { colors, fonts, radius, shadows, spacing } from '../theme/tokens';
 
 interface StatTileProps {
@@ -19,10 +20,19 @@ export function StatTile({
   isRTL = true,
   onPress,
 }: StatTileProps) {
+  const { palette, isDark } = useTheme();
   const accentColor =
-    accent === 'gold' ? colors.goldDark : accent === 'teal' ? colors.teal : colors.emerald;
+    accent === 'gold'
+      ? (isDark ? palette.gold : colors.goldDark)
+      : accent === 'teal'
+        ? (isDark ? '#5EEAD4' : colors.teal)
+        : palette.emerald;
   const softBg =
-    accent === 'gold' ? colors.goldSoft : accent === 'teal' ? colors.tealSoft : colors.emeraldSoft;
+    accent === 'gold'
+      ? palette.goldSoft
+      : accent === 'teal'
+        ? (isDark ? '#123236' : colors.tealSoft)
+        : palette.emeraldSoft;
 
   const content = (
     <View style={[styles.row, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
@@ -31,11 +41,13 @@ export function StatTile({
         <Text
           style={[styles.value, { color: accentColor, textAlign: isRTL ? 'right' : 'left' }]}
           numberOfLines={1}
+          adjustsFontSizeToFit
+          minimumFontScale={0.75}
         >
           {String(value)}
         </Text>
         <Text
-          style={[styles.label, { textAlign: isRTL ? 'right' : 'left' }]}
+          style={[styles.label, { color: palette.textSecondary, textAlign: isRTL ? 'right' : 'left' }]}
           numberOfLines={1}
         >
           {label}
@@ -44,11 +56,13 @@ export function StatTile({
     </View>
   );
 
+  const cardStyle = [styles.tile, { backgroundColor: palette.surface, borderColor: palette.border }];
+
   if (onPress) {
     return (
       <Pressable
         onPress={onPress}
-        style={({ pressed }) => [styles.tile, pressed && styles.pressed]}
+        style={({ pressed }) => [...cardStyle, pressed && styles.pressed]}
         accessibilityRole="button"
       >
         {content}
@@ -56,17 +70,15 @@ export function StatTile({
     );
   }
 
-  return <View style={styles.tile}>{content}</View>;
+  return <View style={cardStyle}>{content}</View>;
 }
 
 const styles = StyleSheet.create({
   tile: {
     flex: 1,
     minWidth: '45%',
-    backgroundColor: colors.white,
     borderRadius: radius.lg,
     borderWidth: 1,
-    borderColor: colors.borderSoft,
     paddingHorizontal: spacing.md,
     paddingVertical: spacing.md,
     ...shadows.card,
@@ -92,7 +104,6 @@ const styles = StyleSheet.create({
   label: {
     fontSize: 12,
     fontFamily: fonts.semiBold,
-    color: colors.textSecondary,
     lineHeight: 18,
   },
 });

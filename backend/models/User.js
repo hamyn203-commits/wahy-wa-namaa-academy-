@@ -159,6 +159,12 @@ const UserSchema = new mongoose.Schema({
     type: String,
     default: ''
   },
+  avatarPreset: {
+    type: String,
+    trim: true,
+    maxlength: 40,
+    default: ''
+  },
   bio: {
     type: String,
     maxlength: [500, 'Bio cannot exceed 500 characters'],
@@ -190,6 +196,7 @@ const UserSchema = new mongoose.Schema({
     parentalConsentMethod: { type: String, trim: true, maxlength: 60, default: '' },
     parentalConsentVerifiedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
     parentalConsentNote: { type: String, trim: true, maxlength: 500, default: '' },
+    graduatedToAdultAt: { type: Date, default: null },
     deletionRequestedAt: { type: Date, default: null },
     deletionReason: { type: String, trim: true, maxlength: 500, default: '' },
   },

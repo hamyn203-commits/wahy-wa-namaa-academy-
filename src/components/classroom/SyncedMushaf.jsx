@@ -667,6 +667,16 @@ export default function SyncedMushaf({
         }
 
         if (!studentPointerAllowed || wordIdx < 0 || !wordStr) return;
+        const wordCompositeKey = `${ayahIdentifier}:${wordIdx}`;
+        const isVeiledForLearner =
+          !isTeacher &&
+          !isIndependentMode &&
+          isWordHiddenByVeil(hifzVeilMode, wordIdx) &&
+          activePeekKey !== wordCompositeKey;
+        if (isVeiledForLearner) {
+          // Never reveal blurred Hifz Veil words via student pointer toast or pill
+          return;
+        }
         onStudentPointWord?.({
           page: currentPage,
           ayahKey: ayahIdentifier,
@@ -736,6 +746,8 @@ export default function SyncedMushaf({
       onAyahClick,
       broadcastMushafAction,
       hifzVeilMode,
+      isIndependentMode,
+      activePeekKey,
       onSyncMushaf,
     ]
   );
@@ -993,7 +1005,8 @@ export default function SyncedMushaf({
       });
     }
     if (hifzVeilMode !== 'none' && !isTeacher) {
-      return m.whisperVeilActive || '🫣 Memory veil active — recite from memory, may Allah bless you';
+      const rawVeilText = m.whisperVeilActive || '🔒 Memory veil active — recite from memory, may Allah bless you';
+      return rawVeilText.replace(/\u{1FADF}\s*/gu, '🔒 ');
     }
     const targetAyahNum = currentStreamAyah?.num;
     const relevantOld = isTeacher

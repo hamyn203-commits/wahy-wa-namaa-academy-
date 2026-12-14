@@ -61,16 +61,22 @@ function ParticipantVideoCard({
 export default function HalaqahVideoStage({
   participants = [],
   activeReciterId = '',
+  isTrainingRoom = false,
   variant = 'sidebar', // 'mobile-strip' | 'sidebar' | 'full'
   dir,
 }) {
   const { t, isRTL } = useI18n();
   const v = t.live?.videoStage || {};
+  const tr = t.live?.trainingRoom || {};
   const resolvedDir = dir || (isRTL ? 'rtl' : 'ltr');
   const teacherTag = v.teacherRole || t.live?.room?.roleTeacher || 'Tutor';
   const reciterNowTag = v.reciterNowRole || 'Reciting now';
-  const studentTag = v.studentRole || t.live?.room?.roleStudent || 'Student';
-  const participantTag = v.participantRole || t.live?.circle?.participantFallback || 'Participant';
+  const studentTag = isTrainingRoom
+    ? (tr.traineeTag || v.participantRole || 'Trainee')
+    : (v.studentRole || t.live?.room?.roleStudent || 'Student');
+  const participantTag = isTrainingRoom
+    ? (tr.traineeTag || v.participantRole || 'Trainee')
+    : (v.participantRole || t.live?.circle?.participantFallback || 'Participant');
 
   const [collapsedMobile, setCollapsedMobile] = useState(false);
 
@@ -116,8 +122,10 @@ export default function HalaqahVideoStage({
         host = p;
         continue;
       }
-      const bareId = id.replace(/^student:/, '');
-      if (!reciter && cleanReciter && bareId === cleanReciter) {
+      const matchesReciter = id.startsWith('family:')
+        ? id.slice('family:'.length).split('+').map((s) => s.trim()).includes(cleanReciter)
+        : id.replace(/^student:/, '') === cleanReciter;
+      if (!reciter && cleanReciter && matchesReciter) {
         reciter = p;
         continue;
       }

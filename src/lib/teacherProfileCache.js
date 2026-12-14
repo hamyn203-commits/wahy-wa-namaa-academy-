@@ -18,7 +18,7 @@ export function getCachedTeacherBundle(teacherId) {
 
 export async function fetchTeacherBundle(teacherId, { force = false } = {}) {
   const id = String(teacherId || '').trim();
-  if (!id) return { teacher: null, reviews: [], availability: { configured: false, teacherTimezone: '', slots: [] } };
+  if (!id) return { teacher: null, reviews: [], availability: { configured: false, teacherTimezone: '', bookingPolicy: null, slots: [] } };
 
   if (!force) {
     const cached = getCachedTeacherBundle(id);
@@ -33,7 +33,7 @@ export async function fetchTeacherBundle(teacherId, { force = false } = {}) {
   const promise = Promise.allSettled([
     api.get(`/api/teachers/${encodedId}`),
     api.get(`/api/reviews/teacher/${encodedId}`),
-    api.get(`/api/sessions/available-slots/${encodedId}?days=14`),
+    api.get(`/api/sessions/available-slots/${encodedId}?days=14&duration=30`),
   ])
     .then(([teacherRes, reviewsRes, availabilityRes]) => {
       const teacherPayload = teacherRes.status === 'fulfilled' && teacherRes.value?._id
@@ -46,9 +46,10 @@ export async function fetchTeacherBundle(teacherId, { force = false } = {}) {
         ? {
             configured: Boolean(availabilityRes.value.configured),
             teacherTimezone: availabilityRes.value.teacherTimezone || teacherPayload?.availabilityTimezone || '',
+            bookingPolicy: availabilityRes.value.bookingPolicy || teacherPayload?.availabilityRules || null,
             slots: Array.isArray(availabilityRes.value.slots) ? availabilityRes.value.slots : [],
           }
-        : { configured: false, teacherTimezone: '', slots: [] };
+        : { configured: false, teacherTimezone: '', bookingPolicy: teacherPayload?.availabilityRules || null, slots: [] };
 
       const bundle = {
         teacher: teacherPayload,

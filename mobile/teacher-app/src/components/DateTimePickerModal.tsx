@@ -1,7 +1,8 @@
-import React, { useMemo, useState } from 'react';
-import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Alert, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { Calendar, Clock, Minus, Plus, X } from 'lucide-react-native';
+import { useTheme } from '../context/ThemeContext';
 import { colors, fonts, radius, spacing } from '../theme/tokens';
 import { PrimaryButton } from './PrimaryButton';
 
@@ -10,6 +11,7 @@ interface DateTimePickerModalProps {
   initialValue?: string; // YYYY-MM-DDTHH:MM
   title: string;
   isRTL?: boolean;
+  allowPast?: boolean;
   onClose: () => void;
   onConfirm: (formatted: string) => void;
 }
@@ -27,39 +29,61 @@ export function DateTimePickerModal({
   initialValue,
   title,
   isRTL = true,
+  allowPast = false,
   onClose,
   onConfirm,
 }: DateTimePickerModalProps) {
+  const { palette, isDark } = useTheme();
   const rowDir = isRTL ? 'row-reverse' : 'row';
 
-  const parsedInitial = useMemo(() => {
-    if (initialValue && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(initialValue)) {
-      const d = new Date(initialValue);
-      if (!Number.isNaN(d.getTime())) return d;
-    }
-    const def = new Date(Date.now() + 2 * 60 * 60 * 1000);
-    def.setMinutes(0, 0, 0);
-    return def;
-  }, [initialValue]);
-
+  const [openSeed, setOpenSeed] = useState(0);
   const [selectedDayOffset, setSelectedDayOffset] = useState(0);
-  const [hour, setHour] = useState(parsedInitial.getHours());
-  const [minute, setMinute] = useState(Math.floor(parsedInitial.getMinutes() / 15) * 15);
+  const [hour, setHour] = useState(12);
+  const [minute, setMinute] = useState(0);
+
+  // Recompute dayOptions and sync initial state every time modal opens
+  useEffect(() => {
+    if (!visible) return;
+    setOpenSeed((s) => s + 1);
+
+    let target = new Date(Date.now() + 2 * 60 * 60 * 1000);
+    target.setMinutes(0, 0, 0);
+    if (initialValue && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(initialValue)) {
+      const parsed = new Date(initialValue);
+      if (!Number.isNaN(parsed.getTime())) {
+        target = parsed;
+      }
+    }
+
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const tDay = new Date(target);
+    tDay.setHours(0, 0, 0, 0);
+    const diffDays = Math.round((tDay.getTime() - today.getTime()) / (24 * 60 * 60 * 1000));
+    setSelectedDayOffset(Math.max(0, Math.min(13, diffDays)));
+    setHour(target.getHours());
+    setMinute(Math.floor(target.getMinutes() / 15) * 15);
+  }, [visible, initialValue]);
 
   const dayOptions = useMemo(() => {
+    void openSeed;
     const base = new Date();
     base.setHours(0, 0, 0, 0);
     return Array.from({ length: 14 }).map((_, offset) => {
       const d = new Date(base.getTime() + offset * 24 * 60 * 60 * 1000);
       const label =
         offset === 0
-          ? (isRTL ? 'اليوم' : 'Today')
+          ? isRTL ? 'اليوم' : 'Today'
           : offset === 1
-            ? (isRTL ? 'غداً' : 'Tomorrow')
-            : d.toLocaleDateString(isRTL ? 'ar-EG' : 'en-US', { weekday: 'short', day: 'numeric', month: 'short' });
+            ? isRTL ? 'غداً' : 'Tomorrow'
+            : d.toLocaleDateString(isRTL ? 'ar-EG' : 'en-US', {
+                weekday: 'short',
+                day: 'numeric',
+                month: 'short',
+              });
       return { offset, date: d, label };
     });
-  }, [isRTL]);
+  }, [isRTL, openSeed]);
 
   const applyQuickPlus = (hoursAhead: number) => {
     void Haptics.selectionAsync().catch(() => {});
@@ -71,7 +95,7 @@ export function DateTimePickerModal({
     const diffDays = Math.max(0, Math.round((tDay.getTime() - today.getTime()) / (24 * 60 * 60 * 1000)));
     setSelectedDayOffset(Math.min(13, diffDays));
     setHour(target.getHours());
-    setMinute(Math.floor(target.getMinutes() / 15) * 15);
+    setMinute(Math.ceil(target.getMinutes() / 15) * 15 >= 60 ? 45 : Math.ceil(target.getMinutes() / 15) * 15);
   };
 
   const adjustHour = (delta: number) => {
@@ -87,14 +111,38 @@ export function DateTimePickerModal({
   const selectedDate = dayOptions[selectedDayOffset]?.date || new Date();
   const formattedResult = `${formatDateKey(selectedDate)}T${pad(hour)}:${pad(minute)}`;
 
+  const handleConfirm = () => {
+    if (!allowPast) {
+      const candidate = new Date(selectedDate);
+      candidate.setHours(hour, minute, 0, 0);
+      if (candidate.getTime() < Date.now() - 60 * 1000) {
+        Alert.alert(
+          isRTL ? 'موعد غير صالح' : 'Invalid Time',
+          isRTL
+            ? 'لا يمكن اختيار وقت قد مضى — يرجى اختيار موعد مستقبلي.'
+            : 'Please select a future date and time.'
+        );
+        return;
+      }
+    }
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    onConfirm(formattedResult);
+    onClose();
+  };
+
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
       <View style={styles.backdrop}>
-        <View style={styles.sheet}>
+        <View style={[styles.sheet, { backgroundColor: palette.surface, borderColor: palette.border }]}>
           <View style={[styles.head, { flexDirection: rowDir }]}>
-            <Text style={styles.title}>{title}</Text>
-            <Pressable onPress={onClose} style={styles.closeBtn}>
-              <X size={20} color={colors.textSecondary} />
+            <Text style={[styles.title, { color: palette.text }]}>{title}</Text>
+            <Pressable
+              onPress={onClose}
+              style={styles.closeBtn}
+              accessibilityRole="button"
+              accessibilityLabel={isRTL ? 'إغلاق' : 'Close'}
+            >
+              <X size={20} color={palette.textSecondary} />
             </Pressable>
           </View>
 
@@ -105,16 +153,23 @@ export function DateTimePickerModal({
               { label: isRTL ? 'بعد ساعتين' : '+2h', h: 2 },
               { label: isRTL ? 'بعد 4 ساعات' : '+4h', h: 4 },
             ].map((q) => (
-              <Pressable key={q.h} onPress={() => applyQuickPlus(q.h)} style={styles.quickChip}>
-                <Text style={styles.quickText}>{q.label}</Text>
+              <Pressable
+                key={q.h}
+                onPress={() => applyQuickPlus(q.h)}
+                style={[
+                  styles.quickChip,
+                  { backgroundColor: palette.goldSoft, borderColor: isDark ? palette.gold : colors.sand },
+                ]}
+              >
+                <Text style={[styles.quickText, { color: isDark ? palette.gold : colors.goldDark }]}>{q.label}</Text>
               </Pressable>
             ))}
           </View>
 
           {/* Day Horizontal Strip */}
           <View style={[styles.subHead, { flexDirection: rowDir }]}>
-            <Calendar size={15} color={colors.emerald} />
-            <Text style={styles.subLabel}>{isRTL ? 'اختر اليوم' : 'Select Day'}</Text>
+            <Calendar size={15} color={palette.emerald} />
+            <Text style={[styles.subLabel, { color: palette.text }]}>{isRTL ? 'اختر اليوم' : 'Select Day'}</Text>
           </View>
           <ScrollView
             horizontal
@@ -130,9 +185,19 @@ export function DateTimePickerModal({
                     void Haptics.selectionAsync().catch(() => {});
                     setSelectedDayOffset(d.offset);
                   }}
-                  style={[styles.dayChip, active && styles.dayChipActive]}
+                  style={[
+                    styles.dayChip,
+                    { backgroundColor: palette.surfaceAlt, borderColor: palette.border },
+                    active && styles.dayChipActive,
+                  ]}
                 >
-                  <Text style={[styles.dayChipText, active && styles.dayChipTextActive]}>
+                  <Text
+                    style={[
+                      styles.dayChipText,
+                      { color: palette.textSecondary },
+                      active && styles.dayChipTextActive,
+                    ]}
+                  >
                     {d.label}
                   </Text>
                 </Pressable>
@@ -142,50 +207,64 @@ export function DateTimePickerModal({
 
           {/* Time Steppers */}
           <View style={[styles.subHead, { flexDirection: rowDir }]}>
-            <Clock size={15} color={colors.emerald} />
-            <Text style={styles.subLabel}>{isRTL ? 'اختر الساعة والدقيقة' : 'Select Time'}</Text>
+            <Clock size={15} color={palette.emerald} />
+            <Text style={[styles.subLabel, { color: palette.text }]}>
+              {isRTL ? 'اختر الساعة والدقيقة' : 'Select Time'}
+            </Text>
           </View>
           <View style={styles.timeRow}>
             <View style={styles.stepperBox}>
-              <Text style={styles.stepperTitle}>{isRTL ? 'الساعة' : 'Hour'}</Text>
-              <View style={styles.stepperControls}>
-                <Pressable onPress={() => adjustHour(-1)} style={styles.stepBtn}>
-                  <Minus size={18} color={colors.emeraldDark} />
+              <Text style={[styles.stepperTitle, { color: palette.textSecondary }]}>
+                {isRTL ? 'الساعة' : 'Hour'}
+              </Text>
+              <View
+                style={[
+                  styles.stepperControls,
+                  { backgroundColor: palette.surfaceAlt, borderColor: palette.border },
+                ]}
+              >
+                <Pressable onPress={() => adjustHour(-1)} style={[styles.stepBtn, { backgroundColor: palette.emeraldSoft }]}>
+                  <Minus size={18} color={palette.emerald} />
                 </Pressable>
-                <Text style={styles.stepVal}>{pad(hour)}</Text>
-                <Pressable onPress={() => adjustHour(1)} style={styles.stepBtn}>
-                  <Plus size={18} color={colors.emeraldDark} />
+                <Text style={[styles.stepVal, { color: palette.text }]}>{pad(hour)}</Text>
+                <Pressable onPress={() => adjustHour(1)} style={[styles.stepBtn, { backgroundColor: palette.emeraldSoft }]}>
+                  <Plus size={18} color={palette.emerald} />
                 </Pressable>
               </View>
             </View>
 
-            <Text style={styles.colon}>:</Text>
+            <Text style={[styles.colon, { color: palette.emerald }]}>:</Text>
 
             <View style={styles.stepperBox}>
-              <Text style={styles.stepperTitle}>{isRTL ? 'الدقيقة' : 'Min'}</Text>
-              <View style={styles.stepperControls}>
-                <Pressable onPress={() => adjustMinute(-15)} style={styles.stepBtn}>
-                  <Minus size={18} color={colors.emeraldDark} />
+              <Text style={[styles.stepperTitle, { color: palette.textSecondary }]}>
+                {isRTL ? 'الدقيقة' : 'Min'}
+              </Text>
+              <View
+                style={[
+                  styles.stepperControls,
+                  { backgroundColor: palette.surfaceAlt, borderColor: palette.border },
+                ]}
+              >
+                <Pressable onPress={() => adjustMinute(-15)} style={[styles.stepBtn, { backgroundColor: palette.emeraldSoft }]}>
+                  <Minus size={18} color={palette.emerald} />
                 </Pressable>
-                <Text style={styles.stepVal}>{pad(minute)}</Text>
-                <Pressable onPress={() => adjustMinute(15)} style={styles.stepBtn}>
-                  <Plus size={18} color={colors.emeraldDark} />
+                <Text style={[styles.stepVal, { color: palette.text }]}>{pad(minute)}</Text>
+                <Pressable onPress={() => adjustMinute(15)} style={[styles.stepBtn, { backgroundColor: palette.emeraldSoft }]}>
+                  <Plus size={18} color={palette.emerald} />
                 </Pressable>
               </View>
             </View>
           </View>
 
-          <View style={styles.previewBox}>
-            <Text style={styles.previewText}>{formattedResult.replace('T', '  •  ')}</Text>
+          <View style={[styles.previewBox, { backgroundColor: palette.emeraldSoft }]}>
+            <Text style={[styles.previewText, { color: palette.emerald }]}>
+              {formattedResult.replace('T', '  •  ')}
+            </Text>
           </View>
 
           <PrimaryButton
             label={isRTL ? 'اعتماد هذا الموعد' : 'Confirm Date & Time'}
-            onPress={() => {
-              void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-              onConfirm(formattedResult);
-              onClose();
-            }}
+            onPress={handleConfirm}
           />
         </View>
       </View>
@@ -200,40 +279,36 @@ const styles = StyleSheet.create({
     justifyContent: 'flex-end',
   },
   sheet: {
-    backgroundColor: colors.white,
     borderTopLeftRadius: radius.xl,
     borderTopRightRadius: radius.xl,
+    borderTopWidth: 1,
     padding: spacing.xl,
     gap: spacing.md,
   },
   head: { alignItems: 'center', justifyContent: 'space-between' },
-  title: { fontSize: 17, fontFamily: fonts.extraBold, color: colors.emeraldDeep },
-  closeBtn: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
+  title: { fontSize: 17, fontFamily: fonts.extraBold },
+  closeBtn: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   quickRow: { gap: spacing.sm },
   quickChip: {
     flex: 1,
-    minHeight: 38,
+    minHeight: 40,
     borderRadius: radius.pill,
-    backgroundColor: colors.goldSoft,
     borderWidth: 1,
-    borderColor: colors.sand,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  quickText: { fontSize: 12, fontFamily: fonts.bold, color: colors.goldDark },
+  quickText: { fontSize: 12, fontFamily: fonts.bold },
   subHead: { alignItems: 'center', gap: 6 },
-  subLabel: { fontSize: 13, fontFamily: fonts.bold, color: colors.textPrimary },
+  subLabel: { fontSize: 13, fontFamily: fonts.bold },
   daysRow: { gap: spacing.xs, paddingVertical: 2 },
   dayChip: {
     paddingHorizontal: spacing.md,
     paddingVertical: 10,
     borderRadius: radius.md,
-    backgroundColor: colors.ivory,
     borderWidth: 1,
-    borderColor: colors.border,
   },
   dayChipActive: { backgroundColor: colors.emerald, borderColor: colors.emerald },
-  dayChipText: { fontSize: 12, fontFamily: fonts.bold, color: colors.textSecondary },
+  dayChipText: { fontSize: 12, fontFamily: fonts.bold },
   dayChipTextActive: { color: colors.white },
   timeRow: {
     flexDirection: 'row',
@@ -242,22 +317,19 @@ const styles = StyleSheet.create({
     gap: spacing.md,
   },
   stepperBox: { flex: 1, alignItems: 'center', gap: 6 },
-  stepperTitle: { fontSize: 12, fontFamily: fonts.semiBold, color: colors.textSecondary },
+  stepperTitle: { fontSize: 12, fontFamily: fonts.semiBold },
   stepperControls: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing.sm,
-    backgroundColor: colors.cream,
     borderRadius: radius.md,
     borderWidth: 1,
-    borderColor: colors.border,
     padding: 6,
   },
   stepBtn: {
-    width: 38,
-    height: 38,
+    width: 42,
+    height: 42,
     borderRadius: radius.sm,
-    backgroundColor: colors.emeraldSoft,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -266,14 +338,12 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     fontSize: 20,
     fontFamily: fonts.extraBold,
-    color: colors.emeraldDeep,
   },
-  colon: { fontSize: 24, fontFamily: fonts.extraBold, color: colors.emerald, marginTop: 18 },
+  colon: { fontSize: 24, fontFamily: fonts.extraBold, marginTop: 18 },
   previewBox: {
-    backgroundColor: colors.emeraldSoft,
     borderRadius: radius.md,
     paddingVertical: spacing.sm,
     alignItems: 'center',
   },
-  previewText: { fontSize: 14, fontFamily: fonts.extraBold, color: colors.emeraldDark },
+  previewText: { fontSize: 14, fontFamily: fonts.extraBold },
 });

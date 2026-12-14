@@ -91,6 +91,23 @@ const StudentSubscriptionSchema = new mongoose.Schema({
     ref: 'Payment',
     default: null,
   },
+  familyBundleId: {
+    type: String,
+    trim: true,
+    maxlength: 80,
+    default: null,
+  },
+  bundleGuardian: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'User',
+    default: null,
+  },
+  bundleSize: {
+    type: Number,
+    min: 2,
+    max: 3,
+    default: null,
+  },
   isScholarship: {
     type: Boolean,
     default: false,
@@ -125,6 +142,7 @@ StudentSubscriptionSchema.index(
 StudentSubscriptionSchema.index({ circle: 1, status: 1 });
 StudentSubscriptionSchema.index({ status: 1, createdAt: -1 });
 StudentSubscriptionSchema.index({ preferredTeacher: 1, status: 1 });
+StudentSubscriptionSchema.index({ familyBundleId: 1, status: 1 });
 StudentSubscriptionSchema.index(
   { renewalOf: 1 },
   {

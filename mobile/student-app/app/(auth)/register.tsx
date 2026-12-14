@@ -34,8 +34,12 @@ export default function RegisterScreen() {
 
   const handleSubmit = async () => {
     setError('');
-    if (!name.trim() || !email.trim() || !password) {
+    if (!name.trim() || (!email.trim() && !phone.trim()) || !password) {
       setError(t.auth.missingFields);
+      return;
+    }
+    if (role === 'guardian' && !phone.trim()) {
+      setError(isRTL ? 'رقم هاتف ولي الأمر مطلوب.' : 'Guardian phone number is required.');
       return;
     }
     if (password.length < 8) {
@@ -45,7 +49,7 @@ export default function RegisterScreen() {
     setSubmitting(true);
     try {
       await register({ name, email, password, phone, role });
-      router.replace('/(tabs)');
+      router.replace(role === 'guardian' ? '/guardian-child' : '/(tabs)');
     } catch (err) {
       setError(err instanceof Error ? err.message : t.home.loadError);
     } finally {

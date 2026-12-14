@@ -1,9 +1,10 @@
-import { Navigate, useParams } from 'react-router-dom';
+import { Navigate, useParams, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth.jsx';
 import { useI18n } from '../i18n';
 import {
   dashboardPathForRole,
   loginPathForLocale,
+  postAuthDestination,
 } from '../lib/navigation';
 
 function useNavigationLocale() {
@@ -59,10 +60,21 @@ export function AdminLegacyRedirect() {
 export function AuthenticatedLanding({ children }) {
   const { user, isLoading } = useAuth();
   const locale = useNavigationLocale();
+  const [searchParams] = useSearchParams();
+  const isChildLoginHandoff = Boolean(searchParams.get('child') || searchParams.get('qr'));
 
   if (isLoading) return null;
 
-  if (user) {
+  if (user && !isChildLoginHandoff) {
+    const requestedRedirect = searchParams.get('redirect');
+    if (requestedRedirect) {
+      return (
+        <Navigate
+          to={postAuthDestination({ redirect: requestedRedirect, role: user.role, locale })}
+          replace
+        />
+      );
+    }
     return <Navigate to={dashboardPathForRole(user.role, locale)} replace />;
   }
 

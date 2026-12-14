@@ -107,6 +107,21 @@ const PaymentSchema = new mongoose.Schema({
     type: mongoose.Schema.Types.ObjectId,
     ref: 'StudentSubscription',
   },
+  familyBundleId: {
+    type: String,
+    trim: true,
+    maxlength: 80,
+    default: null,
+  },
+  bundleGuardian: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'User',
+    default: null,
+  },
+  bundleSubscriptions: [{
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'StudentSubscription',
+  }],
   donation: {
     type: mongoose.Schema.Types.ObjectId,
     ref: 'Donation',
@@ -206,6 +221,19 @@ PaymentSchema.index(
       kind: 'subscription',
       provider: 'manual',
       status: 'pending',
+    },
+  }
+);
+PaymentSchema.index(
+  { familyBundleId: 1, provider: 1, status: 1 },
+  {
+    name: 'family_bundle_manual_pending_unique',
+    unique: true,
+    partialFilterExpression: {
+      kind: 'subscription',
+      provider: 'manual',
+      status: 'pending',
+      familyBundleId: { $type: 'string' },
     },
   }
 );

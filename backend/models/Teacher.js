@@ -106,10 +106,44 @@ const TeacherSchema = new mongoose.Schema({
       isBooked: { type: Boolean, default: false }
     }]
   }],
+  availabilityRules: {
+    bufferMinutes: { type: Number, default: 0, min: 0, max: 60 },
+    minNoticeHours: { type: Number, default: 0, min: 0, max: 72 },
+    maxDailySessions: { type: Number, default: 0, min: 0, max: 20 },
+    autoAcceptReturning: { type: Boolean, default: false },
+    vacationMode: {
+      enabled: { type: Boolean, default: false },
+      from: { type: String, default: '', trim: true, maxlength: 10 },
+      to: { type: String, default: '', trim: true, maxlength: 10 },
+      reason: { type: String, default: '', trim: true, maxlength: 200 },
+    },
+  },
+  availabilityOverrides: [{
+    date: { type: String, required: true, trim: true, maxlength: 10 }, // YYYY-MM-DD in teacher's timezone
+    unavailable: { type: Boolean, default: true },
+    note: { type: String, default: '', trim: true, maxlength: 160 },
+    slots: [{
+      startTime: String,
+      endTime: String,
+    }],
+  }],
   languages: [{
     type: String,
     enum: ['arabic', 'english', 'french', 'german', 'turkish', 'urdu', 'indonesian', 'malay', 'kurdish']
   }],
+  feedbackSnippets: {
+    type: [{
+      title: { type: String, required: true, trim: true, maxlength: 80 },
+      category: {
+        type: String,
+        enum: ['tajweed', 'memorization', 'encouragement', 'revision', 'general'],
+        default: 'tajweed',
+      },
+      text: { type: String, required: true, trim: true, maxlength: 600 },
+      createdAt: { type: Date, default: Date.now },
+    }],
+    select: false,
+  },
   isVerified: { type: Boolean, default: false },
   isFeatured: { type: Boolean, default: false },
   isPublic: { type: Boolean, default: true },

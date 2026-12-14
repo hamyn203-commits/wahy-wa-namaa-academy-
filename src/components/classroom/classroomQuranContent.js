@@ -261,8 +261,14 @@ export function getSurahForPage(page) {
 const HONORIFIC_PREFIX_RE = /^(?:فضيلة\s+|سماحة\s+)?(?:الشيخ(?:ة)?|الدكتور(?:ة)?|الأستاذ(?:ة)?|المعلم(?:ة)?|د\.|أ\.|م\.|Sheikh|Shaykh|Ustadh|Ustadha|Dr\.|Prof\.)\s*/gi;
 
 export function extractArabicPersonBadge(rawName, fallbackInitial = 'ح') {
-  const full = String(rawName || '').trim();
-  if (!full) return { initial: fallbackInitial, shortName: '' };
+  const raw = String(rawName || '').trim();
+  if (!raw) return { initial: fallbackInitial, shortName: '' };
+  // Strip trailing role suffixes after em-dash/en-dash/pipe and parenthetical status tags like "(قيد الاعتماد)"
+  const full = raw
+    .replace(/\s*[—–|]\s*.*$/, '')
+    .replace(/\s*\([^)]*\)\s*/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim() || raw;
   let stripped = full;
   for (let i = 0; i < 3; i += 1) {
     const next = stripped.replace(HONORIFIC_PREFIX_RE, '').trim();

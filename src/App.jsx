@@ -120,6 +120,7 @@ function pageRoutes() {
       <Route path="student" element={<StudentLegacyRedirect />} />
       <Route path="student/dashboard" element={<ProtectedRoute roles={['student']}><StudentDashboard /></ProtectedRoute>} />
       <Route path="guardian" element={<GuardianLegacyRedirect />} />
+      <Route path="guardian-dashboard" element={<GuardianLegacyRedirect />} />
       <Route path="guardian/dashboard" element={<ProtectedRoute roles={['guardian']}><GuardianDashboard /></ProtectedRoute>} />
       <Route path="teacher" element={<TeacherLegacyRedirect />} />
       <Route path="teacher/register" element={<StudentPublicRedirect><TeacherRegistration /></StudentPublicRedirect>} />

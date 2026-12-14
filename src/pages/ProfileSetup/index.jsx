@@ -134,7 +134,10 @@ export default function ProfileSetup() {
         throw new Error(psErrors.incomplete || 'Required details are still incomplete.');
       }
       toast.success(ps.submitted || 'Profile saved successfully');
-      navigate(destination, { replace: true, state: { profileJustSaved: true } });
+      const finalDestination = user.role === 'guardian' && !isSafeInternalRedirect(next)
+        ? `${dashboardDestination}?addChild=1`
+        : destination;
+      navigate(finalDestination, { replace: true, state: { profileJustSaved: true } });
     } catch (e) {
       setError(e.message || psErrors.saveFailed || ps.error || 'Could not save your details.');
       window.scrollTo({ top: 0, behavior: 'smooth' });

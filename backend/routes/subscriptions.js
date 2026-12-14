@@ -1,4 +1,5 @@
 const { safeErrorMessage } = require('../utils/safeError');
+const crypto = require('crypto');
 const express = require('express');
 const router = express.Router();
 
@@ -69,7 +70,7 @@ const {
 const { circleStatusForCount, operationalCapacity } = require('../services/subscriptionCircleLifecycle');
 const { getPlan } = require('../config/subscriptionPlans');
 const { logAdminAction } = require('../services/adminAudit');
-const { notifyUser } = require('../utils/notify');
+const { notifyUser, notifyGuardiansForStudent } = require('../utils/notify');
 const {
   isActivePlan,
   isSection,
@@ -103,6 +104,9 @@ function serializeSubscription(subscription) {
     payment: value.payment || null,
     preferredTeacher: value.preferredTeacher || null,
     renewalOf: value.renewalOf || null,
+    familyBundleId: value.familyBundleId || null,
+    bundleGuardian: value.bundleGuardian || null,
+    bundleSize: value.bundleSize ?? null,
     pricingSnapshot: value.pricingSnapshot,
     selectedAt: value.selectedAt,
     paidAt: value.paidAt || null,
@@ -125,9 +129,38 @@ router.get('/plans', (req, res) => {
   });
 });
 
-router.get('/me', protect, authorize('student'), async (req, res) => {
+router.get('/me', protect, authorize('student', 'guardian'), async (req, res) => {
   try {
-    const subscriptions = await StudentSubscription.find({ student: req.user.id })
+    let targetStudentId = String(req.user.id);
+    let targetStudent = null;
+
+    if (req.user.role === 'guardian') {
+      const requestedStudentId = String(req.query.studentId || '').trim();
+      if (!requestedStudentId || !mongoose.Types.ObjectId.isValid(requestedStudentId)) {
+        return res.status(400).json({ error: 'معرّف الطالب مطلوب', code: 'STUDENT_ID_REQUIRED' });
+      }
+      if (!(await isGuardianLinkedToStudent(req.user.id, requestedStudentId))) {
+        return res.status(403).json({ error: 'غير مصرح بعرض اشتراكات هذا الطالب' });
+      }
+      targetStudentId = requestedStudentId;
+      const studentDoc = await User.findById(requestedStudentId)
+        .select('name age gender enrollmentSection')
+        .lean();
+      if (studentDoc) {
+        const resolvedSection = ['men_children', 'ladies'].includes(studentDoc.enrollmentSection)
+          ? studentDoc.enrollmentSection
+          : (studentDoc.gender === 'female' ? 'ladies' : 'men_children');
+        targetStudent = {
+          id: String(studentDoc._id),
+          name: studentDoc.name || '',
+          age: studentDoc.age ?? null,
+          gender: studentDoc.gender || '',
+          enrollmentSection: resolvedSection,
+        };
+      }
+    }
+
+    const subscriptions = await StudentSubscription.find({ student: targetStudentId })
       .sort({ createdAt: -1 })
       .limit(20)
       .populate({
@@ -140,6 +173,7 @@ router.get('/me', protect, authorize('student'), async (req, res) => {
 
     return res.json({
       success: true,
+      ...(targetStudent ? { targetStudent } : {}),
       subscriptions: subscriptions.map(serializeSubscription),
     });
   } catch (error) {
@@ -360,6 +394,9 @@ router.post('/select', protect, authorize('student', 'guardian'), async (req, re
       circle: null,
       payment: null,
       preferredTeacher: null,
+      familyBundleId: null,
+      bundleGuardian: null,
+      bundleSize: null,
       pricingSnapshot: {
         minStudents: plan.minStudents,
         maxStudents: plan.maxStudents,
@@ -393,6 +430,311 @@ router.post('/select', protect, authorize('student', 'guardian'), async (req, re
       return res.status(error.status).json({ error: publicMsg, code: error.code || 'SUBSCRIPTION_SELECTION_INVALID' });
     }
     return res.status(500).json({ error: 'فشل حفظ اختيار الاشتراك' });
+  }
+});
+
+function attachQuerySession(query, dbSession) {
+  if (dbSession && query && typeof query.session === 'function') {
+    return query.session(dbSession);
+  }
+  return query;
+}
+
+async function runBundleTransaction(work) {
+  const hasCustomStartSession = typeof mongoose.startSession === 'function'
+    && mongoose.startSession !== mongoose.Mongoose?.prototype?.startSession;
+  const canTransact = hasCustomStartSession
+    || (mongoose.connection?.readyState === 1 && typeof mongoose.startSession === 'function');
+  if (!canTransact) {
+    return work(null);
+  }
+  const dbSession = await mongoose.startSession();
+  try {
+    let output;
+    await dbSession.withTransaction(async () => {
+      output = await work(dbSession);
+    });
+    return output;
+  } finally {
+    await dbSession.endSession();
+  }
+}
+
+router.post('/select-family-bundle', protect, authorize('guardian'), async (req, res) => {
+  try {
+    const planKey = String(req.body?.planKey || '').trim();
+    if (planKey !== 'mini') {
+      return res.status(400).json({
+        error: 'باقة العيلة متاحة لحلقة الإخوة والثنائية (mini) فقط',
+        code: 'FAMILY_BUNDLE_PLAN_INVALID',
+      });
+    }
+
+    const rawIds = Array.isArray(req.body?.studentIds) ? req.body.studentIds : [];
+    const studentIds = [...new Set(rawIds.map((id) => String(id || '').trim()).filter(Boolean))];
+    if (
+      studentIds.length < 2
+      || studentIds.length > 3
+      || studentIds.some((id) => !mongoose.Types.ObjectId.isValid(id))
+    ) {
+      return res.status(400).json({
+        error: 'يجب اختيار 2 أو 3 أبناء صالحين لباقة العيلة',
+        code: 'FAMILY_BUNDLE_SIZE_INVALID',
+      });
+    }
+
+    const sessionCount = Number(req.body?.sessionCount);
+    const countryCode = detectCountryFromRequest(req);
+    let quote;
+    try {
+      quote = quoteSubscription({ planKey: 'mini', sessionCount, countryCode });
+    } catch (error) {
+      return res.status(400).json({
+        error: safeErrorMessage(error, 400),
+        code: error.code || 'SUBSCRIPTION_PACK_INVALID',
+      });
+    }
+
+    const students = [];
+    for (const sid of studentIds) {
+      const linked = await isGuardianLinkedToStudent(req.user.id, sid, {
+        requireEnrollmentApprovalForAdults: true,
+      });
+      if (!linked) {
+        return res.status(403).json({
+          error: 'غير مصرح باختيار باقة لأحد الأبناء المحددين',
+          code: 'GUARDIAN_CHILD_NOT_LINKED',
+          studentId: sid,
+        });
+      }
+      const studentDoc = await User.findById(sid)
+        .select('name enrollmentSection gender age role isActive onboarding')
+        .lean();
+      if (!studentDoc || studentDoc.role !== 'student' || studentDoc.isActive === false) {
+        return res.status(403).json({
+          error: 'حساب أحد الطلاب غير متاح',
+          code: 'STUDENT_ACCOUNT_UNAVAILABLE',
+          studentId: sid,
+        });
+      }
+      if (studentDoc.onboarding?.required === true && studentDoc.onboarding?.completed !== true) {
+        return res.status(403).json({
+          error: 'يرجى استكمال إعداد حساب الطالب الشخصي قبل اختيار الباقة',
+          code: 'ONBOARDING_REQUIRED',
+          studentId: sid,
+        });
+      }
+      const gender = String(studentDoc.gender || '').trim().toLowerCase();
+      const age = Number(studentDoc.age || 0);
+      if (!['male', 'female'].includes(gender) || !(Number.isFinite(age) && age > 0)) {
+        return res.status(400).json({
+          error: 'يرجى استكمال العمر والجنس في الملف الشخصي لكل ابن قبل اختيار باقة العيلة',
+          code: 'PROFILE_DEMOGRAPHICS_REQUIRED',
+          studentId: sid,
+        });
+      }
+      students.push({ ...studentDoc, gender, age });
+    }
+
+    const hasMinor = students.some((s) => s.age < 18);
+    const hasAdult = students.some((s) => s.age >= 18);
+    if (hasMinor && hasAdult) {
+      return res.status(400).json({
+        error: 'لا يمكن الجمع بين طالب قاصر وطالب بالغ (18 سنة فأكثر) في نفس باقة العيلة',
+        code: 'SIBLING_BUNDLE_AGE_GROUP_MISMATCH',
+      });
+    }
+
+    const allFemale = students.every((s) => s.gender === 'female');
+    const allMale = students.every((s) => s.gender === 'male');
+    let resolvedSection;
+    if (allFemale) {
+      resolvedSection = 'ladies';
+    } else if (allMale) {
+      resolvedSection = 'men_children';
+    } else {
+      const allKidsUnder12 = students.every((s) => s.age > 0 && s.age <= 12);
+      if (!allKidsUnder12) {
+        return res.status(400).json({
+          error: 'الجمع بين الإخوة الذكور والإناث في نفس الحلقة مسموح للأطفال حتى 12 سنة فقط',
+          code: 'SIBLING_BUNDLE_SAFEGUARDING_SPLIT',
+        });
+      }
+      resolvedSection = 'men_children';
+    }
+
+    for (const student of students) {
+      try {
+        assertGenderAndAgeCompatibility({ student, section: resolvedSection });
+      } catch (safeguardErr) {
+        return res.status(safeguardErr.status || 403).json({
+          error: safeguardErr.publicMessage || safeguardErr.message,
+          code: safeguardErr.code || 'SAFEGUARDING_VIOLATION',
+        });
+      }
+    }
+
+    const bundleResult = await runBundleTransaction(async (dbSession) => {
+      const conflicting = await attachQuerySession(
+        StudentSubscription.findOne({
+          student: { $in: studentIds },
+          $or: [
+            { status: { $in: ['payment_review', 'renewal_queued', 'awaiting_placement', 'placed', 'active', 'paused'] } },
+            { status: 'pending_payment', renewalOf: { $ne: null } },
+          ],
+        }).select('_id student status renewalOf'),
+        dbSession
+      );
+
+      if (conflicting) {
+        const err = new Error('أحد الأبناء لديه اشتراك قائم أو طلب تجديد ينتظر الدفع بالفعل');
+        err.status = 409;
+        err.code = 'STUDENT_HAS_ACTIVE_SUBSCRIPTION';
+        err.conflictingStudentId = String(conflicting.student);
+        err.subscriptionId = String(conflicting._id);
+        err.subscriptionStatus = conflicting.status;
+        throw err;
+      }
+
+      const priorPendingSubs = await attachQuerySession(
+        StudentSubscription.find({
+          student: { $in: studentIds },
+          status: 'pending_payment',
+          renewalOf: null,
+          familyBundleId: { $ne: null },
+        }).select('_id student familyBundleId'),
+        dbSession
+      );
+      const oldBundleIds = [...new Set(
+        (priorPendingSubs || []).map((s) => String(s?.familyBundleId || '').trim()).filter(Boolean)
+      )];
+      if (oldBundleIds.length > 0) {
+        await StudentSubscription.updateMany(
+          {
+            familyBundleId: { $in: oldBundleIds },
+            status: 'pending_payment',
+            student: { $nin: studentIds },
+          },
+          {
+            $set: {
+              familyBundleId: null,
+              bundleGuardian: null,
+              bundleSize: null,
+            },
+          },
+          dbSession ? { session: dbSession } : undefined
+        );
+      }
+
+      const familyBundleId = `fb_${crypto.randomBytes(8).toString('hex')}`;
+      const { plan } = quote;
+      const selectedAt = new Date();
+      const createdSubs = [];
+
+      for (const sid of studentIds) {
+        const update = {
+          planKey: plan.key,
+          section: resolvedSection,
+          sessionCount: quote.sessionCount,
+          sessionsUsed: 0,
+          sessionsRemaining: quote.sessionCount,
+          currency: quote.currency,
+          pricingRegion: quote.region,
+          countryCode: quote.countryCode,
+          pricePerSessionMinor: quote.pricePerSessionMinor,
+          totalAmountMinor: quote.totalAmountMinor,
+          status: 'pending_payment',
+          circle: null,
+          payment: null,
+          preferredTeacher: null,
+          familyBundleId,
+          bundleGuardian: req.user.id,
+          bundleSize: studentIds.length,
+          pricingSnapshot: {
+            minStudents: plan.minStudents,
+            maxStudents: plan.maxStudents,
+            durationMinMinutes: plan.durationMinMinutes,
+            durationMaxMinutes: plan.durationMaxMinutes,
+            nameAr: plan.name.ar,
+            nameEn: plan.name.en,
+            durationLabelAr: plan.durationLabel.ar,
+            durationLabelEn: plan.durationLabel.en,
+          },
+          selectedAt,
+          startedAt: null,
+          completedAt: null,
+        };
+
+        const sub = await StudentSubscription.findOneAndUpdate(
+          { student: sid, status: 'pending_payment', renewalOf: null },
+          { $set: update, $setOnInsert: { student: sid } },
+          {
+            new: true,
+            upsert: true,
+            runValidators: true,
+            setDefaultsOnInsert: true,
+            ...(dbSession ? { session: dbSession } : {}),
+          }
+        );
+        createdSubs.push(sub);
+      }
+
+      const bundleTotalAmountMinor = createdSubs.reduce(
+        (sum, s) => sum + Number(s.totalAmountMinor),
+        0
+      );
+      const expectedTotalMinor = quote.totalAmountMinor * studentIds.length;
+      if (
+        !Number.isSafeInteger(bundleTotalAmountMinor)
+        || bundleTotalAmountMinor !== expectedTotalMinor
+      ) {
+        const err = new Error('تعذر مطابقة إجمالي باقة العيلة');
+        err.status = 500;
+        err.code = 'FAMILY_BUNDLE_TOTAL_MISMATCH';
+        throw err;
+      }
+
+      return {
+        familyBundleId,
+        bundleSize: studentIds.length,
+        section: resolvedSection,
+        currency: quote.currency,
+        sessionCount: quote.sessionCount,
+        pricePerSessionMinor: quote.pricePerSessionMinor,
+        perStudentTotalAmountMinor: quote.totalAmountMinor,
+        bundleTotalAmountMinor,
+        subscriptions: createdSubs.map((s) => serializeSubscription(s)),
+      };
+    });
+
+    return res.status(201).json({
+      success: true,
+      ...bundleResult,
+    });
+  } catch (error) {
+    if (error?.code === 'STUDENT_HAS_ACTIVE_SUBSCRIPTION') {
+      return res.status(409).json({
+        error: error.message,
+        code: error.code,
+        conflictingStudentId: error.conflictingStudentId,
+        subscriptionId: error.subscriptionId,
+        status: error.subscriptionStatus,
+      });
+    }
+    if (error?.code === 11000) {
+      return res.status(409).json({
+        error: 'يوجد اشتراك قيد الإنشاء لأحد الأبناء، يرجى المحاولة مجدداً',
+        code: 'STUDENT_HAS_ACTIVE_SUBSCRIPTION',
+      });
+    }
+    if (error?.status === 400 || error?.status === 403 || error?.status === 409) {
+      const publicMsg = String(error.publicMessage || error.message || 'بيانات باقة العيلة غير صالحة');
+      return res.status(error.status).json({
+        error: publicMsg,
+        code: error.code || 'FAMILY_BUNDLE_SELECTION_INVALID',
+      });
+    }
+    return res.status(500).json({ error: 'فشل حفظ اختيار باقة العيلة' });
   }
 });
 
@@ -569,6 +911,7 @@ router.get('/admin/ledger', protect, authorize('admin'), async (req, res) => {
           row.pricingSnapshot?.nameAr,
           row.pricingSnapshot?.nameEn,
           row.planKey,
+          row.familyBundleId,
         ].filter(Boolean).join(' ').toLowerCase();
         return hay.includes(rawQ);
       });
@@ -676,25 +1019,86 @@ router.get('/admin/placements', protect, authorize('admin'), async (req, res) =>
         .lean(),
     ]);
 
+    const bundleIdsInQueue = [...new Set(
+      subscriptions.map((s) => String(s.familyBundleId || '').trim()).filter(Boolean)
+    )];
+    const bundlePeers = bundleIdsInQueue.length > 0
+      ? await StudentSubscription.find({
+          familyBundleId: { $in: bundleIdsInQueue },
+          status: { $nin: ['cancelled', 'expired'] },
+        })
+          .select('familyBundleId student circle status')
+          .populate('student', 'gender age')
+          .lean()
+      : [];
+    const bundleInfoById = new Map();
+    for (const peer of bundlePeers) {
+      const bid = String(peer.familyBundleId || '');
+      if (!bid) continue;
+      if (!bundleInfoById.has(bid)) {
+        bundleInfoById.set(bid, { genders: new Set(), ages: [], circleIds: new Set() });
+      }
+      const info = bundleInfoById.get(bid);
+      if (peer.student?.gender) info.genders.add(String(peer.student.gender).toLowerCase());
+      if (Number(peer.student?.age) > 0) info.ages.push(Number(peer.student.age));
+      if (peer.circle) info.circleIds.add(String(peer.circle));
+    }
+
     const rows = subscriptions.map((subscription) => {
       const student = subscription.student || {};
-      const expectedGender = circleGenderForStudent(student, subscription.section);
+      const bundleInfo = subscription.familyBundleId
+        ? bundleInfoById.get(String(subscription.familyBundleId))
+        : null;
+      const allBundleKidsUnder12 = Boolean(
+        bundleInfo
+        && bundleInfo.ages.length >= 2
+        && bundleInfo.ages.every((a) => a > 0 && a <= 12)
+      );
+      const isMixedKidsBundle = Boolean(
+        allBundleKidsUnder12
+        && bundleInfo.genders.has('male')
+        && bundleInfo.genders.has('female')
+      );
+      const prefTeacherGender = String(subscription.preferredTeacher?.personalInfo?.gender || '').toLowerCase();
+      const useKidsMixedForBundle = isMixedKidsBundle
+        || (allBundleKidsUnder12 && subscription.section === 'men_children' && prefTeacherGender === 'female');
+      const expectedGender = useKidsMixedForBundle
+        ? 'kids_mixed'
+        : circleGenderForStudent(student, subscription.section);
       const expectedAgeGroup = ageGroupForStudent(student);
       const expectedTrack = student.preferredTrack || 'memorization';
       const expectedLevel = student.currentLevel || 'beginner';
 
       const compatibleCircles = allOpenCircles
-        .filter((circle) => (
-          String(circle.teacher) === String(subscription.preferredTeacher?._id || '')
-          && circle.subscriptionPlanKey === subscription.planKey
-          && (!circle.subscriptionSection || circle.subscriptionSection === subscription.section)
-          && circle.gender === expectedGender
-          && circle.targetAgeGroup === expectedAgeGroup
-          && circle.track === expectedTrack
-          && circle.level === expectedLevel
-          && !['completed', 'paused'].includes(circle.status)
-          && (circle.students || []).length < operationalCapacity(circle)
-        ))
+        .filter((circle) => {
+          const sameTeacherAndPlan = (
+            String(circle.teacher) === String(subscription.preferredTeacher?._id || '')
+            && circle.subscriptionPlanKey === subscription.planKey
+            && (!circle.subscriptionSection || circle.subscriptionSection === subscription.section)
+            && !['completed', 'paused'].includes(circle.status)
+            && (circle.students || []).length < operationalCapacity(circle)
+          );
+          if (!sameTeacherAndPlan) return false;
+          if (subscription.familyBundleId) {
+            const studentAge = Number(student.age || 0);
+            const genderOk = useKidsMixedForBundle
+              ? circle.gender === 'kids_mixed'
+              : (circle.gender === expectedGender || (studentAge > 0 && studentAge <= 12 && circle.gender === 'kids_mixed'));
+            const sameBundleCircle = Boolean(bundleInfo?.circleIds?.has(String(circle._id)));
+            const ageOk = (useKidsMixedForBundle || circle.gender === 'kids_mixed')
+              ? (studentAge > 0 && studentAge <= 12 && ['kids_4_7', 'kids_8_12'].includes(circle.targetAgeGroup))
+              : sameBundleCircle && studentAge > 0 && studentAge < 18
+                ? ['kids_4_7', 'kids_8_12', 'teens_13_17'].includes(circle.targetAgeGroup)
+                : circle.targetAgeGroup === expectedAgeGroup;
+            return genderOk && ageOk;
+          }
+          return (
+            circle.gender === expectedGender
+            && circle.targetAgeGroup === expectedAgeGroup
+            && circle.track === expectedTrack
+            && circle.level === expectedLevel
+          );
+        })
         .map((circle) => ({
           _id: circle._id,
           name: circle.name,
@@ -1696,8 +2100,9 @@ router.post('/admin/:id/place', protect, authorize('admin'), async (req, res) =>
     }).catch(() => {});
 
     if (result.subscriptionStatus === 'active') {
-      await Promise.allSettled(
-        (result.activatedStudentIds || [result.studentId]).map((studentId) => notifyUser(studentId, {
+      const targetStudentIds = result.activatedStudentIds || [result.studentId];
+      await Promise.allSettled([
+        ...targetStudentIds.map((studentId) => notifyUser(studentId, {
           type: 'system',
           title: { ar: 'تم انضمامك للحلقة النشطة', en: 'You joined an active circle' },
           message: {
@@ -1713,8 +2118,26 @@ router.post('/admin/:id/place', protect, authorize('admin'), async (req, res) =>
             },
           },
           priority: 'high',
-        }))
-      );
+        })),
+        ...targetStudentIds.map((studentId) => notifyGuardiansForStudent(studentId, {
+          type: 'system',
+          title: { ar: 'تم تفعيل حلقة طفلك', en: "Your child's circle is now active" },
+          message: {
+            ar: `تم انضمام طفلك لحلقة ${result.circleName || 'الاشتراك'} الجارية وتفعيل الاشتراك.`,
+            en: `Your child joined ${result.circleName || 'the active circle'} and the subscription is now active.`,
+          },
+          data: {
+            actionUrl: '/guardian/dashboard',
+            metadata: {
+              subscriptionId: result.subscriptionId,
+              circleId: result.circleId,
+              studentId: String(studentId),
+              status: 'active',
+            },
+          },
+          priority: 'high',
+        })),
+      ]);
     } else {
       await notifyUser(result.studentId, {
         type: 'system',
@@ -1728,6 +2151,25 @@ router.post('/admin/:id/place', protect, authorize('admin'), async (req, res) =>
           metadata: {
             subscriptionId: result.subscriptionId,
             circleId: result.circleId,
+            status: result.subscriptionStatus,
+          },
+        },
+        priority: 'high',
+      }).catch(() => {});
+
+      notifyGuardiansForStudent(result.studentId, {
+        type: 'system',
+        title: { ar: 'تم تسكين طفلك في الحلقة', en: 'Your child has been placed in a circle' },
+        message: {
+          ar: `تم وضع طفلك في ${result.circleName || 'الحلقة'} مع المعلم المختار، وسيتم إشعارك فور اعتماد جدول المواعيد.`,
+          en: `Your child was placed in ${result.circleName || 'the circle'} with your selected tutor. You will be notified once the schedule starts.`,
+        },
+        data: {
+          actionUrl: '/guardian/dashboard',
+          metadata: {
+            subscriptionId: result.subscriptionId,
+            circleId: result.circleId,
+            studentId: String(result.studentId),
             status: result.subscriptionStatus,
           },
         },
@@ -1968,6 +2410,75 @@ router.patch('/admin/:id/lifecycle', protect, authorize('admin'), async (req, re
   }
 });
 
+router.get('/bundle/:bundleId', protect, authorize('guardian', 'admin'), async (req, res) => {
+  try {
+    const bundleId = String(req.params.bundleId || '').trim();
+    if (!/^[a-zA-Z0-9_-]{4,80}$/.test(bundleId)) {
+      return res.status(400).json({ error: 'معرّف باقة العيلة غير صالح', code: 'INVALID_BUNDLE_ID' });
+    }
+
+    const subs = await StudentSubscription.find({ familyBundleId: bundleId })
+      .sort({ createdAt: 1 })
+      .populate('student', 'name age gender avatarPreset')
+      .populate({
+        path: 'preferredTeacher',
+        select: 'personalInfo user rating status isVerified',
+        populate: { path: 'user', select: 'name avatar' },
+      })
+      .populate('circle', 'name code status schedule timezone')
+      .lean();
+
+    if (!Array.isArray(subs) || subs.length === 0) {
+      return res.status(404).json({ error: 'باقة العيلة غير موجودة', code: 'FAMILY_BUNDLE_NOT_FOUND' });
+    }
+
+    if (req.user.role !== 'admin') {
+      const ownsAll = subs.every((s) => String(s.bundleGuardian || '') === String(req.user.id));
+      if (!ownsAll) {
+        return res.status(403).json({ error: 'غير مصرح بعرض باقة العيلة هذه', code: 'FORBIDDEN_FAMILY_BUNDLE' });
+      }
+      for (const s of subs) {
+        const sid = s.student?._id || s.student;
+        if (!(await isGuardianLinkedToStudent(req.user.id, sid))) {
+          return res.status(403).json({ error: 'غير مصرح بعرض باقة العيلة هذه', code: 'FORBIDDEN_FAMILY_BUNDLE' });
+        }
+      }
+    }
+
+    const bundleTotalAmountMinor = subs.reduce((sum, s) => sum + Number(s.totalAmountMinor || 0), 0);
+    return res.json({
+      success: true,
+      familyBundleId: bundleId,
+      bundleSize: subs[0].bundleSize || subs.length,
+      section: subs[0].section,
+      planKey: subs[0].planKey,
+      currency: subs[0].currency,
+      sessionCount: subs[0].sessionCount,
+      pricePerSessionMinor: subs[0].pricePerSessionMinor,
+      perStudentTotalAmountMinor: subs[0].totalAmountMinor,
+      bundleTotalAmountMinor,
+      status: subs[0].status,
+      payment: subs[0].payment || null,
+      preferredTeacher: subs[0].preferredTeacher || null,
+      subscriptions: subs.map((s) => ({
+        ...serializeSubscription(s),
+        student: s.student?._id
+          ? {
+              id: String(s.student._id),
+              _id: s.student._id,
+              name: s.student.name || '',
+              age: s.student.age ?? null,
+              gender: s.student.gender || '',
+              avatarPreset: s.student.avatarPreset || '',
+            }
+          : null,
+      })),
+    });
+  } catch {
+    return res.status(400).json({ error: 'فشل جلب بيانات باقة العيلة' });
+  }
+});
+
 router.get('/:id', protect, authorize('student', 'guardian', 'admin'), async (req, res) => {
   try {
     if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
@@ -1975,6 +2486,7 @@ router.get('/:id', protect, authorize('student', 'guardian', 'admin'), async (re
     }
 
     const subscription = await StudentSubscription.findById(req.params.id)
+      .populate('student', 'name age gender')
       .populate({
         path: 'preferredTeacher',
         select: 'personalInfo user rating status isVerified',
@@ -1986,12 +2498,26 @@ router.get('/:id', protect, authorize('student', 'guardian', 'admin'), async (re
       return res.status(404).json({ error: 'الاشتراك غير موجود', code: 'SUBSCRIPTION_NOT_FOUND' });
     }
 
-    const isLinkedGuardian = req.user.role === 'guardian' && (await isGuardianLinkedToStudent(req.user.id, subscription.student));
-    if (req.user.role !== 'admin' && !isLinkedGuardian && String(subscription.student) !== String(req.user.id)) {
+    const subscriptionStudentId = subscription.student?._id || subscription.student;
+    const isLinkedGuardian = req.user.role === 'guardian' && (await isGuardianLinkedToStudent(req.user.id, subscriptionStudentId));
+    if (req.user.role !== 'admin' && !isLinkedGuardian && String(subscriptionStudentId) !== String(req.user.id)) {
       return res.status(403).json({ error: 'غير مصرح بعرض هذا الاشتراك' });
     }
 
-    return res.json({ success: true, subscription: serializeSubscription(subscription) });
+    const targetStudent = subscription.student?._id
+      ? {
+          id: String(subscription.student._id),
+          name: subscription.student.name || '',
+          age: subscription.student.age ?? null,
+          gender: subscription.student.gender || '',
+        }
+      : null;
+
+    return res.json({
+      success: true,
+      subscription: serializeSubscription(subscription),
+      ...(targetStudent ? { targetStudent } : {}),
+    });
   } catch (error) {
     return res.status(400).json({ error: 'فشل جلب بيانات الاشتراك' });
   }

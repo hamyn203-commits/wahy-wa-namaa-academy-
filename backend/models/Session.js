@@ -90,6 +90,18 @@ const SessionSchema = new mongoose.Schema({
     type: mongoose.Schema.Types.ObjectId,
     ref: 'Session'
   },
+  seriesId: {
+    type: mongoose.Schema.Types.ObjectId,
+    index: true,
+  },
+  seriesIndex: {
+    type: Number,
+    min: 1,
+  },
+  seriesTotal: {
+    type: Number,
+    min: 1,
+  },
   attendance: [{
     student: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
     status: { type: String, enum: ['attended', 'absent', 'excused', 'pending', 'confirmed'], default: 'pending' },
@@ -155,6 +167,7 @@ SessionSchema.index(
     partialFilterExpression: {
       type: 'regular',
       status: { $in: ['pending', 'accepted'] },
+      seriesId: { $exists: false },
     },
   }
 );

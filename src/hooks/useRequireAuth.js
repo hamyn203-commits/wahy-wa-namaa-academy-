@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useAuth } from './useAuth.jsx';
 import { useI18n } from '../i18n';
@@ -14,6 +14,7 @@ export function useRequireAuth(allowedRoles = []) {
   const { locale: uiLocale } = useI18n();
   const activeLocale = paramLocale || uiLocale;
   const { user, isAuthenticated, isLoading, logout: authLogout } = useAuth();
+  const manualLogoutRef = useRef(false);
   const allowedRolesKey = allowedRoles.join(',');
 
   const roles = useMemo(
@@ -26,7 +27,10 @@ export function useRequireAuth(allowedRoles = []) {
   );
 
   useEffect(() => {
-    if (isLoading) return;
+    if (isAuthenticated && user) {
+      manualLogoutRef.current = false;
+    }
+    if (manualLogoutRef.current || isLoading) return;
 
     if (!isAuthenticated || !user) {
       const redirect = encodeURIComponent(
@@ -54,9 +58,13 @@ export function useRequireAuth(allowedRoles = []) {
     activeLocale,
   ]);
 
-  const logout = useCallback(() => {
-    void authLogout();
-    navigate(loginPathForLocale(activeLocale), { replace: true });
+  const logout = useCallback(async (targetPath = '') => {
+    manualLogoutRef.current = true;
+    const safeTarget = typeof targetPath === 'string' && targetPath.trim()
+      ? targetPath
+      : loginPathForLocale(activeLocale);
+    await authLogout({ redirectTo: safeTarget });
+    navigate(safeTarget, { replace: true });
   }, [authLogout, navigate, activeLocale]);
 
   return {

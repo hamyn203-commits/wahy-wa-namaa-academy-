@@ -1,6 +1,6 @@
 import * as FileSystem from 'expo-file-system';
 import { api } from './api';
-import { API_BASE_URL, SITE_URL } from './config';
+import { API_BASE_URL, APP_AUDIENCE, APP_VERSION, CLIENT_PLATFORM, SITE_URL } from './config';
 
 function sanitizeSegment(value = 'file'): string {
   return (
@@ -12,16 +12,32 @@ function sanitizeSegment(value = 'file'): string {
   );
 }
 
-function normalizeImageMime(uri: string, provided?: string | null): { mime: string; ext: string } {
+function normalizeImageMime(
+  uri: string,
+  provided?: string | null,
+  allowWebp = true
+): { mime: string; ext: string } {
   const lower = String(provided || '').toLowerCase();
   const lowerUri = uri.toLowerCase();
   if (lower === 'image/png' || lowerUri.endsWith('.png')) {
     return { mime: 'image/png', ext: '.png' };
   }
-  if (lower === 'image/webp' || lowerUri.endsWith('.webp')) {
+  if (allowWebp && (lower === 'image/webp' || lowerUri.endsWith('.webp'))) {
     return { mime: 'image/webp', ext: '.webp' };
   }
   return { mime: 'image/jpeg', ext: '.jpg' };
+}
+
+function normalizeVideoMime(uri: string, provided?: string | null): { mime: string; ext: string } {
+  const lower = String(provided || '').toLowerCase();
+  const lowerUri = uri.toLowerCase();
+  if (lower.includes('quicktime') || lowerUri.endsWith('.mov')) {
+    return { mime: 'video/quicktime', ext: '.mov' };
+  }
+  if (lower.includes('webm') || lowerUri.endsWith('.webm')) {
+    return { mime: 'video/webm', ext: '.webm' };
+  }
+  return { mime: 'video/mp4', ext: '.mp4' };
 }
 
 function normalizeAudioMime(uri: string, provided?: string | null): { mime: string; ext: string } {
@@ -50,9 +66,105 @@ export interface DirectUploadResult {
   contentType: string;
 }
 
+export class UploadValidationError extends Error {
+  code: string;
+  constructor(message: string, code: string) {
+    super(message);
+    this.name = 'UploadValidationError';
+    this.code = code;
+  }
+}
+
+type UploadPurpose =
+  | 'teacher-feedback-audio'
+  | 'teacher-public'
+  | 'teacher-update-video'
+  | 'session-chat-audio'
+  | 'chat-audio'
+  | 'chat-media';
+
+async function requestClientUploadToken(
+  pathname: string,
+  purpose: UploadPurpose,
+  finalName: string,
+  mime: string,
+  resolvedSize: number,
+  retried = false
+): Promise<{ clientToken: string; status: number }> {
+  const accessToken = await api.hydrateToken();
+  if (!accessToken) {
+    throw new UploadValidationError('يرجى تسجيل الدخول مجدداً قبل رفع الملف.', 'UNAUTHORIZED');
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 30000);
+  try {
+    const tokenResp = await fetch(`${API_BASE_URL}/api/uploads/blob`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        Origin: SITE_URL,
+        Authorization: `Bearer ${accessToken}`,
+        'X-Client-Platform': CLIENT_PLATFORM,
+        'X-App-Audience': APP_AUDIENCE,
+        'X-App-Version': APP_VERSION,
+      },
+      body: JSON.stringify({
+        type: 'blob.generate-client-token',
+        payload: {
+          pathname,
+          multipart: false,
+          clientPayload: JSON.stringify({
+            purpose,
+            filename: finalName,
+            contentType: mime,
+            size: resolvedSize,
+            accessToken,
+          }),
+        },
+      }),
+      signal: controller.signal,
+    });
+
+    if (tokenResp.status === 401 && !retried) {
+      const fresh = await api.refreshAccessToken();
+      if (fresh) {
+        return requestClientUploadToken(pathname, purpose, finalName, mime, resolvedSize, true);
+      }
+      throw new UploadValidationError('انتهت جلستك — يرجى تسجيل الدخول مجدداً.', 'UNAUTHORIZED');
+    }
+
+    const tokenData = (await tokenResp.json().catch(() => ({}))) as {
+      clientToken?: string;
+      error?: string;
+      code?: string;
+    };
+
+    if (!tokenResp.ok || !tokenData.clientToken) {
+      const err = new Error(tokenData.error || 'تعذر الحصول على تصريح رفع الملف.') as Error & {
+        status?: number;
+        code?: string;
+      };
+      err.status = tokenResp.status;
+      err.code = tokenData.code;
+      throw err;
+    }
+
+    return { clientToken: tokenData.clientToken, status: tokenResp.status };
+  } catch (error) {
+    if (error instanceof UploadValidationError) throw error;
+    if (error instanceof Error && error.name === 'AbortError') {
+      throw new Error('انتهت مهلة طلب تصريح رفع الملف — حاول مجدداً.');
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function uploadBlobDirect(params: {
-  purpose: 'teacher-feedback-audio' | 'teacher-public' | 'session-chat-audio' | 'chat-audio' | 'chat-media';
-  access: 'private' | 'public';
+  purpose: UploadPurpose;
   uri: string;
   ownerId: string;
   filename: string;
@@ -62,17 +174,18 @@ async function uploadBlobDirect(params: {
   maxBytes: number;
   sizeErrorAr: string;
 }): Promise<DirectUploadResult> {
-  const accessToken = await api.hydrateToken();
-  if (!accessToken || !params.ownerId) {
-    throw new Error('يرجى تسجيل الدخول مجدداً قبل رفع الملف.');
+  if (!params.ownerId) {
+    throw new UploadValidationError('يرجى تسجيل الدخول مجدداً قبل رفع الملف.', 'UNAUTHORIZED');
   }
 
-  const info = await FileSystem.getInfoAsync(params.uri);
-  const resolvedSize = Number(
-    params.fileSize || (info.exists && 'size' in info ? info.size : 0) || 0
-  );
-  if (!resolvedSize || resolvedSize > params.maxBytes) {
-    throw new Error(params.sizeErrorAr);
+  const info = await FileSystem.getInfoAsync(params.uri).catch(() => null);
+  const diskSize = info && info.exists && 'size' in info ? Number(info.size || 0) : 0;
+  const resolvedSize = diskSize > 0 ? diskSize : Number(params.fileSize || 0);
+  if (!Number.isFinite(resolvedSize) || resolvedSize <= 0) {
+    throw new UploadValidationError('تعذر قراءة الملف المختار أو أن الملف فارغ.', 'EMPTY_FILE');
+  }
+  if (resolvedSize > params.maxBytes) {
+    throw new UploadValidationError(params.sizeErrorAr, 'FILE_TOO_LARGE');
   }
 
   const baseName = sanitizeSegment(params.filename || `file-${Date.now()}${params.ext}`);
@@ -82,47 +195,24 @@ async function uploadBlobDirect(params: {
   const nonce = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
   const pathname = `uploads/${params.purpose}/${sanitizeSegment(params.ownerId)}/${nonce}-${finalName}`;
 
-  const tokenResp = await fetch(`${API_BASE_URL}/api/uploads/blob`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-      Origin: SITE_URL,
-      Authorization: `Bearer ${accessToken}`,
-    },
-    body: JSON.stringify({
-      type: 'blob.generate-client-token',
-      payload: {
-        pathname,
-        multipart: false,
-        clientPayload: JSON.stringify({
-          purpose: params.purpose,
-          filename: finalName,
-          contentType: params.mime,
-          size: resolvedSize,
-          accessToken,
-        }),
-      },
-    }),
-  });
+  const { clientToken } = await requestClientUploadToken(
+    pathname,
+    params.purpose,
+    finalName,
+    params.mime,
+    resolvedSize
+  );
 
-  const tokenData = (await tokenResp.json().catch(() => ({}))) as {
-    clientToken?: string;
-    error?: string;
-  };
-  if (!tokenResp.ok || !tokenData.clientToken) {
-    throw new Error(tokenData.error || 'تعذر الحصول على تصريح رفع الملف.');
-  }
-
+  // All academy uploads MUST use private Vercel Blob access (backend/routes/uploads.js rejects public blobs).
   const putUrl = `https://vercel.com/api/blob/?pathname=${encodeURIComponent(pathname)}`;
   const uploadResult = await FileSystem.uploadAsync(putUrl, params.uri, {
     httpMethod: 'PUT',
     uploadType: FileSystem.FileSystemUploadType.BINARY_CONTENT,
     headers: {
-      Authorization: `Bearer ${tokenData.clientToken}`,
+      Authorization: `Bearer ${clientToken}`,
       'x-api-version': '12',
       'x-content-type': params.mime,
-      'x-vercel-blob-access': params.access,
+      'x-vercel-blob-access': 'private',
       'Content-Type': params.mime,
     },
   });
@@ -131,7 +221,12 @@ async function uploadBlobDirect(params: {
     throw new Error('تعذر رفع الملف — حاول مرة أخرى أو بحجم أصغر.');
   }
 
-  const blobJson = JSON.parse(uploadResult.body || '{}') as { url?: string; pathname?: string };
+  let blobJson: { url?: string; pathname?: string } = {};
+  try {
+    blobJson = JSON.parse(uploadResult.body || '{}') as { url?: string; pathname?: string };
+  } catch {
+    throw new Error('استجابة غير صالحة من خدمة التخزين.');
+  }
   if (!blobJson.url) {
     throw new Error('لم يتم تأكيد حفظ الملف.');
   }
@@ -147,7 +242,7 @@ async function uploadBlobDirect(params: {
 
 /**
  * Uploads teacher voice feedback for homework review.
- * Tries direct Vercel Blob upload first; falls back cleanly to multipart endpoint on local/dev servers.
+ * Tries direct Vercel Blob upload first; falls back to multipart ONLY when direct blob storage is unavailable (local dev).
  */
 export async function uploadTeacherFeedbackAudio(params: {
   taskId: string;
@@ -161,7 +256,6 @@ export async function uploadTeacherFeedbackAudio(params: {
   try {
     const uploaded = await uploadBlobDirect({
       purpose: 'teacher-feedback-audio',
-      access: 'private',
       uri: params.uri,
       ownerId: params.ownerId,
       filename: `feedback-${Date.now()}${ext}`,
@@ -178,8 +272,22 @@ export async function uploadTeacherFeedbackAudio(params: {
         durationSeconds: Math.max(1, Math.round(params.durationSeconds || 1)),
       },
     };
-  } catch {
-    // Fallback to multipart endpoint (works in local/mock or non-Vercel-Blob environments).
+  } catch (err) {
+    if (err instanceof UploadValidationError) {
+      throw err;
+    }
+    const status = typeof (err as { status?: unknown })?.status === 'number' ? (err as { status: number }).status : 0;
+    const code = String((err as { code?: unknown })?.code || '');
+    const canFallbackToMultipart =
+      status === 404
+      || status === 501
+      || status === 503
+      || code === 'BLOB_STORAGE_NOT_CONFIGURED'
+      || code === 'DIRECT_UPLOAD_UNAVAILABLE';
+    if (!canFallbackToMultipart) {
+      throw err;
+    }
+
     const formData = new FormData();
     formData.append('audio', {
       uri: params.uri,
@@ -192,9 +300,6 @@ export async function uploadTeacherFeedbackAudio(params: {
   }
 }
 
-/**
- * Uploads a private voice note for session chat (/api/sessions/:id/translate/messages).
- */
 export async function uploadSessionChatAudioDirect(params: {
   uri: string;
   ownerId: string;
@@ -204,7 +309,6 @@ export async function uploadSessionChatAudioDirect(params: {
   const { mime, ext } = normalizeAudioMime(params.uri, params.mimeType);
   return uploadBlobDirect({
     purpose: 'session-chat-audio',
-    access: 'private',
     uri: params.uri,
     ownerId: params.ownerId,
     filename: `chat-voice-${Date.now()}${ext}`,
@@ -217,7 +321,8 @@ export async function uploadSessionChatAudioDirect(params: {
 }
 
 /**
- * Uploads teacher public profile photo for /api/teachers/dashboard/profile-change.
+ * Uploads teacher profile photo for /api/teachers/dashboard/profile-change.
+ * Uses private Vercel Blob (required by backend) and JPEG/PNG only (no WebP per uploadPolicy).
  */
 export async function uploadTeacherProfilePhotoDirect(params: {
   uri: string;
@@ -226,10 +331,9 @@ export async function uploadTeacherProfilePhotoDirect(params: {
   mimeType?: string | null;
   fileSize?: number | null;
 }): Promise<DirectUploadResult> {
-  const { mime, ext } = normalizeImageMime(params.uri, params.mimeType);
+  const { mime, ext } = normalizeImageMime(params.uri, params.mimeType, false);
   return uploadBlobDirect({
     purpose: 'teacher-public',
-    access: 'public',
     uri: params.uri,
     ownerId: params.ownerId,
     filename: params.fileName || `profile-photo-${Date.now()}${ext}`,
@@ -238,6 +342,54 @@ export async function uploadTeacherProfilePhotoDirect(params: {
     fileSize: params.fileSize,
     maxBytes: 5 * 1024 * 1024,
     sizeErrorAr: 'حجم الصورة يجب ألا يتجاوز 5 ميجابايت.',
+  });
+}
+
+/**
+ * Uploads teacher profile video (introductionVideo / recitationVideo / teachingMethodVideo).
+ */
+export async function uploadTeacherPublicVideoDirect(params: {
+  uri: string;
+  ownerId: string;
+  fileName?: string | null;
+  mimeType?: string | null;
+  fileSize?: number | null;
+}): Promise<DirectUploadResult> {
+  const { mime, ext } = normalizeVideoMime(params.uri, params.mimeType);
+  return uploadBlobDirect({
+    purpose: 'teacher-public',
+    uri: params.uri,
+    ownerId: params.ownerId,
+    filename: params.fileName || `teacher-video-${Date.now()}${ext}`,
+    mime,
+    ext,
+    fileSize: params.fileSize,
+    maxBytes: 100 * 1024 * 1024,
+    sizeErrorAr: 'حجم الفيديو يجب ألا يتجاوز 100 ميجابايت.',
+  });
+}
+
+/**
+ * Uploads private video attachment for Teacher Updates (/api/teacher-updates/teacher).
+ */
+export async function uploadTeacherUpdateVideoDirect(params: {
+  uri: string;
+  ownerId: string;
+  fileName?: string | null;
+  mimeType?: string | null;
+  fileSize?: number | null;
+}): Promise<DirectUploadResult> {
+  const { mime, ext } = normalizeVideoMime(params.uri, params.mimeType);
+  return uploadBlobDirect({
+    purpose: 'teacher-update-video',
+    uri: params.uri,
+    ownerId: params.ownerId,
+    filename: params.fileName || `update-video-${Date.now()}${ext}`,
+    mime,
+    ext,
+    fileSize: params.fileSize,
+    maxBytes: 100 * 1024 * 1024,
+    sizeErrorAr: 'حجم الفيديو يجب ألا يتجاوز 100 ميجابايت.',
   });
 }
 
@@ -250,7 +402,6 @@ export async function uploadChatAudioDirect(params: {
   const { mime, ext } = normalizeAudioMime(params.uri, params.mimeType);
   return uploadBlobDirect({
     purpose: 'chat-audio',
-    access: 'private',
     uri: params.uri,
     ownerId: params.ownerId,
     filename: `chat-voice-${Date.now()}${ext}`,
@@ -274,7 +425,6 @@ export async function uploadChatMediaDirect(params: {
   if (lowerMime === 'application/pdf' || lowerUri.endsWith('.pdf')) {
     const uploaded = await uploadBlobDirect({
       purpose: 'chat-media',
-      access: 'private',
       uri: params.uri,
       ownerId: params.ownerId,
       filename: params.filename || `tajweed-${Date.now()}.pdf`,
@@ -287,24 +437,23 @@ export async function uploadChatMediaDirect(params: {
     return { ...uploaded, kind: 'pdf' };
   }
   if (lowerMime.startsWith('video/') || /\.(mp4|mov|webm)$/i.test(lowerUri)) {
+    const { mime, ext } = normalizeVideoMime(params.uri, params.mimeType);
     const uploaded = await uploadBlobDirect({
       purpose: 'chat-media',
-      access: 'private',
       uri: params.uri,
       ownerId: params.ownerId,
-      filename: params.filename || `video-${Date.now()}.mp4`,
-      mime: 'video/mp4',
-      ext: '.mp4',
+      filename: params.filename || `video-${Date.now()}${ext}`,
+      mime,
+      ext,
       fileSize: params.fileSize,
       maxBytes: 25 * 1024 * 1024,
       sizeErrorAr: 'حجم الفيديو يجب ألا يتجاوز 25 ميجابايت.',
     });
     return { ...uploaded, kind: 'video' };
   }
-  const { mime, ext } = normalizeImageMime(params.uri, params.mimeType);
+  const { mime, ext } = normalizeImageMime(params.uri, params.mimeType, true);
   const uploaded = await uploadBlobDirect({
     purpose: 'chat-media',
-    access: 'private',
     uri: params.uri,
     ownerId: params.ownerId,
     filename: params.filename || `photo-${Date.now()}${ext}`,

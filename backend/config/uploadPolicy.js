@@ -42,12 +42,12 @@ const PURPOSES = Object.freeze({
     maxBytes: 25 * 1024 * 1024,
   },
   'support-audio': {
-    roles: ['student', 'admin'],
+    roles: ['student', 'guardian', 'admin'],
     types: ['audio/mpeg', 'audio/wav', 'audio/ogg', 'audio/webm', 'audio/mp4', 'audio/aac', 'audio/m4a', 'audio/x-m4a'],
     maxBytes: 10 * 1024 * 1024,
   },
   'support-media': {
-    roles: ['student', 'admin'],
+    roles: ['student', 'guardian', 'admin'],
     types: ['image/jpeg', 'image/png', 'image/webp', 'video/mp4', 'video/webm', 'video/quicktime'],
     maxBytes: 25 * 1024 * 1024,
   },

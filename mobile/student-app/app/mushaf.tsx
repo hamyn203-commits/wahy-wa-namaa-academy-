@@ -581,11 +581,15 @@ export default function MushafScreen() {
     return (
       <SafeAreaView style={styles.safe} edges={['top']}>
         <IslamicHero
-          title={`سورة ${selectedSurah.nameAr}`}
+          title={locale === 'ar' ? `سورة ${selectedSurah.nameAr}` : `Surah ${selectedSurah.nameEn}`}
           subtitle={
-            currentPageObj
-              ? `صفحة ${toArabicNum(currentPageObj.pageNum)} • الجزء ${toArabicNum(currentPageObj.juz)} • ${toArabicNum(selectedSurah.ayahs)} آية`
-              : `${toArabicNum(selectedSurah.ayahs)} آية • الجزء ${toArabicNum(selectedSurah.juz)}`
+            locale === 'ar'
+              ? (currentPageObj
+                  ? `صفحة ${toArabicNum(currentPageObj.pageNum)} • الجزء ${toArabicNum(currentPageObj.juz)} • ${toArabicNum(selectedSurah.ayahs)} آية`
+                  : `${toArabicNum(selectedSurah.ayahs)} آية • الجزء ${toArabicNum(selectedSurah.juz)}`)
+              : (currentPageObj
+                  ? `Page ${currentPageObj.pageNum} • Juz ${currentPageObj.juz} • ${selectedSurah.ayahs} Ayahs`
+                  : `${selectedSurah.ayahs} Ayahs • Juz ${selectedSurah.juz}`)
           }
           isRTL={isRTL}
           onBack={() => {
@@ -617,7 +621,7 @@ export default function MushafScreen() {
             >
               <BookOpen size={14} color={readerMode === 'mushaf' ? colors.white : colors.emeraldDark} />
               <Text style={[styles.modePillText, readerMode === 'mushaf' && styles.modePillTextActive]}>
-                صفحات المصحف
+                {locale === 'ar' ? 'صفحات المصحف' : 'Mushaf Pages'}
               </Text>
             </Pressable>
             <Pressable
@@ -626,7 +630,7 @@ export default function MushafScreen() {
             >
               <List size={14} color={readerMode === 'verses' ? colors.white : colors.emeraldDark} />
               <Text style={[styles.modePillText, readerMode === 'verses' && styles.modePillTextActive]}>
-                آية بآية (صوت وتفسير)
+                {locale === 'ar' ? 'آية بآية (صوت وتفسير)' : 'Verse by Verse (Audio & Tafsir)'}
               </Text>
             </Pressable>
           </View>
@@ -831,11 +835,11 @@ export default function MushafScreen() {
                   {/* Page Footer Ribbon */}
                   <View style={[styles.pageFooter, { borderTopColor: borderColor }]}>
                     <Text style={[styles.pageFooterText, { color: goldColor }]}>
-                      الجزء {toArabicNum(currentPageObj.juz)}
+                      {locale === 'ar' ? `الجزء ${toArabicNum(currentPageObj.juz)}` : `Juz ${currentPageObj.juz}`}
                     </Text>
                     <View style={[styles.pageNumPill, { borderColor }]}>
                       <Text style={[styles.pageNumText, { color: isNight ? colors.goldBright : colors.emeraldDark }]}>
-                        {toArabicNum(currentPageObj.pageNum)}
+                        {locale === 'ar' ? toArabicNum(currentPageObj.pageNum) : String(currentPageObj.pageNum)}
                       </Text>
                     </View>
                     <Pressable
@@ -854,9 +858,11 @@ export default function MushafScreen() {
                       <Text style={styles.playPageText}>
                         {isPlayingSequence
                           ? repeatCount > 1
-                            ? `إيقاف (${toArabicNum(currentRepeat)}/${toArabicNum(repeatCount)})`
-                            : 'إيقاف'
-                          : 'استماع للصفحة'}
+                            ? (locale === 'ar'
+                              ? `إيقاف (${toArabicNum(currentRepeat)}/${toArabicNum(repeatCount)})`
+                              : `Stop (${currentRepeat}/${repeatCount})`)
+                            : (locale === 'ar' ? 'إيقاف' : 'Stop')
+                          : (locale === 'ar' ? 'استماع للصفحة' : 'Listen to Page')}
                       </Text>
                     </Pressable>
                   </View>
@@ -876,12 +882,20 @@ export default function MushafScreen() {
                     }}
                     style={[styles.pagerBtn, activePageIndex === 0 && styles.pagerDisabled]}
                   >
-                    <ChevronRight size={18} color={colors.emeraldDark} />
-                    <Text style={styles.pagerText}>الصفحة السابقة</Text>
+                    {isRTL ? (
+                      <ChevronRight size={18} color={colors.emeraldDark} />
+                    ) : (
+                      <ChevronLeft size={18} color={colors.emeraldDark} />
+                    )}
+                    <Text style={styles.pagerText}>
+                      {locale === 'ar' ? 'الصفحة السابقة' : 'Previous Page'}
+                    </Text>
                   </Pressable>
 
                   <Text style={[styles.pagerCounter, isNight && { color: colors.goldBright }]}>
-                    {toArabicNum(activePageIndex + 1)} / {toArabicNum(mushafPages.length)}
+                    {locale === 'ar'
+                      ? `${toArabicNum(activePageIndex + 1)} / ${toArabicNum(mushafPages.length)}`
+                      : `${activePageIndex + 1} / ${mushafPages.length}`}
                   </Text>
 
                   <Pressable
@@ -894,8 +908,14 @@ export default function MushafScreen() {
                     }}
                     style={[styles.pagerBtn, activePageIndex >= mushafPages.length - 1 && styles.pagerDisabled]}
                   >
-                    <Text style={styles.pagerText}>الصفحة التالية</Text>
-                    <ChevronLeft size={18} color={colors.emeraldDark} />
+                    <Text style={styles.pagerText}>
+                      {locale === 'ar' ? 'الصفحة التالية' : 'Next Page'}
+                    </Text>
+                    {isRTL ? (
+                      <ChevronLeft size={18} color={colors.emeraldDark} />
+                    ) : (
+                      <ChevronRight size={18} color={colors.emeraldDark} />
+                    )}
                   </Pressable>
                 </View>
               ) : null}
@@ -904,14 +924,22 @@ export default function MushafScreen() {
               <View style={[styles.surahNavRow, { flexDirection: rowDir }]}>
                 {prevSurah ? (
                   <Pressable onPress={() => void openSurah(prevSurah)} style={styles.surahNavBtn}>
-                    <Text style={styles.surahNavLabel}>السورة السابقة</Text>
-                    <Text style={styles.surahNavName}>{prevSurah.nameAr}</Text>
+                    <Text style={styles.surahNavLabel}>
+                      {locale === 'ar' ? 'السورة السابقة' : 'Previous Surah'}
+                    </Text>
+                    <Text style={styles.surahNavName}>
+                      {locale === 'ar' ? prevSurah.nameAr : prevSurah.nameEn}
+                    </Text>
                   </Pressable>
                 ) : <View style={{ flex: 1 }} />}
                 {nextSurah ? (
                   <Pressable onPress={() => void openSurah(nextSurah)} style={styles.surahNavBtn}>
-                    <Text style={styles.surahNavLabel}>السورة التالية</Text>
-                    <Text style={styles.surahNavName}>{nextSurah.nameAr}</Text>
+                    <Text style={styles.surahNavLabel}>
+                      {locale === 'ar' ? 'السورة التالية' : 'Next Surah'}
+                    </Text>
+                    <Text style={styles.surahNavName}>
+                      {locale === 'ar' ? nextSurah.nameAr : nextSurah.nameEn}
+                    </Text>
                   </Pressable>
                 ) : <View style={{ flex: 1 }} />}
               </View>

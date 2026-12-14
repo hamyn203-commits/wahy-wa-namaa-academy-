@@ -27,7 +27,10 @@ export default function ClassroomCompassModal({
   isOpen = false,
   onClose,
   isHost = false,
+  canEndRoom,
+  isTrainingRoom = false,
   isObserver = false,
+  isChildMode = false,
   hasLiveKitMedia = false,
   activeTab = 'mushaf',
   displayMode = 'stream',
@@ -64,12 +67,17 @@ export default function ClassroomCompassModal({
 }) {
   const { t, isRTL } = useI18n();
   const c = t.live?.compass || {};
+  const tr = t.live?.trainingRoom || {};
+  const resolvedCanEndRoom = canEndRoom !== undefined ? Boolean(canEndRoom) : Boolean(isHost);
+  const showEndButton = resolvedCanEndRoom && (!isTrainingRoom || isHost);
   const resolvedDir = dir || (isRTL ? 'rtl' : 'ltr');
   const dialogRef = useModalFocusTrap(isOpen, onClose);
+  const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent || '');
 
   if (!isOpen) return null;
 
   const canSwitchTabs = isHost;
+  const canSwitchDisplayStyle = isHost || allowIndependent;
 
   return (
     <div
@@ -104,16 +112,18 @@ export default function ClassroomCompassModal({
 
         <div className="wn-compass-body">
           {/* 1. Recitation world & stage selector */}
+          {!isChildMode && (
           <section className="wn-compass-section">
             <div className="wn-compass-label">{c.stageSectionLabel || 'Recitation & Stage Views'}</div>
             <div className="wn-compass-grid">
               <button
                 type="button"
+                disabled={!canSwitchDisplayStyle && displayMode !== 'stream'}
                 onClick={() => {
                   onSelectStageAndStyle?.('mushaf', 'stream');
                   onClose?.();
                 }}
-                className={`wn-compass-card ${activeTab === 'mushaf' && displayMode === 'stream' ? 'is-active' : ''}`}
+                className={`wn-compass-card ${activeTab === 'mushaf' && displayMode === 'stream' ? 'is-active' : ''} ${!canSwitchDisplayStyle && displayMode !== 'stream' ? 'opacity-50 cursor-not-allowed' : ''}`}
               >
                 <Sparkles size={17} aria-hidden="true" />
                 <div>
@@ -124,16 +134,23 @@ export default function ClassroomCompassModal({
 
               <button
                 type="button"
+                disabled={!canSwitchDisplayStyle && displayMode !== 'manuscript'}
+                title={!canSwitchDisplayStyle ? (t.live?.mushaf?.syncedWithTeacher || 'Synced with tutor') : undefined}
                 onClick={() => {
+                  if (!canSwitchDisplayStyle) return;
                   onSelectStageAndStyle?.('mushaf', 'manuscript');
                   onClose?.();
                 }}
-                className={`wn-compass-card ${activeTab === 'mushaf' && displayMode === 'manuscript' ? 'is-active' : ''}`}
+                className={`wn-compass-card ${activeTab === 'mushaf' && displayMode === 'manuscript' ? 'is-active' : ''} ${!canSwitchDisplayStyle && displayMode !== 'manuscript' ? 'opacity-50 cursor-not-allowed' : ''}`}
               >
                 <FileText size={17} aria-hidden="true" />
                 <div>
                   <div className="wn-compass-card__title">{c.manuscriptTitle || 'Samarkand Manuscript'}</div>
-                  <div className="wn-compass-card__desc">{c.manuscriptDesc || 'Full page & gilded marginalia'}</div>
+                  <div className="wn-compass-card__desc">
+                    {!canSwitchDisplayStyle
+                      ? (t.live?.mushaf?.syncedWithTeacher || 'Synced with tutor')
+                      : (c.manuscriptDesc || 'Full page & gilded marginalia')}
+                  </div>
                 </div>
               </button>
 
@@ -252,6 +269,7 @@ export default function ClassroomCompassModal({
               )}
             </div>
           </section>
+          )}
 
           {/* 2. Memory veil & synced Qari audio (Host only) */}
           {isHost && (
@@ -477,12 +495,12 @@ export default function ClassroomCompassModal({
                     : (c.lowDataOnBtn || 'Low-data mode (Audio + Mushaf)')}
                 </span>
               </button>
-            ) : (
+            ) : !isChildMode ? (
               <span className="text-xs text-[var(--wn-text-secondary)]">
                 {c.quickOpenHintPrefix || 'Quick open:'}{' '}
-                <kbd className="px-1.5 py-0.5 rounded border border-[var(--wn-border)]" dir="ltr">Ctrl+K</kbd>
+                <kbd className="px-1.5 py-0.5 rounded border border-[var(--wn-border)]" dir="ltr">{isMac ? '⌘K' : 'Ctrl+K'}</kbd>
               </span>
-            )}
+            ) : <span />}
 
             {!isObserver && onEndOrLeave && (
               <button
@@ -493,11 +511,11 @@ export default function ClassroomCompassModal({
                 }}
                 className="wn-compass-end-btn"
               >
-                {isHost ? <CheckCircle2 size={15} aria-hidden="true" /> : <PhoneOff size={15} aria-hidden="true" />}
+                {showEndButton ? <CheckCircle2 size={15} aria-hidden="true" /> : <PhoneOff size={15} aria-hidden="true" />}
                 <span>
-                  {isHost
-                    ? (c.endAndEvaluateBtn || t.live?.room?.endAndEvaluate || 'End & Evaluate')
-                    : (c.leaveCircleBtn || t.live?.leave || 'Leave circle')}
+                  {showEndButton
+                    ? (isTrainingRoom ? (tr.endTrainingBtn || c.endAndEvaluateBtn || 'End training') : (c.endAndEvaluateBtn || t.live?.room?.endAndEvaluate || 'End & Evaluate'))
+                    : (isTrainingRoom ? (tr.leaveTrainingBtn || c.leaveCircleBtn || 'Leave training') : (c.leaveCircleBtn || t.live?.leave || 'Leave circle'))}
                 </span>
               </button>
             )}

@@ -93,7 +93,11 @@ export default function AdminDashboardShell({
   }, [collapsed]);
 
   const roleHome = dashboardPathForRole('admin', locale);
-  const firstName = user?.name?.trim().split(/\s+/)[0] || sh.adminFallbackName;
+  const cleanedAdminName = String(user?.name || '')
+    .replace(/\s*[—–|]\s*.*$/, '')
+    .replace(/^(?:فضيلة\s+|سماحة\s+)?(?:الشيخ(?:ة)?|الدكتور(?:ة)?|الأستاذ(?:ة)?|المعلم(?:ة)?|د\.|أ\.|م\.|Dr\.|Prof\.|Mr\.|Ms\.)\s+/i, '')
+    .trim();
+  const firstName = cleanedAdminName.split(/\s+/)[0] || user?.name?.trim().split(/\s+/)[0] || sh.adminFallbackName;
 
   const navGroups = useMemo(
     () => NAV_GROUPS.map((group) => ({

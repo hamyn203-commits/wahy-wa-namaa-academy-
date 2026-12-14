@@ -1,8 +1,12 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 import { api, ApiError, trackMobileAppVisit } from '../lib/api';
-import { secureStorage } from '../lib/secureStorage';
+import { clearDownloadedMediaCache, swrCache } from '../lib/cache';
+import { offlineQueue } from '../lib/offlineQueue';
+import { normalizeDigits } from '../lib/contracts';
 import { registerForPushNotificationsAsync } from '../lib/notifications';
+import { cancelAllTeacherReminders } from '../lib/reminders';
+import { secureStorage } from '../lib/secureStorage';
 import { TeacherUser } from '../types/teacher';
 import { useI18n } from '../i18n/I18nProvider';
 
@@ -19,7 +23,7 @@ interface AuthContextValue {
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const [user, setUser] = useState<TeacherUser | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -35,8 +39,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const clearSession = useCallback(async () => {
     api.clearTokensInMemory();
-    await secureStorage.clearAuthTokens();
     setUser(null);
+    await Promise.allSettled([
+      secureStorage.clearAuthTokens(),
+      swrCache.clearAll(),
+      offlineQueue.clear(),
+      clearDownloadedMediaCache(),
+      cancelAllTeacherReminders(),
+    ]);
   }, []);
 
   const refreshUser = useCallback(async () => {
@@ -50,12 +60,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       return;
     }
 
-    if (storedAccess) {
-      api.setAccessToken(storedAccess);
-    }
-    if (storedRefresh) {
-      api.setRefreshToken(storedRefresh);
-    }
+    if (storedAccess) api.setAccessToken(storedAccess);
+    if (storedRefresh) api.setRefreshToken(storedRefresh);
 
     try {
       const response = await api.get<{ user?: TeacherUser } & TeacherUser>('/api/auth/me', { auth: true });
@@ -63,7 +69,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       assertTeacherRole(resolved);
       setUser(resolved);
       await secureStorage.setCachedUser(resolved as unknown as Record<string, unknown>);
-      void registerForPushNotificationsAsync().catch(() => {});
+      void registerForPushNotificationsAsync(locale).catch(() => {});
     } catch (error) {
       if (
         error instanceof ApiError
@@ -72,19 +78,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           || (error.status === 403 && (error.code === 'WRONG_APP_AUDIENCE' || error.code === 'ACCOUNT_DEACTIVATED'))
         )
       ) {
-        const remainingRefresh = await secureStorage.getRefreshToken();
-        if (!remainingRefresh || error.status === 403) {
-          await clearSession();
-        }
+        await clearSession();
       }
     }
-  }, [assertTeacherRole, clearSession]);
+  }, [assertTeacherRole, clearSession, locale]);
 
   const lastForegroundWarmupRef = useRef(0);
 
   useEffect(() => {
     api.setUnauthorizedHandler(() => {
-      setUser(null);
+      void clearSession();
     });
     let mounted = true;
     (async () => {
@@ -108,9 +111,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     })();
 
     const sub = AppState.addEventListener('change', (nextState) => {
-      if (nextState === 'active' && Date.now() - lastForegroundWarmupRef.current > 90 * 1000) {
+      if (nextState === 'active' && Date.now() - lastForegroundWarmupRef.current > 180 * 1000) {
         lastForegroundWarmupRef.current = Date.now();
-        void api.hydrateToken().catch(() => {});
+        void refreshUser().catch(() => {});
       }
     });
 
@@ -119,17 +122,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       sub.remove();
       api.setUnauthorizedHandler(null);
     };
-  }, [refreshUser]);
+  }, [clearSession, refreshUser]);
 
   const login = useCallback(
     async (rawIdentifier: string, rawPassword: string) => {
       const stripBidi = (s: string) => s.replace(/[\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, '');
-      const toLatinDigits = (s: string) =>
-        s
-          .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
-          .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0));
-
-      const cleanedRaw = toLatinDigits(stripBidi(rawIdentifier)).trim();
+      const cleanedRaw = normalizeDigits(rawIdentifier).trim();
       const identifier = cleanedRaw.includes('@')
         ? cleanedRaw.toLowerCase()
         : cleanedRaw.replace(/\s+/g, '');
@@ -161,42 +159,78 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       assertTeacherRole(loggedUser);
 
       if (!response.accessToken) {
-        throw new ApiError('تعذر استلام رمز الدخول.', 500);
+        throw new ApiError(
+          locale === 'ar' ? 'تعذر استلام رمز الدخول.' : 'Unable to receive login token.',
+          500
+        );
       }
 
       api.setAccessToken(response.accessToken);
-      await secureStorage.setAccessToken(response.accessToken);
       if (response.refreshToken) {
         api.setRefreshToken(response.refreshToken);
-        await secureStorage.setRefreshToken(response.refreshToken);
       }
 
+      let finalUser: TeacherUser | null = null;
       if (loggedUser && typeof loggedUser.teacherApproved === 'boolean') {
-        setUser(loggedUser);
-        await secureStorage.setCachedUser(loggedUser as unknown as Record<string, unknown>);
+        finalUser = loggedUser;
       } else {
         try {
           const me = await api.get<{ user?: TeacherUser } & TeacherUser>('/api/auth/me', { auth: true });
           const resolved = me.user ?? me;
           assertTeacherRole(resolved);
-          setUser(resolved);
-          await secureStorage.setCachedUser(resolved as unknown as Record<string, unknown>);
+          finalUser = resolved;
         } catch {
           if (loggedUser) {
-            setUser(loggedUser);
-            await secureStorage.setCachedUser(loggedUser as unknown as Record<string, unknown>);
+            finalUser = loggedUser;
           }
         }
       }
-      void registerForPushNotificationsAsync().catch(() => {});
+
+      if (!finalUser || finalUser.role !== 'teacher') {
+        await clearSession();
+        throw new ApiError(
+          locale === 'ar' ? 'تعذر التحقق من حساب المعلم — حاول مجدداً.' : 'Unable to verify teacher profile.',
+          403
+        );
+      }
+
+      await secureStorage.setAccessToken(response.accessToken);
+      if (response.refreshToken) {
+        await secureStorage.setRefreshToken(response.refreshToken);
+      }
+      setUser(finalUser);
+      await secureStorage.setCachedUser(finalUser as unknown as Record<string, unknown>);
+      void registerForPushNotificationsAsync(locale).catch(() => {});
     },
-    [assertTeacherRole, t.auth.invalidCredentials]
+    [assertTeacherRole, clearSession, locale, t.auth.invalidCredentials]
   );
 
   const logout = useCallback(async () => {
     try {
-      const refreshToken = await secureStorage.getRefreshToken();
-      await api.post('/api/auth/logout', refreshToken ? { refreshToken } : {}, { auth: true });
+      const [refreshToken, currentAccess] = await Promise.all([
+        secureStorage.getRefreshToken(),
+        Promise.resolve(api.getAccessToken()),
+      ]);
+      // Best-effort unregister push token before revoking session on shared devices
+      if (currentAccess) {
+        await api
+          .delete('/api/notifications/push-token', {
+            auth: false,
+            headers: { Authorization: `Bearer ${currentAccess}` },
+            timeoutMs: 4000,
+          })
+          .catch(() => {});
+      }
+      // Avoid triggering token refresh during logout; pass existing access token header directly if available.
+      await api.post(
+        '/api/auth/logout',
+        refreshToken ? { refreshToken } : {},
+        {
+          auth: false,
+          headers: currentAccess ? { Authorization: `Bearer ${currentAccess}` } : {},
+          timeoutMs: 10000,
+        }
+      );
     } catch {
       // Clear local session regardless of network availability.
     } finally {

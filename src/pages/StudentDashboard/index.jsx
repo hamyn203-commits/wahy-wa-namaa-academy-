@@ -4,7 +4,7 @@ import {
   Calendar, CheckCircle, FileText, Star, Trophy, BookOpen,
   Upload, Clock, Users, X, Award, Video, Gift, Copy, CreditCard,
   Mic, Square, RotateCcw, Send, Sparkles, MoreHorizontal, UserRound, Megaphone,
-  Loader2, RefreshCw, MessageCircle
+  Loader2, RefreshCw, MessageCircle, Headphones
 } from 'lucide-react';
 import { Link as RouterLink } from 'react-router-dom';
 import DashboardLayout, { StatCard } from '../../components/dashboard/DashboardLayout';
@@ -28,11 +28,22 @@ import Modal from '../../components/shared/Modal';
 import Skeleton from '../../components/shared/Skeleton';
 import { StudentInspirationStrip, getDailyQuranicDua } from '../../components/dashboard/QuranJourneyWidgets';
 import { sessionJoinWindow, formatSessionDateTime, sessionTimeZone } from '../../lib/sessionTime';
+import { getBookingPolicySummary } from '../../lib/bookingPolicy';
 import { teacherLockFromSubscriptions } from '../../lib/studentTeacherLock';
 import PostTrialRecommendationCard from './PostTrialRecommendationCard';
 import QuranProgressSummary from '../../components/dashboard/QuranProgressSummary';
+import MushafKhatmahBoardCard from '../../components/dashboard/MushafKhatmahBoardCard';
 import { StudentVoiceFeedbackPlayer } from '../../components/homework/VoiceFeedbackControls';
 import { isSessionRatedLocally } from '../../lib/classroomHarvest';
+import { pickPreferredRecorderMime, resolveAudioFileMetadata } from '../../utils/audioRecorder';
+import {
+  formatSessionStatus,
+  getAvatarEmoji,
+  resolveHomeworkStatusBadge,
+} from '../../utils/childDisplay';
+import KidCelebrationStrip from './KidCelebrationStrip';
+import KidQuranMiniChallenge from './KidQuranMiniChallenge';
+import KidParentGateModal from '../../components/dashboard/KidParentGateModal';
 
 const emptyReview = { rating: 5, comment: '', wouldContinue: true };
 const emptyBook = { date: '', time: '', notes: '' };
@@ -170,20 +181,11 @@ function StudentCommandBar({ primaryItems, secondaryItems, active, onChange }) {
   );
 }
 
-const getStatusLabel = (status, sd = {}) => {
-  const labels = sd.status || {};
-  return labels[status] || status;
-};
+const getStatusLabel = (status, sd = {}, isRTL = false) =>
+  formatSessionStatus(status, sd.status, isRTL);
 
-const getHwStatus = (status, sd = {}) => {
-  const labels = sd.hwStatus || {};
-  const map = {
-    pending: { label: labels.pending || 'Pending', cls: 'bg-[var(--wn-gold-soft)] text-[var(--wn-text-gold)] border border-[var(--wn-border-strong)]' },
-    submitted: { label: labels.submitted || 'Submitted', cls: 'bg-[var(--wn-mint-soft)] text-[var(--wn-teal-dark)] border border-[var(--wn-border-mint)]' },
-    done: { label: labels.done || 'Approved', cls: 'bg-[var(--wn-emerald-soft)] text-[var(--wn-badge-emerald-text)] border border-[var(--wn-border-mint)]' },
-  };
-  return map[status] || map.pending;
-};
+const getHwStatus = (status, sd = {}, isRTL = false) =>
+  resolveHomeworkStatusBadge(status, sd.hwStatus, isRTL);
 
 function pickLocalizedTitle(obj, locale, fallback = '') {
   if (!obj) return fallback;
@@ -195,7 +197,7 @@ export default function StudentDashboard() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const { user, ready, logout } = useRequireAuth(['student']);
-  const { locale, t } = useI18n();
+  const { locale, isRTL, t } = useI18n();
   const lp = (path) => localizedPath(path, locale);
   const toast = useToast();
   const { stats: gameStats, badges } = useGamificationApi();
@@ -224,10 +226,11 @@ export default function StudentDashboard() {
   const intlLocale = resolveIntlLocale(locale);
 
   const [requestedTab, setTab] = useState('overview');
-  const { unreadCount: unreadChatCount } = useUnreadChatCount(Boolean(user));
+  const [profile, setProfile] = useState(null);
+  const isManagedKid = Boolean(user?.isManagedChild || user?.managedByGuardian || profile?.user?.isManagedChild);
+  const { unreadCount: unreadChatCount } = useUnreadChatCount(Boolean(user) && !isManagedKid);
   const [messengerTargetId, setMessengerTargetId] = useState('');
   const [messengerDraftPrompt, setMessengerDraftPrompt] = useState('');
-  const [profile, setProfile] = useState(null);
   const [stats, setStats] = useState({});
   const [trials, setTrials] = useState([]);
   const [sessions, setSessions] = useState([]);
@@ -259,8 +262,11 @@ export default function StudentDashboard() {
   const [cancellingInviteId, setCancellingInviteId] = useState('');
   const [loading, setLoading] = useState(true);
 
+  const kidAllowedTabs = ['overview', 'sessions', 'trials', 'homework', 'achievements', 'evaluations', 'certificates', 'teacher-updates'];
   const teacherLock = teacherLockFromSubscriptions(subscriptions);
-  const tab = teacherLock && requestedTab === 'discover' ? 'overview' : requestedTab;
+  const tab = isManagedKid && !kidAllowedTabs.includes(requestedTab)
+    ? 'overview'
+    : (teacherLock && requestedTab === 'discover' ? 'overview' : requestedTab);
   const myTeachers = teacherLock
     ? teachers.filter((item) => String(item._id) === teacherLock.teacherId)
     : teachers;
@@ -290,6 +296,11 @@ export default function StudentDashboard() {
   const [deleteHwModal, setDeleteHwModal] = useState(null);
   const [deletingHwId, setDeletingHwId] = useState('');
   const [uploadingHwId, setUploadingHwId] = useState('');
+  const [submittedHwPreviewUrls, setSubmittedHwPreviewUrls] = useState({});
+  const [loadingSubmittedHwId, setLoadingSubmittedHwId] = useState('');
+  const submittedHwPreviewUrlsRef = useRef({});
+  const [showContestModal, setShowContestModal] = useState(false);
+  const [showParentGate, setShowParentGate] = useState(false);
   const [downloadingAll, setDownloadingAll] = useState(false);
 
   // In-Browser Voice Recording Studio
@@ -445,7 +456,7 @@ export default function StudentDashboard() {
   }, [ready]);
 
   const openSessionChat = useCallback((session) => {
-    if (!session) return;
+    if (!session || isManagedKid) return;
     setChatSession(session);
     setUnreadChatSessionIds((current) => {
       if (!current.has(String(session._id))) return current;
@@ -453,7 +464,7 @@ export default function StudentDashboard() {
       next.delete(String(session._id));
       return next;
     });
-  }, []);
+  }, [isManagedKid]);
 
   useEffect(() => {
     if (!ready) return undefined;
@@ -501,7 +512,7 @@ export default function StudentDashboard() {
             const all = result?.sessions || [];
             setTrials(all.filter((item) => item.type === 'trial'));
             setSessions(all.filter((item) => item.type !== 'trial'));
-            if (completedId && consumedRateSessionRef.current !== completedId) {
+            if (!isManagedKid && completedId && consumedRateSessionRef.current !== completedId) {
               const targetSess = all.find((item) => String(item._id) === completedId);
               if (targetSess && !targetSess.myFeedback) {
                 consumedRateSessionRef.current = completedId;
@@ -554,7 +565,7 @@ export default function StudentDashboard() {
 
     window.addEventListener('wn:realtime-notification', onRealtimeNotification);
     return () => window.removeEventListener('wn:realtime-notification', onRealtimeNotification);
-  }, [ready, syncSessions, refreshSubscriptions, chatSession?._id]);
+  }, [ready, syncSessions, refreshSubscriptions, chatSession?._id, isManagedKid]);
 
   useEffect(() => {
     const requestedTab = searchParams.get('tab');
@@ -562,6 +573,8 @@ export default function StudentDashboard() {
     if (requestedTab && allowedTabs.includes(requestedTab)) {
       setTab(requestedTab);
     }
+
+    if (isManagedKid) return;
 
     const requestedRateSessionId = searchParams.get('rateSession');
     if (requestedRateSessionId && consumedRateSessionRef.current !== String(requestedRateSessionId)) {
@@ -586,7 +599,7 @@ export default function StudentDashboard() {
       consumedChatSessionRef.current = String(requestedSessionId);
       openSessionChat(found);
     }
-  }, [searchParams, trials, sessions, reviews, openSessionChat]);
+  }, [searchParams, trials, sessions, reviews, openSessionChat, isManagedKid]);
 
   useEffect(() => {
     if (!ready) return;
@@ -643,9 +656,9 @@ export default function StudentDashboard() {
   useEffect(() => {
     if (!subscriptionsLoaded || defaultStudentTabRef.current) return;
     defaultStudentTabRef.current = true;
-    // Subscribers land on their sessions and circle schedule by default.
-    if (currentSubscription && !searchParams.get('tab')) setTab('sessions');
-  }, [subscriptionsLoaded, currentSubscription, searchParams]);
+    // Subscribers land on their sessions and circle schedule by default (managed kids stay on their visual home).
+    if (!isManagedKid && currentSubscription && !searchParams.get('tab')) setTab('sessions');
+  }, [isManagedKid, subscriptionsLoaded, currentSubscription, searchParams]);
 
   useEffect(() => {
     return () => {
@@ -653,6 +666,13 @@ export default function StudentDashboard() {
       if (audioUrl) URL.revokeObjectURL(audioUrl);
     };
   }, [audioUrl]);
+
+  useEffect(() => () => {
+    Object.values(submittedHwPreviewUrlsRef.current).forEach((url) => {
+      if (url) URL.revokeObjectURL(url);
+    });
+    submittedHwPreviewUrlsRef.current = {};
+  }, []);
 
   if (!ready) return null;
 
@@ -796,6 +816,28 @@ export default function StudentDashboard() {
     }
   };
 
+  const loadStudentSubmittedAudio = async (hw) => {
+    if (!hw?._id || submittedHwPreviewUrls[hw._id] || loadingSubmittedHwId) return;
+    const endpoint = hw.isTask
+      ? `/api/homework/tasks/${encodeURIComponent(hw._id)}/file`
+      : hw.submissionId
+        ? `/api/homework/submissions/${encodeURIComponent(hw.submissionId)}/file`
+        : '';
+    if (!endpoint) return;
+    setLoadingSubmittedHwId(hw._id);
+    try {
+      const response = await api.request(endpoint, { auth: true, json: false, method: 'GET' });
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      submittedHwPreviewUrlsRef.current[hw._id] = url;
+      setSubmittedHwPreviewUrls((prev) => ({ ...prev, [hw._id]: url }));
+    } catch (err) {
+      toast.error(err?.message || (isRTL ? 'تعذر تشغيل التسجيل المُرسل' : 'Could not load submitted recording'));
+    } finally {
+      setLoadingSubmittedHwId('');
+    }
+  };
+
   const deleteHomeworkSubmission = async (hw) => {
     if (!hw?._id || deletingHwId) return;
     setDeletingHwId(hw._id);
@@ -804,6 +846,15 @@ export default function StudentDashboard() {
         ? `/api/homework/tasks/${hw._id}/submission`
         : `/api/homework/submissions/${hw.submissionId || hw._id}`;
       await api.delete(endpoint, { auth: true });
+      if (submittedHwPreviewUrlsRef.current[hw._id]) {
+        URL.revokeObjectURL(submittedHwPreviewUrlsRef.current[hw._id]);
+        delete submittedHwPreviewUrlsRef.current[hw._id];
+        setSubmittedHwPreviewUrls((prev) => {
+          const next = { ...prev };
+          delete next[hw._id];
+          return next;
+        });
+      }
       toast.success(hwT.deleteSuccess || 'Submission cleared for re-upload');
       setDeleteHwModal(null);
       await load();
@@ -848,7 +899,7 @@ export default function StudentDashboard() {
     try {
       audioChunksRef.current = [];
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const mime = MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : '';
+      const mime = pickPreferredRecorderMime();
       const recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
       mediaRecorderRef.current = recorder;
 
@@ -859,7 +910,7 @@ export default function StudentDashboard() {
       };
 
       recorder.onstop = () => {
-        const actualMime = recorder.mimeType || 'audio/webm';
+        const actualMime = recorder.mimeType || mime || 'audio/webm';
         const blob = new Blob(audioChunksRef.current, { type: actualMime });
         setAudioBlob(blob);
         const url = URL.createObjectURL(blob);
@@ -913,8 +964,7 @@ export default function StudentDashboard() {
   const sendVoiceRecording = async () => {
     if (!audioBlob || !recordModalHw || submittingVoice) return;
     setSubmittingVoice(true);
-    const mime = audioBlob.type || 'audio/webm';
-    const ext = mime.includes('mp4') ? 'm4a' : mime.includes('ogg') ? 'ogg' : 'webm';
+    const { mime, ext } = resolveAudioFileMetadata(audioBlob);
     const file = new File([audioBlob], `recitation-${Date.now()}.${ext}`, { type: mime });
     try {
       await submitHomework(recordModalHw._id, file, recordModalHw.sessionId);
@@ -926,6 +976,7 @@ export default function StudentDashboard() {
   };
 
   const openReview = (session) => {
+    if (isManagedKid) return;
     setReviewModal(session);
     setReviewForm(emptyReview);
   };
@@ -970,6 +1021,7 @@ export default function StudentDashboard() {
       loading: true,
       configured: false,
       teacherTimezone: '',
+      bookingPolicy: teacher?.availabilityRules || null,
       slots: [],
     });
 
@@ -979,6 +1031,7 @@ export default function StudentDashboard() {
         loading: false,
         configured: Boolean(availability?.configured),
         teacherTimezone: availability?.teacherTimezone || '',
+        bookingPolicy: availability?.bookingPolicy || teacher?.availabilityRules || null,
         slots: Array.isArray(availability?.slots) ? availability.slots : [],
       });
     } catch {
@@ -986,6 +1039,7 @@ export default function StudentDashboard() {
         loading: false,
         configured: false,
         teacherTimezone: '',
+        bookingPolicy: teacher?.availabilityRules || null,
         slots: [],
       });
     }
@@ -1006,13 +1060,22 @@ export default function StudentDashboard() {
         ? bookForm.time
         : `${bookForm.date}T${bookForm.time}:00`;
 
-      await api.post('/api/sessions/regular', {
+      const bookingRes = await api.post('/api/sessions/regular', {
         teacherId: bookModal._id,
         scheduledAt,
         timezone: localTimezone,
         notes: bookForm.notes,
       }, { auth: true });
-      toast.success(t?.student?.booking?.submitSuccess || 'Session request sent to tutor');
+      if (bookingRes?.autoAccepted) {
+        toast.success(
+          bookingRes.message
+          || (locale === 'ar'
+            ? 'تم تأكيد الحصة تلقائياً بناءً على إعدادات المعلم!'
+            : 'Session confirmed automatically!')
+        );
+      } else {
+        toast.success(t?.student?.booking?.submitSuccess || 'Session request sent to tutor');
+      }
       setBookModal(null);
       await load();
     } catch (err) {
@@ -1120,16 +1183,61 @@ export default function StudentDashboard() {
     ? bookAvailability.slots.filter((slot) => bookingDateKey(slot.startsAt) === bookForm.date)
     : [];
 
-  const primaryNavItems = [
-    { id: 'overview', label: tabsT.overview || 'Overview', icon: Sparkles },
-    { id: 'discover', label: tabsT.discover || 'Discover Tutors', icon: BookOpen },
-    { id: 'trials', label: tabsT.trials || 'Trial Sessions', icon: Clock, badge: pendingTrials.length + upcomingTrials.length },
-    { id: 'sessions', label: tabsT.sessions || 'Sessions', icon: Calendar, badge: upcomingSessions.length + pendingSessions.length },
-    { id: 'messages', label: tabsT.messages || (locale === 'ar' ? 'المحادثات' : 'Messages'), icon: MessageCircle, badge: unreadChatCount },
-    { id: 'homework', label: tabsT.homework || 'Homework', icon: FileText, badge: stats.homeworkPending || 0 },
-  ].filter((item) => !(teacherLock && item.id === 'discover'));
+  const primaryNavItems = isManagedKid
+    ? [
+        { id: 'overview', label: locale === 'ar' ? 'مساحتي' : 'My Space', icon: Sparkles },
+        {
+          id: 'sessions',
+          label: locale === 'ar' ? 'حلقاتي' : 'My Lessons',
+          icon: Video,
+          badge: upcomingSessions.length + upcomingTrials.length,
+        },
+        {
+          id: 'homework',
+          label: locale === 'ar' ? 'واجبي الصوتي' : 'Voice Homework',
+          icon: Mic,
+          badge: stats.homeworkPending || 0,
+        },
+        {
+          id: 'achievements',
+          label: locale === 'ar' ? 'نجومي وأوسمتي' : 'Stars & Badges',
+          icon: Trophy,
+        },
+      ]
+    : [
+        { id: 'overview', label: tabsT.overview || 'Overview', icon: Sparkles },
+        { id: 'discover', label: tabsT.discover || 'Discover Tutors', icon: BookOpen },
+        { id: 'trials', label: tabsT.trials || 'Trial Sessions', icon: Clock, badge: pendingTrials.length + upcomingTrials.length },
+        { id: 'sessions', label: tabsT.sessions || 'Sessions', icon: Calendar, badge: upcomingSessions.length + pendingSessions.length },
+        { id: 'messages', label: tabsT.messages || (locale === 'ar' ? 'المحادثات' : 'Messages'), icon: MessageCircle, badge: unreadChatCount },
+        { id: 'homework', label: tabsT.homework || 'Homework', icon: FileText, badge: stats.homeworkPending || 0 },
+      ].filter((item) => !(teacherLock && item.id === 'discover'));
 
-  const secondaryNavItems = [
+  const secondaryNavItems = isManagedKid
+    ? [
+        {
+          id: 'evaluations',
+          label: locale === 'ar' ? 'تشجيع الشيخ' : 'Tutor Notes',
+          icon: Star,
+          description: locale === 'ar' ? 'درجاتك وملاحظات المعلم' : 'Your scores and notes',
+        },
+        {
+          id: 'certificates',
+          label: locale === 'ar' ? 'شهاداتي' : 'Certificates',
+          icon: Award,
+          description: locale === 'ar' ? 'شهادات التفوق والإتمام' : 'Earned certificates',
+        },
+        ...(teacherUpdates.length > 0
+          ? [{
+              id: 'teacher-updates',
+              label: locale === 'ar' ? 'رسائل المعلم' : 'Tutor Updates',
+              icon: Megaphone,
+              badge: teacherUpdates.length,
+              description: updT.subtitle || 'Messages from your tutor',
+            }]
+          : []),
+      ]
+    : [
     {
       id: 'teacher-updates',
       label: tabsT.teacherUpdates || 'Tutor Updates',
@@ -1212,8 +1320,19 @@ export default function StudentDashboard() {
   ];
   const completedOnboardingCount = onboardingSteps.filter((step) => step.done).length;
 
+  const kidHeaderEmoji = getAvatarEmoji(user?.avatarPreset || profile?.user?.avatarPreset, '⭐');
+
   return (
-    <DashboardLayout title={st.dashboardTitle || 'Student Dashboard'} user={user} onLogout={logout}>
+    <DashboardLayout
+      title={isManagedKid
+        ? (isRTL ? `مساحة ${studentFirstName}` : `${studentFirstName}'s Space`)
+        : (st.dashboardTitle || 'Student Dashboard')}
+      user={user}
+      headerAvatar={isManagedKid ? kidHeaderEmoji : ''}
+      hideMessenger={isManagedKid}
+      logoutLabelOverride={isManagedKid ? (isRTL ? 'ولي الأمر / تبديل الطفل' : 'Parent / Switch Child') : ''}
+      onLogout={isManagedKid ? () => setShowParentGate(true) : logout}
+    >
       {loading ? (
         <div className="space-y-4 py-6" role="status" aria-live="polite">
           <span className="sr-only">{st.loading || 'Loading student data…'}</span>
@@ -1228,7 +1347,7 @@ export default function StudentDashboard() {
         </div>
       ) : (
         <>
-          {tab !== 'support' && <>
+          {tab !== 'support' && !isManagedKid && <>
           {tab === 'overview' && (Boolean(currentSubscription) || (stats.completedSessions || 0) > 0) && (
             <StudentInspirationStrip
               studentFirstName={studentFirstName}
@@ -1551,7 +1670,193 @@ export default function StudentDashboard() {
               </div>
             )}
 
-            {tab === 'overview' && subscriptionsLoaded && (
+            {tab === 'overview' && isManagedKid && (() => {
+              const kidEmoji = getAvatarEmoji(user?.avatarPreset || profile?.user?.avatarPreset, '⭐');
+              const isGirl = (user?.gender || profile?.user?.gender) === 'female';
+              const kidPoints = gameStats?.points?.total || profile?.studentProfile?.points || 0;
+              const kidStreak = gameStats?.streak?.current || gameStats?.streaks?.current || profile?.studentProfile?.streak || 0;
+              const nextJoinWindow = nextActiveSession
+                ? (nextActiveSession.lifecycle
+                    ? { phase: nextActiveSession.lifecycle.joinPhase, within: nextActiveSession.lifecycle.joinOpen }
+                    : sessionJoinWindow(nextActiveSession))
+                : null;
+              const canJoinKidSession = Boolean(nextActiveSession && (nextActiveSession.lifecycle?.joinOpen ?? nextJoinWindow?.within));
+              const pendingHwCount = Number(stats.homeworkPending || 0);
+
+              return (
+                <div className="space-y-5 mt-4" data-testid="kid-learning-space">
+                  <section className="rounded-3xl border border-[var(--wn-border-mint)] bg-gradient-to-br from-[var(--wn-emerald-deep)] via-[var(--wn-emerald-dark)] to-[var(--wn-emerald)] p-6 text-[var(--wn-text-inverse)] shadow-md">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                      <div className="flex items-center gap-4">
+                        <span
+                          className="grid h-16 w-16 shrink-0 place-items-center rounded-2xl bg-[var(--wn-text-inverse)]/15 border border-[var(--wn-border-mint)]/35 text-3xl shadow-sm"
+                          aria-hidden="true"
+                        >
+                          {kidEmoji}
+                        </span>
+                        <div>
+                          <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--wn-text-inverse)]/15 px-3 py-1 text-xs font-bold text-[var(--wn-gold)]">
+                            <Sparkles size={13} aria-hidden="true" />
+                            {locale === 'ar' ? 'ركن أبطال القرآن' : 'Quran Champions Space'}
+                          </span>
+                          <h2 className="mt-1.5 text-2xl font-black text-[var(--wn-text-inverse)]">
+                            {locale === 'ar'
+                              ? (isGirl ? `أهلاً ببطلة القرآن ${studentFirstName}!` : `أهلاً ببطل القرآن ${studentFirstName}!`)
+                              : `Welcome, ${studentFirstName}!`}
+                          </h2>
+                          <p className="mt-1 text-xs sm:text-sm text-[var(--wn-mint)]">
+                            {dailyDua.text}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <span className="inline-flex min-h-[44px] items-center gap-2 rounded-2xl bg-[var(--wn-text-inverse)]/15 border border-[var(--wn-border-mint)]/30 px-4 py-2 text-sm font-black text-[var(--wn-gold)]">
+                          ⭐ {kidPoints} {locale === 'ar' ? 'نجمة' : 'Stars'}
+                        </span>
+                        <span className="inline-flex min-h-[44px] items-center gap-2 rounded-2xl bg-[var(--wn-text-inverse)]/15 border border-[var(--wn-border-mint)]/30 px-4 py-2 text-sm font-black text-[var(--wn-text-inverse)]">
+                          🔥 {kidStreak} {locale === 'ar' ? 'يوم' : 'Days'}
+                        </span>
+                      </div>
+                    </div>
+                  </section>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {/* Card 1: Next Lesson */}
+                    <section className="rounded-2xl border-2 border-[var(--wn-border-mint)] bg-[var(--wn-surface)] p-5 shadow-sm flex flex-col justify-between gap-4">
+                      <div className="flex items-start gap-3.5">
+                        <span className="grid h-12 w-12 shrink-0 place-items-center rounded-2xl bg-[var(--wn-emerald-soft)] text-[var(--wn-badge-emerald-text)]">
+                          <Video size={24} aria-hidden="true" />
+                        </span>
+                        <div>
+                          <h3 className="text-lg font-black text-[var(--wn-heading)]">
+                            {locale === 'ar' ? 'حلقتي القادمة' : 'My Next Lesson'}
+                          </h3>
+                          {nextActiveSession ? (
+                            <p className="mt-1 text-sm text-[var(--wn-text-secondary)]">
+                              {locale === 'ar' ? 'مع المعلم: ' : 'With tutor: '}
+                              <strong className="text-[var(--wn-heading)]">{nextSessionTeacherName}</strong>
+                              {' · '}
+                              {nextSessionDate?.toLocaleDateString(intlLocale, { weekday: 'long', day: 'numeric', month: 'short' })}
+                              {' — '}
+                              {nextSessionDate?.toLocaleTimeString(intlLocale, { hour: '2-digit', minute: '2-digit' })}
+                            </p>
+                          ) : (
+                            <p className="mt-1 text-sm text-[var(--wn-text-secondary)]">
+                              {locale === 'ar'
+                                ? 'لا توجد حصة مفتوحة الآن — سيرتب ولي أمرك الموعد القادم مع المعلم.'
+                                : 'No active lesson right now — your parent coordinates upcoming times.'}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                      {canJoinKidSession && nextActiveSession ? (
+                        <Link
+                          to={localizedPath(getSessionLiveRoomPath(nextActiveSession), locale)}
+                          className="min-h-[54px] w-full inline-flex items-center justify-center gap-2.5 rounded-2xl bg-[var(--wn-emerald)] hover:bg-[var(--wn-emerald-hover)] px-5 text-base font-black text-[var(--wn-text-inverse)] shadow-md transition"
+                        >
+                          <Video size={20} aria-hidden="true" />
+                          <span>{locale === 'ar' ? 'ادخل الحلقة الآن' : 'Join My Lesson Now'}</span>
+                        </Link>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setTab(nextActiveSession?.type === 'trial' ? 'trials' : 'sessions')}
+                          className="min-h-[48px] w-full inline-flex items-center justify-center gap-2 rounded-xl border border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)] px-4 text-sm font-bold text-[var(--wn-badge-emerald-text)]"
+                        >
+                          <Calendar size={18} aria-hidden="true" />
+                          <span>{locale === 'ar' ? 'عرض جدول حلقاتي' : 'View My Schedule'}</span>
+                        </button>
+                      )}
+                    </section>
+
+                    {/* Card 2: Voice Homework */}
+                    <section className="rounded-2xl border-2 border-[var(--wn-border-mint)] bg-[var(--wn-surface)] p-5 shadow-sm flex flex-col justify-between gap-4">
+                      <div className="flex items-start gap-3.5">
+                        <span className="grid h-12 w-12 shrink-0 place-items-center rounded-2xl bg-[var(--wn-gold-soft)] text-[var(--wn-text-gold)]">
+                          <Mic size={24} aria-hidden="true" />
+                        </span>
+                        <div>
+                          <h3 className="text-lg font-black text-[var(--wn-heading)]">
+                            {locale === 'ar' ? 'واجبي وتسميعي الصوتي' : 'My Voice Recitation'}
+                          </h3>
+                          <p className="mt-1 text-sm text-[var(--wn-text-secondary)]">
+                            {pendingHwCount > 0
+                              ? (locale === 'ar'
+                                  ? `لديك ${pendingHwCount} واجب بانتظار تسجيل تلاوتك الصوتية.`
+                                  : `You have ${pendingHwCount} homework task(s) ready to record.`)
+                              : (locale === 'ar'
+                                  ? 'أحسنت! لا يوجد واجب متأخر عليك الآن. يمكنك مراجعة تشجيع المعلم.'
+                                  : 'Great job! All caught up. Listen to your tutor feedback anytime.')}
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setTab('homework')}
+                        className={`min-h-[52px] w-full inline-flex items-center justify-center gap-2 rounded-2xl px-5 text-sm font-black transition ${
+                          pendingHwCount > 0
+                            ? 'bg-[var(--wn-emerald)] hover:bg-[var(--wn-emerald-hover)] text-[var(--wn-text-inverse)] shadow-sm'
+                            : 'border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] text-[var(--wn-heading)]'
+                        }`}
+                      >
+                        <Mic size={18} aria-hidden="true" />
+                        <span>
+                          {pendingHwCount > 0
+                            ? (locale === 'ar' ? 'سجّل تسميع الواجب بالصوت' : 'Record Voice Homework')
+                            : (locale === 'ar' ? 'فتح صفحة الواجبات والتصحيح' : 'Open Homework & Feedback')}
+                        </span>
+                      </button>
+                    </section>
+
+                    {/* Card 3: Stars & Badges */}
+                    <section className="rounded-2xl border border-[var(--wn-border)] bg-[var(--wn-surface)] p-5 shadow-sm flex flex-col justify-between gap-4">
+                      <div className="flex items-start gap-3.5">
+                        <span className="grid h-12 w-12 shrink-0 place-items-center rounded-2xl bg-[var(--wn-emerald-soft)] text-[var(--wn-link)]">
+                          <Trophy size={24} aria-hidden="true" />
+                        </span>
+                        <div>
+                          <h3 className="text-base font-black text-[var(--wn-heading)]">
+                            {locale === 'ar' ? 'نجومي وأوسمتي' : 'My Stars & Badges'}
+                          </h3>
+                          <p className="mt-1 text-xs leading-5 text-[var(--wn-text-secondary)]">
+                            {locale === 'ar'
+                              ? `المستوى ${gameStats?.points?.level || 1} · جمعت ${(badges?.unlocked || []).length} وساماً حتى الآن!`
+                              : `Level ${gameStats?.points?.level || 1} · ${(badges?.unlocked || []).length} badge(s) unlocked!`}
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setTab('achievements')}
+                        className="min-h-[44px] w-full inline-flex items-center justify-center gap-2 rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] px-4 text-xs font-bold text-[var(--wn-heading)]"
+                      >
+                        <Trophy size={16} aria-hidden="true" />
+                        <span>{locale === 'ar' ? 'مشاهدة لوحة الأوسمة' : 'View My Badges'}</span>
+                      </button>
+                    </section>
+
+                    {/* Card 4: Joyful Celebration, Sheikh Voice Praise & Quick Record */}
+                    <KidCelebrationStrip
+                      points={kidPoints}
+                      level={gameStats?.points?.level || 1}
+                      homework={homework}
+                      locale={locale}
+                      isRTL={isRTL}
+                      onOpenRecorder={(hwItem) => {
+                        resetVoiceRecording();
+                        setRecordModalHw(hwItem);
+                      }}
+                      onGoHomework={() => setTab('homework')}
+                      onGoAchievements={() => setTab('achievements')}
+                    />
+                  </div>
+                  <KidQuranMiniChallenge locale={locale} isRTL={isRTL} />
+                </div>
+              );
+            })()}
+
+            {tab === 'overview' && !isManagedKid && subscriptionsLoaded && (
               <div className="wn-student-overview">
                 {currentSubscription && (
                   <section className="wn-student-active-subscription-card rounded-2xl border border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)] p-5 shadow-sm mb-6">
@@ -2194,7 +2499,7 @@ export default function StudentDashboard() {
                   <EmptyState
                     icon={Calendar}
                     title={trT.empty || 'You have not booked a trial yet'}
-                    action={!teacherLock ? (
+                    action={!teacherLock && !isManagedKid ? (
                       <button type="button" onClick={() => setTab('discover')} className="btn-primary min-h-[44px] inline-flex items-center text-sm">
                         {trT.bookTrialCta || 'Choose a tutor and book a trial'}
                       </button>
@@ -2204,12 +2509,13 @@ export default function StudentDashboard() {
                   <SessionCard
                     key={s._id}
                     session={s}
+                    isManagedKid={isManagedKid}
                     onReview={openReview}
                     hasReviewed={hasReviewed(s._id, s)}
                     onChat={openSessionChat}
                     onRsvp={(sess, rsvpSt) => rsvpSt === 'excused' ? setStudentExcuseModal(sess) : handleStudentRsvp(sess._id, 'confirmed')}
-                    onAcceptReschedule={acceptRescheduledSession}
-                    onCancelPending={setCancelPendingModal}
+                    onAcceptReschedule={isManagedKid ? undefined : acceptRescheduledSession}
+                    onCancelPending={isManagedKid ? undefined : setCancelPendingModal}
                     busySessionId={actionSessionId}
                     submittingRsvp={submittingRsvp}
                     hasUnreadChat={unreadChatSessionIds.has(String(s._id))}
@@ -2242,12 +2548,13 @@ export default function StudentDashboard() {
                   <SessionCard
                     key={s._id}
                     session={s}
+                    isManagedKid={isManagedKid}
                     onReview={openReview}
                     hasReviewed={hasReviewed(s._id, s)}
                     onChat={openSessionChat}
                     onRsvp={(sess, rsvpSt) => rsvpSt === 'excused' ? setStudentExcuseModal(sess) : handleStudentRsvp(sess._id, 'confirmed')}
-                    onAcceptReschedule={acceptRescheduledSession}
-                    onCancelPending={setCancelPendingModal}
+                    onAcceptReschedule={isManagedKid ? undefined : acceptRescheduledSession}
+                    onCancelPending={isManagedKid ? undefined : setCancelPendingModal}
                     busySessionId={actionSessionId}
                     submittingRsvp={submittingRsvp}
                     hasUnreadChat={unreadChatSessionIds.has(String(s._id))}
@@ -2270,12 +2577,12 @@ export default function StudentDashboard() {
                 ) : homework.length === 0 ? (
                   <EmptyState icon={FileText} title={hwT.empty || 'No assignments currently'} />
                 ) : homework.map((hw) => {
-                  const hwSt = getHwStatus(hw.status, sd);
+                  const hwSt = getHwStatus(hw.status, sd, isRTL);
                   const isUploadingThis = uploadingHwId === hw._id;
                   const isDeletingThis = deletingHwId === hw._id;
                   return (
-                    <div key={hw._id} className="border border-[var(--wn-border)] bg-[var(--wn-surface)] rounded-lg p-4 flex flex-wrap justify-between items-start gap-3">
-                      <div className="min-w-0 flex-1">
+                    <div key={hw._id} className="border border-[var(--wn-border)] bg-[var(--wn-surface)] rounded-lg p-4 flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
+                      <div className="min-w-0 flex-1 w-full">
                         <div className="flex flex-wrap items-center gap-2">
                           <FileText size={16} className="text-[var(--wn-link)] shrink-0" aria-hidden="true" />
                           <h3 className="font-bold text-[var(--wn-text-primary)]">{hw.title}</h3>
@@ -2297,11 +2604,39 @@ export default function StudentDashboard() {
                           </div>
                         )}
                         {hw.hasTeacherFeedbackAudio && (
-                          <StudentVoiceFeedbackPlayer
-                            taskId={hw._id}
-                            duration={hw.teacherFeedbackDuration}
-                            locale={locale}
-                          />
+                          <div className="mt-2 space-y-1.5">
+                            <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--wn-border-strong)] bg-[var(--wn-gold-soft)] px-3 py-1 text-xs font-bold text-[var(--wn-text-gold)]">
+                              {isRTL
+                                ? '🎧 الشيخ أرسل لك تشجيعاً صوتياً!'
+                                : '🎧 Your tutor sent you a voice encouragement!'}
+                            </span>
+                            <StudentVoiceFeedbackPlayer
+                              taskId={hw._id}
+                              duration={hw.teacherFeedbackDuration}
+                              locale={locale}
+                            />
+                          </div>
+                        )}
+                        {['submitted', 'done', 'approved'].includes(hw.status) && (hw.isTask || hw.submissionId) && (
+                          <div className="mt-2">
+                            {submittedHwPreviewUrls[hw._id] ? (
+                              <audio src={submittedHwPreviewUrls[hw._id]} controls preload="metadata" className="w-full h-9" />
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={loadingSubmittedHwId === hw._id}
+                                onClick={() => loadStudentSubmittedAudio(hw)}
+                                className="min-h-[44px] inline-flex items-center gap-1.5 rounded-lg border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] px-3 py-1.5 text-xs font-bold text-[var(--wn-heading)] hover:bg-[var(--wn-emerald-soft)] transition disabled:opacity-55"
+                              >
+                                {loadingSubmittedHwId === hw._id ? (
+                                  <Loader2 size={14} className="animate-spin" aria-hidden="true" />
+                                ) : (
+                                  <Headphones size={14} aria-hidden="true" />
+                                )}
+                                <span>{isRTL ? 'سماع تسجيلي المُرسل' : 'Listen to my recording'}</span>
+                              </button>
+                            )}
+                          </div>
                         )}
                         {hw.dueDate && (
                           <p className="text-xs text-[var(--wn-text-tertiary)] mt-1">
@@ -2311,27 +2646,29 @@ export default function StudentDashboard() {
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
                         <span className={`text-xs px-2.5 py-1 rounded font-semibold ${hwSt.cls}`}>{hwSt.label}</span>
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            const promptText = locale === 'ar'
-                              ? `السلام عليكم يا شيخنا، لدي استفسار بخصوص واجب: «${hw.title}»`
-                              : `Assalamu Alaikum Ustadh, I have a question regarding homework: "${hw.title}"`;
-                            setMessengerDraftPrompt(promptText);
-                            if (hw.teacherId || hw.teacher?._id) {
-                              const r = await api.post('/api/chat/conversations/open', {
-                                type: 'direct',
-                                teacherId: hw.teacherId || hw.teacher?._id,
-                              }, { auth: true }).catch(() => null);
-                              if (r?.conversationId) setMessengerTargetId(r.conversationId);
-                            }
-                            setTab('messages');
-                          }}
-                          className="min-h-[44px] inline-flex items-center gap-1.5 text-xs px-3 py-2 rounded-lg border border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)] text-[var(--wn-badge-emerald-text)] font-semibold cursor-pointer"
-                        >
-                          <MessageCircle size={13} aria-hidden="true" />
-                          <span>{locale === 'ar' ? 'اسأل معلمك' : 'Ask Tutor'}</span>
-                        </button>
+                        {!isManagedKid && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const promptText = locale === 'ar'
+                                ? `السلام عليكم يا شيخنا، لدي استفسار بخصوص واجب: «${hw.title}»`
+                                : `Assalamu Alaikum Ustadh, I have a question regarding homework: "${hw.title}"`;
+                              setMessengerDraftPrompt(promptText);
+                              if (hw.teacherId || hw.teacher?._id) {
+                                const r = await api.post('/api/chat/conversations/open', {
+                                  type: 'direct',
+                                  teacherId: hw.teacherId || hw.teacher?._id,
+                                }, { auth: true }).catch(() => null);
+                                if (r?.conversationId) setMessengerTargetId(r.conversationId);
+                              }
+                              setTab('messages');
+                            }}
+                            className="min-h-[44px] inline-flex items-center gap-1.5 text-xs px-3 py-2 rounded-lg border border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)] text-[var(--wn-badge-emerald-text)] font-semibold cursor-pointer"
+                          >
+                            <MessageCircle size={13} aria-hidden="true" />
+                            <span>{locale === 'ar' ? 'اسأل معلمك' : 'Ask Tutor'}</span>
+                          </button>
+                        )}
                         {hw.status === 'submitted' && (
                           <button
                             type="button"
@@ -2343,7 +2680,7 @@ export default function StudentDashboard() {
                             <span>{hwT.replaceSubmission || 'Replace submission'}</span>
                           </button>
                         )}
-                        {hw.status === 'pending' && (
+                        {['pending', 'revision_requested', 'needs_revision'].includes(hw.status) && (
                           <div className="flex flex-wrap items-center gap-2">
                             <button
                               type="button"
@@ -2357,27 +2694,31 @@ export default function StudentDashboard() {
                               <Mic size={14} className="text-[var(--wn-gold)]" aria-hidden="true" />
                               <span>{hwT.recordAudio || 'Record Audio'}</span>
                             </button>
-                            <input
-                              type="file"
-                              accept="audio/*,application/pdf,image/jpeg,image/png,image/webp"
-                              className="hidden"
-                              id={`hw-${hw._id}`}
-                              disabled={Boolean(uploadingHwId)}
-                              onChange={(e) => {
-                                const file = e.target.files?.[0];
-                                e.target.value = '';
-                                if (file) submitHomework(hw._id, file, hw.sessionId);
-                              }}
-                            />
-                            <label
-                              htmlFor={`hw-${hw._id}`}
-                              className={`min-h-[44px] inline-flex items-center gap-1.5 text-xs px-3.5 py-2 border border-[var(--wn-border)] bg-[var(--wn-surface)] text-[var(--wn-text-primary)] hover:bg-[var(--wn-surface-soft)] rounded-lg font-semibold ${
-                                isUploadingThis || uploadingHwId ? 'pointer-events-none opacity-55' : 'cursor-pointer'
-                              }`}
-                            >
-                              {isUploadingThis ? <Loader2 size={13} className="animate-spin" aria-hidden="true" /> : <Upload size={13} aria-hidden="true" />}
-                              <span>{isUploadingThis ? (hwT.uploadProgress || common.uploading || 'Uploading…') : (hwT.uploadFile || 'Upload File')}</span>
-                            </label>
+                            {!isManagedKid && (
+                              <>
+                                <input
+                                  type="file"
+                                  accept="audio/*,application/pdf,image/jpeg,image/png,image/webp"
+                                  className="hidden"
+                                  id={`hw-${hw._id}`}
+                                  disabled={Boolean(uploadingHwId)}
+                                  onChange={(e) => {
+                                    const file = e.target.files?.[0];
+                                    e.target.value = '';
+                                    if (file) submitHomework(hw._id, file, hw.sessionId);
+                                  }}
+                                />
+                                <label
+                                  htmlFor={`hw-${hw._id}`}
+                                  className={`min-h-[44px] inline-flex items-center gap-1.5 text-xs px-3.5 py-2 border border-[var(--wn-border)] bg-[var(--wn-surface)] text-[var(--wn-text-primary)] hover:bg-[var(--wn-surface-soft)] rounded-lg font-semibold ${
+                                    isUploadingThis || uploadingHwId ? 'pointer-events-none opacity-55' : 'cursor-pointer'
+                                  }`}
+                                >
+                                  {isUploadingThis ? <Loader2 size={13} className="animate-spin" aria-hidden="true" /> : <Upload size={13} aria-hidden="true" />}
+                                  <span>{isUploadingThis ? (hwT.uploadProgress || common.uploading || 'Uploading…') : (hwT.uploadFile || 'Upload File')}</span>
+                                </label>
+                              </>
+                            )}
                           </div>
                         )}
                       </div>
@@ -2414,11 +2755,11 @@ export default function StudentDashboard() {
                   <EmptyState
                     icon={Award}
                     title={certT.empty || 'No certificates yet'}
-                    action={
+                    action={!isManagedKid ? (
                       <RouterLink to={lp('/courses')} className="btn-primary min-h-[44px] inline-flex items-center text-sm">
                         {certT.startCourse || 'Start a Course'}
                       </RouterLink>
-                    }
+                    ) : undefined}
                   />
                 ) : certificates.map((c) => (
                   <div key={c._id} className="border border-[var(--wn-border)] bg-[var(--wn-surface)] rounded-lg p-4 flex flex-wrap justify-between items-center gap-3">
@@ -2483,12 +2824,14 @@ export default function StudentDashboard() {
                   <p className="text-sm text-[var(--wn-text-primary)] mt-1">
                     {achT.streakLabel || 'Streak'} {gameStats?.streaks?.current || 0} {achT.daysUnit || 'days'}
                   </p>
-                  <Link
-                    to={lp('/leaderboard')}
-                    className="inline-flex min-h-[44px] items-center mt-2 px-3 text-sm text-[var(--wn-link)] font-bold hover:underline"
-                  >
-                    🏆 {achT.leaderboardLink || 'Leaderboard'}
-                  </Link>
+                  {!isManagedKid && (
+                    <Link
+                      to={lp('/leaderboard')}
+                      className="inline-flex min-h-[44px] items-center mt-2 px-3 text-sm text-[var(--wn-link)] font-bold hover:underline"
+                    >
+                      🏆 {achT.leaderboardLink || 'Leaderboard'}
+                    </Link>
+                  )}
                 </div>
                 <h3 className="font-bold text-sm text-[var(--wn-heading)]">{achT.badgesTitle || 'Badges'}</h3>
                 {(badges.unlocked || []).length === 0 ? (
@@ -2518,12 +2861,13 @@ export default function StudentDashboard() {
                         {achT.contestDesc || 'Motivating prizes and recognition for top learners in memorization and recitation.'}
                       </p>
                     </div>
-                    <Link
-                      to={lp('/programs/kids')}
-                      className="shrink-0 min-h-[44px] inline-flex items-center px-5 py-2.5 rounded-xl font-bold text-xs bg-[var(--wn-emerald)] hover:bg-[var(--wn-emerald-hover)] text-[var(--wn-text-inverse)] shadow-md transition"
+                    <button
+                      type="button"
+                      onClick={() => setShowContestModal(true)}
+                      className="shrink-0 min-h-[44px] inline-flex items-center px-5 py-2.5 rounded-xl font-bold text-xs bg-[var(--wn-emerald)] hover:bg-[var(--wn-emerald-hover)] text-[var(--wn-text-inverse)] shadow-md transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wn-focus)]"
                     >
                       {achT.contestCta || 'View Contest & Register'}
-                    </Link>
+                    </button>
                   </div>
                 </div>
               </div>
@@ -2672,6 +3016,7 @@ export default function StudentDashboard() {
             {tab === 'evaluations' && (
               <div className="space-y-4">
                 <p className="text-sm text-[var(--wn-text-secondary)]">{evT.subtitle || 'Tutor evaluations of your session performance'}</p>
+                <MushafKhatmahBoardCard locale={locale} />
                 {evaluations.length > 0 && (
                   <QuranProgressSummary evaluations={evaluations} locale={locale} variant="student" />
                 )}
@@ -2718,7 +3063,7 @@ export default function StudentDashboard() {
                           >
                             {evT.shareWhatsApp || 'Share on WhatsApp'}
                           </button>
-                          {!hasReviewed(s._id) && (
+                          {!isManagedKid && !hasReviewed(s._id) && (
                             <button
                               type="button"
                               onClick={() => openReview(s)}
@@ -2799,13 +3144,29 @@ export default function StudentDashboard() {
         </>
       )}
 
-      {tab !== 'support' && (
+      {tab !== 'support' && !isManagedKid && (
         <div className="mt-6">
           <SupportLauncher onOpen={() => setTab('support')} />
         </div>
       )}
 
-      {chatSession && (
+      {isManagedKid && (
+        <KidParentGateModal
+          isOpen={showParentGate}
+          onClose={() => setShowParentGate(false)}
+          isRTL={isRTL}
+          onReturnToGuardian={() => {
+            setShowParentGate(false);
+            return logout(localizedPath('/login', locale));
+          }}
+          onSwitchChild={() => {
+            setShowParentGate(false);
+            return logout(localizedPath('/login?mode=child', locale));
+          }}
+        />
+      )}
+
+      {chatSession && !isManagedKid && (
         <SessionChatModal
           session={chatSession}
           locale={locale}
@@ -2820,7 +3181,7 @@ export default function StudentDashboard() {
       )}
 
       <Modal
-        isOpen={Boolean(reviewModal)}
+        isOpen={Boolean(reviewModal) && !isManagedKid}
         disableClose={submittingReview}
         title={`${modT.reviewTitle || 'Rate Session & Tutor'} — ${reviewModal?.teacher?.personalInfo?.fullName || reviewModal?.teacher?.user?.name || reviewModal?.circle?.name || scT.tutorFallback || ''}`}
         onClose={() => { if (!submittingReview) setReviewModal(null); }}
@@ -2903,10 +3264,28 @@ export default function StudentDashboard() {
             <div className="rounded-xl border border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)] p-3 text-sm text-[var(--wn-text-primary)]">
               {t?.student?.booking?.loadingSlots || 'Loading booking slots…'}
             </div>
-          ) : bookAvailability.configured ? (
+          ) : bookAvailability.configured ? (() => {
+            const bookPolicy = getBookingPolicySummary(bookAvailability, bookModal, locale);
+            if (bookAvailableDates.length === 0) {
+              return (
+                <div className="rounded-xl border border-[var(--wn-border-strong)] bg-[var(--wn-gold-soft)] p-3 text-xs font-semibold text-[var(--wn-text-primary)]">
+                  {bookPolicy.noSlotsMessage || (locale === 'ar' ? 'لا توجد مواعيد متاحة لدى المعلم حالياً.' : 'No open slots available right now.')}
+                </div>
+              );
+            }
+            return (
             <>
-              <div className="rounded-xl border border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)] p-3 text-xs text-[var(--wn-text-primary)]">
-                {t?.student?.booking?.availabilityFromSchedule || 'These slots come directly from the tutor schedule.'} ({bookingTimezone})
+              <div className="rounded-xl border border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)] p-3 text-xs text-[var(--wn-text-primary)] space-y-1">
+                <div>{t?.student?.booking?.availabilityFromSchedule || 'These slots come directly from the tutor schedule.'} ({bookingTimezone})</div>
+                {bookPolicy.policyHints.length > 0 && (
+                  <div className="flex flex-wrap gap-1 pt-0.5">
+                    {bookPolicy.policyHints.map((hint) => (
+                      <span key={hint} className="inline-flex items-center rounded-full bg-[var(--wn-surface)] px-2 py-0.5 text-[11px] font-bold text-[var(--wn-text-secondary)]">
+                        {hint}
+                      </span>
+                    ))}
+                  </div>
+                )}
               </div>
               <div>
                 <label htmlFor="book-modal-date" className="block text-xs font-bold text-[var(--wn-text-secondary)] mb-1">
@@ -2968,7 +3347,8 @@ export default function StudentDashboard() {
                 </select>
               </div>
             </>
-          ) : (
+            );
+          })() : (
             <>
               <div className="rounded-xl border border-[var(--wn-border-strong)] bg-[var(--wn-gold-soft)] p-3 text-xs text-[var(--wn-text-primary)]">
                 {t?.student?.booking?.availabilityPending || 'The tutor has not configured availability yet.'}
@@ -3270,12 +3650,66 @@ export default function StudentDashboard() {
           </div>
         </div>
       </Modal>
+      <Modal
+        isOpen={showContestModal}
+        title={achT.contestTitle || (isRTL ? 'مسابقة البراعم الكبرى ولوحة الشرف' : 'Little Champions Hall of Fame & Grand Prizes')}
+        onClose={() => setShowContestModal(false)}
+        maxWidth="460px"
+      >
+        <div className="space-y-4">
+          <div className="rounded-xl border border-[var(--wn-border-strong)] bg-[var(--wn-gold-soft)] p-4 space-y-2">
+            <p className="text-xs font-bold text-[var(--wn-text-gold)]">
+              {achT.contestBadge || (isRTL ? 'مسابقة البراعم نصف السنوية' : 'Semi-Annual Kids Contest')}
+            </p>
+            <p className="text-sm leading-6 text-[var(--wn-text-primary)]">
+              {achT.contestDesc || (isRTL
+                ? 'جوائز تحفيزية وشهادات تقدير وتكريم لأبطال الحفظ والتلاوة في أكاديمية وَحْيٌ وَنَمَاء.'
+                : 'Motivating prizes, certificates, and recognition for top learners in memorization and recitation.')}
+            </p>
+          </div>
+          {isManagedKid ? (
+            <p className="rounded-xl border border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)] p-3.5 text-sm font-bold text-[var(--wn-badge-emerald-text)] leading-6">
+              {isRTL
+                ? '🌟 يا بطل القرآن! اطلب من والدك أو والدتك تأكيد تسجيلك في مسابقة البراعم القادمة من لوحة الأسرة، واستمر الآن في جمع النجوم!'
+                : '🌟 Quran Champion! Ask your parent or guardian to register you for the next contest from the family dashboard, and keep collecting stars!'}
+            </p>
+          ) : (
+            <p className="text-xs leading-6 text-[var(--wn-text-secondary)]">
+              {isRTL
+                ? 'يمكنك الاستفسار عن مواعيد الدورة القادمة وشروط الاشتراك مباشرة عبر الدعم أو معلم الحلقة.'
+                : 'Reach out to academy support or your tutor for the upcoming contest schedule and eligibility details.'}
+            </p>
+          )}
+          <div className="flex flex-wrap justify-end gap-2">
+            {!isManagedKid && (
+              <button
+                type="button"
+                onClick={() => {
+                  setShowContestModal(false);
+                  setTab('support');
+                }}
+                className="min-h-[44px] px-4 py-2 rounded-xl bg-[var(--wn-emerald)] hover:bg-[var(--wn-emerald-hover)] text-[var(--wn-text-inverse)] text-sm font-bold"
+              >
+                {ov.contactSupport || (isRTL ? 'تواصل مع الدعم' : 'Contact Support')}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setShowContestModal(false)}
+              className="min-h-[44px] px-4 py-2 rounded-xl border border-[var(--wn-border)] text-sm font-semibold text-[var(--wn-text-secondary)]"
+            >
+              {common.close || (isRTL ? 'إغلاق' : 'Close')}
+            </button>
+          </div>
+        </div>
+      </Modal>
     </DashboardLayout>
   );
 }
 
 function SessionCard({
   session,
+  isManagedKid = false,
   onReview,
   hasReviewed,
   onChat,
@@ -3291,7 +3725,7 @@ function SessionCard({
     (entry) => String(entry.student?._id || entry.student || '') === String(currentUserId || '')
   );
   const studentRsvpStatus = studentAttendanceEntry?.status || '';
-  const { locale, t } = useI18n();
+  const { locale, isRTL, t } = useI18n();
   const sd = t?.student?.dashboard || {};
   const scT = sd.sessionCard || {};
   const intlLocale = resolveIntlLocale(locale);
@@ -3324,11 +3758,11 @@ function SessionCard({
   const canJoin = Boolean((session.meetingLink || session.roomId || session._id) && session.status === 'accepted' && (session.lifecycle?.joinOpen ?? joinWindow?.within));
   const statusText = acceptedExpired
     ? (scT.joinWindowEnded || 'Join window ended — awaiting report')
-    : getStatusLabel(session.status, sd);
+    : getStatusLabel(session.status, sd, isRTL);
 
   return (
-    <div className="border border-[var(--wn-border)] bg-[var(--wn-surface)] rounded-lg p-4 flex flex-wrap justify-between items-start gap-3">
-      <div className="min-w-0 flex-1">
+    <div className="border border-[var(--wn-border)] bg-[var(--wn-surface)] rounded-lg p-4 flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
+      <div className="min-w-0 flex-1 w-full">
         <div className="flex flex-wrap items-center gap-2">
           <h3 className="font-bold text-[var(--wn-text-primary)]">{isGroup ? (session.circle?.name || teacherName) : teacherName}</h3>
           <span className="text-xs bg-[var(--wn-surface-soft)] border border-[var(--wn-border)] text-[var(--wn-text-secondary)] px-2 py-0.5 rounded">
@@ -3339,13 +3773,14 @@ function SessionCard({
                 : (scT.regularBadge || 'Regular')}
           </span>
         </div>
-        <p className="text-sm text-[var(--wn-text-secondary)] flex items-center gap-1 mt-1">
-          <Clock size={14} aria-hidden="true" /> {formatSessionDateTime(session, intlLocale, { dateStyle: 'medium', timeStyle: 'short' })} — {durationLabel} · {sessionTimeZone(session)}
+        <p className="text-sm text-[var(--wn-text-secondary)] flex flex-wrap items-center gap-1 mt-1">
+          <Clock size={14} className="shrink-0" aria-hidden="true" /> {formatSessionDateTime(session, intlLocale, { dateStyle: 'medium', timeStyle: 'short' })} — {durationLabel}
+          {!isManagedKid && ` · ${sessionTimeZone(session)}`}
         </p>
         <span className={`text-xs px-2 py-0.5 rounded mt-1 inline-block font-semibold ${
-          session.status === 'accepted'
+          ['accepted', 'confirmed'].includes(session.status)
             ? 'bg-[var(--wn-emerald-soft)] text-[var(--wn-badge-emerald-text)]'
-            : session.status === 'pending'
+            : ['pending', 'reschedule_requested'].includes(session.status)
               ? 'bg-[var(--wn-gold-soft)] text-[var(--wn-text-gold)]'
               : session.status === 'completed'
                 ? 'bg-[var(--wn-mint-soft)] text-[var(--wn-teal-dark)]'
@@ -3358,38 +3793,57 @@ function SessionCard({
             <p className="font-bold">
               {scT.rescheduledNotice || 'Your tutor proposed this new time for your session'}
             </p>
-            <p className="text-[var(--wn-text-secondary)]">
-              {scT.previousTime || 'Previous time:'}{' '}
-              {new Date(session.rescheduledFrom).toLocaleString(intlLocale, { dateStyle: 'medium', timeStyle: 'short' })}
-            </p>
-            <div className="flex flex-wrap gap-2">
-              {onAcceptReschedule && (
-                <button
-                  type="button"
-                  disabled={isBusy}
-                  onClick={() => onAcceptReschedule(session)}
-                  className="min-h-[44px] px-3.5 py-2 rounded-lg bg-[var(--wn-emerald)] hover:bg-[var(--wn-emerald-hover)] text-[var(--wn-text-inverse)] font-bold disabled:opacity-50"
-                >
-                  {isBusy ? (scT.confirming || 'Confirming…') : (scT.acceptNewTime || 'Accept new time')}
-                </button>
-              )}
-              {onCancelPending && (
-                <button
-                  type="button"
-                  disabled={isBusy}
-                  onClick={() => onCancelPending(session)}
-                  className="min-h-[44px] px-3.5 py-2 rounded-lg border border-[var(--wn-danger)] bg-[var(--wn-surface)] text-[var(--wn-text-danger)] hover:bg-[var(--wn-danger-soft)] font-semibold disabled:opacity-50"
-                >
-                  {scT.cancelRequest || 'Cancel request'}
-                </button>
-              )}
-            </div>
+            {(() => {
+              const prevRaw = typeof session.rescheduledFrom === 'object'
+                ? session.rescheduledFrom?.scheduledAt
+                : session.rescheduledFrom;
+              const prevDate = prevRaw && typeof prevRaw === 'string' && !/^[a-f\d]{24}$/i.test(prevRaw)
+                ? new Date(prevRaw)
+                : (prevRaw instanceof Date ? prevRaw : null);
+              if (!prevDate || Number.isNaN(prevDate.getTime())) return null;
+              return (
+                <p className="text-[var(--wn-text-secondary)]">
+                  {scT.previousTime || 'Previous time:'}{' '}
+                  {prevDate.toLocaleString(intlLocale, { dateStyle: 'medium', timeStyle: 'short' })}
+                </p>
+              );
+            })()}
+            {isManagedKid ? (
+              <p className="font-semibold text-[var(--wn-text-gold)]">
+                {locale === 'ar'
+                  ? 'سيقوم ولي أمرك بمراجعة وتأكيد الموعد الجديد مع المعلم.'
+                  : 'Your parent will review and confirm the new time with your tutor.'}
+              </p>
+            ) : (
+              <div className="flex flex-wrap gap-2">
+                {onAcceptReschedule && (
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => onAcceptReschedule(session)}
+                    className="min-h-[44px] px-3.5 py-2 rounded-lg bg-[var(--wn-emerald)] hover:bg-[var(--wn-emerald-hover)] text-[var(--wn-text-inverse)] font-bold disabled:opacity-50"
+                  >
+                    {isBusy ? (scT.confirming || 'Confirming…') : (scT.acceptNewTime || 'Accept new time')}
+                  </button>
+                )}
+                {onCancelPending && (
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => onCancelPending(session)}
+                    className="min-h-[44px] px-3.5 py-2 rounded-lg border border-[var(--wn-danger)] bg-[var(--wn-surface)] text-[var(--wn-text-danger)] hover:bg-[var(--wn-danger-soft)] font-semibold disabled:opacity-50"
+                  >
+                    {scT.cancelRequest || 'Cancel request'}
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         )}
         {session.status === 'pending' && !session.rescheduledFrom && (
           <div className="mt-1.5 flex flex-wrap items-center gap-2">
             <p className="text-xs text-[var(--wn-text-gold)]">{scT.awaitingTutor || 'Awaiting tutor approval'}</p>
-            {onCancelPending && (
+            {!isManagedKid && onCancelPending && (
               <button
                 type="button"
                 disabled={isBusy}
@@ -3430,12 +3884,14 @@ function SessionCard({
                 {scT.externalFallback || 'External fallback link'}
               </a>
             ) : null}
-            <Link
-              to={localizedPath(`/meeting/${session._id}`, locale)}
-              className="min-h-[44px] inline-flex items-center gap-1 px-2 text-sm text-[var(--wn-link)] font-semibold hover:underline"
-            >
-              🌐 {scT.withTranslation || 'With Translation'}
-            </Link>
+            {!isManagedKid && (
+              <Link
+                to={localizedPath(`/meeting/${session._id}`, locale)}
+                className="min-h-[44px] inline-flex items-center gap-1 px-2 text-sm text-[var(--wn-link)] font-semibold hover:underline"
+              >
+                🌐 {scT.withTranslation || 'With Translation'}
+              </Link>
+            )}
           </div>
         )}
       </div>
@@ -3456,7 +3912,7 @@ function SessionCard({
                 {scT.confirmAttendance || 'Confirm Attendance'}
               </button>
             )}
-            {studentRsvpStatus === 'excused' ? (
+            {!isManagedKid && (studentRsvpStatus === 'excused' ? (
               <span className="min-h-[44px] inline-flex items-center px-3 py-1.5 rounded-lg bg-[var(--wn-gold-soft)] text-[var(--wn-text-gold)] border border-[var(--wn-border-strong)] text-xs font-bold">
                 {scT.excused || 'Excused'}
               </span>
@@ -3469,10 +3925,10 @@ function SessionCard({
               >
                 {scT.advanceExcuse || 'Advance Excuse'}
               </button>
-            )}
+            ))}
           </div>
         )}
-        {!['rejected', 'cancelled'].includes(session.status) && (
+        {!isManagedKid && !['rejected', 'cancelled'].includes(session.status) && (
           <button
             type="button"
             onClick={() => onChat?.(session)}
@@ -3484,7 +3940,7 @@ function SessionCard({
             ) : null}
           </button>
         )}
-        {session.status === 'completed' && !hasReviewed && (
+        {!isManagedKid && session.status === 'completed' && !hasReviewed && (
           <button
             type="button"
             onClick={() => onReview(session)}

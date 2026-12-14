@@ -190,6 +190,11 @@ export default function CertificateView() {
   const score = certificate.metadata?.score;
   const certCode = certificate.certificateId || certificateId;
   const intlLocale = resolveIntlLocale(locale);
+  const isQuranCert = certificate.kind === 'quran_juz' || certificate.kind === 'quran_khatmah';
+  const isKhatmahCert = certificate.kind === 'quran_khatmah';
+  const teacherName = certificate.quranMilestone?.teacherName || certificate.metadata?.instructor?.name || '';
+  const milestoneNotes = certificate.quranMilestone?.notes || '';
+  const milestoneRange = certificate.quranMilestone?.surahRange || '';
 
   return (
     <>
@@ -250,10 +255,20 @@ export default function CertificateView() {
             <header className="wn-certificate__head">
               <div className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-[var(--wn-gold)] mb-2">
                 <Sparkles size={14} aria-hidden="true" />
-                {t.lms?.certificate?.eyebrow || 'CERTIFIED COMPLETION DOCUMENT'}
+                {isQuranCert
+                  ? (isKhatmahCert
+                      ? (isRTL ? 'شهادة ختم القرآن الكريم المعتمدة' : 'CERTIFIED FULL QURAN KHATMAH')
+                      : (isRTL ? 'شهادة إتقان قرآني معتمدة' : 'CERTIFIED QURAN MASTERY'))
+                  : (t.lms?.certificate?.eyebrow || 'CERTIFIED COMPLETION DOCUMENT')}
               </div>
               <Award size={52} className="mx-auto mt-2 text-[var(--wn-gold)]" aria-hidden="true" />
-              <h1 className="mt-2">{t.lms?.certificate?.heading || 'Certificate of Completion'}</h1>
+              <h1 className="mt-2">
+                {isQuranCert
+                  ? (isKhatmahCert
+                      ? (isRTL ? 'شهادة إتمام ختم القرآن الكريم' : 'Certificate of Full Quran Khatmah')
+                      : (isRTL ? 'شهادة إتقان وإجازة قرآنية' : 'Certificate of Quran Mastery'))
+                  : (t.lms?.certificate?.heading || 'Certificate of Completion')}
+              </h1>
               <p>{t.lms?.certificate?.academySubtitle || 'Wahy Wa Namaa Academy for Quran & Islamic Studies'}</p>
             </header>
 
@@ -263,9 +278,19 @@ export default function CertificateView() {
               </p>
               <h2 className="wn-certificate__name">{studentName}</h2>
               <p className="text-sm text-[var(--wn-text-secondary)]">
-                {t.lms?.certificate?.completedProgram || 'has successfully completed the recorded program'}
+                {isQuranCert
+                  ? (isRTL ? 'قد أتمّ بإتقان وتميّز ومراجعة معتمدة' : 'has achieved verified mastery in')
+                  : (t.lms?.certificate?.completedProgram || 'has successfully completed the recorded program')}
               </p>
               <h3 className="wn-certificate__course mt-2">{courseTitle}</h3>
+              {milestoneRange ? (
+                <p className="mt-1 text-xs font-semibold text-[var(--wn-emerald)]">{milestoneRange}</p>
+              ) : null}
+              {milestoneNotes ? (
+                <p className="mt-2 max-w-xl mx-auto text-xs leading-relaxed text-[var(--wn-text-secondary)]">
+                  {milestoneNotes}
+                </p>
+              ) : null}
 
               <div className="wn-certificate__meta">
                 <div>
@@ -283,8 +308,16 @@ export default function CertificateView() {
                 </div>
                 <div>
                   <BookOpen size={19} aria-hidden="true" />
-                  <small>{t.lms?.certificate?.recordedScoreLabel || 'Recorded score'}</small>
-                  <strong>{score != null ? score + '%' : '—'}</strong>
+                  <small>
+                    {isQuranCert && teacherName
+                      ? (isRTL ? 'المعلم المُجيز' : 'Certifying Teacher')
+                      : (t.lms?.certificate?.recordedScoreLabel || 'Recorded score')}
+                  </small>
+                  <strong>
+                    {isQuranCert && teacherName
+                      ? teacherName
+                      : (score != null ? score + '%' : '—')}
+                  </strong>
                 </div>
                 <div>
                   <User size={19} aria-hidden="true" />

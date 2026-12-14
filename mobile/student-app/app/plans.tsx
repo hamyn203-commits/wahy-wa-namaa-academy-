@@ -1,4 +1,4 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useRef, useState } from 'react';
 import {
   Alert,
   Image,
@@ -10,22 +10,88 @@ import {
   Text,
   View,
 } from 'react-native';
-import { useFocusEffect, useRouter } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { CheckCircle2, Clock, CreditCard, ShieldAlert, Sparkles, Users, X } from 'lucide-react-native';
 import { useAuth } from '../src/context/AuthContext';
 import { useI18n } from '../src/i18n/I18nProvider';
 import { api, ApiError } from '../src/lib/api';
 import { SITE_URL } from '../src/lib/config';
+import {
+  getGuardianChildId,
+  getGuardianChildName,
+  getMobileAvatarEmoji,
+} from '../src/lib/childHelpers';
 import { IslamicHero } from '../src/components/IslamicHero';
 import { OnboardingModal } from '../src/components/OnboardingModal';
 import { PrimaryButton } from '../src/components/PrimaryButton';
 import { SkeletonCard } from '../src/components/SkeletonCard';
 import { StateView } from '../src/components/StateView';
-import { colors, fonts, radius, shadows, spacing } from '../src/theme/tokens';
-import { PlanCatalogItem, PlanCatalogResponse, SubscriptionItem } from '../src/types/academy';
+import { colors, fonts, radius, shadows, spacing, TOUCH_MIN } from '../src/theme/tokens';
+import {
+  GuardianChildSummary,
+  GuardianFamilyOverview,
+  PlanCatalogItem,
+  PlanCatalogResponse,
+  SubscriptionItem,
+} from '../src/types/academy';
 
 const DEFAULT_PACKS = [4, 8, 12, 24];
+const OPEN_SUB_STATUSES = new Set([
+  'payment_review',
+  'renewal_queued',
+  'awaiting_placement',
+  'placed',
+  'active',
+  'paused',
+]);
+
+function validateMobileBundle(
+  selected: GuardianChildSummary[],
+  locale: 'ar' | 'en'
+): { valid: boolean; error: string; section: 'men_children' | 'ladies' | null } {
+  if (selected.length < 2) return { valid: false, error: '', section: null };
+  if (selected.length > 3) {
+    return {
+      valid: false,
+      error: locale === 'ar' ? 'الحد الأقصى 3 إخوة في باقة العيلة.' : 'Maximum 3 siblings in a family bundle.',
+      section: null,
+    };
+  }
+  const missingDemo = selected.some((c) => !c.gender || !(Number(c.age ?? c.student?.age) > 0));
+  if (missingDemo) {
+    return {
+      valid: false,
+      error: locale === 'ar' ? 'يرجى استكمال العمر والنوع لكل طفل أولاً.' : 'Complete age and gender for each child first.',
+      section: null,
+    };
+  }
+  const ages = selected.map((c) => Number(c.age ?? c.student?.age));
+  if (ages.some((a) => a < 18) && ages.some((a) => a >= 18)) {
+    return {
+      valid: false,
+      error: locale === 'ar'
+        ? 'لا يمكن خلط قاصر (أقل من 18 سنة) مع بالغ في حلقة واحدة.'
+        : 'Cannot mix minors (under 18) with adults in one circle.',
+      section: null,
+    };
+  }
+  const hasMale = selected.some((c) => c.gender === 'male');
+  const hasFemale = selected.some((c) => c.gender === 'female');
+  if (hasMale && hasFemale) {
+    if (!ages.every((a) => a > 0 && a <= 12)) {
+      return {
+        valid: false,
+        error: locale === 'ar'
+          ? 'دمج الذكور والإناث متاح فقط للأطفال حتى سن 12 عاماً. يرجى اختيار حلقة منفصلة.'
+          : 'Mixed boys & girls circles are only allowed up to age 12. Please book separate circles.',
+        section: null,
+      };
+    }
+    return { valid: true, error: '', section: 'men_children' };
+  }
+  return { valid: true, error: '', section: hasFemale ? 'ladies' : 'men_children' };
+}
 
 const PLAN_HIGHLIGHTS: Record<string, { ar: string[]; en: string[]; popular?: boolean }> = {
   focused: {
@@ -145,35 +211,55 @@ function getPlanAnchorMinor(plan: PlanCatalogItem): number {
 
 export default function PlansScreen() {
   const router = useRouter();
+  const params = useLocalSearchParams<{ studentId?: string; childName?: string; section?: string }>();
   const { user } = useAuth();
   const { locale, isRTL, t } = useI18n();
+  const isGuardian = user?.role === 'guardian';
+  const paramStudentId = String(Array.isArray(params.studentId) ? params.studentId[0] || '' : params.studentId || '').trim();
+  const paramSection = String(Array.isArray(params.section) ? params.section[0] || '' : params.section || '').trim();
 
   const [catalog, setCatalog] = useState<PlanCatalogResponse | null>(null);
   const [subscriptions, setSubscriptions] = useState<SubscriptionItem[]>([]);
+  const [familyChildren, setFamilyChildren] = useState<GuardianChildSummary[]>([]);
+  const [selectedChildId, setSelectedChildId] = useState<string>(paramStudentId);
+  const appliedParamRef = useRef<string>('');
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
 
   // Selected plan checkout sheet state
   const [checkoutPlan, setCheckoutPlan] = useState<PlanCatalogItem | null>(null);
   const [sessionCount, setSessionCount] = useState<number>(12);
+  const [checkoutMode, setCheckoutMode] = useState<'single' | 'bundle'>('single');
+  const [bundleChildIds, setBundleChildIds] = useState<string[]>([]);
   const [submitting, setSubmitting] = useState(false);
 
   // Onboarding modal state
   const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [pendingAfterOnboarding, setPendingAfterOnboarding] = useState<{ plan: PlanCatalogItem; count: number } | null>(null);
 
-  const isFemale = user?.gender === 'female';
+  const selectedChild = isGuardian
+    ? (familyChildren.find((c) => getGuardianChildId(c) === selectedChildId) || familyChildren[0] || null)
+    : null;
+  const selectedChildName = selectedChild
+    ? getGuardianChildName(selectedChild, t.common.student)
+    : String(Array.isArray(params.childName) ? params.childName[0] || '' : params.childName || '').trim();
+  const isFemale = isGuardian
+    ? (selectedChild ? selectedChild.gender === 'female' : paramSection === 'ladies')
+    : (user?.enrollmentSection === 'ladies' || user?.gender === 'female');
   const needsOnboarding = user?.role === 'student' && user?.onboarding?.required === true && user?.onboarding?.completed !== true;
 
   const loadPlans = useCallback(async (isPull = false) => {
     if (isPull) setRefreshing(true);
     else setLoading(true);
     try {
-      const [plansRes, subRes] = await Promise.allSettled([
+      const [plansRes, subRes, familyRes] = await Promise.allSettled([
         api.get<PlanCatalogResponse>('/api/subscriptions/plans'),
         user?.role === 'student'
           ? api.get<{ subscriptions?: SubscriptionItem[] }>('/api/subscriptions/me', { auth: true })
-          : Promise.resolve({ subscriptions: [] }),
+          : Promise.resolve({ subscriptions: [] as SubscriptionItem[] }),
+        isGuardian
+          ? api.get<GuardianFamilyOverview>('/api/guardian/family-overview', { auth: true })
+          : Promise.resolve({ children: [] as GuardianChildSummary[] }),
       ]);
       if (plansRes.status === 'fulfilled') {
         setCatalog(plansRes.value);
@@ -181,11 +267,29 @@ export default function PlansScreen() {
       if (subRes.status === 'fulfilled') {
         setSubscriptions(subRes.value.subscriptions ?? []);
       }
+      if (isGuardian && familyRes.status === 'fulfilled') {
+        const list = familyRes.value.children ?? [];
+        setFamilyChildren(list);
+        setSelectedChildId((current) => {
+          if (
+            paramStudentId
+            && appliedParamRef.current !== paramStudentId
+            && list.some((c) => getGuardianChildId(c) === paramStudentId)
+          ) {
+            appliedParamRef.current = paramStudentId;
+            return paramStudentId;
+          }
+          if (current && list.some((c) => getGuardianChildId(c) === current)) {
+            return current;
+          }
+          return getGuardianChildId(list[0]);
+        });
+      }
     } finally {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [user?.role]);
+  }, [user?.role, isGuardian, paramStudentId]);
 
   useFocusEffect(
     useCallback(() => {
@@ -194,18 +298,34 @@ export default function PlansScreen() {
   );
 
   const openPlanCheckout = (plan: PlanCatalogItem) => {
-    if (user?.role === 'guardian') {
-      Alert.alert(
-        t.brandShort,
-        locale === 'ar'
-          ? 'يمكنك اختيار الباقة لابنك من صفحة إدارة الأبناء أو مراسلة الدعم المباشر.'
-          : 'You can select a plan for your child from Manage Children or Live Support.'
-      );
+    if (isGuardian && !selectedChild) {
+      router.push('/guardian-child');
       return;
     }
     const planPacks = getAllowedPacksForPlan(plan, catalog);
     setSessionCount(planPacks.includes(12) ? 12 : planPacks[0]);
+    const canBundle = isGuardian && plan.key === 'mini' && familyChildren.length >= 2;
+    setCheckoutMode('single');
+    if (canBundle) {
+      const eligibleIds = familyChildren
+        .filter((c) => !OPEN_SUB_STATUSES.has(String(c.subscription?.status || '')))
+        .map((c) => getGuardianChildId(c))
+        .filter(Boolean);
+      const currentId = getGuardianChildId(selectedChild);
+      const initial = currentId && eligibleIds.includes(currentId) ? [currentId] : [];
+      setBundleChildIds(initial);
+    } else {
+      setBundleChildIds([]);
+    }
     setCheckoutPlan(plan);
+  };
+
+  const toggleBundleChild = (cid: string) => {
+    setBundleChildIds((prev) => {
+      if (prev.includes(cid)) return prev.filter((id) => id !== cid);
+      if (prev.length >= 3) return prev;
+      return [...prev, cid];
+    });
   };
 
   const currency = catalog?.currency || 'EGP';
@@ -217,13 +337,64 @@ export default function PlansScreen() {
       setOnboardingOpen(true);
       return;
     }
+    if (isGuardian && !selectedChild) {
+      setCheckoutPlan(null);
+      router.push('/guardian-child');
+      return;
+    }
+
+    const isMiniBundle = isGuardian && plan.key === 'mini' && checkoutMode === 'bundle' && familyChildren.length >= 2;
+    if (isMiniBundle) {
+      const picked = familyChildren.filter((c) => bundleChildIds.includes(getGuardianChildId(c)));
+      const check = validateMobileBundle(picked, locale);
+      if (!check.valid) {
+        Alert.alert(
+          t.brandShort,
+          check.error || (locale === 'ar' ? 'اختر أخوين أو 3 إخوة للمتابعة.' : 'Select 2 or 3 siblings to continue.')
+        );
+        return;
+      }
+      setSubmitting(true);
+      try {
+        const res = await api.post<{ familyBundleId?: string; section?: string }>(
+          '/api/subscriptions/select-family-bundle',
+          { planKey: 'mini', studentIds: bundleChildIds, sessionCount: count },
+          { auth: true }
+        );
+        setCheckoutPlan(null);
+        if (res.familyBundleId) {
+          router.push({
+            pathname: '/manual-payment',
+            params: {
+              bundleId: res.familyBundleId,
+              section: res.section || check.section || 'men_children',
+            },
+          });
+        } else {
+          void loadPlans(true);
+        }
+      } catch (err) {
+        Alert.alert(t.brandShort, err instanceof Error ? err.message : t.home.loadError);
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
 
     setSubmitting(true);
     try {
-      const section = user?.enrollmentSection === 'ladies' || user?.gender === 'female' ? 'ladies' : 'men_children';
+      const targetStudentId = isGuardian ? getGuardianChildId(selectedChild) : '';
+      const section = isGuardian
+        ? (selectedChild?.gender === 'female' ? 'ladies' : 'men_children')
+        : (user?.enrollmentSection === 'ladies' || user?.gender === 'female' ? 'ladies' : 'men_children');
       const res = await api.post<{ subscription?: SubscriptionItem }>(
         '/api/subscriptions/select',
-        { planKey: plan.key, section, sessionCount: count },
+        {
+          planKey: plan.key,
+          section,
+          sessionCount: count,
+          ...(isGuardian && targetStudentId ? { studentId: targetStudentId } : {}),
+        },
         { auth: true }
       );
       setCheckoutPlan(null);
@@ -237,7 +408,7 @@ export default function PlansScreen() {
           pathname: '/manual-payment',
           params: {
             subscriptionId: createdSub._id,
-            planName: planTitle,
+            planName: selectedChildName ? `${planTitle} — ${selectedChildName}` : planTitle,
             sessionCount: String(count),
             totalAmount: totalMajor,
             currency: createdSub.currency || plan.currency || currency,
@@ -269,8 +440,22 @@ export default function PlansScreen() {
   const effectiveCheckoutCount = checkoutPacks.includes(sessionCount) ? sessionCount : (checkoutPacks[0] || 12);
   const checkoutMinor = checkoutPlan ? getPlanMinorForPack(checkoutPlan, effectiveCheckoutCount) : 0;
   const checkoutAnchorMinor = checkoutPlan ? Math.max(checkoutMinor, getPlanAnchorMinor(checkoutPlan)) : 0;
-  const checkoutTotalMinor = checkoutMinor * effectiveCheckoutCount;
-  const checkoutSavedMinor = Math.max(0, (checkoutAnchorMinor - checkoutMinor) * effectiveCheckoutCount);
+  const canToggleBundleInSheet = isGuardian && checkoutPlan?.key === 'mini' && familyChildren.length >= 2;
+  const isBundleActive = canToggleBundleInSheet && checkoutMode === 'bundle';
+  const selectedBundleChildren = isBundleActive
+    ? familyChildren.filter((c) => bundleChildIds.includes(getGuardianChildId(c)))
+    : [];
+  const bundleValidation = isBundleActive
+    ? validateMobileBundle(selectedBundleChildren, locale)
+    : { valid: true, error: '', section: null };
+  const perStudentTotalMinor = checkoutMinor * effectiveCheckoutCount;
+  const checkoutTotalMinor = isBundleActive
+    ? perStudentTotalMinor * selectedBundleChildren.length
+    : perStudentTotalMinor;
+  const checkoutSavedMinor = Math.max(
+    0,
+    (checkoutAnchorMinor - checkoutMinor) * effectiveCheckoutCount * (isBundleActive ? Math.max(1, selectedBundleChildren.length) : 1)
+  );
   const checkoutSavePct = checkoutAnchorMinor > checkoutMinor
     ? Math.round(((checkoutAnchorMinor - checkoutMinor) / checkoutAnchorMinor) * 100)
     : 0;
@@ -296,6 +481,46 @@ export default function PlansScreen() {
         showsVerticalScrollIndicator={false}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => loadPlans(true)} tintColor={colors.emerald} />}
       >
+        {isGuardian ? (
+          familyChildren.length > 0 ? (
+            <View style={styles.guardianChildCard}>
+              <Text style={[styles.guardianChildHeading, { textAlign: align }]}>
+                {locale === 'ar' ? 'اختر الابن المطلوب الاشتراك له:' : 'Select child to subscribe:'}
+              </Text>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.guardianChildRow}>
+                {familyChildren.map((child) => {
+                  const cid = getGuardianChildId(child);
+                  const active = cid === getGuardianChildId(selectedChild);
+                  return (
+                    <Pressable
+                      key={cid}
+                      onPress={() => setSelectedChildId(cid)}
+                      style={[styles.childChip, active && styles.childChipActive]}
+                      accessibilityRole="radio"
+                      accessibilityState={{ selected: active }}
+                    >
+                      <Text style={[styles.childChipText, active && styles.childChipTextActive]}>
+                        {getMobileAvatarEmoji(child.avatarPreset, '⭐')} {getGuardianChildName(child, t.common.student)}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+            </View>
+          ) : !loading ? (
+            <View style={styles.onboardingCard}>
+              <Text style={[styles.onboardingTitle, { textAlign: align }]}>
+                {locale === 'ar' ? 'أضف طفلك أولاً لاختيار باقة له' : 'Add a child first to choose a plan'}
+              </Text>
+              <PrimaryButton
+                label={locale === 'ar' ? 'إضافة طفل الآن' : 'Add Child Now'}
+                variant="gold"
+                onPress={() => router.push('/guardian-child')}
+              />
+            </View>
+          ) : null
+        ) : null}
+
         {needsOnboarding ? (
           <View style={styles.onboardingCard}>
             <View style={[styles.headRow, { flexDirection: rowDir }]}>
@@ -506,12 +731,14 @@ export default function PlansScreen() {
       >
         <View style={styles.modalBackdrop}>
           <View style={styles.modalSheet}>
+            <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ gap: spacing.md }}>
             <View style={[styles.modalHeader, { flexDirection: rowDir }]}>
               <View style={{ flex: 1 }}>
                 <Text style={[styles.modalTitle, { textAlign: align }]}>
                   {checkoutPlan
                     ? (locale === 'ar' ? checkoutPlan.name?.ar || checkoutPlan.key : checkoutPlan.name?.en || checkoutPlan.key)
                     : ''}
+                  {isGuardian && !isBundleActive && selectedChildName ? ` • ${selectedChildName}` : ''}
                 </Text>
                 <Text style={[styles.modalSub, { textAlign: align }]}>
                   {locale === 'ar'
@@ -523,6 +750,73 @@ export default function PlansScreen() {
                 <X size={20} color={colors.textSecondary} />
               </Pressable>
             </View>
+
+            {canToggleBundleInSheet ? (
+              <View style={styles.bundleBlock}>
+                <View style={[styles.modeToggleRow, { flexDirection: rowDir }]}>
+                  <Pressable
+                    onPress={() => setCheckoutMode('single')}
+                    style={[styles.modeToggleBtn, checkoutMode === 'single' && styles.modeToggleBtnActive]}
+                    accessibilityRole="tab"
+                    accessibilityState={{ selected: checkoutMode === 'single' }}
+                  >
+                    <Text style={[styles.modeToggleText, checkoutMode === 'single' && styles.modeToggleTextActive]}>
+                      {locale === 'ar' ? 'طالب واحد' : 'Single Student'}
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => setCheckoutMode('bundle')}
+                    style={[styles.modeToggleBtn, checkoutMode === 'bundle' && styles.modeToggleBtnActive]}
+                    accessibilityRole="tab"
+                    accessibilityState={{ selected: checkoutMode === 'bundle' }}
+                  >
+                    <Text style={[styles.modeToggleText, checkoutMode === 'bundle' && styles.modeToggleTextActive]}>
+                      {locale === 'ar' ? 'باقة الإخوة (2–3 معاً)' : 'Siblings Bundle (2–3)'}
+                    </Text>
+                  </Pressable>
+                </View>
+
+                {isBundleActive ? (
+                  <View style={styles.bundlePickWrap}>
+                    <Text style={[styles.packHeading, { textAlign: align }]}>
+                      {locale === 'ar' ? 'اختر 2 إلى 3 إخوة لحلقة مشتركة:' : 'Pick 2–3 siblings for one circle:'}
+                    </Text>
+                    <View style={[styles.bundleChipsWrap, { flexDirection: rowDir }]}>
+                      {familyChildren.map((child) => {
+                        const cid = getGuardianChildId(child);
+                        const checked = bundleChildIds.includes(cid);
+                        const hasOpenSub = OPEN_SUB_STATUSES.has(String(child.subscription?.status || ''));
+                        const disabled = hasOpenSub || (!checked && bundleChildIds.length >= 3);
+                        return (
+                          <Pressable
+                            key={cid}
+                            disabled={disabled}
+                            onPress={() => toggleBundleChild(cid)}
+                            style={[
+                              styles.childChip,
+                              checked && styles.childChipActive,
+                              disabled && styles.chipDisabled,
+                            ]}
+                            accessibilityRole="checkbox"
+                            accessibilityState={{ checked, disabled }}
+                          >
+                            <Text style={[styles.childChipText, checked && styles.childChipTextActive]}>
+                              {getMobileAvatarEmoji(child.avatarPreset, '⭐')} {getGuardianChildName(child, t.common.student)}
+                              {hasOpenSub ? (locale === 'ar' ? ' (مشترك)' : ' (Active)') : ''}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                    {bundleValidation.error ? (
+                      <View style={styles.bundleErrBox}>
+                        <Text style={[styles.bundleErrText, { textAlign: align }]}>{bundleValidation.error}</Text>
+                      </View>
+                    ) : null}
+                  </View>
+                ) : null}
+              </View>
+            ) : null}
 
             <Text style={[styles.packHeading, { textAlign: align }]}>
               {locale === 'ar' ? 'اختر الباقة الشهرية (كلما زاد العدد زاد التوفير):' : 'Select your monthly pack:'}
@@ -582,6 +876,14 @@ export default function PlansScreen() {
                   {effectiveCheckoutCount} {locale === 'ar' ? (effectiveCheckoutCount === 12 ? 'حصة' : 'حصص') : 'sessions'}
                 </Text>
               </View>
+              {isBundleActive ? (
+                <View style={[styles.summaryRow, { flexDirection: rowDir }]}>
+                  <Text style={styles.summaryLabel}>{locale === 'ar' ? 'حساب باقة العيلة' : 'Bundle Breakdown'}</Text>
+                  <Text style={styles.summaryVal}>
+                    {formatMoneyLabel(perStudentTotalMinor, checkoutCurrency, locale)} × {selectedBundleChildren.length}
+                  </Text>
+                </View>
+              ) : null}
               {checkoutSavedMinor > 0 ? (
                 <View style={[styles.summaryRow, { flexDirection: rowDir }]}>
                   <Text style={styles.savedLabel}>
@@ -604,15 +906,19 @@ export default function PlansScreen() {
             {checkoutPlan ? (
               <PrimaryButton
                 label={
-                  locale === 'ar'
-                    ? `تأكيد الاشتراك — ${formatMoneyLabel(checkoutTotalMinor, checkoutCurrency, locale)}`
-                    : `Confirm Subscription — ${formatMoneyLabel(checkoutTotalMinor, checkoutCurrency, locale)}`
+                  isBundleActive && !bundleValidation.valid
+                    ? (locale === 'ar' ? 'اختر 2–3 إخوة متوافقين للمتابعة' : 'Select 2–3 compatible siblings')
+                    : (locale === 'ar'
+                      ? `تأكيد الاشتراك — ${formatMoneyLabel(checkoutTotalMinor, checkoutCurrency, locale)}`
+                      : `Confirm Subscription — ${formatMoneyLabel(checkoutTotalMinor, checkoutCurrency, locale)}`)
                 }
                 variant="gold"
+                disabled={isBundleActive && !bundleValidation.valid}
                 loading={submitting}
                 onPress={() => void confirmPlanSubscription(checkoutPlan, effectiveCheckoutCount)}
               />
             ) : null}
+            </ScrollView>
           </View>
         </View>
       </Modal>
@@ -649,6 +955,30 @@ const styles = StyleSheet.create({
   },
   onboardingTitle: { fontSize: 15, fontFamily: fonts.extraBold, color: colors.emeraldDark },
   onboardingSub: { fontSize: 13, fontFamily: fonts.medium, color: colors.textSecondary, lineHeight: 20 },
+  guardianChildCard: {
+    backgroundColor: colors.white,
+    borderRadius: radius.xl,
+    borderWidth: 1,
+    borderColor: colors.borderMint,
+    padding: spacing.md,
+    gap: spacing.sm,
+    ...shadows.card,
+  },
+  guardianChildHeading: { fontSize: 13, fontFamily: fonts.extraBold, color: colors.emeraldDark },
+  guardianChildRow: { gap: spacing.xs },
+  childChip: {
+    minHeight: TOUCH_MIN,
+    paddingHorizontal: spacing.md,
+    borderRadius: radius.pill,
+    borderWidth: 1,
+    borderColor: colors.borderStrong,
+    backgroundColor: colors.ivory,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  childChipActive: { backgroundColor: colors.emerald, borderColor: colors.emerald },
+  childChipText: { fontSize: 13, fontFamily: fonts.bold, color: colors.textSecondary },
+  childChipTextActive: { color: colors.textInverse },
   activeCard: {
     backgroundColor: colors.emeraldDeep,
     borderRadius: radius.xl,
@@ -743,8 +1073,39 @@ const styles = StyleSheet.create({
     borderTopLeftRadius: radius.xl,
     borderTopRightRadius: radius.xl,
     padding: spacing.xl,
-    gap: spacing.md,
+    maxHeight: '90%',
   },
+  bundleBlock: { gap: spacing.sm },
+  modeToggleRow: {
+    backgroundColor: colors.ivory,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.borderStrong,
+    padding: 4,
+    gap: 6,
+  },
+  modeToggleBtn: {
+    flex: 1,
+    minHeight: TOUCH_MIN,
+    borderRadius: radius.sm,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: spacing.sm,
+  },
+  modeToggleBtnActive: { backgroundColor: colors.emerald },
+  modeToggleText: { fontSize: 13, fontFamily: fonts.bold, color: colors.textSecondary },
+  modeToggleTextActive: { color: colors.white },
+  bundlePickWrap: { gap: spacing.xs },
+  bundleChipsWrap: { flexWrap: 'wrap', gap: spacing.xs },
+  chipDisabled: { opacity: 0.45 },
+  bundleErrBox: {
+    backgroundColor: colors.dangerSoft,
+    borderWidth: 1,
+    borderColor: colors.danger,
+    borderRadius: radius.md,
+    padding: spacing.sm,
+  },
+  bundleErrText: { fontSize: 12, fontFamily: fonts.bold, color: colors.danger, lineHeight: 18 },
   modalHeader: { alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm },
   modalTitle: { fontSize: 19, fontFamily: fonts.extraBold, color: colors.emeraldDark },
   modalSub: { fontSize: 13, fontFamily: fonts.semiBold, color: colors.emerald },

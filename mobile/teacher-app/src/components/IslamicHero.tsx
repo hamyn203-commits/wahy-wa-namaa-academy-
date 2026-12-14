@@ -67,7 +67,7 @@ export function IslamicHero({
               onPress={onBack}
               style={({ pressed }) => [styles.backBtn, pressed && styles.pressed]}
               accessibilityRole="button"
-              accessibilityLabel="Back"
+              accessibilityLabel={isRTL ? 'رجوع' : 'Back'}
             >
               <BackIcon size={20} color={colors.textInverse} />
             </Pressable>
@@ -77,7 +77,7 @@ export function IslamicHero({
             </View>
           ) : <View style={styles.spacer} />}
 
-          <View style={styles.rightSlot}>{rightSlot}</View>
+          <View style={[styles.rightSlot, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>{rightSlot}</View>
         </View>
       ) : null}
 
@@ -118,8 +118,8 @@ const styles = StyleSheet.create({
     marginBottom: 4,
   },
   backBtn: {
-    width: TOUCH_MIN - 4,
-    height: TOUCH_MIN - 4,
+    width: TOUCH_MIN,
+    height: TOUCH_MIN,
     borderRadius: radius.pill,
     backgroundColor: 'rgba(255, 255, 255, 0.12)',
     borderWidth: 1,
@@ -128,8 +128,8 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   pressed: { opacity: 0.78 },
-  spacer: { width: 44 },
-  rightSlot: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+  spacer: { width: TOUCH_MIN },
+  rightSlot: { alignItems: 'center', gap: spacing.sm },
   badgePill: {
     paddingHorizontal: spacing.md,
     paddingVertical: 5,

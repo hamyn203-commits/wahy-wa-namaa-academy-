@@ -26,6 +26,7 @@ const {
   normalizeChildLoginCode,
   verifyPin,
   hashQrToken,
+  isMinorStudent,
 } = require('../services/managedChildren');
 const { isSection } = require('../config/subscriptionPlans');
 const storage = require('../services/objectStorage');
@@ -128,7 +129,7 @@ async function hasEstablishedStudentActivity(studentDoc) {
     StudentSubscription.exists({ student: studentDoc._id, status: { $nin: ['cancelled', 'expired'] } }),
     Enrollment.exists({ student: studentDoc._id, status: { $ne: 'cancelled' } }),
     Session.exists({ student: studentDoc._id, status: { $in: ['accepted', 'completed'] } }),
-    Guardian.exists({ 'children.student': studentDoc._id, isActive: true }),
+    Guardian.exists({ 'children.student': studentDoc._id, isActive: { $ne: false } }),
   ]);
   return Boolean(hasSub || hasEnroll || hasSession || hasAcceptedGuardian);
 }
@@ -234,6 +235,7 @@ function presentManagedChildSession(user) {
     name: user?.name,
     role: 'student',
     avatar: user?.avatar || '',
+    avatarPreset: user?.avatarPreset || '',
     age: user?.age,
     gender: user?.gender,
     enrollmentSection: user?.enrollmentSection,
@@ -241,6 +243,7 @@ function presentManagedChildSession(user) {
     currentLevel: user?.currentLevel,
     memorizedJuz: user?.memorizedJuz,
     isManagedChild: true,
+    managedByGuardian: user?.managedByGuardian || null,
     hasRealEmail: false,
     onboarding: { required: false, completed: true, trackSelected: true },
   };
@@ -248,14 +251,19 @@ function presentManagedChildSession(user) {
 
 async function recordFailedChildPin(user, lockExpired) {
   const lockValue = new Date(Date.now() + CHILD_PIN_LOCK_MS);
-  const updated = await Promise.resolve(User.findByIdAndUpdate(
-    user._id,
-    lockExpired
-      ? { $set: { childPinFailedAttempts: 1, childPinLockUntil: null } }
-      : { $inc: { childPinFailedAttempts: 1 } },
-    { new: true }
-  )).catch(() => null);
-  const attempts = Number(updated?.childPinFailedAttempts || 0);
+  const updated = await Promise.resolve(
+    User.findByIdAndUpdate(
+      user._id,
+      lockExpired
+        ? { $set: { childPinFailedAttempts: 1, childPinLockUntil: null } }
+        : { $inc: { childPinFailedAttempts: 1 } },
+      { new: true }
+    ).select('+childPinFailedAttempts')
+  ).catch(() => null);
+  const attempts = Number(
+    updated?.childPinFailedAttempts
+      ?? (lockExpired ? 1 : Number(user?.childPinFailedAttempts || 0) + 1)
+  );
   if (attempts >= MAX_CHILD_PIN_ATTEMPTS) {
     await Promise.resolve(User.updateOne(
       { _id: user._id },
@@ -957,6 +965,12 @@ router.post('/child-login', childLoginLimiter, async (req, res) => {
         code: 'CHILD_ACCOUNT_INACTIVE',
       });
     }
+    if (!isMinorStudent(user)) {
+      return res.status(403).json({
+        error: 'بلغ الطالب 18 عاماً وانتقل لحساب مستقل؛ لا يمكن الدخول عبر كود الأطفال.',
+        code: 'CHILD_GRADUATED_TO_ADULT',
+      });
+    }
 
     const nowMs = Date.now();
     if (user.lockUntil && new Date(user.lockUntil).getTime() > nowMs) {
@@ -1001,11 +1015,14 @@ router.post('/child-login', childLoginLimiter, async (req, res) => {
       }
     }
 
-    // A deactivated guardian cannot keep a child account usable.
-    const guardian = await Guardian.findOne({ user: user.managedByGuardian }).select('isActive').lean();
+    // A deactivated or unlinked guardian cannot keep a child account usable.
+    const guardian = await Guardian.findOne({
+      user: user.managedByGuardian,
+      'children.student': user._id,
+    }).select('isActive').lean();
     if (!guardian || guardian.isActive === false) {
       return res.status(403).json({
-        error: 'حساب ولي الأمر موقوف من الإدارة. يرجى التواصل مع الدعم.',
+        error: 'حساب ولي الأمر موقوف أو لم يعد مرتبطاً بهذا الطفل. يرجى التواصل مع الدعم.',
         code: 'GUARDIAN_DEACTIVATED',
       });
     }
@@ -1184,6 +1201,18 @@ router.post('/refresh', verifyRefreshToken, async (req, res) => {
           applicationStatus: teacherAccess.status,
         });
       }
+    } else if (user.role === 'student' && user.isManagedChild && user.managedByGuardian && isDBConnected()) {
+      const guardianLink = await Guardian.findOne({
+        user: user.managedByGuardian,
+        'children.student': user._id,
+      }).select('isActive').lean();
+      if (!guardianLink || guardianLink.isActive === false) {
+        clearRefreshCookie(res);
+        return res.status(403).json({
+          error: 'حساب ولي الأمر موقوف أو لم يعد مرتبطاً بهذا الطفل.',
+          code: 'GUARDIAN_DEACTIVATED',
+        });
+      }
     }
 
     const accessToken = generateAccessToken(user, { mobile: isNativeMobileClient(req) });
@@ -1301,6 +1330,21 @@ router.patch('/me', verifyAccessToken, async (req, res) => {
       return res.status(400).json({ 
         error: 'Invalid update fields' 
       });
+    }
+
+    // Managed children (ages 4–17) may only customize safe UI preferences/avatar from
+    // their tablet; core identity/contact fields remain strictly guardian-managed.
+    if (req.user.role === 'student' && (!isMockMode || isDBConnected())) {
+      const currentStudent = await User.findById(req.user.id).select('isManagedChild');
+      if (currentStudent?.isManagedChild === true) {
+        const managedAllowed = new Set(['avatar', 'preferences']);
+        if (updates.some((field) => !managedAllowed.has(field))) {
+          return res.status(403).json({
+            code: 'MANAGED_CHILD_PROFILE_LOCKED',
+            error: 'تعديل البيانات الأساسية لحساب الطفل يتم من حساب ولي الأمر فقط.',
+          });
+        }
+      }
     }
 
     const patchFields = {};
@@ -1431,6 +1475,12 @@ router.patch('/onboarding', verifyAccessToken, async (req, res) => {
     if (Object.keys(submitted).some(key => !allowed.includes(key))) return res.status(400).json({ error: 'Invalid fields' });
     const updated = await User.findById(req.user.id).select('+phoneNormalized');
     if (!updated || !updated.isActive || updated.role !== req.user.role) return res.status(403).json({ error: 'Invalid account' });
+    if (updated.isManagedChild === true) {
+      return res.status(403).json({
+        code: 'MANAGED_CHILD_PROFILE_LOCKED',
+        error: 'تعديل بيانات حساب الطفل يتم من حساب ولي الأمر فقط.',
+      });
+    }
     if (updated.onboarding?.completed === true) {
       if (
         Object.prototype.hasOwnProperty.call(submitted, 'age')

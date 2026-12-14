@@ -14,6 +14,7 @@ import { teacherPublicImage } from '../../lib/teacherMedia';
 import { useAuth } from '../../hooks/useAuth.jsx';
 import { useToast } from '../../context/ToastProvider';
 import { formatSessionDateTime, sessionTimeZone } from '../../lib/sessionTime';
+import { getBookingPolicySummary } from '../../lib/bookingPolicy';
 import '../../styles/session-experience.css';
 
 const DEVICE_TIMEZONE = (() => {
@@ -48,7 +49,7 @@ export default function BookSession() {
   const [submitting, setSubmitting] = useState(false);
   const [showConfirmation, setShowConfirmation] = useState(false);
   const [existingTrial, setExistingTrial] = useState(null);
-  const [availabilityData, setAvailabilityData] = useState({ configured: false, teacherTimezone: '', slots: [] });
+  const [availabilityData, setAvailabilityData] = useState({ configured: false, teacherTimezone: '', bookingPolicy: null, slots: [] });
 
   const loadBookingData = useCallback(() => {
     setLoading(true);
@@ -56,9 +57,10 @@ export default function BookSession() {
     Promise.all([
       api.get('/api/teachers/' + teacherId),
       api.get('/api/sessions/my-sessions?type=trial&limit=100', { auth: true }).catch(() => ({ sessions: [] })),
-      api.get('/api/sessions/available-slots/' + teacherId + '?days=14').catch(() => ({
+      api.get('/api/sessions/available-slots/' + teacherId + '?days=14&duration=30').catch(() => ({
         configured: false,
         teacherTimezone: '',
+        bookingPolicy: null,
         slots: [],
       })),
     ])
@@ -67,6 +69,7 @@ export default function BookSession() {
         setAvailabilityData({
           configured: Boolean(availability?.configured),
           teacherTimezone: availability?.teacherTimezone || teacherData?.availabilityTimezone || '',
+          bookingPolicy: availability?.bookingPolicy || teacherData?.availabilityRules || null,
           slots: Array.isArray(availability?.slots) ? availability.slots : [],
         });
         const active = (sessionData.sessions || []).find((session) => {
@@ -82,26 +85,33 @@ export default function BookSession() {
       .finally(() => setLoading(false));
   }, [teacherId]);
 
+  const targetStudentId = String(searchParams.get('student') || '').trim();
+  const isGuardianBooking = user?.role === 'guardian' && Boolean(targetStudentId);
+
   useEffect(() => {
     if (authLoading) return;
 
     if (!isAuthenticated) {
-      navigate(localizedPath('/login', locale) + '?redirect=' + encodeURIComponent('/book-trial/' + teacherId));
+      const targetUrl = '/book-trial/' + teacherId + (targetStudentId ? '?student=' + encodeURIComponent(targetStudentId) : '');
+      navigate(localizedPath('/login', locale) + '?redirect=' + encodeURIComponent(targetUrl));
       return;
     }
 
-    if (user?.role !== 'student') {
-      navigate(localizedPath('/journey', locale), { replace: true });
+    if (user?.role !== 'student' && !isGuardianBooking) {
+      navigate(localizedPath(user?.role === 'guardian' ? '/guardian/dashboard' : '/journey', locale), { replace: true });
       return;
     }
-    if (!user?.name?.trim() || !user?.phone?.trim() || (user?.onboarding?.required && !user?.onboarding?.completed)) {
+    if (
+      user?.role === 'student'
+      && (!user?.name?.trim() || !user?.phone?.trim() || (user?.onboarding?.required && !user?.onboarding?.completed))
+    ) {
       const returnToBooking = localizedPath('/book-trial/' + teacherId, locale);
       navigate(localizedPath('/profile/setup', locale) + '?next=' + encodeURIComponent(returnToBooking), { replace: true });
       return;
     }
 
     loadBookingData();
-  }, [teacherId, navigate, locale, authLoading, isAuthenticated, user, loadBookingData]);
+  }, [teacherId, targetStudentId, isGuardianBooking, navigate, locale, authLoading, isAuthenticated, user, loadBookingData]);
 
   const dateKeyInTimezone = (value, zone) => {
     const parts = new Intl.DateTimeFormat('en-CA', {
@@ -120,11 +130,18 @@ export default function BookSession() {
     return date.toISOString().split('T')[0];
   });
 
+  const policySummary = getBookingPolicySummary(availabilityData, teacher, locale);
+  const bookingUnavailable = policySummary.hasNoSlotsWhenConfigured || (policySummary.onVacation && availableDatesFallbackEmpty(availabilityData));
+
+  function availableDatesFallbackEmpty(avail) {
+    return !avail?.configured || !Array.isArray(avail?.slots) || avail.slots.length === 0;
+  }
+
   const availableDates = availabilityData.configured
     ? [...new Set(
         availabilityData.slots.map((slot) => dateKeyInTimezone(slot.startsAt, timezone)),
       )]
-    : fallbackDates;
+    : (policySummary.onVacation ? [] : fallbackDates);
 
   const fallbackTimes = [];
   for (let hour = 8; hour <= 20; hour += 1) {
@@ -166,15 +183,26 @@ export default function BookSession() {
         ? selectedTime
         : `${selectedDate}T${selectedTime}:00`;
 
-      await api.post('/api/sessions/trial', {
-        teacherId,
-        scheduledAt,
-        timezone,
-        notes,
-      }, { auth: true });
+      if (isGuardianBooking) {
+        await api.post(`/api/guardian/children/${encodeURIComponent(targetStudentId)}/trial`, {
+          teacherId,
+          preferredDate: scheduledAt,
+          timezone,
+          notes,
+        }, { auth: true });
+        toast.success(bk.submitSuccess || 'تم إرسال طلب الحصة التجريبية للطفل بنجاح!');
+        navigate(localizedPath('/guardian/dashboard', locale));
+      } else {
+        await api.post('/api/sessions/trial', {
+          teacherId,
+          scheduledAt,
+          timezone,
+          notes,
+        }, { auth: true });
 
-      toast.success(bk.submitSuccess || 'Your trial session request has been submitted!');
-      navigate(localizedPath('/student/dashboard', locale));
+        toast.success(bk.submitSuccess || 'Your trial session request has been submitted!');
+        navigate(localizedPath('/student/dashboard', locale));
+      }
     } catch (err) {
       if (err.code === 'TRIAL_ALREADY_EXISTS' && err.data?.existingSession) {
         setExistingTrial(err.data.existingSession);
@@ -338,11 +366,53 @@ export default function BookSession() {
                 </div>
               )}
 
-              <div className="wn-booking-note">
-                {availabilityData.configured
-                  ? `${bk.availabilityFromSchedule || 'These slots come directly from the tutor schedule and are displayed in your selected timezone.'}${availabilityData.teacherTimezone ? ` (${availabilityData.teacherTimezone})` : ''}`
-                  : (bk.availabilityPending || 'The tutor has not configured availability yet; send a preferred time for confirmation.')}
-              </div>
+              {policySummary.onVacation && (
+                <div className="rounded-xl border border-[var(--wn-border-strong)] bg-[var(--wn-gold-soft)] p-4 text-sm text-[var(--wn-text-primary)] space-y-1">
+                  <p className="font-bold">{policySummary.vacationMessage}</p>
+                  {availableDates.length === 0 && (
+                    <button
+                      type="button"
+                      onClick={() => navigate(localizedPath('/teachers', locale))}
+                      className="mt-1 inline-flex items-center text-xs font-bold text-[var(--wn-link)] underline min-h-[36px]"
+                    >
+                      {locale === 'ar' ? 'تصفح معلمين آخرين متاحين الآن' : 'Browse other available tutors'}
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {bookingUnavailable && !policySummary.onVacation ? (
+                <div className="rounded-xl border border-[var(--wn-border-strong)] bg-[var(--wn-gold-soft)] p-4 text-sm text-[var(--wn-text-primary)] space-y-1">
+                  <p className="font-bold">{policySummary.noSlotsMessage}</p>
+                  <button
+                    type="button"
+                    onClick={() => navigate(localizedPath('/teachers', locale))}
+                    className="mt-1 inline-flex items-center text-xs font-bold text-[var(--wn-link)] underline min-h-[36px]"
+                  >
+                    {locale === 'ar' ? 'تصفح معلمين آخرين' : 'Browse other tutors'}
+                  </button>
+                </div>
+              ) : (
+                <div className="wn-booking-note space-y-1.5">
+                  <div>
+                    {availabilityData.configured
+                      ? `${bk.availabilityFromSchedule || 'These slots come directly from the tutor schedule and are displayed in your selected timezone.'}${availabilityData.teacherTimezone ? ` (${availabilityData.teacherTimezone})` : ''}`
+                      : (bk.availabilityPending || 'The tutor has not configured availability yet; send a preferred time for confirmation.')}
+                  </div>
+                  {policySummary.policyHints.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      {policySummary.policyHints.map((hint) => (
+                        <span
+                          key={hint}
+                          className="inline-flex items-center rounded-full border border-[var(--wn-border-mint)] bg-[var(--wn-surface)] px-2.5 py-0.5 text-[11px] font-bold text-[var(--wn-text-secondary)]"
+                        >
+                          {hint}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* Interactive Visual Date Strip */}
               {availableDates.length > 0 && (
@@ -577,8 +647,14 @@ export default function BookSession() {
                   </div>
                 </div>
               ) : (
-                <button type="submit" className="wn-btn wn-btn--primary wn-btn--lg wn-btn--block min-h-[44px]">
-                  {bk.reviewBtn || 'Review booking'}
+                <button
+                  type="submit"
+                  disabled={bookingUnavailable}
+                  className="wn-btn wn-btn--primary wn-btn--lg wn-btn--block min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  {bookingUnavailable
+                    ? (locale === 'ar' ? 'لا توجد مواعيد متاحة للحجز حالياً' : 'No booking slots available right now')
+                    : (bk.reviewBtn || 'Review booking')}
                 </button>
               )}
             </form>

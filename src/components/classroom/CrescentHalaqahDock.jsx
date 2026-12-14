@@ -27,6 +27,8 @@ import { formatTurnCountdown as formatCountdown } from './turnState.js';
  */
 export default function CrescentHalaqahDock({
   isHost = false,
+  canEndRoom,
+  isTrainingRoom = false,
   isObserver = false,
   hasLiveKitMedia = false,
   currentUserId = '',
@@ -59,6 +61,9 @@ export default function CrescentHalaqahDock({
 }) {
   const { t, isRTL } = useI18n();
   const d = t.live?.dock || {};
+  const tr = t.live?.trainingRoom || {};
+  const resolvedCanEndRoom = canEndRoom !== undefined ? Boolean(canEndRoom) : Boolean(isHost);
+  const showEndButton = resolvedCanEndRoom && (!isTrainingRoom || isHost);
   const resolvedDir = dir || (isRTL ? 'rtl' : 'ltr');
   const studentFallback = d.studentFallback || t.live?.circle?.studentFallback || 'Student';
   const youLabel = d.youLabel || 'You';
@@ -82,18 +87,28 @@ export default function CrescentHalaqahDock({
       const bareId = String(s.userId || s.id || '').replace(/^student:/, '');
       if (!bareId) continue;
       const nm = s.name || studentFallback;
+      const badge = extractArabicPersonBadge(nm, studentFallback.charAt(0) || 'S');
       map.set(bareId, {
         userId: bareId,
-        name: nm,
-        initial: s.avatar || String(nm).trim().charAt(0) || studentFallback.charAt(0) || 'S',
+        name: badge.shortName || nm,
+        initial: badge.initial,
       });
     }
+    const onlineIds = new Set();
     for (const p of participants) {
       const rawId = String(p?.identity || '');
       if (!rawId || rawId.startsWith('teacher:') || rawId.startsWith('admin:') || rawId.startsWith('guardian:')) {
         continue;
       }
+      if (rawId.startsWith('family:')) {
+        const memberIds = rawId.slice('family:'.length).split('+').map((s) => s.trim()).filter(Boolean);
+        for (const mid of memberIds) {
+          onlineIds.add(mid);
+        }
+        continue;
+      }
       const bareId = rawId.replace(/^student:/, '');
+      onlineIds.add(bareId);
       if (!map.has(bareId)) {
         const nm = String(p.name || studentFallback).trim();
         map.set(bareId, {
@@ -105,13 +120,17 @@ export default function CrescentHalaqahDock({
     }
     if (!isHost && !isObserver && cleanMe && !map.has(cleanMe)) {
       const nm = String(participantName || youLabel).trim();
+      const badge = extractArabicPersonBadge(nm, youLabel.charAt(0) || 'S');
       map.set(cleanMe, {
         userId: cleanMe,
-        name: nm,
-        initial: nm.charAt(0) || youLabel.charAt(0) || 'S',
+        name: badge.shortName || nm,
+        initial: badge.initial,
       });
     }
-    return Array.from(map.values());
+    return Array.from(map.values()).map((entry) => ({
+      ...entry,
+      isOnline: onlineIds.has(entry.userId),
+    }));
   }, [rosterStudents, participants, isHost, isObserver, cleanMe, participantName, studentFallback, youLabel]);
 
   const activeReciterObj = useMemo(() => {
@@ -482,8 +501,12 @@ export default function CrescentHalaqahDock({
               onClick={onEndOrLeave}
               className="wn-arc-mini-btn is-leave"
             >
-              {isHost ? <CheckCircle2 size={14} aria-hidden="true" /> : <PhoneOff size={14} aria-hidden="true" />}
-              <span>{isHost ? (d.endSessionBtn || 'End session') : (t.live?.leave || 'Leave')}</span>
+              {showEndButton ? <CheckCircle2 size={14} aria-hidden="true" /> : <PhoneOff size={14} aria-hidden="true" />}
+              <span>
+                {showEndButton
+                  ? (isTrainingRoom ? (tr.endTrainingBtn || d.endSessionBtn || 'End training') : (d.endSessionBtn || 'End session'))
+                  : (isTrainingRoom ? (tr.leaveTrainingBtn || t.live?.leave || 'Leave') : (t.live?.leave || 'Leave'))}
+              </span>
             </button>
           )}
         </div>

@@ -4,6 +4,37 @@ let accessToken = null;
 let lastInjectedMobileToken = null;
 let refreshPromise = null;
 
+const AUTH_SYNC_CHANNEL = 'wn_auth_sync';
+let authSyncChannel = null;
+
+function broadcastTokenRefreshed(token) {
+  try {
+    if (typeof BroadcastChannel === 'function' && token) {
+      const ch = authSyncChannel || new BroadcastChannel(AUTH_SYNC_CHANNEL);
+      ch.postMessage({ type: 'TOKEN_REFRESHED', token, at: Date.now() });
+      if (!authSyncChannel) ch.close();
+    }
+  } catch {
+    // Ignore unsupported BroadcastChannel environments.
+  }
+}
+
+if (typeof window !== 'undefined' && typeof BroadcastChannel === 'function') {
+  try {
+    authSyncChannel = new BroadcastChannel(AUTH_SYNC_CHANNEL);
+    authSyncChannel.onmessage = (event) => {
+      const payload = event?.data;
+      if (payload?.type === 'TOKEN_REFRESHED' && typeof payload.token === 'string' && payload.token.trim()) {
+        accessToken = payload.token.trim();
+      } else if (payload?.type === 'LOGOUT') {
+        accessToken = null;
+      }
+    };
+  } catch {
+    authSyncChannel = null;
+  }
+}
+
 function getMobileWebViewToken() {
   try {
     if (typeof window === 'undefined' || !window.sessionStorage) return null;
@@ -51,39 +82,54 @@ export function clearAccessToken() {
   accessToken = null;
 }
 
+async function performSingleRefresh(tokenBeforeLock) {
+  // If another tab completed a refresh while we waited on the cross-tab lock
+  // and synced the new token via BroadcastChannel, adopt it without re-sending
+  // the already-rotated HttpOnly refresh cookie (prevents REFRESH_TOKEN_REUSED).
+  if (accessToken && accessToken !== tokenBeforeLock) {
+    return accessToken;
+  }
+
+  const latestMobileToken = getMobileWebViewToken();
+  if (latestMobileToken && latestMobileToken !== accessToken) {
+    lastInjectedMobileToken = latestMobileToken;
+    accessToken = latestMobileToken;
+    return latestMobileToken;
+  }
+
+  const response = await fetch(`${API_BASE_URL}/api/auth/refresh`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+  });
+
+  if (!response.ok) {
+    clearAccessToken();
+    throw new Error('Failed to refresh session');
+  }
+
+  const data = await response.json();
+  if (!data.accessToken) {
+    clearAccessToken();
+    throw new Error('Refresh response did not include an access token');
+  }
+
+  setAccessToken(data.accessToken);
+  broadcastTokenRefreshed(data.accessToken);
+  return data.accessToken;
+}
+
 export async function refreshAccessToken() {
   if (refreshPromise) return refreshPromise;
 
+  const tokenBeforeLock = accessToken;
   refreshPromise = (async () => {
-    // If embedded inside the native mobile app WebView and the host app pushed a rotated token,
-    // adopt it immediately before attempting cookie-based web refresh.
-    const latestMobileToken = getMobileWebViewToken();
-    if (latestMobileToken && latestMobileToken !== accessToken) {
-      lastInjectedMobileToken = latestMobileToken;
-      accessToken = latestMobileToken;
-      return latestMobileToken;
+    const locks = typeof navigator !== 'undefined' ? navigator.locks : null;
+    if (locks && typeof locks.request === 'function') {
+      return locks.request('wn_auth_refresh_lock', () => performSingleRefresh(tokenBeforeLock));
     }
-
-    const response = await fetch(`${API_BASE_URL}/api/auth/refresh`, {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
-      body: '{}',
-    });
-
-    if (!response.ok) {
-      clearAccessToken();
-      throw new Error('Failed to refresh session');
-    }
-
-    const data = await response.json();
-    if (!data.accessToken) {
-      clearAccessToken();
-      throw new Error('Refresh response did not include an access token');
-    }
-
-    setAccessToken(data.accessToken);
-    return data.accessToken;
+    return performSingleRefresh(tokenBeforeLock);
   })();
 
   try {

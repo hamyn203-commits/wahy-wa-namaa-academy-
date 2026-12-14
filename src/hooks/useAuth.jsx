@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, createContext, useContext } from 'react';
+import { useState, useEffect, useCallback, useRef, createContext, useContext } from 'react';
 import { API_BASE_URL } from '../config';
 import api from '../lib/api';
 import { clearTranslateCache } from '../lib/translateApi';
@@ -32,6 +32,23 @@ export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [manualLogoutTarget, setManualLogoutTarget] = useState(null);
+  const manualLogoutTimerRef = useRef(null);
+
+  const clearManualLogoutTarget = useCallback(() => {
+    if (manualLogoutTimerRef.current) {
+      window.clearTimeout(manualLogoutTimerRef.current);
+      manualLogoutTimerRef.current = null;
+    }
+    setManualLogoutTarget(null);
+  }, []);
+
+  useEffect(() => () => {
+    if (manualLogoutTimerRef.current) {
+      window.clearTimeout(manualLogoutTimerRef.current);
+      manualLogoutTimerRef.current = null;
+    }
+  }, []);
 
   const clearSessionState = useCallback(() => {
     setUser(null);
@@ -49,7 +66,18 @@ export function AuthProvider({ children }) {
     }
   }, []);
 
-  const logout = useCallback(async () => {
+  const logout = useCallback(async (options = {}) => {
+    const isPreserveRedirect = Boolean(options && typeof options === 'object' && options.preserveRedirect);
+    const redirectTo = typeof options === 'string'
+      ? options
+      : (typeof options?.redirectTo === 'string' ? options.redirectTo : '');
+    if (!isPreserveRedirect) {
+      if (manualLogoutTimerRef.current) {
+        window.clearTimeout(manualLogoutTimerRef.current);
+        manualLogoutTimerRef.current = null;
+      }
+      setManualLogoutTarget(redirectTo);
+    }
     try {
       const currentToken = getAccessToken();
       await fetch(`${API_BASE_URL}/api/auth/logout`, {
@@ -62,6 +90,12 @@ export function AuthProvider({ children }) {
     } finally {
       clearSessionState();
       broadcastAuthLogout();
+      if (!isPreserveRedirect) {
+        manualLogoutTimerRef.current = window.setTimeout(() => {
+          manualLogoutTimerRef.current = null;
+          setManualLogoutTarget(null);
+        }, 1500);
+      }
     }
   }, [clearSessionState]);
 
@@ -113,6 +147,7 @@ export function AuthProvider({ children }) {
         }
 
         if (!cancelled) {
+          if (data.user) clearManualLogoutTarget();
           setUser(data.user || null);
           setIsAuthenticated(Boolean(data.user));
         }
@@ -131,18 +166,19 @@ export function AuthProvider({ children }) {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [clearManualLogoutTarget]);
 
   const saveAuthenticatedSession = useCallback((data) => {
     if (!data?.user || !data?.accessToken) {
       throw new Error('Authentication response is incomplete');
     }
 
+    clearManualLogoutTarget();
     setAccessToken(data.accessToken);
     setUser(data.user);
     setIsAuthenticated(true);
     clearLegacyAuthStorage();
-  }, []);
+  }, [clearManualLogoutTarget]);
 
   const login = useCallback(async (email, password) => {
     try {
@@ -357,12 +393,12 @@ export function AuthProvider({ children }) {
           response = await makeRequest(token);
           return response;
         } catch {
-          await logout();
+          await logout({ preserveRedirect: true });
           throw new Error('Session expired');
         }
       }
 
-      await logout();
+      await logout({ preserveRedirect: true });
       throw new Error('Session expired');
     }
 
@@ -373,6 +409,8 @@ export function AuthProvider({ children }) {
     user,
     isAuthenticated,
     isLoading,
+    manualLogoutTarget,
+    clearManualLogoutTarget,
     accessToken: getAccessToken(),
     login,
     childLogin,

@@ -38,6 +38,10 @@ const ReviewSchema = new mongoose.Schema({
   isAnonymous: {
     type: Boolean,
     default: false
+  },
+  teacherReply: {
+    text: { type: String, maxlength: 500 },
+    repliedAt: { type: Date }
   }
 }, { timestamps: true });
 

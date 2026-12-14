@@ -154,16 +154,34 @@ async function processPaymentRefund({
       totalMinor,
     };
 
-    // Pre-read subscription (read-only) so droppedSessions is captured in the audit log.
-    let targetSubscription = null;
+    // Pre-read subscription(s) (read-only) so droppedSessions is captured in the audit log.
+    const isBundleSubscription = Boolean(
+      payment.kind === 'subscription'
+      && Array.isArray(payment.bundleSubscriptions)
+      && payment.bundleSubscriptions.length > 1
+    );
+    let targetSubscriptions = [];
     let droppedSessions = 0;
-    if (shouldRevoke && payment.kind === 'subscription' && payment.subscription) {
-      targetSubscription = await attachSession(
-        StudentSubscription.findById(payment.subscription),
-        session
-      );
-      if (targetSubscription) {
-        droppedSessions = Math.max(0, Number(targetSubscription.sessionsRemaining) || 0);
+    if (shouldRevoke && payment.kind === 'subscription') {
+      if (isBundleSubscription) {
+        const foundBundleSubs = await attachSession(
+          StudentSubscription.find({ _id: { $in: payment.bundleSubscriptions } }),
+          session
+        );
+        targetSubscriptions = Array.isArray(foundBundleSubs) ? foundBundleSubs : [];
+        droppedSessions = targetSubscriptions.reduce(
+          (sum, sub) => sum + Math.max(0, Number(sub?.sessionsRemaining) || 0),
+          0
+        );
+      } else if (payment.subscription) {
+        const singleSub = await attachSession(
+          StudentSubscription.findById(payment.subscription),
+          session
+        );
+        if (singleSub) {
+          targetSubscriptions = [singleSub];
+          droppedSessions = Math.max(0, Number(singleSub.sessionsRemaining) || 0);
+        }
       }
     }
 
@@ -185,6 +203,10 @@ async function processPaymentRefund({
           kind: payment.kind,
           studentId: payment.student ? String(payment.student) : null,
           subscriptionId: payment.subscription ? String(payment.subscription) : null,
+          familyBundleId: payment.familyBundleId || null,
+          bundleSubscriptionIds: isBundleSubscription
+            ? targetSubscriptions.map((sub) => String(sub._id))
+            : undefined,
           courseId: payment.course ? String(payment.course) : null,
         },
         before,
@@ -202,45 +224,48 @@ async function processPaymentRefund({
     }
 
     // ---- mutations (all inside the same session) ----------------------------
-    let revoked = { subscription: false, enrollment: false };
+    let revoked = { subscription: false, subscriptionsCount: 0, enrollment: false };
 
-    if (shouldRevoke && targetSubscription) {
-      const subscription = targetSubscription;
-      const oldCircleId = subscription.circle;
+    if (shouldRevoke && targetSubscriptions.length > 0) {
+      const cancelledAt = new Date();
+      for (const subscription of targetSubscriptions) {
+        const oldCircleId = subscription.circle;
 
-      const subUpdate = {
-        $set: {
-          status: 'cancelled',
-          circle: null,
-          cancelledAt: new Date(),
-        },
-      };
-      await StudentSubscription.updateOne({ _id: subscription._id }, subUpdate, session ? { session } : undefined);
+        const subUpdate = {
+          $set: {
+            status: 'cancelled',
+            circle: null,
+            cancelledAt,
+          },
+        };
+        await StudentSubscription.updateOne({ _id: subscription._id }, subUpdate, session ? { session } : undefined);
 
-      if (oldCircleId && subscription.student) {
-        await Promise.all([
-          GroupCircle.updateOne(
-            { _id: oldCircleId },
-            { $pull: { students: subscription.student } },
-            session ? { session } : undefined
-          ),
-          User.updateOne(
-            { _id: subscription.student, circle: oldCircleId },
-            { $unset: { circle: 1 } },
-            session ? { session } : undefined
-          ),
-          Session.updateMany(
-            {
-              circle: oldCircleId,
-              status: { $in: ['pending', 'accepted'] },
-              scheduledAt: { $gt: new Date() },
-            },
-            { $pull: { attendance: { student: subscription.student } } },
-            session ? { session } : undefined
-          ),
-        ]);
+        if (oldCircleId && subscription.student) {
+          await Promise.all([
+            GroupCircle.updateOne(
+              { _id: oldCircleId },
+              { $pull: { students: subscription.student } },
+              session ? { session } : undefined
+            ),
+            User.updateOne(
+              { _id: subscription.student, circle: oldCircleId },
+              { $unset: { circle: 1 } },
+              session ? { session } : undefined
+            ),
+            Session.updateMany(
+              {
+                circle: oldCircleId,
+                status: { $in: ['pending', 'accepted'] },
+                scheduledAt: { $gt: cancelledAt },
+              },
+              { $pull: { attendance: { student: subscription.student } } },
+              session ? { session } : undefined
+            ),
+          ]);
+        }
       }
       revoked.subscription = true;
+      revoked.subscriptionsCount = targetSubscriptions.length;
     }
 
     if (shouldRevoke && payment.kind === 'course_enrollment' && payment.course && payment.student) {
@@ -283,6 +308,7 @@ async function processPaymentRefund({
       revokeAccess: shouldRevoke,
       droppedSessions,
       revoked,
+      ...(payment.familyBundleId ? { familyBundleId: String(payment.familyBundleId) } : {}),
     };
   });
 }

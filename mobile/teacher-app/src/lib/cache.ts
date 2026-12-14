@@ -1,12 +1,13 @@
 import * as FileSystem from 'expo-file-system';
 
 const CACHE_DIR = `${FileSystem.cacheDirectory || ''}wn-teacher-swr/`;
+export const MEDIA_CACHE_DIR = `${FileSystem.cacheDirectory || ''}wn-teacher-media/`;
 
-async function ensureDir(): Promise<void> {
+async function ensureDir(dir: string): Promise<void> {
   if (!FileSystem.cacheDirectory) return;
-  const info = await FileSystem.getInfoAsync(CACHE_DIR).catch(() => null);
+  const info = await FileSystem.getInfoAsync(dir).catch(() => null);
   if (!info?.exists) {
-    await FileSystem.makeDirectoryAsync(CACHE_DIR, { intermediates: true }).catch(() => {});
+    await FileSystem.makeDirectoryAsync(dir, { intermediates: true }).catch(() => {});
   }
 }
 
@@ -16,7 +17,7 @@ function keyPath(key: string): string {
 }
 
 /**
- * Lightweight Stale-While-Revalidate cache for instant 0ms screen hydration.
+ * Lightweight Stale-While-Revalidate cache for instant screen hydration.
  * Never throws on disk errors so UI always degrades gracefully.
  */
 export const swrCache = {
@@ -39,7 +40,7 @@ export const swrCache = {
   async set<T>(key: string, data: T): Promise<void> {
     if (!FileSystem.cacheDirectory) return;
     try {
-      await ensureDir();
+      await ensureDir(CACHE_DIR);
       await FileSystem.writeAsStringAsync(
         keyPath(key),
         JSON.stringify({ savedAt: Date.now(), data })
@@ -57,4 +58,30 @@ export const swrCache = {
       // Ignore cleanup failure
     }
   },
+
+  async clearAll(): Promise<void> {
+    if (!FileSystem.cacheDirectory) return;
+    try {
+      await FileSystem.deleteAsync(CACHE_DIR, { idempotent: true });
+    } catch {
+      // Ignore cleanup failure
+    }
+  },
 };
+
+export async function ensureMediaCacheDir(): Promise<string> {
+  await ensureDir(MEDIA_CACHE_DIR);
+  return MEDIA_CACHE_DIR;
+}
+
+/**
+ * Deletes all downloaded private audio/media files cached during teacher sessions (e.g. on logout).
+ */
+export async function clearDownloadedMediaCache(): Promise<void> {
+  if (!FileSystem.cacheDirectory) return;
+  try {
+    await FileSystem.deleteAsync(MEDIA_CACHE_DIR, { idempotent: true });
+  } catch {
+    // Ignore cleanup failure
+  }
+}

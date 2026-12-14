@@ -12,6 +12,7 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { useLocalSearchParams } from 'expo-router';
 import { Audio } from 'expo-av';
 import {
   BookOpenCheck,
@@ -32,6 +33,12 @@ import { PrimaryButton } from '../../src/components/PrimaryButton';
 import { SkeletonCard } from '../../src/components/SkeletonCard';
 import { StateView } from '../../src/components/StateView';
 import { colors, fonts, radius, shadows, spacing, TOUCH_MIN } from '../../src/theme/tokens';
+import {
+  getGuardianChildId,
+  getGuardianChildName,
+  getMobileAvatarEmoji,
+  isMinorChildSummary,
+} from '../../src/lib/childHelpers';
 import { GuardianChildSummary, GuardianFamilyOverview, HomeworkItem } from '../../src/types/academy';
 
 type FilterTab = 'pending' | 'done' | 'all';
@@ -45,12 +52,15 @@ function formatClock(sec: number): string {
 export default function HomeworkScreen() {
   const { user } = useAuth();
   const { locale, isRTL, t } = useI18n();
+  const params = useLocalSearchParams<{ studentId?: string }>();
   const isGuardian = user?.role === 'guardian';
+  const paramStudentId = String(Array.isArray(params.studentId) ? params.studentId[0] || '' : params.studentId || '').trim();
 
   const [filter, setFilter] = useState<FilterTab>('pending');
   const [items, setItems] = useState<HomeworkItem[]>([]);
   const [children, setChildren] = useState<GuardianChildSummary[]>([]);
-  const [selectedChildId, setSelectedChildId] = useState<string>('');
+  const [selectedChildId, setSelectedChildId] = useState<string>(isGuardian ? paramStudentId : '');
+  const lastAppliedParamRef = useRef<string>(isGuardian ? paramStudentId : '');
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
@@ -103,17 +113,18 @@ export default function HomeworkScreen() {
           const fam = await api.get<GuardianFamilyOverview>('/api/guardian/family-overview', { auth: true });
           const list = fam.children ?? [];
           setChildren(list);
-          if (!targetId && list[0]?.student?._id) {
-            targetId = list[0].student._id;
+          const firstId = getGuardianChildId(list[0]);
+          if (!targetId && firstId) {
+            targetId = firstId;
             setSelectedChildId(targetId);
           }
         }
         if (targetId) {
-          const data = await api.get<{ homework?: HomeworkItem[] } | HomeworkItem[]>(
+          const data = await api.get<{ tasks?: HomeworkItem[]; homework?: HomeworkItem[] } | HomeworkItem[]>(
             `/api/guardian/homework/${encodeURIComponent(targetId)}`,
             { auth: true }
           );
-          setItems(Array.isArray(data) ? data : data.homework ?? []);
+          setItems(Array.isArray(data) ? data : (data.tasks ?? data.homework ?? []));
         } else {
           setItems([]);
         }
@@ -133,8 +144,25 @@ export default function HomeworkScreen() {
   }, [children.length, isGuardian, selectedChildId, t.homework.loadError]);
 
   useEffect(() => {
+    if (!isGuardian || !paramStudentId) return;
+    if (lastAppliedParamRef.current === paramStudentId) return;
+    lastAppliedParamRef.current = paramStudentId;
+    setSelectedChildId(paramStudentId);
+  }, [isGuardian, paramStudentId]);
+
+  useEffect(() => {
     void loadHomework(false);
   }, [loadHomework]);
+
+  const selectedChild = useMemo(
+    () => children.find((c) => getGuardianChildId(c) === selectedChildId) || null,
+    [children, selectedChildId]
+  );
+
+  const canSelectedChildBeRecordedByGuardian = useMemo(
+    () => Boolean(selectedChild && isMinorChildSummary(selectedChild)),
+    [selectedChild]
+  );
 
   const filtered = useMemo(() => {
     if (filter === 'pending') {
@@ -261,8 +289,11 @@ export default function HomeworkScreen() {
       form.append('submission', {
         uri: recordedUri,
         name: `recitation-${Date.now()}.m4a`,
-        type: 'audio/m4a',
+        type: 'audio/mp4',
       } as unknown as Blob);
+      if (isGuardian && selectedChildId) {
+        form.append('studentId', selectedChildId);
+      }
       if (notes.trim()) form.append('notes', notes.trim());
 
       await api.uploadMultipart(
@@ -299,11 +330,12 @@ export default function HomeworkScreen() {
         <View style={styles.childBar}>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.childChips}>
             {children.map((c) => {
-              const id = c.student?._id || '';
+              const id = getGuardianChildId(c);
+              const name = getGuardianChildName(c, t.common.student);
               const active = selectedChildId === id;
               return (
                 <Pressable
-                  key={id}
+                  key={id || name}
                   onPress={() => {
                     setSelectedChildId(id);
                     void loadHomework(false, id);
@@ -311,7 +343,7 @@ export default function HomeworkScreen() {
                   style={[styles.childChip, active && styles.childChipActive]}
                 >
                   <Text style={[styles.childChipText, active && styles.childChipTextActive]}>
-                    {c.student?.name || t.common.student}
+                    {getMobileAvatarEmoji(c.avatarPreset, '⭐')} {name}
                   </Text>
                 </Pressable>
               );
@@ -429,9 +461,15 @@ export default function HomeworkScreen() {
                 />
               ) : null}
 
-              {isPending && !isGuardian ? (
+              {isPending && (!isGuardian || canSelectedChildBeRecordedByGuardian) ? (
                 <PrimaryButton
-                  label={t.homework.recordAndSubmit}
+                  label={
+                    isGuardian && selectedChild
+                      ? (locale === 'ar'
+                          ? `سجّل تسميع ${getGuardianChildName(selectedChild, t.common.student)}`
+                          : `Record ${getGuardianChildName(selectedChild, t.common.student)}'s recitation`)
+                      : t.homework.recordAndSubmit
+                  }
                   icon={<Mic size={17} color={colors.textInverse} />}
                   onPress={() => openRecorder(item)}
                   style={styles.actionBtn}

@@ -8,20 +8,23 @@ import {
   Loader2,
   RefreshCw,
   Upload,
+  Users,
 } from 'lucide-react';
-import { useSearchParams } from 'react-router-dom';
+import { Navigate, useSearchParams } from 'react-router-dom';
 import GlobalHeader from '../../components/GlobalHeader';
 import GlobalFooter from '../../components/GlobalFooter';
 import LocalizedLink from '../../components/LocalizedLink';
 import SEOHead from '../../components/SEOHead';
 import Skeleton from '../../components/shared/Skeleton';
+import { useAuth } from '../../hooks/useAuth.jsx';
 import { useI18n } from '../../i18n';
 import { useToast } from '../../context/ToastProvider';
 import api from '../../lib/api';
 import { getVisitorIdentity, trackIntent } from '../../lib/analytics';
 import { uploadFileDirect } from '../../lib/fileUpload';
-import { resolveIntlLocale } from '../../lib/locale';
+import { localizedPath, resolveIntlLocale } from '../../lib/locale';
 import { usdLocalEquivalentNote } from '../../lib/regionalPricing';
+import { getAvatarEmoji } from '../../utils/childDisplay';
 
 function textValue(value, locale) {
   if (typeof value === 'string') return value;
@@ -33,6 +36,7 @@ function teacherName(teacher, fallback) {
 }
 
 export default function ManualPayment() {
+  const { user } = useAuth();
   const { locale, dir, t } = useI18n();
   const mp = t.payments.manual;
   const mpRef = useRef(mp);
@@ -44,11 +48,16 @@ export default function ManualPayment() {
   const [params] = useSearchParams();
   const slug = params.get('course') || '';
   const subscriptionId = params.get('subscription') || '';
+  const bundleId = params.get('bundle') || '';
   const studentIdParam = params.get('student') || '';
-  const isSubscription = Boolean(subscriptionId);
+  const isBundle = Boolean(bundleId);
+  const isSubscription = Boolean(subscriptionId) && !isBundle;
+  const isSubscriptionLike = isSubscription || isBundle;
 
   const [course, setCourse] = useState(null);
   const [subscription, setSubscription] = useState(null);
+  const [bundle, setBundle] = useState(null);
+  const [targetStudentName, setTargetStudentName] = useState('');
   const [teachers, setTeachers] = useState([]);
   const [preferredTeacherId, setPreferredTeacherId] = useState('');
   const [config, setConfig] = useState(null);
@@ -83,6 +92,47 @@ export default function ManualPayment() {
         setConfig(paymentConfig);
         setMethod(paymentConfig?.methods?.[0]?.id || '');
 
+        if (isBundle) {
+          const bundleResult = await api.get(
+            '/api/subscriptions/bundle/' + encodeURIComponent(bundleId),
+            { auth: true }
+          );
+          if (cancelled) return;
+
+          setBundle(bundleResult);
+          if (bundleResult?.preferredTeacher) {
+            const lockedTeacher = bundleResult.preferredTeacher;
+            setTeachers([lockedTeacher]);
+            setPreferredTeacherId(lockedTeacher?._id || lockedTeacher || '');
+            return;
+          }
+
+          const siblings = (bundleResult?.subscriptions || []).map((item) => item?.student).filter(Boolean);
+          const requiresMaleTeacher = siblings.some(
+            (s) => String(s.gender || '').toLowerCase() === 'male' && Number(s.age) >= 13
+          );
+          const teacherQuery = bundleResult?.section === 'ladies'
+            ? '?limit=100&gender=female&sortBy=rating&sortOrder=desc'
+            : requiresMaleTeacher
+              ? '?limit=100&gender=male&sortBy=rating&sortOrder=desc'
+              : '?limit=100&sortBy=rating&sortOrder=desc';
+
+          const teacherResult = await api.get('/api/teachers' + teacherQuery);
+          if (cancelled) return;
+
+          const rawList = teacherResult?.teachers || [];
+          const list = rawList.filter((item) => {
+            const tg = String(item?.personalInfo?.gender || '').toLowerCase();
+            if (!['male', 'female'].includes(tg)) return false;
+            if (bundleResult?.section === 'ladies') return tg === 'female';
+            if (requiresMaleTeacher) return tg === 'male';
+            return true;
+          });
+          setTeachers(list);
+          setPreferredTeacherId(list[0]?._id || '');
+          return;
+        }
+
         if (isSubscription) {
           const subscriptionResult = await api.get(
             '/api/subscriptions/' + encodeURIComponent(subscriptionId),
@@ -92,6 +142,7 @@ export default function ManualPayment() {
 
           const currentSubscription = subscriptionResult.subscription;
           setSubscription(currentSubscription);
+          setTargetStudentName(subscriptionResult?.targetStudent?.name || '');
 
           // A tutor already recorded on the subscription is final for the student.
           if (currentSubscription?.preferredTeacher) {
@@ -142,7 +193,7 @@ export default function ManualPayment() {
     return () => {
       cancelled = true;
     };
-  }, [slug, subscriptionId, isSubscription, reloadSeq, toast]);
+  }, [slug, subscriptionId, bundleId, isSubscription, isBundle, reloadSeq, toast]);
 
   const selectedMethod = useMemo(
     () => config?.methods?.find((item) => item.id === method),
@@ -155,27 +206,49 @@ export default function ManualPayment() {
   );
 
   const courseHasRegionalOverride = Boolean(course?.regionalPricing?.hasRegionalOverride);
-  const amountDue = isSubscription
-    ? Number(subscription?.totalAmountMinor || 0) / 100
-    : (courseHasRegionalOverride ? Number(course.regionalPricing.price || 0) : Number(course?.price || 0));
+  const amountDue = isBundle
+    ? Number(bundle?.bundleTotalAmountMinor || 0) / 100
+    : isSubscription
+      ? Number(subscription?.totalAmountMinor || 0) / 100
+      : (courseHasRegionalOverride ? Number(course.regionalPricing.price || 0) : Number(course?.price || 0));
+
+  const perStudentAmountDue = isBundle
+    ? Number(bundle?.perStudentTotalAmountMinor || 0) / 100
+    : 0;
 
   const intlLocale = resolveIntlLocale(locale);
   const formattedAmount = useMemo(
     () => new Intl.NumberFormat(intlLocale, { maximumFractionDigits: 2 }).format(amountDue),
     [intlLocale, amountDue]
   );
+  const formattedPerStudent = useMemo(
+    () => new Intl.NumberFormat(intlLocale, { maximumFractionDigits: 2 }).format(perStudentAmountDue),
+    [intlLocale, perStudentAmountDue]
+  );
 
-  const currency = isSubscription
-    ? (subscription?.currency || 'EGP')
-    : (courseHasRegionalOverride ? (course.regionalPricing.currency || 'EGP') : (course?.currency || 'EGP'));
+  const currency = isBundle
+    ? (bundle?.currency || 'EGP')
+    : isSubscription
+      ? (subscription?.currency || 'EGP')
+      : (courseHasRegionalOverride ? (course.regionalPricing.currency || 'EGP') : (course?.currency || 'EGP'));
 
-  const paymentTitle = isSubscription
+  const bundleSiblings = useMemo(
+    () => (bundle?.subscriptions || []).map((item) => item?.student).filter(Boolean),
+    [bundle]
+  );
+
+  const paymentTitle = isBundle
     ? (locale === 'ar'
-      ? subscription?.pricingSnapshot?.nameAr || mp.subscriptionDefault
-      : subscription?.pricingSnapshot?.nameEn || subscription?.pricingSnapshot?.nameAr || mp.subscriptionDefault)
-    : textValue(course?.title, locale) || slug;
+      ? `باقة العيلة والإخوة (${bundle?.bundleSize || bundleSiblings.length} إخوة)`
+      : `Family & Siblings Bundle (${bundle?.bundleSize || bundleSiblings.length} siblings)`)
+    : isSubscription
+      ? (locale === 'ar'
+        ? subscription?.pricingSnapshot?.nameAr || mp.subscriptionDefault
+        : subscription?.pricingSnapshot?.nameEn || subscription?.pricingSnapshot?.nameAr || mp.subscriptionDefault)
+      : textValue(course?.title, locale) || slug;
 
-  const sectionLabel = subscription?.section === 'ladies'
+  const activeSection = isBundle ? bundle?.section : subscription?.section;
+  const sectionLabel = activeSection === 'ladies'
     ? mp.sectionLadies
     : mp.sectionMenChildren;
 
@@ -203,7 +276,7 @@ export default function ManualPayment() {
     const nextErrors = {};
     if (!proof) nextErrors.proof = mp.errors.noProof;
     if (!method) nextErrors.method = mp.errors.noMethod;
-    if (isSubscription && !preferredTeacherId) nextErrors.preferredTeacherId = mp.errors.noTutor;
+    if (isSubscriptionLike && !preferredTeacherId) nextErrors.preferredTeacherId = mp.errors.noTutor;
 
     if (Object.keys(nextErrors).length > 0) {
       setFieldErrors(nextErrors);
@@ -224,22 +297,33 @@ export default function ManualPayment() {
         proofSize: storageFile.size,
         ...getVisitorIdentity(),
       };
-      trackIntent('form_start', { targetId: isSubscription ? 'subscription_payment' : (slug || 'course_payment') });
+      trackIntent('form_start', {
+        targetId: isBundle ? 'family_bundle_payment' : (isSubscription ? 'subscription_payment' : (slug || 'course_payment')),
+      });
 
-      const result = isSubscription
+      const result = isBundle
         ? await api.post(
-            '/api/payments/subscription/' + encodeURIComponent(subscriptionId) + '/manual',
+            '/api/payments/subscription-bundle/' + encodeURIComponent(bundleId) + '/manual',
             {
               ...payload,
               preferredTeacherId,
             },
             { auth: true }
           )
-        : await api.post(
-            '/api/payments/course/' + encodeURIComponent(slug) + '/manual',
-            payload,
-            { auth: true }
-          );
+        : isSubscription
+          ? await api.post(
+              '/api/payments/subscription/' + encodeURIComponent(subscriptionId) + '/manual',
+              {
+                ...payload,
+                preferredTeacherId,
+              },
+              { auth: true }
+            )
+          : await api.post(
+              '/api/payments/course/' + encodeURIComponent(slug) + '/manual',
+              payload,
+              { auth: true }
+            );
 
       setPaymentId(result.paymentId);
       toast.success(mp.success.submitted);
@@ -253,6 +337,10 @@ export default function ManualPayment() {
     }
   };
 
+  if (user?.role === 'student' && (user?.isManagedChild || user?.managedByGuardian)) {
+    return <Navigate to={localizedPath('/student/dashboard', locale)} replace />;
+  }
+
   if (paymentId) {
     return (
       <>
@@ -265,7 +353,7 @@ export default function ManualPayment() {
               {mp.success.reviewTitle}
             </h1>
 
-            {isSubscription ? (
+            {isSubscriptionLike ? (
               <>
                 <p className="text-[var(--wn-text-secondary)] mb-3">
                   {subscription?.renewalOf ? mp.success.renewMsg : mp.success.placementMsg}
@@ -287,11 +375,11 @@ export default function ManualPayment() {
               {mp.success.paymentIdLabel.replace('{id}', paymentId)}
             </p>
             <LocalizedLink
-              to={studentIdParam ? '/guardian/dashboard' : '/student/dashboard'}
+              to={(isBundle || studentIdParam) ? '/guardian/dashboard' : '/student/dashboard'}
               locale={locale}
               className="wn-btn wn-btn--primary min-h-[44px] inline-flex items-center justify-center"
             >
-              {studentIdParam ? mp.success.backGuardian : mp.success.backStudent}
+              {(isBundle || studentIdParam) ? mp.success.backGuardian : mp.success.backStudent}
             </LocalizedLink>
           </div>
         </main>
@@ -358,8 +446,47 @@ export default function ManualPayment() {
                       {usdLocalEquivalentNote(dir === 'rtl')}
                     </p>
                   ) : null}
-                  {isSubscription ? (
+                  {isBundle ? (
+                    <div className="mt-3 space-y-2.5 text-xs text-[var(--wn-text-secondary)]">
+                      <div className="flex items-center gap-1.5 font-bold text-[var(--wn-emerald-dark)]">
+                        <Users size={15} aria-hidden="true" />
+                        <span>
+                          {dir === 'rtl'
+                            ? `الإخوة المشمولون في الحزمة (${bundle?.bundleSize || bundleSiblings.length})`
+                            : `Included Siblings (${bundle?.bundleSize || bundleSiblings.length})`}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        {bundleSiblings.map((sib) => (
+                          <span
+                            key={sib.id || sib._id || sib.name}
+                            className="inline-flex items-center gap-1.5 rounded-full border border-[var(--wn-border-mint)] bg-[var(--wn-surface)] px-3 py-1 font-semibold text-[var(--wn-heading)]"
+                          >
+                            <span aria-hidden="true">{getAvatarEmoji(sib.avatarPreset, sib.name?.charAt(0))}</span>
+                            <span>{sib.name}</span>
+                            {sib.age ? <span className="text-[var(--wn-text-tertiary)]">({sib.age})</span> : null}
+                          </span>
+                        ))}
+                      </div>
+                      <p>
+                        {dir === 'rtl'
+                          ? `تفصيل المبلغ: ${formattedPerStudent} ${currency} × ${bundle?.bundleSize || bundleSiblings.length} إخوة = ${formattedAmount} ${currency}`
+                          : `Breakdown: ${formattedPerStudent} ${currency} × ${bundle?.bundleSize || bundleSiblings.length} siblings = ${formattedAmount} ${currency}`}
+                      </p>
+                      <p>{mp.sectionLabel}: <strong>{sectionLabel}</strong></p>
+                      <p>
+                        {mp.sessionsCount}:{' '}
+                        <strong>{bundle?.sessionCount || '—'}</strong>
+                      </p>
+                    </div>
+                  ) : isSubscription ? (
                     <div className="mt-2 text-xs text-[var(--wn-text-secondary)] space-y-1">
+                      {targetStudentName && studentIdParam ? (
+                        <p>
+                          {dir === 'rtl' ? 'الطالب المستفيد' : 'Beneficiary learner'}:{' '}
+                          <strong className="text-[var(--wn-heading)]">{targetStudentName}</strong>
+                        </p>
+                      ) : null}
                       <p>{mp.sectionLabel}: <strong>{sectionLabel}</strong></p>
                       <p>
                         {mp.sessionsCount}:{' '}
@@ -374,7 +501,7 @@ export default function ManualPayment() {
                   ) : null}
                 </div>
 
-                {isSubscription ? (
+                {isSubscriptionLike ? (
                   <div>
                     <label
                       htmlFor={teacherSelectId}
@@ -419,7 +546,7 @@ export default function ManualPayment() {
                     <p className="text-xs text-[var(--wn-text-secondary)] mt-2">
                       {subscription?.renewalOf
                         ? mp.renewHint
-                        : subscription?.section === 'ladies'
+                        : activeSection === 'ladies'
                           ? mp.ladiesHint
                           : mp.defaultHint}
                     </p>
@@ -525,7 +652,7 @@ export default function ManualPayment() {
                 </div>
 
                 <div className="rounded-xl bg-[var(--wn-surface-soft)] border border-[var(--wn-border)] p-4 text-xs text-[var(--wn-text-secondary)] leading-6">
-                  {isSubscription ? mp.disclaimerSub : mp.disclaimerCourse}
+                  {isSubscriptionLike ? mp.disclaimerSub : mp.disclaimerCourse}
                 </div>
 
                 <button

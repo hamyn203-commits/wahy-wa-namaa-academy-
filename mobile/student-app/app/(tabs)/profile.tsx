@@ -34,8 +34,10 @@ import { APP_VERSION } from '../../src/lib/config';
 import { registerForPushNotificationsAsync } from '../../src/lib/notifications';
 import { reloadToApplyOtaUpdate, runFullUpdateCheck } from '../../src/lib/updates';
 import { IslamicHero } from '../../src/components/IslamicHero';
+import { KidParentGateModal } from '../../src/components/KidParentGateModal';
 import { PrimaryButton } from '../../src/components/PrimaryButton';
 import { colors, fonts, radius, shadows, spacing, TOUCH_MIN } from '../../src/theme/tokens';
+import { getMobileAvatarEmoji, isManagedKidUser } from '../../src/lib/childHelpers';
 
 export default function ProfileScreen() {
   const router = useRouter();
@@ -47,14 +49,16 @@ export default function ProfileScreen() {
   const [rotatingCode, setRotatingCode] = useState(false);
   const [guardianCode, setGuardianCode] = useState<string | null>(user?.guardianLinkCode || null);
   const [loggingOut, setLoggingOut] = useState(false);
+  const [parentGateOpen, setParentGateOpen] = useState(false);
 
   const isGuardian = user?.role === 'guardian';
+  const isManagedKid = isManagedKidUser(user);
   const align = isRTL ? 'right' : 'left';
   const rowDir = isRTL ? 'row-reverse' : 'row';
   const Chevron = isRTL ? ChevronLeft : ChevronRight;
 
   useEffect(() => {
-    if (isGuardian) return;
+    if (isGuardian || isManagedKid) return;
     let active = true;
     void api
       .get<{ user?: { guardianLinkCode?: string | null } }>('/api/students/dashboard/profile', { auth: true })
@@ -67,7 +71,7 @@ export default function ProfileScreen() {
     return () => {
       active = false;
     };
-  }, [isGuardian]);
+  }, [isGuardian, isManagedKid]);
 
   const handleRotateCode = async () => {
     setRotatingCode(true);
@@ -147,54 +151,71 @@ export default function ProfileScreen() {
     ]);
   };
 
-  const menuRows = [
-    {
-      key: 'edit',
-      label: t.profile.editProfile,
-      icon: <UserCog size={19} color={colors.emerald} />,
-      onPress: () => router.push('/edit-profile'),
-    },
-    ...(isGuardian
-      ? [
-          {
-            key: 'children',
-            label: t.profile.manageChildren,
-            icon: <Users size={19} color={colors.emerald} />,
-            onPress: () => router.push('/guardian-child'),
-          },
-        ]
-      : []),
-    {
-      key: 'plans',
-      label: t.profile.plansAndSub,
-      icon: <CreditCard size={19} color={colors.goldDark} />,
-      onPress: () => router.push('/plans'),
-    },
-    {
-      key: 'support',
-      label: t.profile.supportChat,
-      icon: <MessageCircle size={19} color={colors.teal} />,
-      onPress: () => router.push('/support'),
-    },
-    {
-      key: 'lang',
-      label: locale === 'ar' ? t.profile.switchToEn : t.profile.switchToAr,
-      icon: <Globe size={19} color={colors.emerald} />,
-      onPress: () => void setLocale(locale === 'ar' ? 'en' : 'ar'),
-    },
-    {
-      key: 'push',
-      label: enablingPush ? t.common.loading : t.profile.pushNotifications,
-      icon: <Bell size={19} color={colors.goldDark} />,
-      onPress: () => void handleEnablePush(),
-    },
-    {
-      key: 'updates',
-      label: checkingUpdate ? t.updates.checking : t.updates.checkBtn,
-      icon: <Sparkles size={19} color={colors.emerald} />,
-      onPress: () => void handleCheckUpdates(),
-    },
-  ];
+  const menuRows = isManagedKid
+    ? [
+        {
+          key: 'lang',
+          label: locale === 'ar' ? t.profile.switchToEn : t.profile.switchToAr,
+          icon: <Globe size={19} color={colors.emerald} />,
+          onPress: () => void setLocale(locale === 'ar' ? 'en' : 'ar'),
+        },
+      ]
+    : [
+        {
+          key: 'edit',
+          label: t.profile.editProfile,
+          icon: <UserCog size={19} color={colors.emerald} />,
+          onPress: () => router.push('/edit-profile'),
+        },
+        ...(isGuardian
+          ? [
+              {
+                key: 'children',
+                label: t.profile.manageChildren,
+                icon: <Users size={19} color={colors.emerald} />,
+                onPress: () => router.push('/guardian-child'),
+              },
+            ]
+          : []),
+        {
+          key: 'plans',
+          label: t.profile.plansAndSub,
+          icon: <CreditCard size={19} color={colors.goldDark} />,
+          onPress: () => router.push('/plans'),
+        },
+        {
+          key: 'support',
+          label: t.profile.supportChat,
+          icon: <MessageCircle size={19} color={colors.teal} />,
+          onPress: () => router.push('/support'),
+        },
+        {
+          key: 'lang',
+          label: locale === 'ar' ? t.profile.switchToEn : t.profile.switchToAr,
+          icon: <Globe size={19} color={colors.emerald} />,
+          onPress: () => void setLocale(locale === 'ar' ? 'en' : 'ar'),
+        },
+        {
+          key: 'push',
+          label: enablingPush ? t.common.loading : t.profile.pushNotifications,
+          icon: <Bell size={19} color={colors.goldDark} />,
+          onPress: () => void handleEnablePush(),
+        },
+        {
+          key: 'updates',
+          label: checkingUpdate ? t.updates.checking : t.updates.checkBtn,
+          icon: <Sparkles size={19} color={colors.emerald} />,
+          onPress: () => void handleCheckUpdates(),
+        },
+      ];
+
+  const displayEmail =
+    !isManagedKid &&
+    user?.hasRealEmail !== false &&
+    user?.email &&
+    !user.email.endsWith('@family.wahywanamaa.local')
+      ? user.email
+      : '';
 
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
@@ -202,21 +223,29 @@ export default function ProfileScreen() {
         <IslamicHero isRTL={isRTL}>
           <View style={styles.avatarCenter}>
             <View style={styles.avatar}>
-              <User size={30} color={colors.goldBright} />
+              {isManagedKid ? (
+                <Text style={{ fontSize: 34 }}>{getMobileAvatarEmoji(user?.avatarPreset)}</Text>
+              ) : (
+                <User size={30} color={colors.goldBright} />
+              )}
             </View>
             <Text style={styles.name}>{user?.name || t.common.student}</Text>
-            <Text style={styles.email}>{user?.email || ''}</Text>
+            {displayEmail ? <Text style={styles.email}>{displayEmail}</Text> : null}
             <View style={styles.roleBadge}>
               <ShieldCheck size={14} color={colors.goldBright} />
               <Text style={styles.roleText}>
-                {isGuardian ? t.common.guardian : t.common.student}
+                {isGuardian
+                  ? t.common.guardian
+                  : isManagedKid
+                    ? (locale === 'ar' ? 'بطل القرآن' : 'Quran Champion')
+                    : t.common.student}
               </Text>
             </View>
           </View>
         </IslamicHero>
 
         <View style={styles.body}>
-          {guardianCode ? (
+          {!isManagedKid && guardianCode ? (
             <View style={styles.card}>
               <View style={[styles.codeHead, { flexDirection: rowDir }]}>
                 <Text style={styles.cardLabel}>{t.profile.guardianCode}</Text>
@@ -262,19 +291,47 @@ export default function ProfileScreen() {
             ))}
           </View>
 
-          <PrimaryButton
-            label={t.profile.logoutBtn}
-            variant="danger"
-            icon={<LogOut size={17} color={colors.danger} />}
-            loading={loggingOut}
-            onPress={confirmLogout}
-          />
+          {isManagedKid ? (
+            <PrimaryButton
+              label={locale === 'ar' ? 'ولي الأمر / تبديل الطفل' : 'Parent / Switch Child'}
+              variant="secondary"
+              icon={<ShieldCheck size={17} color={colors.emeraldDark} />}
+              onPress={() => setParentGateOpen(true)}
+            />
+          ) : (
+            <PrimaryButton
+              label={t.profile.logoutBtn}
+              variant="danger"
+              icon={<LogOut size={17} color={colors.danger} />}
+              loading={loggingOut}
+              onPress={confirmLogout}
+            />
+          )}
 
           <Text style={styles.version}>
             {t.profile.appVersionLabel}: v{APP_VERSION}
           </Text>
         </View>
       </ScrollView>
+
+      {isManagedKid ? (
+        <KidParentGateModal
+          visible={parentGateOpen}
+          locale={locale}
+          isRTL={isRTL}
+          onClose={() => setParentGateOpen(false)}
+          onReturnToParent={async () => {
+            await logout();
+            setParentGateOpen(false);
+            router.replace('/(auth)/login');
+          }}
+          onSwitchChild={async () => {
+            await logout();
+            setParentGateOpen(false);
+            router.replace({ pathname: '/(auth)/login', params: { mode: 'child' } });
+          }}
+        />
+      ) : null}
     </SafeAreaView>
   );
 }

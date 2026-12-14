@@ -1,6 +1,7 @@
 import React from 'react';
 import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 import { AlertCircle, Inbox } from 'lucide-react-native';
+import { useTheme } from '../context/ThemeContext';
 import { colors, fonts, radius, shadows, spacing } from '../theme/tokens';
 import { PrimaryButton } from './PrimaryButton';
 
@@ -13,21 +14,23 @@ interface StateViewProps {
 }
 
 export function StateView({ mode, title, description, actionLabel, onAction }: StateViewProps) {
+  const { palette, isDark } = useTheme();
+
   return (
-    <View style={styles.box}>
+    <View style={[styles.box, { backgroundColor: palette.surface, borderColor: palette.border }]}>
       {mode === 'loading' ? (
-        <ActivityIndicator size="large" color={colors.emerald} />
+        <ActivityIndicator size="large" color={palette.emerald} />
       ) : mode === 'error' ? (
-        <View style={[styles.iconWrap, styles.errorBg]}>
+        <View style={[styles.iconWrap, { backgroundColor: isDark ? '#3B181B' : colors.dangerSoft }]}>
           <AlertCircle size={28} color={colors.danger} />
         </View>
       ) : (
-        <View style={[styles.iconWrap, styles.emptyBg]}>
-          <Inbox size={28} color={colors.emerald} />
+        <View style={[styles.iconWrap, { backgroundColor: palette.emeraldSoft }]}>
+          <Inbox size={28} color={palette.emerald} />
         </View>
       )}
-      <Text style={styles.title}>{title}</Text>
-      {description ? <Text style={styles.desc}>{description}</Text> : null}
+      <Text style={[styles.title, { color: palette.text }]}>{title}</Text>
+      {description ? <Text style={[styles.desc, { color: palette.textSecondary }]}>{description}</Text> : null}
       {actionLabel && onAction ? (
         <PrimaryButton
           label={actionLabel}
@@ -42,10 +45,8 @@ export function StateView({ mode, title, description, actionLabel, onAction }: S
 
 const styles = StyleSheet.create({
   box: {
-    backgroundColor: colors.white,
     borderRadius: radius.lg,
     borderWidth: 1,
-    borderColor: colors.borderSoft,
     padding: spacing.xxl,
     alignItems: 'center',
     justifyContent: 'center',
@@ -59,18 +60,14 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  emptyBg: { backgroundColor: colors.emeraldSoft },
-  errorBg: { backgroundColor: colors.dangerSoft },
   title: {
     fontSize: 16,
     fontFamily: fonts.bold,
-    color: colors.textPrimary,
     textAlign: 'center',
   },
   desc: {
     fontSize: 13,
     fontFamily: fonts.regular,
-    color: colors.textSecondary,
     textAlign: 'center',
     lineHeight: 21,
   },

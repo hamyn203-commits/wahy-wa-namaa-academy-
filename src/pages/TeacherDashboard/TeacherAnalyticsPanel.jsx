@@ -148,12 +148,24 @@ export default function TeacherAnalyticsPanel({
               <h3>{an.earningsSummaryTitle || 'ملخص الاستحقاقات'}</h3>
             </div>
           </div>
-          <div className="wn-teacher-earning-summary">
-            <div><span>{an.today || 'اليوم'}</span><strong>{analytics.earnings?.daily || 0} {currencyEgp}</strong></div>
-            <div><span>{an.last7Days || 'آخر 7 أيام'}</span><strong>{analytics.earnings?.weekly || 0} {currencyEgp}</strong></div>
-            <div><span>{an.thisMonth || 'هذا الشهر'}</span><strong>{analytics.earnings?.monthly || 0} {currencyEgp}</strong></div>
-            <div><span>{an.availableForWithdrawal || 'متاح للسحب'}</span><strong>{analytics.earnings?.available || 0} {currencyEgp}</strong></div>
-          </div>
+          {(() => {
+            const egp = analytics.earningsByCurrency?.EGP || analytics.earnings || {};
+            const usd = analytics.earningsByCurrency?.USD || {};
+            const hasUsd = Number(usd.daily || 0) > 0 || Number(usd.weekly || 0) > 0 || Number(usd.monthly || 0) > 0 || Number(usd.available || 0) > 0;
+            const fmtDual = (egpVal, usdVal) => (
+              hasUsd
+                ? `${egpVal || 0} ${currencyEgp} / $${usdVal || 0}`
+                : `${egpVal || 0} ${currencyEgp}`
+            );
+            return (
+              <div className="wn-teacher-earning-summary">
+                <div><span>{an.today || 'اليوم'}</span><strong>{fmtDual(egp.daily, usd.daily)}</strong></div>
+                <div><span>{an.last7Days || 'آخر 7 أيام'}</span><strong>{fmtDual(egp.weekly, usd.weekly)}</strong></div>
+                <div><span>{an.thisMonth || 'هذا الشهر'}</span><strong>{fmtDual(egp.monthly, usd.monthly)}</strong></div>
+                <div><span>{an.availableForWithdrawal || 'متاح للسحب'}</span><strong>{fmtDual(egp.available, usd.available)}</strong></div>
+              </div>
+            );
+          })()}
           <button type="button" onClick={onOpenWallet} className="wn-teacher-text-link min-h-[44px]">
             <span>{an.openWalletBtn || 'فتح المحفظة'}</span>
             <ForwardChevron size={15} aria-hidden="true" />

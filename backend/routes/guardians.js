@@ -15,6 +15,8 @@ const {
   filterReportForPermissions,
   requireActiveGuardianProfile,
 } = require('../utils/guardianSafeguarding');
+const { isManagedChildEmail } = require('../utils/phone');
+const { notifyAdmins } = require('../utils/notify');
 
 const ADMIN_CHILD_PERMISSIONS = Object.freeze({
   viewProgress: true,
@@ -98,8 +100,16 @@ router.get('/my-children', protect, authorize('guardian'), async (req, res) => {
         || access?.permissions?.viewGrades
         || access?.permissions?.viewAttendance
       );
-      if (!canSeeContact && raw.student && typeof raw.student === 'object') {
-        raw.student = { _id: raw.student._id, name: raw.student.name, avatar: raw.student.avatar };
+      if (raw.student && typeof raw.student === 'object') {
+        const hasRealEmail = Boolean(raw.student.email && !isManagedChildEmail(raw.student.email));
+        const safeEmail = canSeeContact && hasRealEmail ? raw.student.email : undefined;
+        raw.student = {
+          _id: raw.student._id,
+          name: raw.student.name,
+          avatar: raw.student.avatar,
+          hasRealEmail,
+          ...(safeEmail ? { email: safeEmail } : {}),
+        };
       }
       return raw;
     });
@@ -164,6 +174,43 @@ router.delete('/remove-child/:studentId', protect, authorize('guardian'), requir
         { _id: req.params.studentId },
         { $set: { 'privacyConsent.parentalConsentVerified': false } }
       );
+    }
+
+    // If this guardian created/owned the managed child profile, revoke tablet login
+    // credentials, detach managed ownership, and end active refresh sessions so no
+    // orphaned kid device stays signed in or unmanaged without admin visibility.
+    const detachedManaged = await User.updateOne(
+      { _id: req.params.studentId, isManagedChild: true, managedByGuardian: req.user.id },
+      {
+        $unset: {
+          managedByGuardian: 1,
+          childLoginCode: 1,
+          childPinHash: 1,
+          childQrTokenHash: 1,
+          childQrTokenExpires: 1,
+        },
+        $inc: { refreshTokenVersion: 1 },
+        $set: {
+          childPinUpdatedAt: null,
+          childPinFailedAttempts: 0,
+          childPinLockUntil: null,
+          sessionsRevokedAt: new Date(),
+          consumedRefreshJtis: [],
+        },
+      }
+    );
+
+    if (detachedManaged?.modifiedCount > 0) {
+      await notifyAdmins({
+        type: 'system',
+        title: { ar: 'فصل طفل مُدار عن حساب ولي أمره', en: 'Managed child detached from guardian' },
+        message: {
+          ar: `قام ولي الأمر بفصل حساب طفل مُدار (${req.params.studentId})؛ تم إلغاء دخول التابلت وإسقاط جلساته للمراجعة الإدارية.`,
+          en: `A guardian detached a managed child account (${req.params.studentId}). Tablet credentials and active sessions were revoked for admin review.`,
+        },
+        data: { actionUrl: '/admin' },
+        priority: 'high',
+      }).catch(() => {});
     }
 
     res.json({ message: 'Child removed successfully' });

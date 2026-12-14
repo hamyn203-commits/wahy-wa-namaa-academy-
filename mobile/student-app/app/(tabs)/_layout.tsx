@@ -6,6 +6,7 @@ import { useAuth } from '../../src/context/AuthContext';
 import { useI18n } from '../../src/i18n/I18nProvider';
 import { api } from '../../src/lib/api';
 import { colors, fonts, radius, shadows } from '../../src/theme/tokens';
+import { isManagedKidUser } from '../../src/lib/childHelpers';
 
 function TabIconWrap({ focused, children }: { focused: boolean; children: React.ReactNode }) {
   return (
@@ -16,22 +17,23 @@ function TabIconWrap({ focused, children }: { focused: boolean; children: React.
 }
 
 export default function TabsLayout() {
-  const { isAuthenticated, loading } = useAuth();
+  const { user, isAuthenticated, loading } = useAuth();
   const { t } = useI18n();
+  const isManagedKid = isManagedKidUser(user);
   const [unreadChatCount, setUnreadChatCount] = useState(0);
 
   const refreshUnread = useCallback(async () => {
-    if (!isAuthenticated) return;
+    if (!isAuthenticated || isManagedKid) return;
     try {
       const res = await api.get<{ totalUnread?: number }>('/api/chat/unread-count', { auth: true });
       setUnreadChatCount(Math.max(0, Number(res?.totalUnread || 0)));
     } catch {
       // Keep last badge count
     }
-  }, [isAuthenticated]);
+  }, [isAuthenticated, isManagedKid]);
 
   useEffect(() => {
-    if (!isAuthenticated) return undefined;
+    if (!isAuthenticated || isManagedKid) return undefined;
     void refreshUnread();
     const timer = setInterval(() => void refreshUnread(), 12000);
     const sub = AppState.addEventListener('change', (s) => {
@@ -41,7 +43,7 @@ export default function TabsLayout() {
       clearInterval(timer);
       sub.remove();
     };
-  }, [isAuthenticated, refreshUnread]);
+  }, [isAuthenticated, isManagedKid, refreshUnread]);
 
   if (!loading && !isAuthenticated) {
     return <Redirect href="/(auth)/login" />;
@@ -94,8 +96,9 @@ export default function TabsLayout() {
       <Tabs.Screen
         name="messages"
         options={{
+          href: isManagedKid ? null : undefined,
           title: t.tabs.messages,
-          tabBarBadge: unreadChatCount > 0 ? (unreadChatCount > 99 ? '99+' : unreadChatCount) : undefined,
+          tabBarBadge: !isManagedKid && unreadChatCount > 0 ? (unreadChatCount > 99 ? '99+' : unreadChatCount) : undefined,
           tabBarBadgeStyle: {
             backgroundColor: colors.emerald,
             color: colors.white,

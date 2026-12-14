@@ -25,9 +25,11 @@ const {
   updateManagedChildProfile,
   issueKidAccess,
   revokeKidAccess,
+  graduateManagedChild,
   findManagedChildForGuardian,
   presentManagedChild,
   computeChildNextAction,
+  isMinorStudent,
   MAX_CHILDREN_PER_GUARDIAN,
 } = require('../services/managedChildren');
 
@@ -204,6 +206,13 @@ function childMatchesSession(child, session) {
   return false;
 }
 
+function needsGuardianSessionRsvp(session, studentId) {
+  if (!session || session.status !== 'accepted') return false;
+  const row = (session.attendance || []).find((a) => a.student && String(a.student) === String(studentId));
+  const status = typeof row?.rsvp === 'object' ? row?.rsvp?.status : row?.rsvp;
+  return !['confirmed', 'excused'].includes(status);
+}
+
 /**
  * @route   POST /api/guardian/children
  * @desc    إنشاء ملف طفل مُدار بالكامل من حساب ولي الأمر (بدون إيميل أو هاتف للطفل)
@@ -313,6 +322,7 @@ router.post('/children/:studentId/kid-access', protect, authorize('guardian'), r
       rotateCode: req.body?.rotateCode === true,
       createQr: req.body?.createQr === true,
       baseUrl: appOrigin,
+      locale: req.body?.locale || '',
     });
     let qrDataUrl = null;
     if (result.qrLoginUrl && appOrigin) {
@@ -360,6 +370,27 @@ router.delete('/children/:studentId/kid-access', protect, authorize('guardian'),
 });
 
 /**
+ * @route   POST /api/guardian/children/:studentId/graduate
+ * @desc    تحويل حساب الطفل المُدار إلى حساب طالب مستقل (عند بلوغ 18 أو بقرار ولي الأمر المالك)
+ * @access  Private (Guardian — owner only)
+ */
+router.post('/children/:studentId/graduate', protect, authorize('guardian'), requireActiveGuardianProfile, childAccessLimiter, async (req, res) => {
+  try {
+    if (!isDBConnected()) {
+      return res.status(503).json({ error: 'خدمة إدارة الأبناء غير متاحة مؤقتاً' });
+    }
+    const result = await graduateManagedChild({
+      guardianUserId: req.user.id,
+      studentId: req.params.studentId,
+      actorRole: 'guardian',
+    });
+    return res.json(result);
+  } catch (error) {
+    return respondManagedChildError(res, error, 'تعذر تحويل الحساب إلى حساب مستقل');
+  }
+});
+
+/**
  * @route   POST /api/guardian/children/:studentId/trial
  * @desc    حجز الحصة التجريبية للطفل بضغطة واحدة من لوحة ولي الأمر — بدون إعادة
  *          كتابة الاسم أو العمر أو رقم الواتساب، وبنفس مسار التحقق المعتمد.
@@ -375,10 +406,7 @@ router.post('/children/:studentId/trial', protect, authorize('guardian'), requir
       studentId: req.params.studentId,
     });
 
-    const age = Number(child.age);
-    const isMinor = child.isManagedChild === true
-      || (Number.isFinite(age) && age > 0 && age < 18);
-    if (!isMinor) {
+    if (!isMinorStudent(child)) {
       return res.status(403).json({
         error: 'حجز الحصة التجريبية من لوحة الأسرة مخصص للأبناء القُصّر. الطالب البالغ يحجز من حسابه.',
         code: 'CHILD_TRIAL_ADULT_NOT_ALLOWED',
@@ -460,7 +488,7 @@ router.post('/children/:studentId/trial', protect, authorize('guardian'), requir
       proxyPayload = {
         ...proxyPayload,
         trial: updatedTrial || proxyPayload.trial,
-        child: presentManagedChild(child, { loginCode: null }),
+        child: presentManagedChild(child, { loginCode: child.childLoginCode || null }),
       };
     }
 
@@ -538,16 +566,23 @@ router.get('/children', protect, authorize('guardian'), async (req, res) => {  t
     if (!guardian || !guardian.children || guardian.children.length === 0) {
       return res.json({
         success: true,
+        maxChildrenPerGuardian: MAX_CHILDREN_PER_GUARDIAN,
         children: []
       });
     }
 
-    const childrenDetails = await Promise.all(guardian.children.map(async (childItem) => {
+    const validChildItems = guardian.children.filter((item) => item?.student?._id);
+    if (validChildItems.length === 0) {
+      return res.json({
+        success: true,
+        maxChildrenPerGuardian: MAX_CHILDREN_PER_GUARDIAN,
+        children: [],
+      });
+    }
+
+    const childMeta = validChildItems.map((childItem) => {
       const studentUser = childItem.student;
-      if (!studentUser) return null;
-
       const studentId = studentUser._id;
-
       const access = findChildAccess(guardian, studentId);
       const permissions = access?.permissions || {
         viewProgress: false,
@@ -556,73 +591,146 @@ router.get('/children', protect, authorize('guardian'), async (req, res) => {  t
         receiveNotifications: false,
         approveEnrollments: false,
       };
+      return { childItem, studentUser, studentId, sid: String(studentId), permissions };
+    });
 
-      // Query only the data this guardian is currently allowed to view.
-      const studentProfile = permissions.viewProgress
-        ? await Student.findOne({ user: studentId }).lean()
-        : null;
+    const allChildIds = childMeta.map((m) => m.studentId);
+    const progressChildIds = childMeta.filter((m) => m.permissions.viewProgress).map((m) => m.studentId);
+    const circleIds = [...new Set(
+      childMeta.map((m) => m.studentUser.circle).filter(Boolean).map((id) => String(id))
+    )];
+    const subChildIds = childMeta
+      .filter((m) => m.permissions.viewProgress || m.permissions.viewAttendance || m.permissions.approveEnrollments)
+      .map((m) => m.studentId);
 
-      // Circle membership is needed for scheduling context and does not expose grades.
-      let circleInfo = null;
-      if (studentUser.circle) {
-        circleInfo = await GroupCircle.findById(studentUser.circle)
-          .select('name level schedule capacity')
-          .lean();
-      }
+    const now = new Date();
+    const upcomingCutoff = new Date(now.getTime() - 2 * 60 * 60 * 1000);
+
+    // Batched bulk queries (eliminates N+1 per-child roundtrips).
+    const [
+      studentProfiles,
+      circles,
+      allRelevantSessions,
+      allProgress,
+      allSubscriptions,
+      allTrials,
+      allTasks,
+    ] = await Promise.all([
+      progressChildIds.length > 0
+        ? Student.find({ user: { $in: progressChildIds } })
+            .select('user plan currentSurah points streak level')
+            .lean()
+        : Promise.resolve([]),
+      circleIds.length > 0
+        ? GroupCircle.find({ _id: { $in: circleIds } })
+            .select('name level schedule capacity')
+            .lean()
+        : Promise.resolve([]),
+      Session.find({
+        $or: [
+          { student: { $in: allChildIds } },
+          { 'attendance.student': { $in: allChildIds } },
+          { 'studentReports.student': { $in: allChildIds } },
+        ],
+        status: { $in: ['pending', 'accepted', 'completed'] },
+      })
+        .select('_id student scheduledAt duration type status circle attendance studentReports')
+        .sort({ scheduledAt: -1 })
+        .limit(Math.max(120, allChildIds.length * 60))
+        .lean(),
+      progressChildIds.length > 0
+        ? Progress.find({ student: { $in: progressChildIds } })
+            .select('student course overallProgress')
+            .populate('course', 'title')
+            .limit(Math.max(50, progressChildIds.length * 25))
+            .lean()
+        : Promise.resolve([]),
+      subChildIds.length > 0
+        ? StudentSubscription.find({ student: { $in: subChildIds } })
+            .sort({ createdAt: -1 })
+            .limit(Math.max(30, subChildIds.length * 10))
+            .lean()
+        : Promise.resolve([]),
+      TrialRequest.find({ studentUser: { $in: allChildIds } })
+        .select('studentUser status assessment preferredDate assignedTeacher scheduledSession createdAt')
+        .sort({ createdAt: -1 })
+        .limit(Math.max(20, allChildIds.length * 5))
+        .lean(),
+      TeacherTask.find({
+        student: { $in: allChildIds },
+        status: { $in: ['pending', 'submitted'] },
+      })
+        .select('student status')
+        .lean(),
+    ]);
+
+    const profileByStudentId = new Map(studentProfiles.map((p) => [String(p.user), p]));
+    const circleById = new Map(circles.map((c) => [String(c._id), c]));
+
+    const progressByStudentId = new Map();
+    for (const p of allProgress) {
+      const key = String(p.student);
+      if (!progressByStudentId.has(key)) progressByStudentId.set(key, []);
+      progressByStudentId.get(key).push(p);
+    }
+
+    const latestSubByStudentId = new Map();
+    for (const sub of allSubscriptions) {
+      const key = String(sub.student);
+      if (!latestSubByStudentId.has(key)) latestSubByStudentId.set(key, sub);
+    }
+
+    const latestTrialByStudentId = new Map();
+    for (const tr of allTrials) {
+      const key = String(tr.studentUser);
+      if (!latestTrialByStudentId.has(key)) latestTrialByStudentId.set(key, tr);
+    }
+
+    const taskCountsByStudentId = new Map();
+    for (const task of allTasks) {
+      const key = String(task.student);
+      const entry = taskCountsByStudentId.get(key) || { pending: 0, submitted: 0 };
+      if (task.status === 'pending') entry.pending += 1;
+      else if (task.status === 'submitted') entry.submitted += 1;
+      taskCountsByStudentId.set(key, entry);
+    }
+
+    const childrenDetails = childMeta.map(({ childItem, studentUser, studentId, sid, permissions }) => {
+      const studentProfile = permissions.viewProgress ? (profileByStudentId.get(sid) || null) : null;
+      const circleInfo = studentUser.circle ? (circleById.get(String(studentUser.circle)) || null) : null;
 
       let totalSessions = 0;
       let attendedSessions = 0;
       let excusedSessions = 0;
       let absentSessions = 0;
-
-      if (permissions.viewAttendance) {
-        const now = new Date();
-        const sessions = await Session.find({
-          $or: [
-            { student: studentId },
-            { 'attendance.student': studentId }
-          ],
-          status: { $in: ['completed', 'accepted'] }
-        }).select('scheduledAt status attendance').lean();
-
-        sessions.forEach((sess) => {
-          const isEligible = sess.status === 'completed' || (sess.scheduledAt && new Date(sess.scheduledAt) <= now);
-          if (!isEligible) {
-            return;
-          }
-
-          totalSessions += 1;
-          const att = sess.attendance?.find(
-            (entry) => entry.student && entry.student.toString() === studentId.toString()
-          );
-          if (att) {
-            if (att.status === 'attended') attendedSessions += 1;
-            else if (att.status === 'excused') excusedSessions += 1;
-            else if (att.status === 'absent') absentSessions += 1;
-            else if (sess.status === 'completed') attendedSessions += 1;
-          } else if (sess.status === 'completed') {
-            attendedSessions += 1;
-          }
-        });
-      }
-
-      const attendanceRate = permissions.viewAttendance && totalSessions > 0
-        ? Math.round((attendedSessions / totalSessions) * 100)
-        : null;
-
       let latestReport = null;
-      if (permissions.viewGrades) {
-        const sessionWithReport = await Session.findOne({
-          $or: [
-            { student: studentId },
-            { 'studentReports.student': studentId }
-          ],
-          'studentReports.0': { $exists: true }
-        }).sort({ scheduledAt: -1 }).lean();
+      let nextSession = null;
 
-        if (sessionWithReport?.studentReports) {
-          const rep = sessionWithReport.studentReports.find(
-            (entry) => entry.student && entry.student.toString() === studentId.toString()
+      for (const sess of allRelevantSessions) {
+        const matchesAttendance = (sess.student && String(sess.student) === sid)
+          || (sess.attendance || []).some((entry) => entry.student && String(entry.student) === sid);
+
+        if (permissions.viewAttendance && matchesAttendance && ['completed', 'accepted'].includes(sess.status)) {
+          const isEligible = sess.status === 'completed' || (sess.scheduledAt && new Date(sess.scheduledAt) <= now);
+          if (isEligible) {
+            totalSessions += 1;
+            const att = sess.attendance?.find(
+              (entry) => entry.student && String(entry.student) === sid
+            );
+            if (att) {
+              if (att.status === 'attended') attendedSessions += 1;
+              else if (att.status === 'excused') excusedSessions += 1;
+              else if (att.status === 'absent') absentSessions += 1;
+              else if (sess.status === 'completed') attendedSessions += 1;
+            } else if (sess.status === 'completed') {
+              attendedSessions += 1;
+            }
+          }
+        }
+
+        if (permissions.viewGrades && !latestReport && Array.isArray(sess.studentReports) && sess.studentReports.length > 0) {
+          const rep = sess.studentReports.find(
+            (entry) => entry.student && String(entry.student) === sid
           );
           if (rep) {
             latestReport = {
@@ -633,41 +741,34 @@ router.get('/children', protect, authorize('guardian'), async (req, res) => {  t
               toAyah: rep.toAyah,
               nextHomework: rep.nextHomework,
               notes: rep.notes,
-              date: sessionWithReport.scheduledAt
+              date: sess.scheduledAt
             };
+          }
+        }
+
+        if (
+          matchesAttendance
+          && ['pending', 'accepted'].includes(sess.status)
+          && sess.scheduledAt
+          && new Date(sess.scheduledAt) >= upcomingCutoff
+        ) {
+          if (!nextSession || new Date(sess.scheduledAt) < new Date(nextSession.scheduledAt)) {
+            nextSession = sess;
           }
         }
       }
 
-      const progressList = permissions.viewProgress
-        ? await Progress.find({ student: studentId }).populate('course', 'title').lean()
-        : [];
-
-      const canViewOverview = Boolean(permissions.viewProgress || permissions.viewAttendance || permissions.viewGrades);
-      const latestSubscription = (permissions.viewProgress || permissions.viewAttendance || permissions.approveEnrollments)
-        ? await StudentSubscription.findOne({
-            student: studentId,
-          }).sort({ createdAt: -1 }).lean()
+      const attendanceRate = permissions.viewAttendance && totalSessions > 0
+        ? Math.round((attendedSessions / totalSessions) * 100)
         : null;
 
-      const [latestTrial, nextSession, pendingHomeworkCount] = await Promise.all([
-        TrialRequest.findOne({ studentUser: studentId })
-          .select('status assessment preferredDate assignedTeacher scheduledSession createdAt')
-          .sort({ createdAt: -1 })
-          .lean(),
-        Session.findOne({
-          $or: [
-            { student: studentId },
-            { 'attendance.student': studentId },
-          ],
-          scheduledAt: { $gte: new Date(Date.now() - 2 * 60 * 60 * 1000) },
-          status: { $in: ['pending', 'accepted'] },
-        })
-          .select('_id scheduledAt duration type status circle attendance')
-          .sort({ scheduledAt: 1 })
-          .lean(),
-        TeacherTask.countDocuments({ student: studentId, status: 'pending' }),
-      ]);
+      const progressList = permissions.viewProgress ? (progressByStudentId.get(sid) || []) : [];
+      const canViewOverview = Boolean(permissions.viewProgress || permissions.viewAttendance || permissions.viewGrades);
+      const latestSubscription = (permissions.viewProgress || permissions.viewAttendance || permissions.approveEnrollments)
+        ? (latestSubByStudentId.get(sid) || null)
+        : null;
+      const latestTrial = latestTrialByStudentId.get(sid) || null;
+      const taskCounts = taskCountsByStudentId.get(sid) || { pending: 0, submitted: 0 };
 
       const isManagedChild = studentUser.isManagedChild === true;
       const ownsChild = isManagedChild
@@ -677,7 +778,7 @@ router.get('/children', protect, authorize('guardian'), async (req, res) => {  t
       );
 
       return {
-        studentId: studentUser._id,
+        studentId,
         name: studentUser.name,
         email: canViewOverview && childHasRealEmail ? studentUser.email : undefined,
         hasRealEmail: childHasRealEmail,
@@ -688,7 +789,7 @@ router.get('/children', protect, authorize('guardian'), async (req, res) => {  t
         gender: studentUser.gender,
         isManagedChild,
         canManageChild: ownsChild,
-        hasKidAccess: Boolean(studentUser.childLoginCode),
+        hasKidAccess: ownsChild && Boolean(studentUser.childLoginCode),
         childLoginCode: ownsChild ? (studentUser.childLoginCode || null) : null,
         preferredTrack: studentUser.preferredTrack,
         currentLevel: studentUser.currentLevel,
@@ -701,7 +802,8 @@ router.get('/children', protect, authorize('guardian'), async (req, res) => {  t
           latestTrial,
           latestSubscription,
           nextSession,
-          pendingHomeworkCount,
+          pendingHomeworkCount: taskCounts.pending,
+          submittedHomeworkCount: taskCounts.submitted,
         }),
         circle: canViewOverview ? circleInfo : null,
         studentProfile: permissions.viewProgress ? {
@@ -734,14 +836,18 @@ router.get('/children', protect, authorize('guardian'), async (req, res) => {  t
           currency: latestSubscription.currency || 'EGP',
           pricePerSessionMinor: latestSubscription.pricePerSessionMinor,
           totalAmountMinor: latestSubscription.totalAmountMinor,
+          familyBundleId: latestSubscription.familyBundleId || null,
+          bundleSize: latestSubscription.bundleSize ?? null,
+          bundleGuardian: latestSubscription.bundleGuardian || null,
           expiresAt: latestSubscription.expiresAt,
           updatedAt: latestSubscription.updatedAt
         } : null
       };
-    }));
+    });
 
     res.json({
       success: true,
+      maxChildrenPerGuardian: MAX_CHILDREN_PER_GUARDIAN,
       children: childrenDetails.filter(Boolean)
     });
   } catch (error) {
@@ -775,14 +881,12 @@ router.get('/family-overview', protect, authorize('guardian'), async (req, res) 
     }
 
     const childIds = entries.map((entry) => entry.student._id);
-    const circleIds = entries.map((entry) => entry.student.circle).filter(Boolean);
     const now = new Date();
 
     const [futureSessions, tasks, recentCompleted, trialRequests, familySubscriptions] = await Promise.all([
       Session.find({
         $or: [
           { student: { $in: childIds } },
-          { circle: { $in: circleIds } },
           { 'attendance.student': { $in: childIds } },
         ],
         scheduledAt: { $gte: now },
@@ -820,7 +924,7 @@ router.get('/family-overview', protect, authorize('guardian'), async (req, res) 
         .sort({ createdAt: -1 })
         .lean(),
       StudentSubscription.find({ student: { $in: childIds } })
-        .select('student planKey section status sessionCount sessionsRemaining sessionsUsed currency totalAmountMinor pricePerSessionMinor expiresAt createdAt')
+        .select('student planKey section status sessionCount sessionsRemaining sessionsUsed currency totalAmountMinor pricePerSessionMinor familyBundleId bundleSize bundleGuardian expiresAt createdAt')
         .sort({ createdAt: -1 })
         .lean(),
     ]);
@@ -875,10 +979,7 @@ router.get('/family-overview', protect, authorize('guardian'), async (req, res) 
         )).length
         : 0;
 
-      const attentionCount =
-        overdueHomework
-        + (submittedHomework || 0)
-        + (next?.status === 'pending' ? 1 : 0);
+      const attentionCount = overdueHomework + (canViewAttendance && needsGuardianSessionRsvp(next, studentId) ? 1 : 0);
 
       const latestTrial = trialRequests.find(
         (trial) => String(trial.studentUser) === studentId,
@@ -886,6 +987,9 @@ router.get('/family-overview', protect, authorize('guardian'), async (req, res) 
       const latestSubscription = familySubscriptions.find(
         (subscription) => String(subscription.student) === studentId,
       ) || null;
+
+      const canManageChild = student.isManagedChild === true
+        && String(student.managedByGuardian || '') === String(req.user.id);
 
       return {
         studentId: student._id,
@@ -895,11 +999,9 @@ router.get('/family-overview', protect, authorize('guardian'), async (req, res) 
         age: student.age,
         gender: student.gender,
         isManagedChild: student.isManagedChild === true,
-        hasKidAccess: Boolean(student.childLoginCode),
-        childLoginCode: student.isManagedChild === true
-          && String(student.managedByGuardian || '') === String(req.user.id)
-          ? (student.childLoginCode || null)
-          : null,
+        canManageChild,
+        hasKidAccess: canManageChild && Boolean(student.childLoginCode),
+        childLoginCode: canManageChild ? (student.childLoginCode || null) : null,
         relationship: entry.relationship,
         permissions,
         level: student.currentLevel,
@@ -923,6 +1025,9 @@ router.get('/family-overview', protect, authorize('guardian'), async (req, res) 
           planKey: latestSubscription.planKey,
           status: latestSubscription.status,
           sessionsRemaining: latestSubscription.sessionsRemaining,
+          familyBundleId: latestSubscription.familyBundleId || null,
+          bundleSize: latestSubscription.bundleSize ?? null,
+          bundleGuardian: latestSubscription.bundleGuardian || null,
           expiresAt: latestSubscription.expiresAt,
         } : null,
         nextAction: computeChildNextAction({
@@ -977,15 +1082,18 @@ router.get('/homework/:studentId', protect, authorize('guardian'), async (req, r
         select: 'personalInfo.fullName user',
         populate: { path: 'user', select: 'name' },
       })
-      .select('teacher type title description dueDate status teacherFeedback reviewedAt createdAt updatedAt')
+      .select('teacher type title description dueDate status submissionFile teacherFeedback hasTeacherFeedbackAudio teacherFeedbackDuration reviewedAt createdAt updatedAt')
       .sort({ createdAt: -1 })
       .limit(100)
       .lean();
 
     return res.json({
       success: true,
-      tasks: tasks.map((task) => ({
+      tasks: tasks.map(({ submissionFile, ...task }) => ({
         ...task,
+        hasSubmissionFile: Boolean(submissionFile),
+        hasTeacherFeedbackAudio: Boolean(task.hasTeacherFeedbackAudio),
+        teacherFeedbackDuration: Number(task.teacherFeedbackDuration || 0),
         teacherName:
           task.teacher?.user?.name
           || task.teacher?.personalInfo?.fullName
@@ -1355,7 +1463,7 @@ router.get('/reports/:studentId', protect, authorize('guardian', 'admin'), async
       student: {
         id: studentUser._id,
         name: studentUser.name,
-        email: studentUser.email
+        ...(studentUser.email && !isManagedChildEmail(studentUser.email) ? { email: studentUser.email } : {}),
       },
       reportsCount: reportsHistory.length,
       reports: reportsHistory
@@ -1415,7 +1523,7 @@ router.get('/upcoming-sessions', protect, authorize('guardian'), async (req, res
     );
 
     // Group-circle lessons are matched only through the child's paid roster seat.
-    const childrenUsers = await User.find({ _id: { $in: childIds } }).select('_id name circle');
+    const childrenUsers = await User.find({ _id: { $in: childIds } }).select('_id name circle avatarPreset isManagedChild age');
 
     const now = new Date();
     // Fetch upcoming sessions from 2 hours ago to future
@@ -1447,37 +1555,60 @@ router.get('/upcoming-sessions', protect, authorize('guardian'), async (req, res
       liveSessions.map((live) => [String(live.session), live.roomId])
     );
 
+    const resolveSessionDisplayMeta = (sess) => {
+      const resolvedTeacher = sess.teacher?.user?.name || sess.teacher?.personalInfo?.fullName || '';
+      const customCircle = sess.circle?.name || '';
+      const circleAr = customCircle || (sess.type === 'trial' ? 'حصة تجريبية مجانية' : 'حلقة فردية');
+      const circleEn = customCircle || (sess.type === 'trial' ? 'Free Trial Lesson' : 'Private 1-on-1 Session');
+      return {
+        isDefaultTeacherName: !resolvedTeacher,
+        teacherNameAr: resolvedTeacher || 'معلم الأكاديمية',
+        teacherNameEn: resolvedTeacher || 'Academy Tutor',
+        isDefaultCircleName: !customCircle,
+        circleNameAr: circleAr,
+        circleNameEn: circleEn,
+      };
+    };
+
     // Expand a shared circle session once per linked child. The old implementation
     // picked the first matching child, which made siblings in the same circle
     // disappear from the guardian dashboard.
     const formattedSessions = upcoming.flatMap((sess) => {
       const affectedChildren = childrenUsers.filter((child) => childMatchesSession(child, sess));
-      const teacherName =
-        sess.teacher?.user?.name ||
-        sess.teacher?.personalInfo?.fullName ||
-        'معلم الأكاديمية';
-
-      const diffMs = new Date(sess.scheduledAt).getTime() - now.getTime();
-      const diffHours = diffMs / (1000 * 60 * 60);
+      const meta = resolveSessionDisplayMeta(sess);
+      const diffHours = (new Date(sess.scheduledAt).getTime() - now.getTime()) / (1000 * 60 * 60);
 
       return affectedChildren.map((child) => {
         const att = sess.attendance?.find(
           (entry) => entry.student && String(entry.student) === String(child._id)
         );
+        const liveRoomId = liveRoomBySession.get(String(sess._id)) || null;
+        const meetingLink = resolveGuardianSessionMeetingLink(sess, liveRoomId, now);
 
         return {
           _id: sess._id,
           instanceKey: `${sess._id}:${child._id}`,
           scheduledAt: sess.scheduledAt,
           duration: sess.duration,
-          meetingLink: resolveGuardianSessionMeetingLink(sess, liveRoomBySession.get(String(sess._id)), now),
+          meetingLink,
+          roomId: meetingLink ? liveRoomId : null,
           type: sess.type,
           status: sess.status,
-          circleName: sess.circle?.name || (sess.type === 'trial' ? 'حصة تجريبية مجانية' : 'حلقة فردية'),
-          child: { id: child._id, name: child.name },
+          circleName: meta.circleNameAr,
+          isDefaultCircleName: meta.isDefaultCircleName,
+          circleNameLocalized: { ar: meta.circleNameAr, en: meta.circleNameEn },
+          child: {
+            id: child._id,
+            name: child.name,
+            avatarPreset: child.avatarPreset || '',
+            isManagedChild: child.isManagedChild === true,
+            age: child.age ?? null,
+          },
           teacher: {
             id: sess.teacher?._id || null,
-            name: teacherName,
+            name: meta.teacherNameAr,
+            isDefaultName: meta.isDefaultTeacherName,
+            nameLocalized: { ar: meta.teacherNameAr, en: meta.teacherNameEn },
             avatar: sess.teacher?.media?.profilePhoto || sess.teacher?.user?.avatar || null
           },
           rsvp: attendancePermissionByChild.get(String(child._id))

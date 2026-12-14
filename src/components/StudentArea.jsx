@@ -104,6 +104,11 @@ export function StudentShell({ lockPolicy, children }) {
   }
   if (!isStudent) return children;
 
+  const isManagedKid = Boolean(user?.isManagedChild || user?.managedByGuardian);
+  if (isManagedKid && lockPolicy) {
+    return <Navigate to={dashboardPath} replace />;
+  }
+
   if (lock) {
     const ownTeacher = lockPolicy === 'own-teacher' && String(params.id || '') === lock.teacherId;
     const renewal = lockPolicy === 'block-unless-renewal' && Boolean(searchParams.get('renew'));

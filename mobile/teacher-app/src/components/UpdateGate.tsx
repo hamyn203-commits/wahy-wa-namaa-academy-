@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AppState, Linking, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Alert, AppState, Linking, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Download, RefreshCw, Sparkles, X } from 'lucide-react-native';
+import { useTheme } from '../context/ThemeContext';
 import { useI18n } from '../i18n/I18nProvider';
 import {
   BinaryUpdateStatus,
@@ -15,6 +16,7 @@ const MIN_CHECK_GAP_MS = 60 * 1000;
 const PERIODIC_CHECK_MS = 5 * 60 * 1000;
 
 export function UpdateGate({ children }: { children: React.ReactNode }) {
+  const { palette } = useTheme();
   const { locale, isRTL, t } = useI18n();
   const [otaReady, setOtaReady] = useState(false);
   const [otaModalVisible, setOtaModalVisible] = useState(false);
@@ -42,6 +44,8 @@ export function UpdateGate({ children }: { children: React.ReactNode }) {
       }
       if (binary?.updateAvailable) {
         setBinaryStatus(binary);
+      } else if (binary) {
+        setBinaryStatus(null);
       }
     } finally {
       checkingRef.current = false;
@@ -53,7 +57,9 @@ export function UpdateGate({ children }: { children: React.ReactNode }) {
     void triggerCheck(true);
 
     const interval = setInterval(() => {
-      void triggerCheck(false);
+      if (AppState.currentState === 'active') {
+        void triggerCheck(false);
+      }
     }, PERIODIC_CHECK_MS);
 
     const appSub = AppState.addEventListener('change', (state) => {
@@ -70,36 +76,54 @@ export function UpdateGate({ children }: { children: React.ReactNode }) {
   }, [triggerCheck]);
 
   const openDownload = () => {
-    if (binaryStatus?.downloadUrl) {
-      void Linking.openURL(binaryStatus.downloadUrl);
+    const rawUrl = String(binaryStatus?.downloadUrl || '').trim();
+    if (!/^https:\/\//i.test(rawUrl)) {
+      Alert.alert(t.common.errorTitle, t.common.errorGeneric);
+      return;
     }
+    void Linking.openURL(rawUrl).catch(() => {
+      Alert.alert(t.common.errorTitle, t.common.errorGeneric);
+    });
   };
 
   const applyOta = async () => {
+    if (reloading) return;
     setReloading(true);
     try {
       await reloadToApplyOtaUpdate();
+    } catch {
+      Alert.alert(
+        t.common.errorTitle,
+        locale === 'ar'
+          ? 'تعذر إعادة تشغيل التطبيق تلقائياً — أغلق التطبيق وأعد فتحه لتطبيق التحديث.'
+          : 'Could not reload automatically — please restart the app to apply the update.'
+      );
     } finally {
-      setReloading(false);
+      if (mountedRef.current) setReloading(false);
     }
   };
 
   if (binaryStatus?.forceUpdate) {
-    const notes = locale === 'ar'
-      ? binaryStatus.releaseNotes?.ar || binaryStatus.releaseNotes?.en
-      : binaryStatus.releaseNotes?.en || binaryStatus.releaseNotes?.ar;
+    const notes =
+      locale === 'ar'
+        ? binaryStatus.releaseNotes?.ar || binaryStatus.releaseNotes?.en
+        : binaryStatus.releaseNotes?.en || binaryStatus.releaseNotes?.ar;
 
     return (
-      <SafeAreaView style={styles.forceSafe}>
-        <View style={styles.forceCard}>
+      <SafeAreaView style={[styles.forceSafe, { backgroundColor: palette.bg }]}>
+        <View style={[styles.forceCard, { backgroundColor: palette.surface, borderColor: palette.border }]}>
           <View style={styles.forceIcon}>
             <Download size={28} color={colors.gold} />
           </View>
-          <Text style={styles.forceTitle}>{t.updates.forceTitle}</Text>
-          <Text style={styles.forceDesc}>
+          <Text style={[styles.forceTitle, { color: palette.text }]}>{t.updates.forceTitle}</Text>
+          <Text style={[styles.forceDesc, { color: palette.textSecondary }]}>
             {t.updates.forceDesc.replace('{version}', binaryStatus.latestVersion)}
           </Text>
-          {notes ? <Text style={styles.forceNotes}>{notes}</Text> : null}
+          {notes ? (
+            <Text style={[styles.forceNotes, { backgroundColor: palette.surfaceAlt, color: palette.text }]}>
+              {notes}
+            </Text>
+          ) : null}
           <PrimaryButton
             label={t.updates.downloadApkBtn}
             onPress={openDownload}
@@ -153,14 +177,19 @@ export function UpdateGate({ children }: { children: React.ReactNode }) {
 
       {children}
 
-      <Modal visible={otaModalVisible} transparent animationType="fade" onRequestClose={() => setOtaModalVisible(false)}>
+      <Modal
+        visible={otaModalVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setOtaModalVisible(false)}
+      >
         <View style={styles.modalBackdrop}>
-          <View style={styles.modalCard}>
+          <View style={[styles.modalCard, { backgroundColor: palette.surface, borderColor: palette.border }]}>
             <View style={styles.forceIcon}>
               <Sparkles size={26} color={colors.gold} />
             </View>
-            <Text style={styles.forceTitle}>{t.updates.otaReadyTitle}</Text>
-            <Text style={styles.forceDesc}>{t.updates.otaReadyDesc}</Text>
+            <Text style={[styles.forceTitle, { color: palette.text }]}>{t.updates.otaReadyTitle}</Text>
+            <Text style={[styles.forceDesc, { color: palette.textSecondary }]}>{t.updates.otaReadyDesc}</Text>
             <PrimaryButton
               label={t.updates.restartNow}
               onPress={() => void applyOta()}
@@ -201,8 +230,9 @@ const styles = StyleSheet.create({
   bannerCta: {
     backgroundColor: colors.gold,
     paddingHorizontal: spacing.md,
-    paddingVertical: 6,
+    minHeight: 34,
     borderRadius: radius.pill,
+    justifyContent: 'center',
   },
   bannerCtaText: {
     color: colors.emeraldDeep,
@@ -210,22 +240,19 @@ const styles = StyleSheet.create({
     fontFamily: fonts.bold,
   },
   closeBtn: {
-    minWidth: 32,
-    minHeight: 32,
+    minWidth: 44,
+    minHeight: 44,
     alignItems: 'center',
     justifyContent: 'center',
   },
   forceSafe: {
     flex: 1,
-    backgroundColor: colors.ivory,
     justifyContent: 'center',
     padding: spacing.xl,
   },
   forceCard: {
-    backgroundColor: colors.white,
     borderRadius: radius.xl,
     borderWidth: 1,
-    borderColor: colors.border,
     padding: spacing.xxl,
     alignItems: 'center',
     gap: spacing.md,
@@ -242,24 +269,20 @@ const styles = StyleSheet.create({
   forceTitle: {
     fontSize: 19,
     fontFamily: fonts.extraBold,
-    color: colors.emeraldDark,
     textAlign: 'center',
   },
   forceDesc: {
     fontSize: 14,
     fontFamily: fonts.regular,
-    color: colors.textSecondary,
     textAlign: 'center',
     lineHeight: 22,
   },
   forceNotes: {
     width: '100%',
-    backgroundColor: colors.ivory,
     borderRadius: radius.md,
     padding: spacing.md,
     fontSize: 13,
     fontFamily: fonts.medium,
-    color: colors.textPrimary,
     textAlign: 'center',
   },
   forceBtn: {
@@ -273,8 +296,8 @@ const styles = StyleSheet.create({
     padding: spacing.xl,
   },
   modalCard: {
-    backgroundColor: colors.white,
     borderRadius: radius.xl,
+    borderWidth: 1,
     padding: spacing.xxl,
     alignItems: 'center',
     gap: spacing.md,

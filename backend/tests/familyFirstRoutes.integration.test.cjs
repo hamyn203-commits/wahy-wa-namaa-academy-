@@ -14,6 +14,7 @@ const User = require('../models/User');
 const Student = require('../models/Student');
 const Guardian = require('../models/Guardian');
 const Session = require('../models/Session');
+const StudentSubscription = require('../models/StudentSubscription');
 const { generateAccessToken } = require('../middleware/auth');
 const {
   hashPin,
@@ -23,16 +24,46 @@ const liveRouter = require('../routes/live');
 
 mongoose.connection.readyState = 1;
 
+const HIDDEN_USER_FIELDS = [
+  'childLoginCode',
+  'childPinHash',
+  'childPinFailedAttempts',
+  'childPinLockUntil',
+  'childQrTokenHash',
+  'childQrTokenExpires',
+];
+
+function projectHiddenUserFields(value, selectedSpec = '') {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+  const isUserLike = Object.prototype.hasOwnProperty.call(value, 'isManagedChild')
+    || Object.prototype.hasOwnProperty.call(value, 'childLoginCode')
+    || Object.prototype.hasOwnProperty.call(value, 'childPinHash');
+  if (!isUserLike) return value;
+  const spec = String(selectedSpec || '');
+  const clone = { ...value };
+  for (const field of HIDDEN_USER_FIELDS) {
+    if (!spec.includes(`+${field}`)) {
+      delete clone[field];
+    }
+  }
+  return clone;
+}
+
 function makeQuery(value) {
+  let selectedSpec = '';
+  const resolveProjected = () => projectHiddenUserFields(value, selectedSpec);
   const q = {
-    select() { return q; },
+    select(spec) {
+      selectedSpec = `${selectedSpec} ${String(spec || '')}`;
+      return q;
+    },
     populate() { return q; },
     sort() { return q; },
     skip() { return q; },
     limit() { return q; },
-    lean() { return Promise.resolve(value); },
-    then(resolve, reject) { return Promise.resolve(value).then(resolve, reject); },
-    catch(reject) { return Promise.resolve(value).catch(reject); },
+    lean() { return Promise.resolve(resolveProjected()); },
+    then(resolve, reject) { return Promise.resolve(resolveProjected()).then(resolve, reject); },
+    catch(reject) { return Promise.resolve(resolveProjected()).catch(reject); },
   };
   return q;
 }
@@ -145,11 +176,23 @@ before(async () => {
     toObject() { return { ...this }; },
   }));
   patch(User, 'updateOne', async (filter = {}, update = {}) => {
-    if (filter._id && update.$set) {
+    if (filter._id) {
       const target = usersById.get(String(filter._id));
       if (target) {
-        for (const [key, value] of Object.entries(update.$set)) {
-          if (!key.includes('.')) target[key] = value;
+        if (update.$inc) {
+          for (const [key, delta] of Object.entries(update.$inc)) {
+            target[key] = Number(target[key] || 0) + Number(delta || 0);
+          }
+        }
+        if (update.$unset) {
+          for (const key of Object.keys(update.$unset)) {
+            delete target[key];
+          }
+        }
+        if (update.$set) {
+          for (const [key, value] of Object.entries(update.$set)) {
+            if (!key.includes('.')) target[key] = value;
+          }
         }
       }
     }
@@ -202,6 +245,24 @@ before(async () => {
     type: 'regular',
   };
   patch(Session, 'findById', () => makeQuery(session));
+  patch(StudentSubscription, 'find', (filter = {}) => {
+    if (String(filter.student) === child._id) {
+      return makeQuery([{
+        _id: 'sub-child-1',
+        student: child._id,
+        planKey: 'individual_30',
+        section: 'men_children',
+        sessionCount: 8,
+        sessionsUsed: 6,
+        sessionsRemaining: 2,
+        status: 'active',
+        currency: 'EGP',
+        pricePerSessionMinor: 7500,
+        totalAmountMinor: 60000,
+      }]);
+    }
+    return makeQuery([]);
+  });
 
   server = app.listen(0);
   await new Promise((resolve) => server.once('listening', resolve));
@@ -380,4 +441,73 @@ test('live child-participant mode refuses a guardian acting for an unlinked mino
   );
   assert.equal(result.ok, false);
   assert.equal(result.code, 'CHILD_NOT_LINKED');
+});
+
+test('validation errors return structured field details for invalid child input', async () => {
+  const res = await call('/api/guardian/children', {
+    method: 'POST',
+    token: guardianToken(),
+    body: { name: 'س', age: 2, gender: 'female' },
+  });
+  assert.equal(res.status, 400);
+  assert.equal(res.body.code, 'CHILD_PROFILE_INVALID');
+  assert.ok(res.body.details?.name);
+  assert.ok(res.body.details?.age);
+});
+
+test('generating a QR code preserves the existing childLoginCode and custom PIN under select:false', async () => {
+  const originalCode = child.childLoginCode;
+  const originalPinHash = child.childPinHash;
+
+  const qrRes = await call(`/api/guardian/children/${child._id}/kid-access`, {
+    method: 'POST',
+    token: guardianToken(),
+    body: { createQr: true, rotateCode: false, locale: 'ar', baseUrl: 'https://wahy.example' },
+  });
+  assert.equal(qrRes.status, 200);
+  assert.equal(qrRes.body.childLoginCode, originalCode);
+  assert.equal(qrRes.body.pin, null);
+  assert.equal(qrRes.body.pinSet, true);
+  assert.equal(child.childPinHash, originalPinHash);
+  assert.match(String(qrRes.body.qrLoginPath || ''), /\/ar\/login\?child=WN-KID-ABC234&qr=/);
+
+  const patchRes = await call(`/api/guardian/children/${child._id}`, {
+    method: 'PATCH',
+    token: guardianToken(),
+    body: { avatarPreset: 'rocket' },
+  });
+  assert.equal(patchRes.status, 200);
+  assert.equal(patchRes.body.child.avatarPreset, 'rocket');
+  assert.equal(patchRes.body.child.hasKidAccess, true);
+  assert.equal(patchRes.body.child.childLoginCode, originalCode);
+});
+
+test('guardian can fetch linked child subscriptions for renewal & section matching, while unlinked guardian gets 403', async () => {
+  const okRes = await call(`/api/subscriptions/me?studentId=${child._id}`, {
+    method: 'GET',
+    token: guardianToken(),
+  });
+  assert.equal(okRes.status, 200);
+  assert.equal(okRes.body.targetStudent?.id, child._id);
+  assert.equal(okRes.body.subscriptions?.length, 1);
+  assert.equal(okRes.body.subscriptions[0]._id, 'sub-child-1');
+
+  const forbiddenRes = await call(`/api/subscriptions/me?studentId=${child._id}`, {
+    method: 'GET',
+    token: guardianToken(otherGuardianUser),
+  });
+  assert.equal(forbiddenRes.status, 403);
+});
+
+test('revoking kid access invalidates refreshTokenVersion and sessionsRevokedAt immediately', async () => {
+  const beforeVersion = Number(child.refreshTokenVersion || 0);
+  const res = await call(`/api/guardian/children/${child._id}/kid-access`, {
+    method: 'DELETE',
+    token: guardianToken(),
+  });
+  assert.equal(res.status, 200);
+  assert.equal(res.body.revoked, true);
+  assert.equal(Number(child.refreshTokenVersion || 0), beforeVersion + 1);
+  assert.ok(child.sessionsRevokedAt instanceof Date);
+  assert.equal(child.childLoginCode, undefined);
 });

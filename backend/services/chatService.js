@@ -93,7 +93,7 @@ async function upsertMember({ conversationId, userId, role, canSend = true }) {
 async function syncGuardianObserversForStudent(conversationId, studentId) {
   if (!isValidId(conversationId) || !isValidId(studentId)) return;
   const guardians = await Guardian.find({
-    isActive: true,
+    isActive: { $ne: false },
     children: {
       $elemMatch: {
         student: studentId,
@@ -500,8 +500,35 @@ async function ensureUserConversations(userId, userRole) {
 
     await ensureTeacherChannelConversation(teacherDoc, uniqueStudents);
 
-    for (const sid of uniqueStudents.slice(0, 60)) {
+    const slicedStudents = uniqueStudents.slice(0, 60);
+    for (const sid of slicedStudents) {
       await ensureDirectConversation({ teacherDoc, studentId: sid });
+    }
+
+    // Auto-provision guardian_teacher threads for linked guardians of the teacher's active students (T08 Family-First).
+    if (slicedStudents.length > 0) {
+      const studentSet = new Set(slicedStudents);
+      const linkedGuardians = await Guardian.find({
+        isActive: { $ne: false },
+        'children.student': { $in: slicedStudents },
+      })
+        .select('user children.student')
+        .lean();
+
+      for (const g of linkedGuardians || []) {
+        const gUserId = strId(g?.user);
+        if (!isValidId(gUserId)) continue;
+        for (const ch of g.children || []) {
+          const cid = strId(ch?.student);
+          if (cid && studentSet.has(cid)) {
+            await ensureGuardianTeacherConversation({
+              teacherDoc,
+              guardianUserId: gUserId,
+              studentId: cid,
+            });
+          }
+        }
+      }
     }
 
     const fullCircles = await GroupCircle.find({
@@ -518,7 +545,7 @@ async function ensureUserConversations(userId, userRole) {
   }
 
   if (userRole === 'guardian') {
-    const guardian = await Guardian.findOne({ user: userId, isActive: true })
+    const guardian = await Guardian.findOne({ user: userId, isActive: { $ne: false } })
       .select('children.student children.permissions')
       .lean();
     for (const child of guardian?.children || []) {
@@ -783,6 +810,7 @@ async function getTotalUnreadCount(userId) {
 async function publishAutomatedConversationCard({
   teacherDoc,
   studentId = null,
+  guardianUserId = null,
   circleDoc = null,
   senderUserId,
   senderName = 'المعلم',
@@ -795,7 +823,9 @@ async function publishAutomatedConversationCard({
   if (!['session_summary', 'homework_card'].includes(kind) || !activityCard) return null;
 
   let conversation = null;
-  if (circleDoc?._id) {
+  if (isValidId(guardianUserId) && isValidId(studentId)) {
+    conversation = await ensureGuardianTeacherConversation({ teacherDoc, guardianUserId, studentId });
+  } else if (circleDoc?._id) {
     conversation = await ensureGroupCircleConversation(circleDoc, teacherDoc);
   } else if (isValidId(studentId)) {
     conversation = await ensureDirectConversation({ teacherDoc, studentId });

@@ -95,6 +95,13 @@ export default function CircleTurnManager({
       if (!rawId || rawId.startsWith('teacher:') || rawId.startsWith('admin:') || rawId.startsWith('guardian:')) {
         continue;
       }
+      if (rawId.startsWith('family:')) {
+        const memberIds = rawId.slice('family:'.length).split('+').map((s) => s.trim()).filter(Boolean);
+        for (const mid of memberIds) {
+          onlineIds.add(mid);
+        }
+        continue;
+      }
       const bareId = rawId.replace(/^student:/, '');
       onlineIds.add(bareId);
       liveStudentsMap.set(bareId, String(p.name || studentFallback).trim());

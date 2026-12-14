@@ -261,7 +261,7 @@ router.get('/command-center', protect, authorize('admin'), async (req, res) => {
           sessionsRemaining: { $gt: 0, $lte: 2 },
         })
       ),
-      settleCount(LiveSession.countDocuments({ isLive: true, endedAt: null })),
+      settleCount(LiveSession.countDocuments({ isLive: true, endedAt: null, kind: { $ne: 'teacher_training' } })),
       settleCount(
         Session.countDocuments({ scheduledAt: { $gte: startOfToday, $lt: endOfToday } })
       ),
@@ -798,7 +798,7 @@ router.put('/session-control/:id/status', protect, authorize('admin'), async (re
       }
       await session.save();
       if (Boolean(mongoose.connection?.db) && session.student) {
-        notifySessionAccepted(session, session.student).catch(() => {});
+        notifySessionAccepted(session, session.student, session.meetingLink).catch(() => {});
       }
     } else if (status === 'completed') {
       if (!wasAlreadyCompleted && session.status !== 'accepted') {

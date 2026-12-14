@@ -20,6 +20,7 @@ const { isMockMode } = require('../config/runtime');
 const { PURPOSES, normalizeContentType } = require('../config/uploadPolicy');
 const { validateMagicBytes } = require('../utils/magicBytes');
 const { hasChildPermission } = require('../utils/guardianSafeguarding');
+const { isMinorStudent } = require('../services/managedChildren');
 const isDBConnected = () => mongoose.connection.readyState === 1;
 
 function submissionError(status, message, code) {
@@ -45,7 +46,7 @@ async function resolveSubmissionStudent(req) {
   const Guardian = require('../models/Guardian');
   const guardian = await Guardian.findOne({
     user: req.user.id,
-    isActive: true,
+    isActive: { $ne: false },
     'children.student': studentId,
   }).select('children.student children.permissions');
   if (!guardian || !hasChildPermission(guardian, studentId, 'viewProgress')) {
@@ -57,10 +58,7 @@ async function resolveSubmissionStudent(req) {
   if (!child) {
     throw submissionError(404, 'ملف الطفل غير موجود', 'CHILD_NOT_FOUND');
   }
-  const age = Number(child.age);
-  const isMinor = child.isManagedChild === true
-    || (Number.isFinite(age) && age > 0 && age < 18);
-  if (!isMinor) {
+  if (!isMinorStudent(child)) {
     throw submissionError(
       403,
       'تسليم الواجب نيابة عن الطالب متاح للأبناء القُصّر فقط. الطالب البالغ يسلم بنفسه.',
@@ -71,6 +69,41 @@ async function resolveSubmissionStudent(req) {
     throw submissionError(403, 'هذا الطفل غير مرتبط بحساب ولي الأمر', 'CHILD_NOT_LINKED');
   }
   return { studentId, isGuardianSubmission: true };
+}
+
+async function canGuardianAccessChildHomework(guardianUserId, studentId, { requireMinor = false } = {}) {
+  if (!guardianUserId || !studentId) return false;
+  const Guardian = require('../models/Guardian');
+  const guardian = await Guardian.findOne({
+    user: guardianUserId,
+    isActive: { $ne: false },
+    'children.student': studentId,
+  }).select('children.student children.permissions');
+  if (!guardian || !hasChildPermission(guardian, studentId, 'viewProgress')) {
+    return false;
+  }
+  if (!requireMinor) return true;
+  const child = await User.findOne({ _id: studentId, role: 'student', isActive: { $ne: false } })
+    .select('age isManagedChild managedByGuardian')
+    .lean();
+  if (!child) return false;
+  if (child.managedByGuardian && String(child.managedByGuardian) !== String(guardianUserId)) {
+    return false;
+  }
+  return isMinorStudent(child);
+}
+
+async function resolveHomeworkFileOwners(studentId, actorId) {
+  const Guardian = require('../models/Guardian');
+  const guardians = await Guardian.find({
+    isActive: { $ne: false },
+    'children.student': studentId,
+  }).select('user').lean().catch(() => []);
+  return Array.from(new Set([
+    String(studentId || ''),
+    String(actorId || ''),
+    ...(guardians || []).map((g) => String(g.user || '')),
+  ].filter(Boolean)));
 }
 
 const externalStorage =
@@ -331,6 +364,9 @@ router.get('/submissions/:id/file', protect, async (req, res) => {
       const teacherId = await teacherProfileIdForUser(req.user.id);
       allowed = Boolean(teacherId && await Session.exists({ _id: submission.sessionId, teacher: teacherId }));
     }
+    if (!allowed && req.user.role === 'guardian') {
+      allowed = await canGuardianAccessChildHomework(req.user.id, submission.student);
+    }
 
     if (!allowed) return res.status(403).json({ error: 'Not authorized to access this file' });
 
@@ -362,6 +398,9 @@ router.get('/tasks/:id/file', protect, async (req, res) => {
     if (!allowed && req.user.role === 'teacher') {
       const teacherId = await teacherProfileIdForUser(req.user.id);
       allowed = Boolean(teacherId && String(task.teacher) === String(teacherId));
+    }
+    if (!allowed && req.user.role === 'guardian') {
+      allowed = await canGuardianAccessChildHomework(req.user.id, task.student);
     }
 
     if (!allowed) return res.status(403).json({ error: 'Not authorized to access this file' });
@@ -398,6 +437,9 @@ router.get('/tasks/:id/feedback-audio', protect, async (req, res) => {
     if (!allowed && req.user.role === 'teacher') {
       const teacherId = await teacherProfileIdForUser(req.user.id);
       allowed = Boolean(teacherId && String(task.teacher) === String(teacherId));
+    }
+    if (!allowed && req.user.role === 'guardian') {
+      allowed = await canGuardianAccessChildHomework(req.user.id, task.student);
     }
 
     if (!allowed) {
@@ -484,7 +526,7 @@ router.post('/tasks/:id/feedback-audio', protect, authorize('teacher'), feedback
   }
 });
 
-router.delete('/submissions/:id', protect, authorize('student', 'admin'), async (req, res) => {
+router.delete('/submissions/:id', protect, authorize('student', 'guardian', 'admin'), async (req, res) => {
   try {
     const submission = await HomeworkSubmission.findById(req.params.id)
       .select('student sessionId homeworkId filePath status');
@@ -498,12 +540,22 @@ router.delete('/submissions/:id', protect, authorize('student', 'admin'), async 
       if (submission.status && submission.status !== 'submitted') {
         return res.status(400).json({ error: 'Reviewed homework submissions cannot be deleted' });
       }
+    } else if (req.user.role === 'guardian') {
+      const allowed = await canGuardianAccessChildHomework(req.user.id, submission.student, { requireMinor: true });
+      if (!allowed) {
+        return res.status(403).json({ error: 'Not authorized to delete this submission' });
+      }
+      if (submission.status && submission.status !== 'submitted') {
+        return res.status(400).json({ error: 'Reviewed homework submissions cannot be deleted' });
+      }
     }
 
+    const candidateOwners = await resolveHomeworkFileOwners(submission.student, req.user.id);
     await deleteStoredReference({
       reference: submission.filePath,
       purpose: 'homework',
       owner: submission.student,
+      alternateOwners: candidateOwners,
       localRoot: HOMEWORK_UPLOAD_ROOT,
     });
 
@@ -530,7 +582,7 @@ router.delete('/submissions/:id', protect, authorize('student', 'admin'), async 
   }
 });
 
-router.delete('/tasks/:id/submission', protect, authorize('student', 'admin'), async (req, res) => {
+router.delete('/tasks/:id/submission', protect, authorize('student', 'guardian', 'admin'), async (req, res) => {
   try {
     const task = await TeacherTask.findById(req.params.id).select('student submissionFile status');
     if (!task) return res.status(404).json({ error: 'Task not found' });
@@ -543,12 +595,22 @@ router.delete('/tasks/:id/submission', protect, authorize('student', 'admin'), a
       if (!['pending', 'submitted'].includes(task.status)) {
         return res.status(400).json({ error: 'Reviewed task submissions cannot be deleted' });
       }
+    } else if (req.user.role === 'guardian') {
+      const allowed = await canGuardianAccessChildHomework(req.user.id, task.student, { requireMinor: true });
+      if (!allowed) {
+        return res.status(403).json({ error: 'Not authorized to delete this submission' });
+      }
+      if (!['pending', 'submitted'].includes(task.status)) {
+        return res.status(400).json({ error: 'Reviewed task submissions cannot be deleted' });
+      }
     }
 
+    const candidateOwners = await resolveHomeworkFileOwners(task.student, req.user.id);
     await deleteStoredReference({
       reference: task.submissionFile,
       purpose: 'homework',
       owner: task.student,
+      alternateOwners: candidateOwners,
       localRoot: HOMEWORK_UPLOAD_ROOT,
     });
 

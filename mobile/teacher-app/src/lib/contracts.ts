@@ -1,0 +1,1307 @@
+import {
+  AvailabilityDateOverride,
+  AvailabilitySlot,
+  FinanceTransaction,
+  SessionEvaluationData,
+  StudentPedagogyBrief,
+  StudentSummaryResponse,
+  TeacherProfileData,
+  TeacherSession,
+} from '../types/teacher';
+import { getSurahByPage } from './surahs';
+
+export type AppLocale = 'ar' | 'en';
+export type CopilotTab = 'homework' | 'exam' | 'report' | 'assistant';
+
+export const TRIAL_LEVEL_OPTIONS = [
+  { value: 'beginner', ar: 'مبتدئ', en: 'Beginner' },
+  { value: 'intermediate', ar: 'متوسط', en: 'Intermediate' },
+  { value: 'advanced', ar: 'متقدم', en: 'Advanced' },
+  { value: 'ijazah', ar: 'إجازة / إتقان', en: 'Ijazah' },
+] as const;
+
+export const TRIAL_TRACK_OPTIONS = [
+  { value: 'memorization', ar: 'مسار الحفظ والمراجعة', en: 'Memorization' },
+  { value: 'tajweed_ijazah', ar: 'مسار التجويد والإجازة', en: 'Tajweed & Ijazah' },
+  { value: 'kids_foundation', ar: 'تأسيس الأطفال والقاعدة النورانية', en: 'Kids Foundation' },
+] as const;
+
+export type TrialLevelValue = (typeof TRIAL_LEVEL_OPTIONS)[number]['value'];
+export type TrialTrackValue = (typeof TRIAL_TRACK_OPTIONS)[number]['value'];
+
+export const COMMON_TIMEZONES = [
+  { value: 'Africa/Cairo', ar: 'القاهرة (مصر)', en: 'Cairo (Egypt)' },
+  { value: 'Asia/Riyadh', ar: 'الرياض (السعودية)', en: 'Riyadh (Saudi Arabia)' },
+  { value: 'Asia/Dubai', ar: 'دبي (الإمارات)', en: 'Dubai (UAE)' },
+  { value: 'Asia/Kuwait', ar: 'الكويت', en: 'Kuwait' },
+  { value: 'Asia/Qatar', ar: 'الدوحة (قطر)', en: 'Doha (Qatar)' },
+  { value: 'Asia/Amman', ar: 'عمّان (الأردن)', en: 'Amman (Jordan)' },
+  { value: 'Africa/Casablanca', ar: 'الدار البيضاء (المغرب)', en: 'Casablanca (Morocco)' },
+  { value: 'Europe/Istanbul', ar: 'إسطنبول (تركيا)', en: 'Istanbul (Turkey)' },
+  { value: 'Europe/London', ar: 'لندن (بريطانيا)', en: 'London (UK)' },
+  { value: 'Europe/Paris', ar: 'باريس (فرنسا)', en: 'Paris (France)' },
+  { value: 'America/New_York', ar: 'نيويورك (شرق أمريكا)', en: 'New York (EST/EDT)' },
+  { value: 'America/Toronto', ar: 'تورونتو (كندا)', en: 'Toronto (Canada)' },
+] as const;
+
+export function normalizeDigits(input: string): string {
+  return String(input || '')
+    .replace(/[\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, '')
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0));
+}
+
+export function normalizeArabicSearch(input: string): string {
+  return normalizeDigits(input)
+    .toLowerCase()
+    .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
+    .replace(/[أإآٱ]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/ى/g, 'ي')
+    .replace(/ؤ/g, 'و')
+    .replace(/ئ/g, 'ي')
+    .trim();
+}
+
+export function normalizeTrialLevel(raw?: string | null): TrialLevelValue {
+  const clean = String(raw || '').trim().toLowerCase();
+  if (clean === 'intermediate' || clean === 'advanced' || clean === 'ijazah') return clean;
+  return 'beginner';
+}
+
+export function normalizeTrialTrack(raw?: string | null): TrialTrackValue {
+  const clean = String(raw || '').trim().toLowerCase();
+  if (clean === 'tajweed_ijazah' || clean === 'tajweed' || clean === 'ijazah') return 'tajweed_ijazah';
+  if (clean === 'kids_foundation' || clean === 'kids' || clean === 'arabic') return 'kids_foundation';
+  return 'memorization';
+}
+
+export function getTrialLevelLabel(raw: string | undefined, locale: AppLocale): string {
+  const match = TRIAL_LEVEL_OPTIONS.find((item) => item.value === raw);
+  if (match) return locale === 'ar' ? match.ar : match.en;
+  return raw || (locale === 'ar' ? 'غير محدد' : 'Unspecified');
+}
+
+export function getTrialTrackLabel(raw: string | undefined, locale: AppLocale): string {
+  const normalized = normalizeTrialTrack(raw);
+  const match = TRIAL_TRACK_OPTIONS.find((item) => item.value === normalized);
+  if (match) return locale === 'ar' ? match.ar : match.en;
+  return raw || (locale === 'ar' ? 'غير محدد' : 'Unspecified');
+}
+
+export function getSessionEvaluation(session: TeacherSession | null | undefined): SessionEvaluationData | null {
+  if (!session) return null;
+  return session.teacherEvaluation || session.evaluation || null;
+}
+
+export interface TeacherProfileFormState {
+  fullName: string;
+  city: string;
+  university: string;
+  faculty: string;
+  qualification: string;
+  experience: string;
+  ijazat: string;
+  bio: string;
+}
+
+export function hydrateTeacherProfileForm(
+  teacher: TeacherProfileData | undefined | null,
+  fallbackUserName = '',
+  fallbackBio = ''
+): TeacherProfileFormState {
+  const exp = teacher?.quranInfo?.teachingExperience ?? teacher?.academicInfo?.teachingExperience ?? 0;
+  const ijazat = teacher?.quranInfo?.numberOfIjazat ?? teacher?.academicInfo?.numberOfIjazat ?? 0;
+  const bio = teacher?.user?.bio ?? teacher?.academicInfo?.bio ?? fallbackBio ?? '';
+
+  return {
+    fullName: teacher?.personalInfo?.fullName || teacher?.user?.name || fallbackUserName || '',
+    city: teacher?.personalInfo?.city || '',
+    university: teacher?.academicInfo?.university || '',
+    faculty: teacher?.academicInfo?.faculty || '',
+    qualification: teacher?.academicInfo?.qualification || '',
+    experience: String(exp),
+    ijazat: String(ijazat),
+    bio,
+  };
+}
+
+/**
+ * Builds the exact nested payload expected by backend/services/teacherProfileChange.js
+ */
+export function buildProfileChangePayload(
+  form: TeacherProfileFormState,
+  media: Record<string, unknown> = {}
+) {
+  const parsedExp = Number.parseInt(normalizeDigits(form.experience).trim(), 10);
+  const parsedIjazat = Number.parseInt(normalizeDigits(form.ijazat).trim(), 10);
+
+  return {
+    changes: {
+      personalInfo: {
+        fullName: form.fullName.trim(),
+        city: form.city.trim(),
+      },
+      academicInfo: {
+        university: form.university.trim(),
+        faculty: form.faculty.trim(),
+        qualification: form.qualification.trim(),
+      },
+      quranInfo: {
+        teachingExperience: Number.isFinite(parsedExp) && parsedExp >= 0 ? Math.min(80, parsedExp) : 0,
+        numberOfIjazat: Number.isFinite(parsedIjazat) && parsedIjazat >= 0 ? Math.min(100, parsedIjazat) : 0,
+      },
+      user: {
+        bio: form.bio.trim(),
+      },
+    },
+    media,
+  };
+}
+
+export interface NormalizedStudentSummary {
+  student: StudentSummaryResponse['student'] | null;
+  guardian: StudentSummaryResponse['guardian'];
+  circles: NonNullable<StudentSummaryResponse['circles']>;
+  completedSessions: number;
+  upcomingSessions: number;
+  pendingHomework: number;
+  submittedHomework: number;
+  avgMemorization: number | null;
+  avgTajweed: number | null;
+  recitedSurahs: string[];
+  lastRecitation: NonNullable<StudentSummaryResponse['quranSummary']>['lastRecitation'];
+  currentSurah: string;
+  sessions: NonNullable<StudentSummaryResponse['sessions']>;
+  tasks: NonNullable<StudentSummaryResponse['tasks']>;
+}
+
+export function normalizeStudentSummary(res: StudentSummaryResponse | null | undefined): NormalizedStudentSummary {
+  const quran = res?.quranSummary;
+  const summary = res?.summary;
+  const legacy = res?.progress;
+  const sessions = Array.isArray(res?.sessions)
+    ? res.sessions
+    : Array.isArray(res?.recentSessions)
+      ? res.recentSessions
+      : [];
+
+  const completedSessions = summary?.completedSessions ?? legacy?.completedSessions ?? 0;
+  const avgMemorization =
+    quran?.avgMemorizationOutOf5 !== undefined
+      ? quran.avgMemorizationOutOf5
+      : legacy?.averageMemorization ?? null;
+  const avgTajweed =
+    quran?.avgTajweedOutOf5 !== undefined
+      ? quran.avgTajweedOutOf5
+      : legacy?.averageTajweed ?? null;
+  const recitedSurahs = Array.isArray(quran?.recitedSurahs) ? quran.recitedSurahs : [];
+  const currentSurah =
+    quran?.lastRecitation?.surahRecited
+    || recitedSurahs[0]
+    || legacy?.currentSurah
+    || '';
+
+  return {
+    student: res?.student || null,
+    guardian: res?.guardian || null,
+    circles: Array.isArray(res?.circles) ? res.circles : [],
+    completedSessions,
+    upcomingSessions: summary?.upcomingSessions ?? 0,
+    pendingHomework: summary?.pendingHomework ?? 0,
+    submittedHomework: summary?.submittedHomework ?? 0,
+    avgMemorization,
+    avgTajweed,
+    recitedSurahs,
+    lastRecitation: quran?.lastRecitation || null,
+    currentSurah,
+    sessions,
+    tasks: Array.isArray(res?.tasks) ? res.tasks : [],
+  };
+}
+
+function pickLocalizedString(val: unknown, locale: AppLocale): string {
+  if (typeof val === 'string') return val.trim();
+  if (val && typeof val === 'object') {
+    const o = val as Record<string, unknown>;
+    const preferred = locale === 'ar' ? o.ar ?? o.en : o.en ?? o.ar;
+    if (typeof preferred === 'string') return preferred.trim();
+    if (typeof o.text === 'string') return o.text.trim();
+    if (o.text && typeof o.text === 'object') return pickLocalizedString(o.text, locale);
+  }
+  return '';
+}
+
+/**
+ * Formats ALL 4 backend /api/ai/* response shapes into clean readable Arabic/English text.
+ */
+export function formatAiCopilotOutput(
+  tab: CopilotTab,
+  raw: unknown,
+  locale: AppLocale = 'ar',
+  studentName = ''
+): string {
+  if (!raw) return '';
+  if (typeof raw === 'string') return raw.trim();
+  if (typeof raw !== 'object') return String(raw);
+
+  const obj = raw as Record<string, unknown>;
+
+  // 1. Parent Academic Report (/api/ai/reports-generate)
+  if (tab === 'report' || (obj.summary && typeof obj.summary === 'object' && obj.counts && typeof obj.counts === 'object')) {
+    const counts = (obj.counts || {}) as Record<string, unknown>;
+    const summary = (obj.summary || {}) as Record<string, unknown>;
+    const days = Number(obj.windowDays) || (obj.period === 'weekly' ? 7 : 30);
+    const attendance = Number(summary.attendance ?? 0);
+    const homeworkCompletion = Number(summary.homeworkCompletion ?? 0);
+    const averageScore = Number(summary.averageScore ?? 0);
+    const progressPct = Number(summary.progress ?? 0);
+    const sessionsAttended = Number(counts.sessionsAttended ?? 0);
+    const sessionsEvaluated = Number(counts.sessionsEvaluated ?? 0);
+    const tasksCompleted = Number(counts.tasksCompleted ?? 0);
+    const tasksAssigned = Number(counts.tasksAssigned ?? 0);
+    const noteText = typeof obj.note === 'string' ? obj.note : '';
+
+    if (locale === 'ar') {
+      const lines = [
+        `📋 تقرير المتابعة القرآنية${studentName ? ` — الطالب/ة: ${studentName}` : ''}`,
+        `🗓️ الفترة: آخر ${days} يوماً`,
+        '',
+        `• نسبة الحضور والانضباط: ${attendance}% (${sessionsAttended} من ${sessionsEvaluated} حصة)`,
+        `• إتمام الواجبات والتسميع: ${homeworkCompletion}% (${tasksCompleted} من ${tasksAssigned} واجب)`,
+        `• متوسط تقييم الحفظ والتجويد: ${averageScore}%`,
+        ...(progressPct > 0 ? [`• التقدم الإجمالي في المقرر: ${progressPct}%`] : []),
+      ];
+      if (noteText) lines.push('', `✨ ${noteText}`);
+      return lines.join('\n');
+    }
+
+    const lines = [
+      `📋 Quran Progress Report${studentName ? ` — Student: ${studentName}` : ''}`,
+      `🗓️ Period: Last ${days} days`,
+      '',
+      `• Attendance: ${attendance}% (${sessionsAttended}/${sessionsEvaluated} sessions)`,
+      `• Homework Completion: ${homeworkCompletion}% (${tasksCompleted}/${tasksAssigned} tasks)`,
+      `• Average Evaluation Score: ${averageScore}%`,
+      ...(progressPct > 0 ? [`• Course Progress: ${progressPct}%`] : []),
+    ];
+    if (noteText) lines.push('', `✨ ${noteText}`);
+    return lines.join('\n');
+  }
+
+  // 2. Homework Generator (/api/ai/homework-generate returns { assignments: [...] })
+  const homeworkList = Array.isArray(obj.assignments)
+    ? obj.assignments
+    : Array.isArray(obj.homework)
+      ? obj.homework
+      : null;
+  if (homeworkList) {
+    return homeworkList
+      .map((item, idx) => {
+        if (typeof item === 'string') return `${idx + 1}. ${item}`;
+        if (item && typeof item === 'object') {
+          const o = item as Record<string, unknown>;
+          const title = pickLocalizedString(o.title || o.question || o.task, locale);
+          const desc = pickLocalizedString(o.description, locale);
+          const kind = typeof o.type === 'string' ? o.type : '';
+          const kindTag =
+            kind === 'recitation'
+              ? (locale === 'ar' ? ' [تلاوة]' : ' [Recitation]')
+              : kind === 'written'
+                ? (locale === 'ar' ? ' [كتابي]' : ' [Written]')
+                : '';
+          return `${idx + 1}. ${title}${kindTag}${desc ? `\n   ${desc}` : ''}`;
+        }
+        return '';
+      })
+      .filter(Boolean)
+      .join('\n\n');
+  }
+
+  // 3. Exam Generator (/api/ai/exam-generate returns { questions: [{ question: {ar,en}, options: [{text:{ar,en}, isCorrect}] }] })
+  if (Array.isArray(obj.questions)) {
+    return obj.questions
+      .map((q, idx) => {
+        if (typeof q === 'string') return `${idx + 1}. ${q}`;
+        if (q && typeof q === 'object') {
+          const o = q as Record<string, unknown>;
+          const prompt = pickLocalizedString(o.question || o.prompt || o.text, locale);
+          let optionsBlock = '';
+          if (Array.isArray(o.options) && o.options.length > 0) {
+            const labels = o.options
+              .map((opt) => {
+                if (typeof opt === 'string') return opt;
+                if (opt && typeof opt === 'object') {
+                  const optObj = opt as Record<string, unknown>;
+                  const text = pickLocalizedString(optObj.text ?? optObj.label ?? optObj, locale);
+                  const mark = optObj.isCorrect ? ' ✓' : '';
+                  return text ? `${text}${mark}` : '';
+                }
+                return '';
+              })
+              .filter(Boolean);
+            if (labels.length > 0) {
+              optionsBlock = `\n   • ${labels.join('  |  ')}`;
+            }
+          }
+          return `${idx + 1}. ${prompt}${optionsBlock}`;
+        }
+        return '';
+      })
+      .filter(Boolean)
+      .join('\n\n');
+  }
+
+  // 4. Teacher Assistant (/api/ai/teacher-assistant)
+  if (typeof obj.lessonPlan === 'string' && obj.lessonPlan.trim()) return obj.lessonPlan.trim();
+  if (typeof obj.report === 'string' && obj.report.trim()) return obj.report.trim();
+  if (typeof obj.summary === 'string' && obj.summary.trim()) return obj.summary.trim();
+  if (typeof obj.text === 'string' && obj.text.trim()) return obj.text.trim();
+  if (Array.isArray(obj.suggestions)) {
+    return obj.suggestions.map((s) => pickLocalizedString(s, locale) || String(s)).filter(Boolean).join('\n');
+  }
+
+  return locale === 'ar'
+    ? 'تم توليد المحتوى بنجاح — يمكنك إعادة الصياغة بتفاصيل أكثر.'
+    : 'Generated successfully — try adding more details for richer output.';
+}
+
+export interface PayoutValidationInput {
+  rawAmount: string;
+  currency: 'EGP' | 'USD';
+  available: number;
+  minPayout: number;
+  payoutMethod: 'vodafone_cash' | 'instapay' | 'bank_transfer' | 'paypal';
+  phone: string;
+  ipaAddress: string;
+  bankName: string;
+  bankAccountNumber: string;
+  paypalEmail: string;
+  locale: AppLocale;
+}
+
+export function validatePayoutSubmission(input: PayoutValidationInput): {
+  valid: boolean;
+  error?: string;
+  amount?: number;
+  payoutDetails?: Record<string, string>;
+} {
+  const ar = input.locale === 'ar';
+  const cleanNumStr = normalizeDigits(input.rawAmount).replace(/,/g, '.').trim();
+  const numAmount = Number(cleanNumStr);
+
+  if (!cleanNumStr || !Number.isFinite(numAmount) || numAmount <= 0) {
+    return { valid: false, error: ar ? 'أدخل مبلغاً صحيحاً للسحب.' : 'Enter a valid payout amount.' };
+  }
+  if (!/^\d+(\.\d{1,2})?$/.test(cleanNumStr)) {
+    return { valid: false, error: ar ? 'يُسمح بحد أقصى رقمين بعد الفاصلة العشرية.' : 'Maximum 2 decimal places allowed.' };
+  }
+  if (numAmount < input.minPayout) {
+    return {
+      valid: false,
+      error: ar
+        ? `الحد الأدنى للسحب هو ${input.minPayout} ${input.currency === 'USD' ? '$' : 'ج.م'}.`
+        : `Minimum payout is ${input.minPayout} ${input.currency}.`,
+    };
+  }
+  if (numAmount > input.available) {
+    return {
+      valid: false,
+      error: ar
+        ? 'المبلغ المطلوب يتجاوز الرصيد المتاح للسحب حالياً.'
+        : 'Requested amount exceeds your available balance.',
+    };
+  }
+
+  const payoutDetails: Record<string, string> = {};
+  const cleanPhone = normalizeDigits(input.phone).replace(/\s+/g, '').trim();
+
+  if (input.payoutMethod === 'vodafone_cash') {
+    if (cleanPhone.length < 10) {
+      return { valid: false, error: ar ? 'أدخل رقم محفظة فودافون كاش صحيحاً.' : 'Enter a valid Vodafone Cash number.' };
+    }
+    payoutDetails.phone = cleanPhone;
+  } else if (input.payoutMethod === 'instapay') {
+    const cleanIpa = input.ipaAddress.trim();
+    if (!cleanIpa && cleanPhone.length < 10) {
+      return {
+        valid: false,
+        error: ar ? 'أدخل عنوان InstaPay (IPA) أو رقم الهاتف المرتبط.' : 'Enter your InstaPay IPA address or linked phone.',
+      };
+    }
+    if (cleanIpa) payoutDetails.ipaAddress = cleanIpa;
+    if (cleanPhone) payoutDetails.phone = cleanPhone;
+  } else if (input.payoutMethod === 'bank_transfer') {
+    const cleanBank = input.bankName.trim();
+    const cleanAcc = normalizeDigits(input.bankAccountNumber).trim();
+    if (!cleanBank || cleanAcc.length < 6) {
+      return { valid: false, error: ar ? 'أدخل اسم البنك ورقم الحساب / IBAN.' : 'Enter bank name and account number / IBAN.' };
+    }
+    payoutDetails.bankName = cleanBank;
+    payoutDetails.bankAccountNumber = cleanAcc;
+  } else if (input.payoutMethod === 'paypal') {
+    const cleanEmail = input.paypalEmail.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      return { valid: false, error: ar ? 'أدخل بريد PayPal إلكتروني صحيح.' : 'Enter a valid PayPal email address.' };
+    }
+    payoutDetails.paypalEmail = cleanEmail;
+  }
+
+  return { valid: true, amount: numAmount, payoutDetails };
+}
+
+export function getFinanceStatusLabel(status: FinanceTransaction['status'] | string, locale: AppLocale): string {
+  const map: Record<string, { ar: string; en: string }> = {
+    pending: { ar: 'قيد المراجعة', en: 'Pending' },
+    processing: { ar: 'جاري التحويل', en: 'Processing' },
+    completed: { ar: 'مكتمل', en: 'Completed' },
+    rejected: { ar: 'مرفوض', en: 'Rejected' },
+    cancelled: { ar: 'ملغى', en: 'Cancelled' },
+  };
+  const found = map[String(status || '').toLowerCase()];
+  return found ? found[locale] : String(status || '');
+}
+
+const HHMM_REGEX = /^([01]\d|2[0-3]):([0-5]\d)$/;
+
+function hhmmToMinutes(hhmm: string): number {
+  const [h, m] = hhmm.split(':').map(Number);
+  return h * 60 + m;
+}
+
+export function suggestNextSlot(existing: AvailabilitySlot[]): AvailabilitySlot {
+  if (!existing.length) return { startTime: '16:00', endTime: '20:00' };
+  const validEnds = existing
+    .map((s) => normalizeDigits(s.endTime).trim())
+    .filter((t) => HHMM_REGEX.test(t))
+    .map(hhmmToMinutes)
+    .sort((a, b) => a - b);
+
+  const lastEnd = validEnds.length ? validEnds[validEnds.length - 1] : 16 * 60;
+  const nextStart = Math.min(22 * 60, Math.max(6 * 60, lastEnd));
+  const nextEnd = Math.min(23 * 60 + 30, nextStart + 120);
+  const fmt = (mins: number) => `${String(Math.floor(mins / 60)).padStart(2, '0')}:${String(mins % 60).padStart(2, '0')}`;
+  if (nextEnd <= nextStart) {
+    return { startTime: '09:00', endTime: '11:00' };
+  }
+  return { startTime: fmt(nextStart), endTime: fmt(nextEnd) };
+}
+
+export function validateAvailabilitySlots(
+  slotsByDay: Record<string, AvailabilitySlot[]>,
+  locale: AppLocale = 'ar'
+): { valid: boolean; error?: string; normalized?: Record<string, AvailabilitySlot[]> } {
+  const ar = locale === 'ar';
+  const normalized: Record<string, AvailabilitySlot[]> = {};
+
+  for (const [day, rawSlots] of Object.entries(slotsByDay)) {
+    const cleanSlots: Array<{ startTime: string; endTime: string; startMin: number; endMin: number }> = [];
+    for (const slot of rawSlots || []) {
+      const startTime = normalizeDigits(slot.startTime).trim();
+      const endTime = normalizeDigits(slot.endTime).trim();
+      if (!HHMM_REGEX.test(startTime) || !HHMM_REGEX.test(endTime)) {
+        return {
+          valid: false,
+          error: ar
+            ? 'صيغة الوقت يجب أن تكون HH:MM بنظام 24 ساعة (مثل 16:00 إلى 20:00).'
+            : 'Times must follow 24-hour HH:MM format (e.g. 16:00 to 20:00).',
+        };
+      }
+      const startMin = hhmmToMinutes(startTime);
+      const endMin = hhmmToMinutes(endTime);
+      if (endMin <= startMin) {
+        return {
+          valid: false,
+          error: ar
+            ? `وقت النهاية (${endTime}) يجب أن يكون بعد وقت البداية (${startTime}).`
+            : `End time (${endTime}) must be after start time (${startTime}).`,
+        };
+      }
+      cleanSlots.push({ startTime, endTime, startMin, endMin });
+    }
+
+    cleanSlots.sort((a, b) => a.startMin - b.startMin);
+    for (let i = 1; i < cleanSlots.length; i += 1) {
+      if (cleanSlots[i].startMin < cleanSlots[i - 1].endMin) {
+        return {
+          valid: false,
+          error: ar
+            ? `يوجد تداخل بين فترتين (${cleanSlots[i - 1].startTime}-${cleanSlots[i - 1].endTime}) و(${cleanSlots[i].startTime}-${cleanSlots[i].endTime}).`
+            : `Overlapping slots detected (${cleanSlots[i - 1].startTime}-${cleanSlots[i - 1].endTime} and ${cleanSlots[i].startTime}-${cleanSlots[i].endTime}).`,
+        };
+      }
+    }
+
+    normalized[day] = cleanSlots.map(({ startTime, endTime }) => ({ startTime, endTime }));
+  }
+
+  return { valid: true, normalized };
+}
+
+export interface ClassroomHarvestSummary {
+  surahRecited: string;
+  overallNotes: string;
+  nextHomework: string;
+  totalStars: number;
+  visitedPagesCount: number;
+}
+
+export function extractLiveHarvestForEval(classroomState: unknown): ClassroomHarvestSummary | null {
+  if (!classroomState || typeof classroomState !== 'object') return null;
+  const state = classroomState as Record<string, unknown>;
+  const mushaf = (state.mushaf || {}) as Record<string, unknown>;
+  const engagement = (state.engagement || {}) as Record<string, unknown>;
+
+  const rawVisited = Array.isArray(engagement.visitedPages) ? engagement.visitedPages : [];
+  const activePage = Number(mushaf.page) || 1;
+  const meaningfulPages =
+    rawVisited.length > 1 && activePage !== 1
+      ? rawVisited.filter((p) => Number(p) !== 1)
+      : rawVisited.length > 0
+        ? rawVisited
+        : activePage > 1
+          ? [activePage]
+          : [];
+
+  if (meaningfulPages.length === 0 && !Number(engagement.totalStars)) {
+    return null;
+  }
+
+  const surahSet = new Set<string>();
+  for (const p of meaningfulPages) {
+    const meta = getSurahByPage(Number(p) || 1);
+    surahSet.add(`سورة ${meta.nameAr}`);
+  }
+  const studiedSurahs = [...surahSet];
+  const pinnedMistakes = Array.isArray(mushaf.pinnedMistakes) ? mushaf.pinnedMistakes : [];
+  const totalStars = Number(engagement.totalStars) || 0;
+  const resolvedMistakesCount = Number(engagement.resolvedMistakesCount) || 0;
+  const openMistakeWords = Array.from(
+    new Set(
+      pinnedMistakes
+        .map((m) => (m && typeof m === 'object' ? String((m as Record<string, unknown>).wordText || '').trim() : ''))
+        .filter(Boolean)
+    )
+  ).slice(0, 6);
+
+  const notesParts: string[] = [];
+  if (totalStars > 0) notesParts.push(`نجوم التميز في الحصة: ${totalStars}`);
+  if (resolvedMistakesCount > 0) notesParts.push(`تنبيهات أتقنها الطالب أثناء المجلس: ${resolvedMistakesCount}`);
+  if (openMistakeWords.length > 0) {
+    notesParts.push(`مفردات تحتاج تثبيتاً: ${openMistakeWords.map((w) => `«${w}»`).join('، ')}`);
+  }
+
+  return {
+    surahRecited: studiedSurahs.slice(0, 3).join('، '),
+    overallNotes: notesParts.join(' — '),
+    nextHomework:
+      openMistakeWords.length > 0
+        ? `تثبيت ومراجعة الكلمات المنبّه عليها في ${studiedSurahs[0] || 'المقرر'}: ${openMistakeWords.map((w) => `«${w}»`).join('، ')}`
+        : studiedSurahs.length > 0
+          ? `مراجعة وتثبيت ما تيسر من ${studiedSurahs.slice(0, 2).join(' و')}`
+          : '',
+    totalStars,
+    visitedPagesCount: meaningfulPages.length,
+  };
+}
+
+export function resolveAudioFileExtension(contentType?: string | null, fallbackUrl?: string | null): string {
+  const mime = String(contentType || '').toLowerCase();
+  const url = String(fallbackUrl || '').toLowerCase();
+  if (mime.includes('mpeg') || url.endsWith('.mp3')) return '.mp3';
+  if (mime.includes('wav') || url.endsWith('.wav')) return '.wav';
+  if (mime.includes('ogg') || url.endsWith('.ogg')) return '.ogg';
+  if (mime.includes('webm') || url.endsWith('.webm')) return '.webm';
+  if (mime.includes('aac') || url.endsWith('.aac')) return '.aac';
+  return '.m4a';
+}
+
+export function getNextUpcomingSession(sessions: TeacherSession[], nowMs = Date.now()): TeacherSession | null {
+  const candidates = (sessions || [])
+    .filter((s) => s && s.status === 'accepted' && s.scheduledAt)
+    .map((s) => {
+      const startMs = new Date(s.scheduledAt).getTime();
+      const durationMs = (Number(s.duration) || 60) * 60 * 1000;
+      return { session: s, startMs, endGraceMs: startMs + durationMs + 30 * 60 * 1000 };
+    })
+    .filter((item) => Number.isFinite(item.startMs) && item.endGraceMs >= nowMs)
+    .sort((a, b) => a.startMs - b.startMs);
+
+  return candidates[0]?.session || null;
+}
+
+/**
+ * Resolves any push payload, local reminder payload, or in-app notification to a concrete Expo Router path.
+ */
+export function resolveTeacherNotificationRoute(payload: {
+  type?: string;
+  data?: Record<string, unknown>;
+}): string | null {
+  const data = payload?.data || {};
+  const meta = (data.metadata && typeof data.metadata === 'object' ? data.metadata : {}) as Record<string, unknown>;
+  const type = String(payload?.type || data.type || '').toLowerCase();
+
+  const convId = String(meta.conversationId || data.conversationId || '').trim();
+  if (convId) {
+    return `/chat/${encodeURIComponent(convId)}`;
+  }
+
+  const roomId = String(meta.roomId || data.roomId || '').trim();
+  const invite = String(meta.invite || data.invite || '').trim();
+  if (roomId) {
+    return `/live/${encodeURIComponent(roomId)}${invite ? `?invite=${encodeURIComponent(invite)}` : ''}`;
+  }
+
+  const rawActionUrl = String(data.actionUrl || meta.actionUrl || '').trim();
+  const parsedFromAction = parseLiveRoomInviteInput(rawActionUrl);
+  if (parsedFromAction) {
+    return `/live/${encodeURIComponent(parsedFromAction.roomId)}${parsedFromAction.invite ? `?invite=${encodeURIComponent(parsedFromAction.invite)}` : ''}`;
+  }
+
+  const sessionId = String(meta.sessionId || data.sessionId || data.session || '').trim();
+  const actionUrl = rawActionUrl.toLowerCase();
+
+  if (
+    type.includes('homework')
+    || type.includes('task')
+    || actionUrl.includes('tab=homework')
+    || Boolean(meta.taskId || data.taskId)
+  ) {
+    return '/(tabs)/homework';
+  }
+
+  if (
+    type.includes('payout')
+    || type.includes('withdraw')
+    || type.includes('earning')
+    || type.includes('payment')
+    || actionUrl.includes('tab=wallet')
+    || actionUrl.includes('tab=finance')
+  ) {
+    return '/wallet';
+  }
+
+  if (type.includes('review') || actionUrl.includes('tab=reviews')) {
+    return '/reviews';
+  }
+
+  if (type.includes('profile') || actionUrl.includes('tab=profile')) {
+    return '/profile';
+  }
+
+  if (
+    sessionId
+    || type.includes('session')
+    || type.includes('trial')
+    || type.includes('booking')
+    || actionUrl.includes('tab=trials')
+    || actionUrl.includes('tab=sessions')
+  ) {
+    return '/(tabs)/sessions';
+  }
+
+  if (type.includes('chat') || type.includes('message') || actionUrl.includes('messenger')) {
+    return '/(tabs)/messages';
+  }
+
+  return null;
+}
+
+/**
+ * Parses a web URL, custom scheme deep link (`wahywanamaateacher://live/...`),
+ * relative `/live/...` path, or raw `training_*` room ID into `{ roomId, invite }`.
+ */
+export function parseLiveRoomInviteInput(raw: string): { roomId: string; invite?: string } | null {
+  const text = String(raw || '').trim();
+  if (!text) return null;
+
+  // Support pasting an entire multi-line WhatsApp greeting message containing the link
+  const embeddedUrl = text.match(/(?:https?:\/\/|wahywanamaateacher:\/\/)\S+/i);
+  const clean = embeddedUrl ? embeddedUrl[0].replace(/[).,،؛!?]+$/, '') : text;
+
+  const normalized = clean
+    .replace(/^wahywanamaateacher:\/\/live\//i, 'https://wahywanamaa.com/live/')
+    .replace(/^wahywanamaateacher:\/\//i, 'https://wahywanamaa.com/');
+
+  try {
+    const asUrl = /^https?:\/\//i.test(normalized)
+      ? new URL(normalized)
+      : new URL(normalized.startsWith('/') ? `https://wahywanamaa.com${normalized}` : `https://wahywanamaa.com/${normalized}`);
+    const match = asUrl.pathname.match(/\/live\/([a-zA-Z0-9_-]{4,120})/);
+    if (match?.[1]) {
+      const invite = String(asUrl.searchParams.get('invite') || '').trim();
+      return {
+        roomId: match[1],
+        ...(invite ? { invite } : {}),
+      };
+    }
+  } catch {
+    // Fall through to raw room ID check
+  }
+
+  const rawMatch = clean.match(/\b(training_[a-zA-Z0-9_-]{4,100})\b/);
+  if (rawMatch?.[1]) {
+    return { roomId: rawMatch[1] };
+  }
+
+  return null;
+}
+
+const DATE_YYYYMMDD_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * Reference Salah guide windows per timezone so teachers avoid opening slots overlapping prayers.
+ */
+export function getEstimatedPrayerWindows(timezone: string): Array<{ key: string; ar: string; en: string; time: string }> {
+  const tz = String(timezone || 'Africa/Cairo');
+  const map: Record<string, [string, string, string, string, string]> = {
+    'Africa/Cairo': ['04:45', '12:00', '15:25', '18:05', '19:25'],
+    'Asia/Riyadh': ['04:40', '12:00', '15:25', '18:00', '19:30'],
+    'Asia/Dubai': ['04:55', '12:20', '15:45', '18:20', '19:40'],
+    'Asia/Kuwait': ['04:30', '11:50', '15:15', '17:50', '19:15'],
+    'Asia/Qatar': ['04:35', '11:55', '15:20', '17:55', '19:20'],
+    'Asia/Amman': ['04:50', '12:30', '15:55', '18:35', '19:55'],
+    'Africa/Casablanca': ['05:25', '13:20', '16:50', '19:30', '20:50'],
+    'Europe/Istanbul': ['05:10', '13:05', '16:35', '19:15', '20:40'],
+    'Europe/London': ['04:50', '13:00', '16:40', '19:45', '21:15'],
+    'Europe/Paris': ['05:25', '13:45', '17:20', '20:20', '21:50'],
+    'America/New_York': ['05:15', '12:55', '16:30', '19:20', '20:45'],
+    'America/Toronto': ['05:10', '13:15', '16:50', '19:45', '21:15'],
+  };
+  const times = map[tz] || map['Africa/Cairo'];
+  return [
+    { key: 'fajr', ar: 'الفجر', en: 'Fajr', time: times[0] },
+    { key: 'dhuhr', ar: 'الظهر', en: 'Dhuhr', time: times[1] },
+    { key: 'asr', ar: 'العصر', en: 'Asr', time: times[2] },
+    { key: 'maghrib', ar: 'المغرب', en: 'Maghrib', time: times[3] },
+    { key: 'isha', ar: 'العشاء', en: 'Isha', time: times[4] },
+  ];
+}
+
+export function validateDateOverrides(
+  overrides: AvailabilityDateOverride[],
+  locale: AppLocale = 'ar'
+): { valid: boolean; error?: string; normalized?: AvailabilityDateOverride[] } {
+  const ar = locale === 'ar';
+  const normalized: AvailabilityDateOverride[] = [];
+
+  for (const item of overrides || []) {
+    const cleanDate = normalizeDigits(item.date).trim();
+    if (!DATE_YYYYMMDD_REGEX.test(cleanDate)) {
+      return {
+        valid: false,
+        error: ar
+          ? 'صيغة تاريخ الاستثناء يجب أن تكون YYYY-MM-DD (مثل 2026-12-20).'
+          : 'Override date must follow YYYY-MM-DD format.',
+      };
+    }
+    const unavailable = Boolean(item.unavailable) || !item.slots?.length;
+    let cleanSlots: AvailabilitySlot[] = [];
+    if (!unavailable) {
+      const check = validateAvailabilitySlots({ [cleanDate]: item.slots }, locale);
+      if (!check.valid) return { valid: false, error: check.error };
+      cleanSlots = check.normalized?.[cleanDate] || [];
+    }
+    normalized.push({
+      date: cleanDate,
+      unavailable,
+      note: String(item.note || '').trim().slice(0, 160),
+      slots: cleanSlots,
+    });
+  }
+
+  return { valid: true, normalized };
+}
+
+/**
+ * Trial-to-Paid Conversion Kit: generates a polished parent-ready level report & recommended plan.
+ */
+export function buildTrialConversionReport(input: {
+  studentName: string;
+  teacherName: string;
+  recommendedLevel: string;
+  recommendedTrack: string;
+  surahRecited?: string;
+  overallNotes?: string;
+  nextHomework?: string;
+  locale: AppLocale;
+}): string {
+  const ar = input.locale === 'ar';
+  const levelLabel = getTrialLevelLabel(input.recommendedLevel, input.locale);
+  const trackLabel = getTrialTrackLabel(input.recommendedTrack, input.locale);
+  const student = input.studentName || (ar ? 'الطالب' : 'Student');
+  const teacher = input.teacherName || (ar ? 'معلم الأكاديمية' : 'Academy Teacher');
+
+  if (ar) {
+    return [
+      '🌿 تقرير تقييم الحصة التجريبية وخطة الختمة المقترحة — أكاديمية وحي ونماء',
+      '',
+      `🌟 الطالب/ة: ${student}`,
+      `🎓 المستوى المبدئي: ${levelLabel}`,
+      `🧭 المسار الأنسب: ${trackLabel}`,
+      ...(input.surahRecited ? [`📖 ما تم تقييمه في الحصة: ${input.surahRecited}`] : []),
+      ...(input.overallNotes ? [`💬 ملاحظات المعلم (${teacher}): ${input.overallNotes}`] : []),
+      '',
+      '📋 الخطة المقترحة للانطلاق:',
+      '• حصتان إلى 3 حصص أسبوعياً لبناء عادة الحفظ والمراجعة المنتظمة.',
+      ...(input.nextHomework ? [`• نقطة البداية المقترحة: ${input.nextHomework}`] : []),
+      '',
+      '✨ يسعدنا انضمامكم لباقات الأكاديمية لبدء رحلة الإتقان معاً:',
+      'https://wahywanamaa.com/ar/plans',
+    ].join('\n');
+  }
+
+  return [
+    '🌿 Trial Assessment & Proposed Quran Plan — Wahy Wa Namaa Academy',
+    '',
+    `🌟 Student: ${student}`,
+    `🎓 Assessed Level: ${levelLabel}`,
+    `🧭 Recommended Track: ${trackLabel}`,
+    ...(input.surahRecited ? [`📖 Evaluated Passage: ${input.surahRecited}`] : []),
+    ...(input.overallNotes ? [`💬 Teacher Notes (${teacher}): ${input.overallNotes}`] : []),
+    '',
+    '📋 Recommended Next Step:',
+    '• 2–3 sessions per week to build consistent memorization & Tajweed habits.',
+    ...(input.nextHomework ? [`• Starting point: ${input.nextHomework}`] : []),
+    '',
+    '✨ Join our academy plans to begin this journey together:',
+    'https://wahywanamaa.com/en/plans',
+  ].join('\n');
+}
+
+/**
+ * 1-Tap Weekly Family Digest generator (T08 Family-First).
+ */
+export function resolveRescheduleTimezone(
+  teacherSlotTimezone?: string | null,
+  sessionTimezone?: string | null,
+  fallback = 'Africa/Cairo'
+): string {
+  const cleanTeacher = String(teacherSlotTimezone || '').trim();
+  if (cleanTeacher) return cleanTeacher;
+  const cleanSession = String(sessionTimezone || '').trim();
+  if (cleanSession) return cleanSession;
+  return fallback;
+}
+
+export interface CircleQueueMergeInput {
+  studentId: string;
+  name?: string;
+  memorizationScore: number;
+  tajweedScore: number;
+  surah?: string;
+  fromAyah?: number;
+  toAyah?: number;
+  notes?: string;
+  skipped?: boolean;
+}
+
+export interface MergedCircleEvalRow {
+  studentId: string;
+  name: string;
+  memorizationScore: number;
+  tajweedScore: number;
+  surahRecited: string;
+  fromAyah: string;
+  toAyah: string;
+  notes: string;
+  needsAttendanceSync: boolean;
+}
+
+/**
+ * Ensures students graded inside Circle Queue are NEVER silently dropped
+ * even if the teacher didn't pre-tap "Attended" in sessions.tsx.
+ */
+export function mergeCircleQueueWithAttendance(
+  attendance: Array<{ student?: string | { _id?: string; name?: string }; status?: string }>,
+  queueEntries: CircleQueueMergeInput[],
+  fallbackName = 'Student'
+): MergedCircleEvalRow[] {
+  const rowsById = new Map<string, MergedCircleEvalRow>();
+  const attendanceStatusById = new Map<string, string>();
+
+  for (const entry of attendance || []) {
+    const sid = typeof entry.student === 'string' ? entry.student : entry.student?._id;
+    if (!sid) continue;
+    const status = String(entry.status || 'pending');
+    attendanceStatusById.set(sid, status);
+    if (status === 'attended') {
+      const name = typeof entry.student === 'object' ? entry.student?.name || fallbackName : fallbackName;
+      rowsById.set(sid, {
+        studentId: sid,
+        name,
+        memorizationScore: 4,
+        tajweedScore: 4,
+        surahRecited: '',
+        fromAyah: '',
+        toAyah: '',
+        notes: '',
+        needsAttendanceSync: false,
+      });
+    }
+  }
+
+  for (const q of queueEntries || []) {
+    if (!q.studentId || q.skipped) continue;
+    const currentStatus = attendanceStatusById.get(q.studentId);
+    const existing = rowsById.get(q.studentId);
+    rowsById.set(q.studentId, {
+      studentId: q.studentId,
+      name: existing?.name || q.name || fallbackName,
+      memorizationScore: Math.max(1, Math.min(5, Math.round(q.memorizationScore || 4))),
+      tajweedScore: Math.max(1, Math.min(5, Math.round(q.tajweedScore || 4))),
+      surahRecited: q.surah || existing?.surahRecited || '',
+      fromAyah: q.fromAyah ? String(q.fromAyah) : existing?.fromAyah || '',
+      toAyah: q.toAyah ? String(q.toAyah) : existing?.toAyah || '',
+      notes: q.notes || existing?.notes || '',
+      needsAttendanceSync: currentStatus !== 'attended',
+    });
+  }
+
+  return Array.from(rowsById.values());
+}
+
+export type LiveClockPhase = 'normal' | 'wrapup' | 'overrun';
+
+export interface LiveSessionClock {
+  elapsedSec: number;
+  remainingSec: number;
+  overrunSec: number;
+  phase: LiveClockPhase;
+  elapsedLabel: string;
+  remainingLabel: string;
+}
+
+function formatMmSs(totalSec: number): string {
+  const safe = Math.max(0, Math.floor(totalSec));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+/**
+ * Computes live session elapsed/remaining/overrun clock with a 5-minute wrap-up phase.
+ */
+export function computeLiveSessionClock(input: {
+  scheduledAt?: string | null;
+  durationMinutes?: number | null;
+  enteredAtMs: number;
+  nowMs: number;
+}): LiveSessionClock {
+  const durationSec = Math.max(15, Number(input.durationMinutes || 60)) * 60;
+  const scheduledMs = input.scheduledAt ? Date.parse(input.scheduledAt) : NaN;
+  const startMs =
+    Number.isFinite(scheduledMs) && scheduledMs <= input.nowMs
+      ? scheduledMs
+      : input.enteredAtMs;
+  const elapsedSec = Math.max(0, Math.floor((input.nowMs - startMs) / 1000));
+  const remainingSec = durationSec - elapsedSec;
+  const overrunSec = remainingSec < 0 ? Math.abs(remainingSec) : 0;
+  const phase: LiveClockPhase =
+    remainingSec < 0 ? 'overrun' : remainingSec <= 300 ? 'wrapup' : 'normal';
+
+  return {
+    elapsedSec,
+    remainingSec,
+    overrunSec,
+    phase,
+    elapsedLabel: formatMmSs(elapsedSec),
+    remainingLabel: remainingSec < 0 ? `+${formatMmSs(overrunSec)}` : formatMmSs(remainingSec),
+  };
+}
+
+export type HifzVeilMode = 'none' | 'heads' | 'alternating' | 'full';
+
+export function nextHifzVeilMode(current: HifzVeilMode | undefined): HifzVeilMode {
+  if (current === 'none' || !current) return 'heads';
+  if (current === 'heads') return 'alternating';
+  if (current === 'alternating') return 'full';
+  return 'none';
+}
+
+export function parseAyahFromKey(ayahKey?: string | null, fallback = 1): number {
+  const raw = String(ayahKey || '').trim();
+  const parts = raw.split(':');
+  const parsed = Number.parseInt(parts.length >= 2 ? parts[1] : parts[0], 10);
+  return Number.isInteger(parsed) && parsed >= 1 ? parsed : fallback;
+}
+
+export function buildQuickMistakePinPatch(input: {
+  surahNumber: number;
+  surahName: string;
+  ayahNumber: number;
+  maxAyahs?: number;
+  type: 'memorization' | 'tajweed' | 'tashkeel';
+  wordText?: string;
+  note?: string;
+  studentId?: string;
+  studentName?: string;
+}): {
+  pinnedMistake: {
+    surahNumber: number;
+    surahName: string;
+    ayahNumber: number;
+    type: 'memorization' | 'tajweed' | 'tashkeel';
+    wordText: string;
+    note: string;
+    studentId: string;
+    studentName: string;
+  };
+} {
+  const clampedSurah = Math.max(1, Math.min(114, Math.floor(input.surahNumber || 1)));
+  const maxAyah = Math.max(1, Math.min(286, Math.floor(input.maxAyahs || 286)));
+  const clampedAyah = Math.max(1, Math.min(maxAyah, Math.floor(input.ayahNumber || 1)));
+  return {
+    pinnedMistake: {
+      surahNumber: clampedSurah,
+      surahName: String(input.surahName || '').trim().slice(0, 80),
+      ayahNumber: clampedAyah,
+      type: input.type,
+      wordText: String(input.wordText || '').trim().slice(0, 100),
+      note: String(input.note || '').trim().slice(0, 140),
+      studentId: String(input.studentId || '').trim().slice(0, 64),
+      studentName: String(input.studentName || '').trim().slice(0, 80),
+    },
+  };
+}
+
+export function buildQariAudioPatch(input: {
+  playing: boolean;
+  surah: number;
+  ayah: number;
+  repeat?: number;
+  pauseAfterEach?: boolean;
+}) {
+  return {
+    mushaf: {
+      qariAudio: {
+        reciter: 'Husary_Muallim_128kbps',
+        surah: Math.max(1, Math.min(114, Math.floor(input.surah || 1))),
+        ayah: Math.max(1, Math.min(286, Math.floor(input.ayah || 1))),
+        repeat: Math.max(1, Math.min(5, Math.floor(input.repeat || 2))),
+        pauseAfterEach: input.pauseAfterEach !== false,
+        playing: Boolean(input.playing),
+      },
+    },
+  };
+}
+
+export const WEEKDAY_IDS = [
+  'saturday',
+  'sunday',
+  'monday',
+  'tuesday',
+  'wednesday',
+  'thursday',
+  'friday',
+] as const;
+
+/**
+ * Copies one day's validated time slots across all 7 days (or selected target days).
+ */
+export function copyDaySlotsToWeek(
+  sourceSlots: Array<{ startTime: string; endTime: string }>,
+  targetDays: readonly string[] = WEEKDAY_IDS
+): Record<string, Array<{ startTime: string; endTime: string }>> {
+  const clean = (sourceSlots || []).map((s) => ({
+    startTime: String(s.startTime || '').trim(),
+    endTime: String(s.endTime || '').trim(),
+  }));
+  const result: Record<string, Array<{ startTime: string; endTime: string }>> = {};
+  for (const day of targetDays) {
+    result[day] = clean.map((s) => ({ ...s }));
+  }
+  return result;
+}
+
+/**
+ * Ramadan-friendly teaching preset: post-Fajr (05:00-07:00) & post-Taraweeh (21:30-23:30)
+ * across Sat–Thu, leaving Friday light (21:30-23:30).
+ */
+export function buildRamadanSchedulePreset(): Record<string, Array<{ startTime: string; endTime: string }>> {
+  const out: Record<string, Array<{ startTime: string; endTime: string }>> = {};
+  for (const day of WEEKDAY_IDS) {
+    out[day] =
+      day === 'friday'
+        ? [{ startTime: '21:30', endTime: '23:30' }]
+        : [
+            { startTime: '05:00', endTime: '07:00' },
+            { startTime: '21:30', endTime: '23:30' },
+          ];
+  }
+  return out;
+}
+
+export interface ProfileCompletenessResult {
+  score: number;
+  completedCount: number;
+  totalCount: number;
+  missingTips: Array<{ key: string; ar: string; en: string; weight: number }>;
+}
+
+/**
+ * Evaluates teacher profile conversion readiness (photo, 3 videos, bio, credentials)
+ * to coach teachers on maximizing trial bookings.
+ */
+export function computeProfileCompleteness(
+  teacher: {
+    personalInfo?: { fullName?: string; city?: string };
+    academicInfo?: { university?: string; qualification?: string };
+    quranInfo?: { teachingExperience?: number; numberOfIjazat?: number };
+    media?: {
+      profilePhoto?: string;
+      introductionVideo?: string;
+      recitationVideo?: string;
+      teachingMethodVideo?: string;
+    };
+    user?: { bio?: string };
+  } | null | undefined,
+  fallbackBio = ''
+): ProfileCompletenessResult {
+  const checks: Array<{ key: string; passed: boolean; weight: number; ar: string; en: string }> = [
+    {
+      key: 'photo',
+      passed: Boolean(teacher?.media?.profilePhoto && teacher.media.profilePhoto !== 'not-provided'),
+      weight: 20,
+      ar: 'أضف صورة شخصية واضحة لرفع ثقة أولياء الأمور بنسبة كبيرة',
+      en: 'Add a clear profile photo to boost parent trust',
+    },
+    {
+      key: 'introVideo',
+      passed: Boolean(teacher?.media?.introductionVideo && teacher.media.introductionVideo !== 'not-provided'),
+      weight: 25,
+      ar: 'ارفع فيديو تعريفي قصير (60 ثانية) لمضاعفة حجوزات التجريبي',
+      en: 'Upload a 60-second intro video to double trial bookings',
+    },
+    {
+      key: 'recitationVideo',
+      passed: Boolean(teacher?.media?.recitationVideo && teacher.media.recitationVideo !== 'not-provided'),
+      weight: 20,
+      ar: 'أضف مقطع تلاوة خاشعة لإبراز إتقانك للتجويد والمخارج',
+      en: 'Add a recitation sample showcasing your Tajweed mastery',
+    },
+    {
+      key: 'teachingVideo',
+      passed: Boolean(teacher?.media?.teachingMethodVideo && teacher.media.teachingMethodVideo !== 'not-provided'),
+      weight: 10,
+      ar: 'أضف فيديو يشرح أسلوبك في التحفيظ والتعامل مع الطلاب',
+      en: 'Add a teaching-method video explaining your lesson style',
+    },
+    {
+      key: 'bio',
+      passed: String(teacher?.user?.bio || fallbackBio || '').trim().length >= 50,
+      weight: 15,
+      ar: 'اكتب نبذة تعريفية ثرية (50 حرفاً فأكثر) عن منهجك وخبراتك',
+      en: 'Write a detailed bio (50+ chars) about your teaching approach',
+    },
+    {
+      key: 'credentials',
+      passed: Boolean(
+        teacher?.academicInfo?.university
+        || teacher?.academicInfo?.qualification
+        || (teacher?.quranInfo?.numberOfIjazat || 0) > 0
+      ),
+      weight: 10,
+      ar: 'أكمل بيانات المؤهل العلمي أو الإجازات لتمييز ملفك',
+      en: 'Add academic credentials or Ijazat count to stand out',
+    },
+  ];
+
+  let score = 0;
+  let completedCount = 0;
+  const missingTips: Array<{ key: string; ar: string; en: string; weight: number }> = [];
+  for (const item of checks) {
+    if (item.passed) {
+      score += item.weight;
+      completedCount += 1;
+    } else {
+      missingTips.push({ key: item.key, ar: item.ar, en: item.en, weight: item.weight });
+    }
+  }
+  missingTips.sort((a, b) => b.weight - a.weight);
+
+  return {
+    score: Math.min(100, score),
+    completedCount,
+    totalCount: checks.length,
+    missingTips,
+  };
+}
+
+export function computeReviewCategoryAverages(
+  reviews: Array<{
+    categories?: { teaching?: number; patience?: number; communication?: number; punctuality?: number };
+  }>
+): { teaching: number; patience: number; communication: number; punctuality: number } {
+  const keys = ['teaching', 'patience', 'communication', 'punctuality'] as const;
+  const sums = { teaching: 0, patience: 0, communication: 0, punctuality: 0 };
+  const counts = { teaching: 0, patience: 0, communication: 0, punctuality: 0 };
+
+  for (const r of reviews || []) {
+    if (!r?.categories) continue;
+    for (const k of keys) {
+      const v = Number(r.categories[k]);
+      if (Number.isFinite(v) && v >= 1 && v <= 5) {
+        sums[k] += v;
+        counts[k] += 1;
+      }
+    }
+  }
+
+  return {
+    teaching: counts.teaching > 0 ? Math.round((sums.teaching / counts.teaching) * 10) / 10 : 0,
+    patience: counts.patience > 0 ? Math.round((sums.patience / counts.patience) * 10) / 10 : 0,
+    communication: counts.communication > 0 ? Math.round((sums.communication / counts.communication) * 10) / 10 : 0,
+    punctuality: counts.punctuality > 0 ? Math.round((sums.punctuality / counts.punctuality) * 10) / 10 : 0,
+  };
+}
+
+export function buildWeeklyFamilyDigest(input: {
+  studentName: string;
+  teacherName: string;
+  brief: StudentPedagogyBrief;
+  locale: AppLocale;
+}): string {
+  const ar = input.locale === 'ar';
+  const d = input.brief.weeklyDigest;
+  const student = input.studentName || (ar ? 'الطالب' : 'Student');
+  const teacher = input.teacherName || (ar ? 'المعلم' : 'Teacher');
+
+  if (ar) {
+    const lines = [
+      `🌿 النشرة الأسبوعية لولي الأمر — ${student}`,
+      `من المعلم/ة: ${teacher}`,
+      '',
+      `• الحصص المكتملة هذا الأسبوع: ${d.sessionsCompleted}`,
+      ...(d.surahsCovered.length ? [`• السور المتلوّة: ${d.surahsCovered.join('، ')}`] : []),
+      ...(d.avgScoreOutOf5 != null ? [`• متوسط الأداء الأسبوعي: ${d.avgScoreOutOf5} / 5`] : []),
+      ...(d.resolvedMistakesCount > 0 ? [`• تنبيهات مصحف أتقنها الطالب: ${d.resolvedMistakesCount} ✅`] : []),
+      ...(d.completedTasksCount > 0 ? [`• واجبات أتمّها الطالب: ${d.completedTasksCount}`] : []),
+      '',
+      `📖 الورد المقترح للأسبوع القادم:`,
+      `- جديد: ${input.brief.suggestedWird.newHifz.ar}`,
+      `- مراجعة: ${input.brief.suggestedWird.farReview.ar}`,
+      '',
+      '🤲 بارك الله في همّتكم وحرصكم على كتاب الله.',
+    ];
+    return lines.join('\n');
+  }
+
+  const lines = [
+    `🌿 Weekly Family Quran Digest — ${student}`,
+    `From: ${teacher}`,
+    '',
+    `• Sessions completed this week: ${d.sessionsCompleted}`,
+    ...(d.surahsCovered.length ? [`• Surahs covered: ${d.surahsCovered.join(', ')}`] : []),
+    ...(d.avgScoreOutOf5 != null ? [`• Weekly average score: ${d.avgScoreOutOf5} / 5`] : []),
+    ...(d.resolvedMistakesCount > 0 ? [`• Mushaf notes mastered: ${d.resolvedMistakesCount} ✅`] : []),
+    ...(d.completedTasksCount > 0 ? [`• Homework completed: ${d.completedTasksCount}`] : []),
+    '',
+    '📖 Suggested plan for next week:',
+    `- New Hifz: ${input.brief.suggestedWird.newHifz.en}`,
+    `- Review: ${input.brief.suggestedWird.farReview.en}`,
+    '',
+    '🤲 May Allah bless your family’s Quran journey.',
+  ];
+  return lines.join('\n');
+}

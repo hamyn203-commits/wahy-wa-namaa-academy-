@@ -29,7 +29,7 @@ async function canAccessSession(session, userId, userRole, { allowGuardianRead =
     return Boolean(teacher && refId(session.teacher) === refId(teacher));
   }
   if (allowGuardianRead && userRole === 'guardian') {
-    const guardian = await Guardian.findOne({ user: normalizedUserId, isActive: true })
+    const guardian = await Guardian.findOne({ user: normalizedUserId, isActive: { $ne: false } })
       .select('children.student children.permissions')
       .lean();
     for (const child of guardian?.children || []) {

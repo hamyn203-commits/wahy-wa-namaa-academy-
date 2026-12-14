@@ -143,3 +143,81 @@ test('smart compass sends a brand-new managed child to a trial, never to checkou
   const done = computeChildNextAction({ latestSubscription: { status: 'active' } });
   assert.equal(done.code, 'all_set');
 });
+
+test('smart compass advances past choose_plan once subscription is active or placed after a completed trial', () => {
+  const completedAssessedTrial = {
+    status: 'completed',
+    assessment: { level: 'beginner', recommendedTrack: 'kids_foundation' },
+  };
+
+  const activeWithHw = computeChildNextAction({
+    isManagedChild: true,
+    age: 7,
+    latestTrial: completedAssessedTrial,
+    latestSubscription: { _id: 'sub-active', status: 'active', sessionsRemaining: 8 },
+    pendingHomeworkCount: 1,
+  });
+  assert.equal(activeWithHw.code, 'submit_homework');
+
+  const activeAwaitingFeedback = computeChildNextAction({
+    isManagedChild: true,
+    age: 7,
+    latestTrial: completedAssessedTrial,
+    latestSubscription: { _id: 'sub-active', status: 'active', sessionsRemaining: 8 },
+    pendingHomeworkCount: 0,
+    submittedHomeworkCount: 1,
+  });
+  assert.equal(activeAwaitingFeedback.code, 'await_teacher_feedback');
+
+  const placedAllSet = computeChildNextAction({
+    isManagedChild: true,
+    age: 7,
+    latestTrial: completedAssessedTrial,
+    latestSubscription: { _id: 'sub-placed', status: 'placed', sessionsRemaining: 8 },
+  });
+  assert.equal(placedAllSet.code, 'all_set');
+});
+
+test('UserSchema persists avatarPreset under strict mode and never leaks synthetic child email in toJSON', () => {
+  const User = require('../models/User');
+  const email = syntheticManagedChildEmail('507f1f77bcf86cd799439011', 'a1b2c3d4e5f6');
+  const doc = new User({
+    name: 'ليلى أحمد',
+    email,
+    password: 'RandomChildSecret123!',
+    role: 'student',
+    age: 8,
+    gender: 'female',
+    isManagedChild: true,
+    avatarPreset: 'flower',
+    childLoginCode: 'WN-KID-FLWR88',
+  });
+  assert.equal(doc.avatarPreset, 'flower');
+  const json = doc.toJSON();
+  assert.equal(json.avatarPreset, 'flower');
+  assert.equal(json.email, undefined);
+  assert.equal(json.childLoginCode, undefined);
+});
+
+test('uploadPolicy accepts iOS Safari m4a homework recordings and allows guardian support media', () => {
+  const { validateUploadMetadata } = require('../config/uploadPolicy');
+
+  const iosHomework = validateUploadMetadata({
+    purpose: 'homework',
+    role: 'guardian',
+    filename: 'recitation-1730000000.m4a',
+    contentType: 'audio/mp4',
+    size: 48000,
+  });
+  assert.equal(iosHomework.extension, '.m4a');
+  assert.equal(iosHomework.contentType, 'audio/mp4');
+
+  const guardianSupportAudio = validateUploadMetadata({
+    purpose: 'support-audio',
+    role: 'guardian',
+    filename: 'voice-note.m4a',
+    contentType: 'audio/mp4',
+    size: 32000,
+  });
+  assert.equal(guardianSupportAudio.extension, '.m4a');
+});

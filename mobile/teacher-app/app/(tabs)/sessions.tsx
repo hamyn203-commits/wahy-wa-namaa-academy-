@@ -1,53 +1,68 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   Alert,
   FlatList,
+  KeyboardAvoidingView,
   Modal,
+  Platform,
   Pressable,
   RefreshControl,
   ScrollView,
   StyleSheet,
-  Switch,
   Text,
   TextInput,
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useRouter } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import {
   Award,
-  BookOpen,
+  BookOpenCheck,
   CalendarClock,
   Check,
   CheckCircle2,
+  Clock,
   MessageSquare,
+  Sparkles,
+  UserX,
   Video,
   X,
 } from 'lucide-react-native';
-import * as Haptics from 'expo-haptics';
 import { useI18n } from '../../src/i18n/I18nProvider';
 import { useTheme } from '../../src/context/ThemeContext';
 import { api } from '../../src/lib/api';
+import { getSessionEvaluation, resolveRescheduleTimezone } from '../../src/lib/contracts';
 import { formatDateTime, getSessionTitle, toLocalDateTimeInput } from '../../src/lib/formatters';
-import { TeacherSession } from '../../src/types/teacher';
+import { AlternativeSlotItem, TeacherSession } from '../../src/types/teacher';
 import { DateTimePickerModal } from '../../src/components/DateTimePickerModal';
 import { IslamicHero } from '../../src/components/IslamicHero';
+import { PreClassBriefModal } from '../../src/components/PreClassBriefModal';
 import { PrimaryButton } from '../../src/components/PrimaryButton';
-import { ScoreStepper } from '../../src/components/ScoreStepper';
+import { SessionEvalModal } from '../../src/components/SessionEvalModal';
 import { SkeletonCard } from '../../src/components/SkeletonCard';
 import { StateView } from '../../src/components/StateView';
-import { SurahPickerModal } from '../../src/components/SurahPickerModal';
 import { colors, fonts, radius, shadows, spacing } from '../../src/theme/tokens';
 
 type Segment = 'pending' | 'upcoming' | 'completed';
 
-const LEVELS = ['beginner', 'intermediate', 'advanced'] as const;
-const TRACKS = ['memorization', 'tajweed', 'ijazah', 'arabic', 'kids'] as const;
+const REJECT_PRESETS_AR = [
+  'تعارض في الموعد، يرجى اختيار وقت آخر من جدولي المتاح',
+  'أعتذر لظرف طارئ، سأقترح موعداً بديلاً قريباً',
+  'الموعد خارج ساعات التفرغ المتاحة حالياً',
+];
+
+const REJECT_PRESETS_EN = [
+  'Schedule conflict — please pick another available slot',
+  'Apologies for an unexpected conflict — happy to reschedule',
+  'Outside my current availability window',
+];
 
 export default function TeacherSessionsScreen() {
   const router = useRouter();
+  const params = useLocalSearchParams<{ evalSessionId?: string; evalCircleId?: string }>();
   const { locale, isRTL, t } = useI18n();
-  const { palette } = useTheme();
+  const { isDark, palette } = useTheme();
   const align = isRTL ? 'right' : 'left';
   const rowDir = isRTL ? 'row-reverse' : 'row';
 
@@ -65,42 +80,66 @@ export default function TeacherSessionsScreen() {
   const [rejectSession, setRejectSession] = useState<TeacherSession | null>(null);
   const [rejectReason, setRejectReason] = useState('');
 
-  // Reschedule Modal
+  // Reschedule Modal + Smart Alternative Slots
   const [rescheduleSession, setRescheduleSession] = useState<TeacherSession | null>(null);
   const [rescheduleDate, setRescheduleDate] = useState('');
+  const [rescheduleTz, setRescheduleTz] = useState('');
   const [datePickerOpen, setDatePickerOpen] = useState(false);
-  const [surahPickerOpen, setSurahPickerOpen] = useState(false);
-  const [selectedSurahMaxAyahs, setSelectedSurahMaxAyahs] = useState<number | null>(null);
+  const [altSlots, setAltSlots] = useState<AlternativeSlotItem[]>([]);
+  const [altSlotsTimezone, setAltSlotsTimezone] = useState('');
+  const [loadingAltSlots, setLoadingAltSlots] = useState(false);
 
-  // Complete & Evaluate Modal (works for both 1-on-1 & Group Circle)
+  // Evaluation & Pre-Class Brief Modals
   const [evalSession, setEvalSession] = useState<TeacherSession | null>(null);
-  const [attendanceScore, setAttendanceScore] = useState(5);
-  const [memScore, setMemScore] = useState(5);
-  const [tajweedScore, setTajweedScore] = useState(5);
-  const [behaviorScore, setBehaviorScore] = useState(5);
-  const [commitScore, setCommitScore] = useState(5);
-  const [surahRecited, setSurahRecited] = useState('');
-  const [fromAyah, setFromAyah] = useState('');
-  const [toAyah, setToAyah] = useState('');
-  const [nextHomework, setNextHomework] = useState('');
-  const [overallNotes, setOverallNotes] = useState('');
-  const [recommendedLevel, setRecommendedLevel] = useState<string>('beginner');
-  const [recommendedTrack, setRecommendedTrack] = useState<string>('memorization');
-  const [assignToCircle, setAssignToCircle] = useState(true);
-  const [trialRequestId, setTrialRequestId] = useState('');
-  const [submittingEval, setSubmittingEval] = useState(false);
+  const [briefSession, setBriefSession] = useState<TeacherSession | null>(null);
+
+  useEffect(() => {
+    if (!rescheduleSession?._id) {
+      setAltSlots([]);
+      setAltSlotsTimezone('');
+      setLoadingAltSlots(false);
+      return;
+    }
+    let active = true;
+    setLoadingAltSlots(true);
+    void api
+      .get<{ slots?: AlternativeSlotItem[]; teacherTimezone?: string }>(
+        `/api/sessions/${encodeURIComponent(rescheduleSession._id)}/alternative-slots`,
+        { auth: true }
+      )
+      .then((res) => {
+        if (active) {
+          setAltSlots(res.slots || []);
+          setAltSlotsTimezone(res.teacherTimezone || '');
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setAltSlots([]);
+          setAltSlotsTimezone('');
+        }
+      })
+      .finally(() => {
+        if (active) setLoadingAltSlots(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [rescheduleSession?._id]);
+  const consumedAutoEvalRef = useRef('');
+  const initialLoadedRef = useRef(false);
 
   const loadSessions = useCallback(async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true);
-    else setLoading(true);
+    else if (!initialLoadedRef.current) setLoading(true);
     setLoadError(false);
 
     try {
       const [trials, pendReg, accepted, completed] = await Promise.all([
-        api.get<{ sessions?: TeacherSession[] }>('/api/sessions/my-sessions?type=trial&status=pending', { auth: true }),
-        api.get<{ sessions?: TeacherSession[] }>('/api/sessions/my-sessions?type=regular&status=pending', { auth: true }),
-        api.get<{ sessions?: TeacherSession[] }>('/api/sessions/my-sessions?status=accepted&limit=100', { auth: true }),
-        api.get<{ sessions?: TeacherSession[] }>('/api/sessions/my-sessions?status=completed&limit=60', { auth: true }),
+        api.get<{ sessions?: TeacherSession[] }>('/api/sessions/my-sessions?type=trial&status=pending&limit=50', { auth: true }),
+        api.get<{ sessions?: TeacherSession[] }>('/api/sessions/my-sessions?type=regular&status=pending&limit=50', { auth: true }),
+        api.get<{ sessions?: TeacherSession[] }>('/api/sessions/my-sessions?status=accepted&limit=50', { auth: true }),
+        api.get<{ sessions?: TeacherSession[] }>('/api/sessions/my-sessions?status=completed&limit=50', { auth: true }),
       ]);
 
       const mergedPending = [...(trials.sessions || []), ...(pendReg.sessions || [])].sort(
@@ -116,20 +155,41 @@ export default function TeacherSessionsScreen() {
       setPendingList(mergedPending);
       setUpcomingList(sortedUpcoming);
       setCompletedList(sortedCompleted);
-      if (mergedPending.length === 0 && sortedUpcoming.length > 0 && !isRefresh) {
+      if (!initialLoadedRef.current && mergedPending.length === 0 && sortedUpcoming.length > 0) {
         setSegment('upcoming');
       }
+      initialLoadedRef.current = true;
     } catch {
-      setLoadError(true);
+      if (!initialLoadedRef.current) setLoadError(true);
     } finally {
       setLoading(false);
       setRefreshing(false);
     }
   }, []);
 
+  useFocusEffect(
+    useCallback(() => {
+      void loadSessions(initialLoadedRef.current);
+    }, [loadSessions])
+  );
+
+  // Seamless handoff from Live Classroom (evalSessionId) or Live Circle Queue (evalCircleId)
   useEffect(() => {
-    void loadSessions(false);
-  }, [loadSessions]);
+    const key = `${params.evalSessionId || ''}:${params.evalCircleId || ''}`;
+    if (key === ':' || consumedAutoEvalRef.current === key || upcomingList.length === 0) return;
+
+    const target = params.evalSessionId
+      ? upcomingList.find((s) => s._id === params.evalSessionId)
+      : params.evalCircleId
+        ? upcomingList.find((s) => s.type === 'group_circle' && s.circle?._id === params.evalCircleId)
+        : undefined;
+
+    if (target) {
+      consumedAutoEvalRef.current = key;
+      setSegment('upcoming');
+      setEvalSession(target);
+    }
+  }, [params.evalSessionId, params.evalCircleId, upcomingList]);
 
   const activeData = useMemo(() => {
     if (segment === 'pending') return pendingList;
@@ -140,11 +200,16 @@ export default function TeacherSessionsScreen() {
   const respondSession = async (
     session: TeacherSession,
     action: 'accept' | 'reject' | 'reschedule',
-    extra: { reason?: string; rescheduledDate?: string } = {}
+    extra: { reason?: string; rescheduledDate?: string; rescheduleTimezone?: string } = {}
   ) => {
     if (busyId) return;
     setBusyId(session._id);
     try {
+      const effectiveTimezone = resolveRescheduleTimezone(
+        extra.rescheduleTimezone,
+        session.timezone,
+        'Africa/Cairo'
+      );
       await api.put(
         `/api/sessions/${session._id}/respond`,
         {
@@ -152,7 +217,7 @@ export default function TeacherSessionsScreen() {
           provider: action === 'accept' ? 'livekit' : undefined,
           reason: extra.reason,
           rescheduledDate: extra.rescheduledDate,
-          rescheduleTimezone: session.timezone || 'Africa/Cairo',
+          rescheduleTimezone: effectiveTimezone,
         },
         { auth: true }
       );
@@ -160,12 +225,51 @@ export default function TeacherSessionsScreen() {
       setRejectReason('');
       setRescheduleSession(null);
       setRescheduleDate('');
+      setRescheduleTz('');
       await loadSessions(true);
     } catch (err) {
       Alert.alert(t.common.errorTitle, err instanceof Error ? err.message : t.common.errorGeneric);
     } finally {
       setBusyId('');
     }
+  };
+
+  const confirmMarkNoShow = (session: TeacherSession) => {
+    Alert.alert(
+      locale === 'ar' ? 'تسجيل غياب الطالب (No-Show)' : 'Record Student No-Show',
+      locale === 'ar'
+        ? 'هل انتهى وقت الانتظار (15 دقيقة) ولم يحضر الطالب؟ سيتم إغلاق الحصة كغياب وإتاحة حجز موعد جديد للطالب.'
+        : 'Did the 15-minute waiting grace period pass without the student joining? The session will be closed as no-show and the booking lock released.',
+      [
+        { text: t.common.cancel, style: 'cancel' },
+        {
+          text: locale === 'ar' ? 'تأكيد الغياب' : 'Confirm No-Show',
+          style: 'destructive',
+          onPress: () => {
+            if (busyId) return;
+            setBusyId(session._id);
+            void api
+              .post(`/api/sessions/${encodeURIComponent(session._id)}/no-show`, {}, { auth: true })
+              .then(async () => {
+                Alert.alert(
+                  locale === 'ar' ? 'تم التسجيل' : 'Recorded',
+                  locale === 'ar'
+                    ? 'تم تسجيل غياب الطالب وتحرير إمكانية حجز موعد جديد.'
+                    : 'Student no-show recorded and booking lock released.'
+                );
+                await loadSessions(true);
+              })
+              .catch((err) => {
+                Alert.alert(
+                  t.common.errorTitle,
+                  err instanceof Error ? err.message : t.common.errorGeneric
+                );
+              })
+              .finally(() => setBusyId(''));
+          },
+        },
+      ]
+    );
   };
 
   const handleEnterRoom = async (session: TeacherSession) => {
@@ -186,7 +290,10 @@ export default function TeacherSessionsScreen() {
         { auth: true }
       );
       if (room.roomId) {
-        router.push(`/live/${encodeURIComponent(room.roomId)}`);
+        router.push({
+          pathname: '/live/[roomId]',
+          params: { roomId: room.roomId, sessionId: session._id },
+        });
       }
     } catch (err) {
       Alert.alert(t.common.errorTitle, err instanceof Error ? err.message : t.common.errorGeneric);
@@ -218,213 +325,123 @@ export default function TeacherSessionsScreen() {
     }
   };
 
-  const openEvalModal = async (session: TeacherSession) => {
-    setEvalSession(session);
-    setAttendanceScore(5);
-    setMemScore(5);
-    setTajweedScore(5);
-    setBehaviorScore(5);
-    setCommitScore(5);
-    setSurahRecited('');
-    setFromAyah('');
-    setToAyah('');
-    setNextHomework('');
-    setOverallNotes('');
-    setRecommendedLevel('beginner');
-    setRecommendedTrack('memorization');
-    setAssignToCircle(true);
-    setTrialRequestId('');
-
-    if (session.type === 'trial') {
-      try {
-        const res = await api.get<{ trial?: { _id?: string }; trialRequest?: { _id?: string } }>(
-          `/api/trials/by-session/${session._id}`,
-          { auth: true }
-        );
-        const linkedId = res.trial?._id || res.trialRequest?._id;
-        if (linkedId) setTrialRequestId(linkedId);
-      } catch {
-        // Optional trial assessment lookup.
-      }
-    }
-  };
-
-  const submitCompleteSession = async () => {
-    if (!evalSession || submittingEval) return;
-    const fromNum = fromAyah.trim() ? Number(fromAyah.trim()) : undefined;
-    const toNum = toAyah.trim() ? Number(toAyah.trim()) : undefined;
-    if (fromNum !== undefined && toNum !== undefined && toNum < fromNum) {
-      Alert.alert(t.common.errorTitle, 'يجب أن تكون آية النهاية أكبر من أو تساوي آية البداية.');
-      return;
-    }
-
-    setSubmittingEval(true);
-    try {
-      const isGroup = evalSession.type === 'group_circle';
-      await api.put(
-        `/api/sessions/${evalSession._id}/complete`,
-        {
-          evaluation: {
-            attendance: attendanceScore,
-            memorization: memScore,
-            tajweed: tajweedScore,
-            behavior: behaviorScore,
-            commitment: commitScore,
-            surahRecited: surahRecited.trim(),
-            fromAyah: fromNum,
-            toAyah: toNum,
-            nextHomework: nextHomework.trim(),
-            overallNotes: overallNotes.trim() || (isGroup ? 'تم إغلاق الحصة الجماعية من تطبيق المعلم' : ''),
-            ...(evalSession.type === 'trial'
-              ? { recommendedLevel, recommendedTrack }
-              : {}),
-          },
-        },
-        { auth: true }
-      );
-
-      if (isGroup) {
-        const attended = (evalSession.attendance || []).filter((e) => e.status === 'attended');
-        if (attended.length > 0) {
-          await api
-            .post(
-              `/api/sessions/${evalSession._id}/report`,
-              {
-                studentReports: attended.map((entry) => ({
-                  student: typeof entry.student === 'string' ? entry.student : entry.student?._id,
-                  memorizationScore: Math.min(10, memScore * 2),
-                  tajweedScore: Math.min(10, tajweedScore * 2),
-                  surahRecited: surahRecited.trim(),
-                  fromAyah: fromNum,
-                  toAyah: toNum,
-                  nextHomework: nextHomework.trim(),
-                  notes: overallNotes.trim(),
-                })),
-              },
-              { auth: true }
-            )
-            .catch(() => {});
-        }
-        if (assignToCircle && nextHomework.trim() && evalSession.circle?._id) {
-          await api
-            .post(
-              '/api/teachers/dashboard/tasks',
-              {
-                circleId: evalSession.circle._id,
-                sessionId: evalSession._id,
-                type: 'memorization',
-                title: `واجب ${surahRecited.trim() || evalSession.circle.name}`,
-                description: nextHomework.trim(),
-              },
-              { auth: true }
-            )
-            .catch(() => {});
-        }
-      } else {
-        await api
-          .post(
-            `/api/sessions/${evalSession._id}/report`,
-            {
-              studentId: evalSession.student?._id,
-              memorizationScore: Math.min(10, memScore * 2),
-              tajweedScore: Math.min(10, tajweedScore * 2),
-              surahRecited: surahRecited.trim(),
-              fromAyah: fromNum,
-              toAyah: toNum,
-              nextHomework: nextHomework.trim(),
-              notes: overallNotes.trim(),
-            },
-            { auth: true }
-          )
-          .catch(() => {});
-
-        if (evalSession.type === 'trial' && trialRequestId) {
-          await api
-            .put(
-              `/api/trials/${trialRequestId}/assess`,
-              {
-                level: recommendedLevel,
-                recommendedTrack,
-                notes: overallNotes.trim(),
-              },
-              { auth: true }
-            )
-            .catch(() => {});
-        }
-      }
-
-      setEvalSession(null);
-      await loadSessions(true);
-      Alert.alert('تم بنجاح', 'تم إنهاء الحصة وحفظ التقييم بنجاح.');
-    } catch (err) {
-      Alert.alert(t.common.errorTitle, err instanceof Error ? err.message : t.common.errorGeneric);
-    } finally {
-      setSubmittingEval(false);
-    }
-  };
-
   const sessionTypeBadge = (type: TeacherSession['type']) => {
-    if (type === 'trial') return { label: t.sessions.typeTrial, bg: colors.goldSoft, color: colors.goldDark };
-    if (type === 'group_circle') return { label: t.sessions.typeGroup, bg: colors.infoSoft, color: colors.info };
-    return { label: t.sessions.typeRegular, bg: colors.emeraldSoft, color: colors.emeraldDark };
+    if (type === 'trial') return { label: t.sessions.typeTrial, bg: palette.goldSoft, color: isDark ? palette.gold : colors.goldDark };
+    if (type === 'group_circle') return { label: t.sessions.typeGroup, bg: isDark ? '#142645' : colors.infoSoft, color: isDark ? '#93C5FD' : colors.info };
+    return { label: t.sessions.typeRegular, bg: palette.emeraldSoft, color: isDark ? palette.text : colors.emeraldDark };
   };
 
   const renderSessionCard = useCallback(
     ({ item }: { item: TeacherSession }) => {
       const badge = sessionTypeBadge(item.type);
       const isBusy = busyId === item._id;
+      const evalData = getSessionEvaluation(item);
+      const canComplete = item.lifecycle?.canComplete !== false;
+      const rsvp = item.studentRsvp;
 
       return (
-        <View style={styles.card}>
+        <View style={[styles.card, { backgroundColor: palette.surface, borderColor: palette.border }]}>
           <View style={[styles.cardHead, { flexDirection: rowDir }]}>
             <View style={[styles.typeBadge, { backgroundColor: badge.bg }]}>
               <Text style={[styles.typeBadgeText, { color: badge.color }]}>{badge.label}</Text>
             </View>
-            <Text style={styles.dateText}>{formatDateTime(item.scheduledAt, locale)}</Text>
+            <Text style={[styles.dateText, { color: palette.textSecondary }]}>
+              {formatDateTime(item.scheduledAt, locale)}
+            </Text>
           </View>
 
-          <Text style={[styles.studentName, { textAlign: align }]}>
+          <Text style={[styles.studentName, { textAlign: align, color: palette.text }]}>
             {getSessionTitle(item, locale)}
           </Text>
 
-          <Text style={[styles.metaLine, { textAlign: align }]}>
+          <Text style={[styles.metaLine, { textAlign: align, color: palette.textSecondary }]}>
             {item.duration || 60} {t.common.minutes}
             {item.notes ? ` • ${item.notes}` : ''}
           </Text>
 
-          {segment === 'pending' ? (
-            <View style={[styles.actionRow, { flexDirection: rowDir }]}>
-              <PrimaryButton
-                label={t.sessions.accept}
-                onPress={() => void respondSession(item, 'accept')}
-                loading={isBusy}
-                icon={<Check size={15} color={colors.textInverse} />}
-                style={styles.flex}
-              />
-              <PrimaryButton
-                label={t.sessions.reschedule}
-                variant="secondary"
-                onPress={() => {
-                  setRescheduleSession(item);
-                  setRescheduleDate(toLocalDateTimeInput());
-                }}
-              />
-              <PrimaryButton
-                label={t.sessions.reject}
-                variant="danger"
-                onPress={() => {
-                  setRejectSession(item);
-                  setRejectReason('');
-                }}
-              />
+          {/* Rescheduled proposal indicator */}
+          {item.rescheduledFrom ? (
+            <View style={[styles.rsvpChip, { flexDirection: rowDir, backgroundColor: palette.goldSoft }]}>
+              <Clock size={12} color={isDark ? palette.gold : colors.goldDark} />
+              <Text style={[styles.rsvpText, { color: isDark ? palette.gold : colors.goldDark }]}>
+                {locale === 'ar' ? 'بانتظار تأكيد الطالب للموعد المقترح' : 'Awaiting student confirmation for proposed time'}
+              </Text>
             </View>
+          ) : null}
+
+          {/* 1-on-1 Student RSVP status */}
+          {rsvp?.status && rsvp.status !== 'pending' ? (
+            <View
+              style={[
+                styles.rsvpChip,
+                {
+                  flexDirection: rowDir,
+                  backgroundColor:
+                    rsvp.status === 'confirmed' ? palette.emeraldSoft : (isDark ? '#36230F' : colors.warningSoft),
+                },
+              ]}
+            >
+              <Text
+                style={[
+                  styles.rsvpText,
+                  {
+                    color:
+                      rsvp.status === 'confirmed'
+                        ? palette.emerald
+                        : (isDark ? '#FDBA74' : colors.warning),
+                  },
+                ]}
+              >
+                {rsvp.status === 'confirmed'
+                  ? (locale === 'ar' ? '✓ الطالب أكّد الحضور' : '✓ Student confirmed attendance')
+                  : (locale === 'ar'
+                      ? `⚠ الطالب اعتذر${rsvp.excuseReason ? `: ${rsvp.excuseReason}` : ''}`
+                      : `⚠ Student excused${rsvp.excuseReason ? `: ${rsvp.excuseReason}` : ''}`)}
+              </Text>
+            </View>
+          ) : null}
+
+          {segment === 'pending' ? (
+            <>
+              <View style={[styles.actionRow, { flexDirection: rowDir }]}>
+                <PrimaryButton
+                  label={t.sessions.accept}
+                  onPress={() => void respondSession(item, 'accept')}
+                  loading={isBusy}
+                  icon={<Check size={15} color={colors.textInverse} />}
+                  style={styles.flex}
+                />
+                <PrimaryButton
+                  label={t.sessions.reschedule}
+                  variant="secondary"
+                  onPress={() => {
+                    setRescheduleSession(item);
+                    setRescheduleDate(toLocalDateTimeInput());
+                  }}
+                />
+                <PrimaryButton
+                  label={t.sessions.reject}
+                  variant="danger"
+                  onPress={() => {
+                    setRejectSession(item);
+                    setRejectReason('');
+                  }}
+                />
+              </View>
+              <PrimaryButton
+                label={t.sessions.chat}
+                variant="ghost"
+                onPress={() => router.push(`/session-chat/${encodeURIComponent(item._id)}`)}
+                icon={<MessageSquare size={15} color={palette.emerald} />}
+              />
+            </>
           ) : null}
 
           {segment === 'upcoming' ? (
             <>
               {item.type === 'group_circle' && Array.isArray(item.attendance) && item.attendance.length > 0 ? (
-                <View style={styles.attendanceBox}>
-                  <Text style={[styles.attendanceTitle, { textAlign: align }]}>
+                <View style={[styles.attendanceBox, { backgroundColor: palette.surfaceAlt, borderColor: palette.border }]}>
+                  <Text style={[styles.attendanceTitle, { textAlign: align, color: palette.text }]}>
                     {t.sessions.attendance}
                   </Text>
                   {item.attendance.map((entry, idx) => {
@@ -432,17 +449,32 @@ export default function TeacherSessionsScreen() {
                     const sname = typeof entry.student === 'object' ? entry.student?.name : t.common.studentFallback;
                     return (
                       <View key={sid} style={[styles.attRow, { flexDirection: rowDir }]}>
-                        <Text style={styles.attName} numberOfLines={1}>{sname}</Text>
-                        <View style={styles.attPills}>
+                        <View style={styles.flex}>
+                          <Text style={[styles.attName, { textAlign: align, color: palette.text }]} numberOfLines={1}>
+                            {sname}
+                          </Text>
+                          {entry.status === 'excused' && entry.eligibleForCompensation ? (
+                            <Text style={[styles.compTag, { textAlign: align, color: palette.gold }]}>
+                              {locale === 'ar' ? 'معذور مسبقاً (مؤهل للتعويض)' : 'Excused (compensation eligible)'}
+                            </Text>
+                          ) : null}
+                        </View>
+                        <View style={[styles.attPills, { flexDirection: rowDir }]}>
                           {(['attended', 'absent', 'excused'] as const).map((st) => {
                             const active = entry.status === st;
                             return (
                               <Pressable
                                 key={st}
                                 onPress={() => void markAttendance(item, sid, st)}
-                                style={[styles.attPill, active && styles.attPillActive]}
+                                style={[
+                                  styles.attPill,
+                                  {
+                                    backgroundColor: active ? colors.emerald : palette.surface,
+                                    borderColor: active ? colors.emerald : palette.border,
+                                  },
+                                ]}
                               >
-                                <Text style={[styles.attPillText, active && styles.attPillTextActive]}>
+                                <Text style={[styles.attPillText, { color: active ? colors.white : palette.textSecondary }]}>
                                   {st === 'attended' ? t.sessions.attended : st === 'absent' ? t.sessions.absent : t.sessions.excused}
                                 </Text>
                               </Pressable>
@@ -464,40 +496,83 @@ export default function TeacherSessionsScreen() {
                   style={styles.flex}
                 />
                 <PrimaryButton
+                  label={locale === 'ar' ? 'التحضير' : 'Brief'}
+                  variant="secondary"
+                  onPress={() => setBriefSession(item)}
+                  icon={<BookOpenCheck size={15} color={isDark ? palette.emerald : colors.emeraldDark} />}
+                />
+                <PrimaryButton
                   label={t.sessions.chat}
                   variant="secondary"
                   onPress={() => router.push(`/session-chat/${encodeURIComponent(item._id)}`)}
-                  icon={<MessageSquare size={15} color={colors.emeraldDark} />}
+                  icon={<MessageSquare size={15} color={isDark ? palette.emerald : colors.emeraldDark} />}
                 />
               </View>
               <PrimaryButton
-                label={t.sessions.completeEval}
+                label={
+                  canComplete
+                    ? t.sessions.completeEval
+                    : (locale === 'ar' ? 'يُفتح التقييم عند بدء موعد الحصة' : 'Evaluation opens at session start')
+                }
                 variant="gold"
-                onPress={() => void openEvalModal(item)}
+                disabled={!canComplete}
+                onPress={() => setEvalSession(item)}
                 icon={<CheckCircle2 size={16} color={colors.emeraldDeep} />}
               />
+              {item.type !== 'group_circle' ? (
+                <View style={[styles.actionRow, { flexDirection: rowDir }]}>
+                  {(item.lifecycle?.canReschedule ?? !canComplete) ? (
+                    <PrimaryButton
+                      label={locale === 'ar' ? 'تغيير الموعد' : 'Reschedule'}
+                      variant="ghost"
+                      onPress={() => {
+                        setRescheduleSession(item);
+                        setRescheduleDate(toLocalDateTimeInput());
+                        setRescheduleTz('');
+                      }}
+                      icon={<CalendarClock size={15} color={palette.emerald} />}
+                      style={styles.flex}
+                    />
+                  ) : null}
+                  {(item.lifecycle?.canMarkNoShow
+                    ?? (canComplete
+                      && Date.now() - new Date(item.scheduledAt).getTime() >= 15 * 60 * 1000
+                      && rsvp?.status !== 'excused')) ? (
+                    <PrimaryButton
+                      label={locale === 'ar' ? 'الطالب لم يحضر' : 'Mark No-Show'}
+                      variant="danger"
+                      loading={isBusy}
+                      onPress={() => confirmMarkNoShow(item)}
+                      icon={<UserX size={15} color={colors.textInverse} />}
+                      style={styles.flex}
+                    />
+                  ) : null}
+                </View>
+              ) : null}
             </>
           ) : null}
 
-          {segment === 'completed' && item.evaluation ? (
-            <View style={styles.evalSummary}>
-              {item.evaluation.surahRecited ? (
-                <Text style={[styles.evalSummaryLine, { textAlign: align }]}>
-                  📖 {item.evaluation.surahRecited}
-                  {item.evaluation.fromAyah ? ` (${item.evaluation.fromAyah} - ${item.evaluation.toAyah || ''})` : ''}
+          {segment === 'completed' ? (
+            <View style={[styles.evalSummary, { backgroundColor: palette.surfaceAlt, borderColor: palette.border }]}>
+              {evalData?.surahRecited ? (
+                <Text style={[styles.evalSummaryLine, { textAlign: align, color: palette.emerald }]}>
+                  📖 {evalData.surahRecited}
+                  {evalData.fromAyah ? ` (${evalData.fromAyah} - ${evalData.toAyah || ''})` : ''}
                 </Text>
               ) : null}
-              <Text style={[styles.evalSummaryMeta, { textAlign: align }]}>
-                {t.sessions.scoreMemorization}: {item.evaluation.memorization ?? '-'}/5 • {t.sessions.scoreTajweed}: {item.evaluation.tajweed ?? '-'}/5
-              </Text>
-              {item.evaluation.overallNotes ? (
-                <Text style={[styles.evalSummaryMeta, { textAlign: align }]}>
-                  {item.evaluation.overallNotes}
+              {evalData ? (
+                <Text style={[styles.evalSummaryMeta, { textAlign: align, color: palette.textSecondary }]}>
+                  {t.sessions.scoreMemorization}: {evalData.memorization ?? '-'}/5 • {t.sessions.scoreTajweed}: {evalData.tajweed ?? '-'}/5
+                </Text>
+              ) : null}
+              {evalData?.overallNotes ? (
+                <Text style={[styles.evalSummaryMeta, { textAlign: align, color: palette.textSecondary }]}>
+                  {evalData.overallNotes}
                 </Text>
               ) : null}
               {item.student?._id ? (
                 <PrimaryButton
-                  label={locale === 'ar' ? 'إرسال بطاقة إنجاز لولي الأمر' : 'Send Award Card'}
+                  label={locale === 'ar' ? '🏅 إرسال بطاقة إنجاز لولي الأمر' : '🏅 Send Award Card'}
                   variant="gold"
                   onPress={() =>
                     router.push({
@@ -505,7 +580,7 @@ export default function TeacherSessionsScreen() {
                       params: {
                         studentId: item.student?._id || '',
                         studentName: item.student?.name || '',
-                        surah: item.evaluation?.surahRecited || 'القرآن الكريم',
+                        surah: evalData?.surahRecited || (locale === 'ar' ? 'القرآن الكريم' : 'Holy Quran'),
                       },
                     })
                   }
@@ -518,8 +593,10 @@ export default function TeacherSessionsScreen() {
       );
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [busyId, locale, rowDir, align, segment, t]
+    [busyId, isDark, locale, palette, rowDir, align, segment, t]
   );
+
+  const rejectPresets = locale === 'ar' ? REJECT_PRESETS_AR : REJECT_PRESETS_EN;
 
   return (
     <SafeAreaView style={[styles.safe, { backgroundColor: palette.bg }]} edges={['top']}>
@@ -531,7 +608,7 @@ export default function TeacherSessionsScreen() {
       />
 
       {/* Segmented Control */}
-      <View style={[styles.segmentBar, { flexDirection: rowDir }]}>
+      <View style={[styles.segmentBar, { flexDirection: rowDir, backgroundColor: palette.surface, borderColor: palette.border }]}>
         {(
           [
             { key: 'pending', label: t.sessions.tabPending.replace('{count}', String(pendingList.length)) },
@@ -547,7 +624,7 @@ export default function TeacherSessionsScreen() {
               style={[styles.segBtn, active && styles.segBtnActive]}
               accessibilityRole="tab"
             >
-              <Text style={[styles.segText, active && styles.segTextActive]} numberOfLines={1}>
+              <Text style={[styles.segText, { color: active ? colors.white : palette.textSecondary }]} numberOfLines={1}>
                 {tabItem.label}
               </Text>
             </Pressable>
@@ -580,7 +657,7 @@ export default function TeacherSessionsScreen() {
             <RefreshControl
               refreshing={refreshing}
               onRefresh={() => void loadSessions(true)}
-              tintColor={colors.emerald}
+              tintColor={palette.emerald}
             />
           }
           ListEmptyComponent={
@@ -600,21 +677,32 @@ export default function TeacherSessionsScreen() {
 
       {/* Reject Modal */}
       <Modal visible={Boolean(rejectSession)} transparent animationType="slide" onRequestClose={() => setRejectSession(null)}>
-        <View style={styles.modalBackdrop}>
-          <View style={styles.modalCard}>
+        <KeyboardAvoidingView style={styles.modalBackdrop} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+          <View style={[styles.modalCard, { backgroundColor: palette.surface }]}>
             <View style={[styles.modalHeader, { flexDirection: rowDir }]}>
-              <Text style={styles.modalTitle}>{t.sessions.rejectTitle}</Text>
-              <Pressable onPress={() => setRejectSession(null)} style={styles.closeBtn}>
-                <X size={20} color={colors.textSecondary} />
+              <Text style={[styles.modalTitle, { color: palette.text }]}>{t.sessions.rejectTitle}</Text>
+              <Pressable onPress={() => setRejectSession(null)} style={styles.closeBtn} accessibilityLabel={t.common.close}>
+                <X size={20} color={palette.textSecondary} />
               </Pressable>
             </View>
-            <Text style={[styles.fieldLabel, { textAlign: align }]}>{t.sessions.rejectReasonLabel}</Text>
+            <View style={{ gap: 6 }}>
+              {rejectPresets.map((preset) => (
+                <Pressable
+                  key={preset}
+                  onPress={() => setRejectReason(preset)}
+                  style={[styles.presetChip, { backgroundColor: palette.surfaceAlt, borderColor: palette.border }]}
+                >
+                  <Text style={[styles.presetText, { textAlign: align, color: palette.textSecondary }]}>{preset}</Text>
+                </Pressable>
+              ))}
+            </View>
+            <Text style={[styles.fieldLabel, { textAlign: align, color: palette.text }]}>{t.sessions.rejectReasonLabel}</Text>
             <TextInput
-              style={[styles.textArea, { textAlign: align }]}
+              style={[styles.textArea, { textAlign: align, backgroundColor: palette.surfaceAlt, borderColor: palette.border, color: palette.text }]}
               value={rejectReason}
               onChangeText={setRejectReason}
               placeholder={t.sessions.rejectReasonPlaceholder}
-              placeholderTextColor={colors.textTertiary}
+              placeholderTextColor={palette.textTertiary}
               multiline
             />
             <View style={[styles.actionRow, { flexDirection: rowDir }]}>
@@ -630,25 +718,73 @@ export default function TeacherSessionsScreen() {
               <PrimaryButton label={t.common.cancel} variant="ghost" onPress={() => setRejectSession(null)} />
             </View>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
 
       {/* Reschedule Modal */}
       <Modal visible={Boolean(rescheduleSession)} transparent animationType="slide" onRequestClose={() => setRescheduleSession(null)}>
-        <View style={styles.modalBackdrop}>
-          <View style={styles.modalCard}>
+        <KeyboardAvoidingView style={styles.modalBackdrop} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+          <View style={[styles.modalCard, { backgroundColor: palette.surface }]}>
             <View style={[styles.modalHeader, { flexDirection: rowDir }]}>
-              <Text style={styles.modalTitle}>{t.sessions.rescheduleTitle}</Text>
-              <Pressable onPress={() => setRescheduleSession(null)} style={styles.closeBtn}>
-                <X size={20} color={colors.textSecondary} />
+              <Text style={[styles.modalTitle, { color: palette.text }]}>{t.sessions.rescheduleTitle}</Text>
+              <Pressable onPress={() => setRescheduleSession(null)} style={styles.closeBtn} accessibilityLabel={t.common.close}>
+                <X size={20} color={palette.textSecondary} />
               </Pressable>
             </View>
-            <Text style={[styles.hintText, { textAlign: align }]}>{t.sessions.rescheduleHint}</Text>
+            <Text style={[styles.hintText, { textAlign: align, color: palette.textSecondary }]}>{t.sessions.rescheduleHint}</Text>
+
+            {/* Smart Conflict-Free Alternative Slots from Teacher's Schedule */}
+            {loadingAltSlots ? (
+              <View style={{ flexDirection: rowDir, alignItems: 'center', gap: 6, paddingVertical: 4 }}>
+                <ActivityIndicator size="small" color={palette.emerald} />
+                <Text style={{ fontSize: 12, fontFamily: fonts.medium, color: palette.textSecondary }}>
+                  {locale === 'ar' ? 'جاري اقتراح مواعيد فاضية من جدولك...' : 'Finding free slots from your schedule...'}
+                </Text>
+              </View>
+            ) : altSlots.length > 0 ? (
+              <View style={{ gap: 6 }}>
+                <View style={{ flexDirection: rowDir, alignItems: 'center', gap: 5 }}>
+                  <Sparkles size={13} color={palette.gold} />
+                  <Text style={{ fontSize: 12, fontFamily: fonts.bold, color: palette.text }}>
+                    {locale === 'ar'
+                      ? `مواعيد مقترحة متاحة في جدولك${altSlotsTimezone ? ` (${altSlotsTimezone})` : ''}:`
+                      : `Suggested free slots${altSlotsTimezone ? ` (${altSlotsTimezone})` : ''}:`}
+                  </Text>
+                </View>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ flexDirection: rowDir, gap: 6 }}>
+                  {altSlots.map((slot) => {
+                    const valueStr = `${slot.teacherLocalDate}T${slot.teacherLocalTime}`;
+                    const selected = rescheduleDate === valueStr;
+                    return (
+                      <Pressable
+                        key={slot.startsAt}
+                        onPress={() => {
+                          setRescheduleDate(valueStr);
+                          setRescheduleTz(altSlotsTimezone || '');
+                        }}
+                        style={[
+                          styles.presetChip,
+                          {
+                            backgroundColor: selected ? colors.emerald : palette.emeraldSoft,
+                            borderColor: selected ? colors.emerald : palette.border,
+                          },
+                        ]}
+                      >
+                        <Text style={{ fontSize: 12, fontFamily: fonts.bold, color: selected ? colors.white : palette.emerald }}>
+                          {slot.teacherLocalDate.slice(5)} • {slot.teacherLocalTime}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </ScrollView>
+              </View>
+            ) : null}
+
             <Pressable
               onPress={() => setDatePickerOpen(true)}
-              style={[styles.input, { justifyContent: 'center' }]}
+              style={[styles.input, { justifyContent: 'center', backgroundColor: palette.surfaceAlt, borderColor: palette.border }]}
             >
-              <Text style={{ fontFamily: fonts.bold, color: colors.emeraldDark, textAlign: 'center' }}>
+              <Text style={{ fontFamily: fonts.bold, color: palette.emerald, textAlign: 'center' }}>
                 📅 {rescheduleDate ? rescheduleDate.replace('T', '  •  ') : (locale === 'ar' ? 'اضغط لاختيار اليوم والوقت' : 'Tap to pick date & time')}
               </Text>
             </Pressable>
@@ -662,7 +798,10 @@ export default function TeacherSessionsScreen() {
                     return;
                   }
                   if (rescheduleSession) {
-                    void respondSession(rescheduleSession, 'reschedule', { rescheduledDate: rescheduleDate.trim() });
+                    void respondSession(rescheduleSession, 'reschedule', {
+                      rescheduledDate: rescheduleDate.trim(),
+                      rescheduleTimezone: rescheduleTz || altSlotsTimezone || undefined,
+                    });
                   }
                 }}
                 icon={<CalendarClock size={16} color={colors.textInverse} />}
@@ -671,192 +810,45 @@ export default function TeacherSessionsScreen() {
               <PrimaryButton label={t.common.cancel} variant="ghost" onPress={() => setRescheduleSession(null)} />
             </View>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
 
-      {/* Complete & Evaluate Modal */}
-      <Modal visible={Boolean(evalSession)} transparent animationType="slide" onRequestClose={() => setEvalSession(null)}>
-        <View style={styles.modalBackdrop}>
-          <View style={[styles.modalCard, styles.evalModalCard]}>
-            <View style={[styles.modalHeader, { flexDirection: rowDir }]}>
-              <Text style={styles.modalTitle}>
-                {evalSession?.type === 'group_circle' ? t.sessions.evalGroupTitle : t.sessions.evalTitle}
-              </Text>
-              <Pressable onPress={() => setEvalSession(null)} style={styles.closeBtn}>
-                <X size={20} color={colors.textSecondary} />
-              </Pressable>
-            </View>
-
-            <ScrollView contentContainerStyle={styles.evalScroll} showsVerticalScrollIndicator={false}>
-              <ScoreStepper label={t.sessions.scoreMemorization} value={memScore} onChange={setMemScore} isRTL={isRTL} />
-              <ScoreStepper label={t.sessions.scoreTajweed} value={tajweedScore} onChange={setTajweedScore} isRTL={isRTL} />
-              {evalSession?.type !== 'group_circle' ? (
-                <>
-                  <ScoreStepper label={t.sessions.scoreAttendance} value={attendanceScore} onChange={setAttendanceScore} isRTL={isRTL} />
-                  <ScoreStepper label={t.sessions.scoreBehavior} value={behaviorScore} onChange={setBehaviorScore} isRTL={isRTL} />
-                  <ScoreStepper label={t.sessions.scoreCommitment} value={commitScore} onChange={setCommitScore} isRTL={isRTL} />
-                </>
-              ) : null}
-
-              <View style={[styles.modalHeader, { flexDirection: rowDir }]}>
-                <Text style={[styles.fieldLabel, { textAlign: align }]}>{t.sessions.surahLabel}</Text>
-                <Pressable
-                  onPress={() => setSurahPickerOpen(true)}
-                  style={{ flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: colors.emeraldSoft, paddingHorizontal: 10, paddingVertical: 5, borderRadius: radius.pill }}
-                >
-                  <BookOpen size={13} color={colors.emeraldDark} />
-                  <Text style={{ fontSize: 11, fontFamily: fonts.bold, color: colors.emeraldDark }}>
-                    {locale === 'ar' ? 'قائمة السور (114)' : 'Pick Surah'}
-                  </Text>
-                </Pressable>
-              </View>
-              <TextInput
-                style={[styles.input, { textAlign: align }]}
-                value={surahRecited}
-                onChangeText={setSurahRecited}
-                placeholder={t.sessions.surahPlaceholder}
-                placeholderTextColor={colors.textTertiary}
-              />
-              {selectedSurahMaxAyahs ? (
-                <Text style={[styles.hintText, { textAlign: align }]}>
-                  {locale === 'ar' ? `عدد آيات السورة المختارة: ${selectedSurahMaxAyahs} آية` : `Surah max ayahs: ${selectedSurahMaxAyahs}`}
-                </Text>
-              ) : null}
-
-              <View style={[styles.actionRow, { flexDirection: rowDir }]}>
-                <View style={styles.flex}>
-                  <Text style={[styles.fieldLabel, { textAlign: align }]}>{t.sessions.fromAyah}</Text>
-                  <TextInput
-                    style={styles.input}
-                    value={fromAyah}
-                    onChangeText={setFromAyah}
-                    keyboardType="number-pad"
-                    placeholder="1"
-                    placeholderTextColor={colors.textTertiary}
-                  />
-                </View>
-                <View style={styles.flex}>
-                  <Text style={[styles.fieldLabel, { textAlign: align }]}>{t.sessions.toAyah}</Text>
-                  <TextInput
-                    style={styles.input}
-                    value={toAyah}
-                    onChangeText={setToAyah}
-                    keyboardType="number-pad"
-                    placeholder="15"
-                    placeholderTextColor={colors.textTertiary}
-                  />
-                </View>
-              </View>
-
-              <Text style={[styles.fieldLabel, { textAlign: align }]}>{t.sessions.nextHomeworkLabel}</Text>
-              <TextInput
-                style={[styles.input, { textAlign: align }]}
-                value={nextHomework}
-                onChangeText={setNextHomework}
-                placeholder={t.sessions.nextHomeworkPlaceholder}
-                placeholderTextColor={colors.textTertiary}
-              />
-
-              {evalSession?.type === 'group_circle' ? (
-                <View style={[styles.switchRow, { flexDirection: rowDir }]}>
-                  <Text style={[styles.switchText, { textAlign: align }]}>{t.sessions.assignToCircle}</Text>
-                  <Switch
-                    value={assignToCircle}
-                    onValueChange={setAssignToCircle}
-                    trackColor={{ true: colors.emerald, false: colors.borderStrong }}
-                  />
-                </View>
-              ) : null}
-
-              {evalSession?.type === 'trial' ? (
-                <>
-                  <Text style={[styles.fieldLabel, { textAlign: align }]}>{t.sessions.recommendedLevel}</Text>
-                  <View style={[styles.chipRow, { flexDirection: rowDir }]}>
-                    {LEVELS.map((lvl) => (
-                      <Pressable
-                        key={lvl}
-                        onPress={() => setRecommendedLevel(lvl)}
-                        style={[styles.chip, recommendedLevel === lvl && styles.chipActive]}
-                      >
-                        <Text style={[styles.chipText, recommendedLevel === lvl && styles.chipTextActive]}>
-                          {lvl}
-                        </Text>
-                      </Pressable>
-                    ))}
-                  </View>
-
-                  <Text style={[styles.fieldLabel, { textAlign: align }]}>{t.sessions.recommendedTrack}</Text>
-                  <View style={[styles.chipRow, { flexDirection: rowDir }]}>
-                    {TRACKS.map((trk) => (
-                      <Pressable
-                        key={trk}
-                        onPress={() => setRecommendedTrack(trk)}
-                        style={[styles.chip, recommendedTrack === trk && styles.chipActive]}
-                      >
-                        <Text style={[styles.chipText, recommendedTrack === trk && styles.chipTextActive]}>
-                          {trk}
-                        </Text>
-                      </Pressable>
-                    ))}
-                  </View>
-                </>
-              ) : null}
-
-              <Text style={[styles.fieldLabel, { textAlign: align }]}>{t.sessions.notesLabel}</Text>
-              <TextInput
-                style={[styles.textArea, { textAlign: align }]}
-                value={overallNotes}
-                onChangeText={setOverallNotes}
-                placeholder={t.sessions.notesPlaceholder}
-                placeholderTextColor={colors.textTertiary}
-                multiline
-              />
-
-              <PrimaryButton
-                label={t.sessions.completeEval}
-                onPress={() => void submitCompleteSession()}
-                loading={submittingEval}
-                icon={<CheckCircle2 size={17} color={colors.textInverse} />}
-              />
-            </ScrollView>
-          </View>
-        </View>
-      </Modal>
       <DateTimePickerModal
         visible={datePickerOpen}
         initialValue={rescheduleDate}
         title={t.sessions.rescheduleTitle}
         isRTL={isRTL}
         onClose={() => setDatePickerOpen(false)}
-        onConfirm={(val) => setRescheduleDate(val)}
+        onConfirm={(val) => {
+          setRescheduleDate(val);
+          setRescheduleTz(altSlotsTimezone || '');
+        }}
       />
 
-      <SurahPickerModal
-        visible={surahPickerOpen}
-        isRTL={isRTL}
-        onClose={() => setSurahPickerOpen(false)}
-        onSelect={(s) => {
-          void Haptics.selectionAsync().catch(() => {});
-          setSurahRecited(`سورة ${s.nameAr}`);
-          setSelectedSurahMaxAyahs(s.ayahs);
-          if (!fromAyah) setFromAyah('1');
-        }}
+      <PreClassBriefModal
+        session={briefSession}
+        onClose={() => setBriefSession(null)}
+        onEnterRoom={(sess) => void handleEnterRoom(sess)}
+      />
+
+      <SessionEvalModal
+        session={evalSession}
+        onClose={() => setEvalSession(null)}
+        onCompleted={() => loadSessions(true)}
       />
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: colors.ivory },
+  safe: { flex: 1 },
   flex: { flex: 1 },
   pad: { padding: spacing.lg, gap: spacing.md },
   segmentBar: {
     marginHorizontal: spacing.lg,
     marginTop: spacing.md,
-    backgroundColor: colors.white,
     borderRadius: radius.md,
     borderWidth: 1,
-    borderColor: colors.borderSoft,
     padding: 4,
     gap: 4,
   },
@@ -866,17 +858,14 @@ const styles = StyleSheet.create({
     borderRadius: radius.sm,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 6,
+    paddingHorizontal: 4,
   },
   segBtnActive: { backgroundColor: colors.emerald },
-  segText: { fontSize: 12, fontFamily: fonts.bold, color: colors.textSecondary },
-  segTextActive: { color: colors.white },
+  segText: { fontSize: 12, fontFamily: fonts.bold },
   listContent: { padding: spacing.lg, gap: spacing.md, paddingBottom: spacing.xxl },
   card: {
-    backgroundColor: colors.white,
     borderRadius: radius.lg,
     borderWidth: 1,
-    borderColor: colors.borderSoft,
     padding: spacing.lg,
     gap: spacing.sm,
     ...shadows.card,
@@ -884,96 +873,84 @@ const styles = StyleSheet.create({
   cardHead: { alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm },
   typeBadge: { paddingHorizontal: spacing.sm, paddingVertical: 4, borderRadius: radius.pill },
   typeBadgeText: { fontSize: 11, fontFamily: fonts.bold },
-  dateText: { fontSize: 12, fontFamily: fonts.semiBold, color: colors.textSecondary },
-  studentName: { fontSize: 17, fontFamily: fonts.extraBold, color: colors.textPrimary },
-  metaLine: { fontSize: 13, fontFamily: fonts.regular, color: colors.textSecondary },
-  actionRow: { gap: spacing.sm, marginTop: spacing.xs },
+  dateText: { fontSize: 12, fontFamily: fonts.semiBold },
+  studentName: { fontSize: 16, fontFamily: fonts.extraBold },
+  metaLine: { fontSize: 12, fontFamily: fonts.medium },
+  rsvpChip: {
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: spacing.md,
+    paddingVertical: 6,
+    borderRadius: radius.md,
+  },
+  rsvpText: { flex: 1, fontSize: 12, fontFamily: fonts.bold },
+  actionRow: { gap: spacing.sm },
   attendanceBox: {
-    backgroundColor: colors.cream,
     borderRadius: radius.md,
     borderWidth: 1,
-    borderColor: colors.borderSoft,
     padding: spacing.md,
     gap: spacing.sm,
   },
-  attendanceTitle: { fontSize: 13, fontFamily: fonts.bold, color: colors.emeraldDark },
+  attendanceTitle: { fontSize: 13, fontFamily: fonts.extraBold },
   attRow: { alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm },
-  attName: { flex: 1, fontSize: 13, fontFamily: fonts.semiBold, color: colors.textPrimary },
-  attPills: { flexDirection: 'row', gap: 4 },
+  attName: { fontSize: 13, fontFamily: fonts.bold },
+  compTag: { fontSize: 10, fontFamily: fonts.bold },
+  attPills: { gap: 4 },
   attPill: {
-    paddingHorizontal: 8,
-    paddingVertical: 5,
+    paddingHorizontal: 9,
+    paddingVertical: 7,
+    minHeight: 34,
     borderRadius: radius.pill,
-    backgroundColor: colors.white,
     borderWidth: 1,
-    borderColor: colors.border,
+    justifyContent: 'center',
   },
-  attPillActive: { backgroundColor: colors.emerald, borderColor: colors.emerald },
-  attPillText: { fontSize: 11, fontFamily: fonts.bold, color: colors.textSecondary },
-  attPillTextActive: { color: colors.white },
+  attPillText: { fontSize: 11, fontFamily: fonts.bold },
   evalSummary: {
-    backgroundColor: colors.emeraldSoft,
     borderRadius: radius.md,
+    borderWidth: 1,
     padding: spacing.md,
-    gap: 4,
+    gap: spacing.sm,
   },
-  evalSummaryLine: { fontSize: 13, fontFamily: fonts.bold, color: colors.emeraldDark },
-  evalSummaryMeta: { fontSize: 12, fontFamily: fonts.medium, color: colors.textSecondary },
+  evalSummaryLine: { fontSize: 13, fontFamily: fonts.extraBold },
+  evalSummaryMeta: { fontSize: 12, fontFamily: fonts.medium, lineHeight: 19 },
   modalBackdrop: {
     flex: 1,
-    backgroundColor: 'rgba(5, 39, 29, 0.55)',
+    backgroundColor: 'rgba(5, 39, 29, 0.58)',
     justifyContent: 'flex-end',
   },
   modalCard: {
-    backgroundColor: colors.white,
     borderTopLeftRadius: radius.xl,
     borderTopRightRadius: radius.xl,
     padding: spacing.xl,
     gap: spacing.md,
-    maxHeight: '88%',
   },
-  evalModalCard: { maxHeight: '92%' },
-  evalScroll: { gap: spacing.md, paddingBottom: spacing.xl },
   modalHeader: { alignItems: 'center', justifyContent: 'space-between' },
-  modalTitle: { fontSize: 17, fontFamily: fonts.extraBold, color: colors.emeraldDeep },
-  closeBtn: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
-  fieldLabel: { fontSize: 13, fontFamily: fonts.bold, color: colors.textPrimary },
-  hintText: { fontSize: 12, fontFamily: fonts.medium, color: colors.textSecondary },
+  modalTitle: { fontSize: 17, fontFamily: fonts.extraBold },
+  closeBtn: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  fieldLabel: { fontSize: 13, fontFamily: fonts.bold },
+  hintText: { fontSize: 12, fontFamily: fonts.medium },
+  presetChip: {
+    borderRadius: radius.sm,
+    borderWidth: 1,
+    paddingHorizontal: spacing.md,
+    paddingVertical: 8,
+  },
+  presetText: { fontSize: 12, fontFamily: fonts.medium },
   input: {
     minHeight: 46,
     borderRadius: radius.md,
     borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.cream,
     paddingHorizontal: spacing.md,
     fontSize: 14,
     fontFamily: fonts.medium,
-    color: colors.textPrimary,
   },
   textArea: {
-    minHeight: 88,
+    minHeight: 78,
     borderRadius: radius.md,
     borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.cream,
     padding: spacing.md,
     fontSize: 14,
     fontFamily: fonts.medium,
-    color: colors.textPrimary,
     textAlignVertical: 'top',
   },
-  switchRow: { alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm },
-  switchText: { flex: 1, fontSize: 13, fontFamily: fonts.semiBold, color: colors.textPrimary },
-  chipRow: { flexWrap: 'wrap', gap: spacing.xs },
-  chip: {
-    paddingHorizontal: spacing.md,
-    paddingVertical: 7,
-    borderRadius: radius.pill,
-    borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.ivory,
-  },
-  chipActive: { backgroundColor: colors.emerald, borderColor: colors.emerald },
-  chipText: { fontSize: 12, fontFamily: fonts.bold, color: colors.textSecondary },
-  chipTextActive: { color: colors.white },
 });

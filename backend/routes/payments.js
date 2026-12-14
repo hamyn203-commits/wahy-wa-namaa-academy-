@@ -13,6 +13,7 @@ const StudentSubscription = require('../models/StudentSubscription');
 const Teacher = require('../models/Teacher');
 const Guardian = require('../models/Guardian');
 const { protect, authorize } = require('../middleware/auth');
+const { createScopedRateLimiter } = require('../middleware/userRateLimit');
 const {
   normalizeCurrency,
   toMinorUnits,
@@ -31,9 +32,17 @@ const {
   isTeacherAllowedForLock,
   teacherLockedResponse,
 } = require('../utils/studentTeacherLock');
-const { notifyCourseEnrollment, notifyAdmins, notifyUser } = require('../utils/notify');
+const { notifyCourseEnrollment, notifyAdmins, notifyUser, notifyGuardiansForStudent } = require('../utils/notify');
+const { isSyntheticAccountEmail } = require('../utils/phone');
 
 const SUPPORTED_LOCALES = new Set(['ar', 'en', 'fr', 'de', 'tr', 'ur', 'id', 'ms', 'ku']);
+
+const manualPaymentSubmitLimiter = createScopedRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 15,
+  scope: 'manual-payment-submit',
+  message: 'تم تجاوز عدد محاولات رفع إثبات الدفع المسموحة. حاول مجدداً بعد 15 دقيقة.',
+});
 
 function cleanBaseUrl(value) {
   const parsed = new URL(String(value || '').trim());
@@ -980,6 +989,402 @@ router.post('/subscription/:id/manual', protect, authorize('student', 'guardian'
   }
 });
 
+router.post('/subscription-bundle/:bundleId/manual', protect, authorize('guardian'), manualPaymentSubmitLimiter, async (req, res) => {
+  try {
+    if (!manualPayments.isConfigured()) {
+      return res.status(503).json({
+        error: 'Manual payment is not configured yet',
+        code: 'MANUAL_PAYMENT_NOT_CONFIGURED',
+      });
+    }
+
+    const bundleId = cleanText(req.params.bundleId, 80);
+    if (!/^[a-zA-Z0-9_-]{4,80}$/.test(bundleId)) {
+      return res.status(400).json({
+        error: 'معرّف باقة العيلة غير صالح',
+        code: 'INVALID_BUNDLE_ID',
+      });
+    }
+
+    const method = manualPayments.getMethod(req.body?.method);
+    if (!method) {
+      return res.status(400).json({
+        error: 'Unsupported manual payment method',
+        code: 'INVALID_PAYMENT_METHOD',
+      });
+    }
+
+    const proofReference = cleanText(req.body?.proofReference, 2048);
+    if (!proofReference || !objectStorage.isOwnedObjectReference(
+      proofReference,
+      'payment-proof',
+      req.user.id
+    )) {
+      return res.status(400).json({
+        error: 'A valid owned payment proof is required',
+        code: 'INVALID_PAYMENT_PROOF',
+      });
+    }
+
+    const preferredTeacherId = cleanText(req.body?.preferredTeacherId, 80);
+    if (!mongoose.Types.ObjectId.isValid(preferredTeacherId)) {
+      return res.status(400).json({
+        error: 'اختر معلمًا متاحًا ومعتمدًا',
+        code: 'PREFERRED_TEACHER_INVALID',
+      });
+    }
+
+    const teacher = await Teacher.findOne({
+      _id: preferredTeacherId,
+      status: 'approved',
+      isVerified: true,
+    }).select('_id personalInfo');
+
+    if (!teacher) {
+      return res.status(400).json({
+        error: 'اختر معلمًا متاحًا ومعتمدًا',
+        code: 'PREFERRED_TEACHER_INVALID',
+      });
+    }
+
+    const subs = await StudentSubscription.find({ familyBundleId: bundleId }).sort({ createdAt: 1 });
+    if (!Array.isArray(subs) || subs.length === 0) {
+      return res.status(404).json({
+        error: 'باقة العيلة غير موجودة',
+        code: 'FAMILY_BUNDLE_NOT_FOUND',
+      });
+    }
+
+    const ownsBundle = subs.every((s) => String(s.bundleGuardian || '') === String(req.user.id));
+    if (!ownsBundle) {
+      return res.status(403).json({
+        error: 'غير مصرح بسداد باقة العيلة هذه',
+        code: 'FORBIDDEN_FAMILY_BUNDLE',
+      });
+    }
+
+    if (subs.some((s) => s.status === 'payment_review')) {
+      const existingPending = await Payment.findOne({
+        kind: 'subscription',
+        provider: 'manual',
+        familyBundleId: bundleId,
+        status: 'pending',
+      }).select('_id');
+      return res.status(409).json({
+        error: 'التحويل مرفوع بالفعل لباقة العيلة وينتظر مراجعة الإدارة',
+        code: 'PAYMENT_REVIEW_PENDING',
+        paymentId: existingPending ? String(existingPending._id) : null,
+      });
+    }
+
+    const expectedSize = Number(subs[0]?.bundleSize || 0);
+    if (
+      subs.length < 2
+      || subs.length > 3
+      || expectedSize !== subs.length
+      || subs.some((s) => s.status !== 'pending_payment' || Number(s.bundleSize) !== subs.length)
+    ) {
+      return res.status(409).json({
+        error: 'حالة أحد اشتراكات باقة العيلة لم تعد صالحة للدفع',
+        code: 'BUNDLE_STATE_CONFLICT',
+      });
+    }
+
+    const currencies = new Set(subs.map((s) => String(s.currency || '').toUpperCase()));
+    if (currencies.size !== 1) {
+      return res.status(409).json({
+        error: 'تعارض في عملة اشتراكات باقة العيلة',
+        code: 'BUNDLE_CURRENCY_MISMATCH',
+      });
+    }
+
+    const hasInvalidSubAmount = subs.some(
+      (s) => !Number.isSafeInteger(Number(s.totalAmountMinor)) || Number(s.totalAmountMinor) <= 0
+    );
+    const expectedTotalMinor = hasInvalidSubAmount
+      ? NaN
+      : subs.reduce((sum, s) => sum + Number(s.totalAmountMinor), 0);
+    if (hasInvalidSubAmount || !Number.isSafeInteger(expectedTotalMinor) || expectedTotalMinor <= 0) {
+      return res.status(409).json({
+        error: 'تعذر احتساب إجمالي باقة العيلة',
+        code: 'INVALID_BUNDLE_TOTAL',
+      });
+    }
+
+    for (const sub of subs) {
+      const sid = String(sub.student);
+      const guardianDoc = await Guardian.findOne({
+        user: req.user.id,
+        isActive: { $ne: false },
+        'children.student': sid,
+      }).lean();
+      const legacyLinked = !guardianDoc && await User.exists({
+        _id: req.user.id,
+        isActive: { $ne: false },
+        children: sid,
+      });
+      if (!guardianDoc && !legacyLinked) {
+        return res.status(403).json({
+          error: 'غير مصرح بسداد اشتراك أحد الأبناء في هذه الباقة',
+          code: 'GUARDIAN_CHILD_NOT_LINKED',
+        });
+      }
+
+      const studentDoc = await User.findById(sid).select('gender age').lean();
+      if (!studentDoc) {
+        return res.status(403).json({
+          error: 'حساب أحد الأبناء غير متاح حالياً',
+          code: 'STUDENT_ACCOUNT_UNAVAILABLE',
+        });
+      }
+      if (
+        guardianDoc
+        && Number(studentDoc.age || 0) >= 18
+        && !hasChildPermission(guardianDoc, sid, 'approveEnrollments')
+      ) {
+        return res.status(403).json({
+          error: 'غير مصرح بإدارة اشتراكات الطالب البالغ بدون صلاحية اعتماد التسجيل',
+          code: 'GUARDIAN_PERMISSION_DENIED',
+        });
+      }
+
+      const teacherLock = await findStudentTeacherLock(sid);
+      if (!isTeacherAllowedForLock(teacherLock, teacher._id)) {
+        return res.status(409).json(teacherLockedResponse(teacherLock));
+      }
+
+      if (
+        sub.section === 'ladies'
+        && teacher.personalInfo?.gender
+        && teacher.personalInfo.gender !== 'female'
+      ) {
+        return res.status(400).json({
+          error: 'قسم السيدات متاح مع المعلمات فقط',
+          code: 'LADIES_SECTION_TEACHER_MISMATCH',
+        });
+      }
+
+      if (
+        String(studentDoc.gender || '').toLowerCase() === 'male'
+        && Number(studentDoc.age || 0) >= 13
+        && String(teacher.personalInfo?.gender || '').toLowerCase() === 'female'
+      ) {
+        return res.status(400).json({
+          error: 'حلقات الفتيان (13 عاماً فأكثر) والرجال متاحة مع المعلمين الرجال فقط',
+          code: 'MALE_TEACHER_REQUIRED_FOR_BOYS_13_PLUS',
+        });
+      }
+
+      assertGenderAndAgeCompatibility({
+        student: studentDoc,
+        teacher,
+        section: sub.section,
+      });
+    }
+
+    const transferReference = normalizeTransferReference(req.body?.transferReference);
+    const { proofHash, detectedContentType } = await verifyAndHashPaymentProof(
+      proofReference,
+      req.body?.proofContentType
+    );
+    await assertManualProofNotReplayed({
+      proofReference,
+      proofHash,
+      methodId: method.id,
+      transferReference,
+    });
+
+    const existingPending = await Payment.findOne({
+      kind: 'subscription',
+      provider: 'manual',
+      familyBundleId: bundleId,
+      status: 'pending',
+    }).select('_id');
+
+    if (existingPending) {
+      return res.status(409).json({
+        error: 'التحويل مرفوع بالفعل لباقة العيلة وينتظر مراجعة الإدارة',
+        code: 'PAYMENT_REVIEW_PENDING',
+        paymentId: String(existingPending._id),
+      });
+    }
+
+    await Payment.ensureProviderReferencePartialIndex?.().catch(() => {});
+
+    const subIds = subs.map((s) => s._id);
+    const dbSession = await mongoose.startSession();
+    let payment;
+    try {
+      await dbSession.withTransaction(async () => {
+        const txSubs = await StudentSubscription.find({
+          _id: { $in: subIds },
+          familyBundleId: bundleId,
+        }).session(dbSession);
+        const expectedCurrency = String(subs[0].currency || '').toUpperCase();
+        const txCurrencies = new Set((txSubs || []).map((s) => String(s.currency || '').toUpperCase()));
+        const txInvalid = !Array.isArray(txSubs)
+          || txSubs.length !== subs.length
+          || txSubs.some((s) => (
+            s.status !== 'pending_payment'
+            || Number(s.bundleSize) !== subs.length
+            || !Number.isSafeInteger(Number(s.totalAmountMinor))
+            || Number(s.totalAmountMinor) <= 0
+          ))
+          || txCurrencies.size !== 1
+          || !txCurrencies.has(expectedCurrency);
+        const txTotalMinor = txInvalid
+          ? NaN
+          : txSubs.reduce((sum, s) => sum + Number(s.totalAmountMinor), 0);
+        if (txInvalid || txTotalMinor !== expectedTotalMinor) {
+          const conflictErr = new Error('تغيرت حالة أو قيمة اشتراكات باقة العيلة أثناء رفع الإيصال، يرجى إعادة المحاولة');
+          conflictErr.publicMessage = conflictErr.message;
+          conflictErr.code = 'BUNDLE_STATE_CONFLICT';
+          conflictErr.status = 409;
+          throw conflictErr;
+        }
+
+        const manualIdempotencyKey = `manual-family-bundle:${crypto.randomUUID()}`;
+        const created = await Payment.create([{
+          kind: 'subscription',
+          provider: 'manual',
+          providerReference: manualIdempotencyKey,
+          idempotencyKey: manualIdempotencyKey,
+          student: subs[0].student,
+          subscription: subs[0]._id,
+          familyBundleId: bundleId,
+          bundleGuardian: req.user.id,
+          bundleSubscriptions: subIds,
+          amountMinor: txTotalMinor,
+          currency: subs[0].currency,
+          status: 'pending',
+          manual: {
+            method: method.id,
+            transferReference,
+            proofReference,
+            proofHash,
+            proofFilename: cleanText(req.body?.proofFilename, 180) || undefined,
+            proofContentType: detectedContentType || cleanText(req.body?.proofContentType, 100) || undefined,
+            proofSize: Number.isFinite(Number(req.body.proofSize))
+              ? Math.max(1, Math.min(Number(req.body.proofSize), 10 * 1024 * 1024))
+              : undefined,
+            submittedBy: req.user.id,
+            submittedAt: new Date(),
+          },
+        }], { session: dbSession });
+
+        payment = created[0];
+        const updateRes = await StudentSubscription.updateMany(
+          {
+            _id: { $in: subIds },
+            familyBundleId: bundleId,
+            bundleSize: subs.length,
+            currency: subs[0].currency,
+            status: 'pending_payment',
+          },
+          {
+            $set: {
+              status: 'payment_review',
+              payment: payment._id,
+              preferredTeacher: teacher._id,
+            },
+          },
+          { session: dbSession }
+        );
+        if (Number(updateRes?.modifiedCount || 0) !== subs.length) {
+          const conflictErr = new Error('تغيرت حالة أحد اشتراكات باقة العيلة أثناء رفع الإيصال، يرجى إعادة المحاولة');
+          conflictErr.publicMessage = conflictErr.message;
+          conflictErr.code = 'BUNDLE_STATE_CONFLICT';
+          conflictErr.status = 409;
+          throw conflictErr;
+        }
+      });
+    } catch (error) {
+      if (error?.code === 11000) {
+        const keyPattern = error?.keyPattern || {};
+        if (keyPattern['manual.proofReference'] || keyPattern['manual.proofHash'] || keyPattern['manual.transferReference']) {
+          return res.status(409).json({
+            error: 'تم استخدام إثبات التحويل أو رقم المرجع هذا مسبقاً في عملية أخرى',
+            code: 'DUPLICATE_PAYMENT_PROOF',
+          });
+        }
+        const duplicatePayment = await Payment.findOne({
+          kind: 'subscription',
+          provider: 'manual',
+          familyBundleId: bundleId,
+          status: 'pending',
+        }).select('_id').catch(() => null);
+        return res.status(409).json({
+          error: 'التحويل مرفوع بالفعل لباقة العيلة وينتظر مراجعة الإدارة',
+          code: 'PAYMENT_REVIEW_PENDING',
+          paymentId: duplicatePayment ? String(duplicatePayment._id) : null,
+        });
+      }
+      throw error;
+    } finally {
+      await dbSession.endSession();
+    }
+
+    notifyAdmins({
+      type: 'payment-received',
+      title: { ar: `إثبات دفع باقة عيلة (${subs.length} إخوة)`, en: `Family bundle payment proof (${subs.length} siblings)` },
+      message: {
+        ar: `ولي أمر رفع إثبات تحويل موحد لباقة عيلة (${subs.length} إخوة). راجع وصول المبلغ الإجمالي قبل التسكين.`,
+        en: `A guardian submitted a unified transfer proof for a ${subs.length}-sibling family bundle. Verify total funds before placement.`,
+      },
+      data: {
+        actionUrl: '/admin/payments',
+        metadata: {
+          paymentId: String(payment._id),
+          familyBundleId: bundleId,
+          bundleSize: subs.length,
+          preferredTeacherId: String(teacher._id),
+          amountMinor: expectedTotalMinor,
+          currency: subs[0].currency,
+        },
+      },
+      priority: 'high',
+    }).catch((error) => {
+      console.warn('Admin family bundle payment notification failed:', error.message);
+    });
+
+    return res.status(201).json({
+      paymentId: String(payment._id),
+      familyBundleId: bundleId,
+      bundleSize: subs.length,
+      subscriptionIds: subIds.map(String),
+      amountMinor: expectedTotalMinor,
+      currency: subs[0].currency,
+      provider: 'manual',
+      status: payment.status,
+      subscriptionStatus: 'payment_review',
+      reviewRequired: true,
+    });
+  } catch (error) {
+    if (error?.code === 'DUPLICATE_PAYMENT_PROOF' || error?.code === 'BUNDLE_STATE_CONFLICT') {
+      const publicMsg = String(error.publicMessage || error.message || 'تعارض في حالة باقة العيلة أو إثبات التحويل');
+      return res.status(409).json({ error: publicMsg, code: error.code });
+    }
+    if (
+      error?.code === 'INVALID_TRANSFER_REFERENCE'
+      || error?.code === 'INVALID_PAYMENT_PROOF'
+      || error?.code === 'INVALID_PAYMENT_PROOF_SIGNATURE'
+      || error?.status === 400
+    ) {
+      const publicMsg = String(error.publicMessage || error.message || 'بيانات الدفع أو توافق المعلم غير صالحة');
+      return res.status(400).json({ error: publicMsg, code: error.code || 'INVALID_PAYMENT_REQUEST' });
+    }
+    if (error?.status === 403 || error?.status === 409) {
+      const publicMsg = String(error.publicMessage || error.message || 'تعذر رفع إثبات التحويل');
+      return res.status(error.status).json({ error: publicMsg, code: error.code || 'INVALID_PAYMENT_REQUEST' });
+    }
+    console.error('Family bundle manual payment submission failed:', error.message);
+    return res.status(400).json({
+      error: 'تعذر رفع إثبات تحويل باقة العيلة حالياً',
+      code: 'MANUAL_PAYMENT_SUBMISSION_FAILED',
+    });
+  }
+});
+
 router.get('/admin/manual', protect, authorize('admin'), async (req, res) => {
   try {
     const requestedStatus = String(req.query.status || 'pending').trim().toLowerCase();
@@ -1007,6 +1412,7 @@ router.get('/admin/manual', protect, authorize('admin'), async (req, res) => {
       const searchOr = [
         { 'manual.transferReference': rx },
         { 'manual.method': rx },
+        { familyBundleId: rx },
       ];
       if (mongoose.Types.ObjectId.isValid(rawQ)) {
         searchOr.push({ _id: new mongoose.Types.ObjectId(rawQ) });
@@ -1076,12 +1482,17 @@ router.get('/admin/manual', protect, authorize('admin'), async (req, res) => {
         path: 'subscription',
         // F02: the expected subscription amount must be visible to the reviewer so the
         // proof can be compared against what the server will actually enforce.
-        select: 'planKey section sessionCount sessionsRemaining status preferredTeacher renewalOf circle pricingSnapshot isScholarship totalAmountMinor currency',
+        select: 'planKey section sessionCount sessionsRemaining status preferredTeacher renewalOf circle pricingSnapshot isScholarship totalAmountMinor currency familyBundleId bundleSize',
         populate: {
           path: 'preferredTeacher',
           select: 'personalInfo user',
           populate: { path: 'user', select: 'name email avatar' },
         },
+      })
+      .populate({
+        path: 'bundleSubscriptions',
+        select: 'student planKey section sessionCount sessionsRemaining status totalAmountMinor currency familyBundleId bundleSize',
+        populate: { path: 'student', select: 'name age gender' },
       })
       .populate('manual.submittedBy', 'name email phone role')
       .populate('manual.reviewedBy', 'name email')
@@ -1236,6 +1647,12 @@ router.get('/admin/manual', protect, authorize('admin'), async (req, res) => {
         student: payment.student,
         course: payment.course,
         subscription: payment.subscription,
+        familyBundleId: payment.familyBundleId || null,
+        bundleGuardian: payment.bundleGuardian || null,
+        bundleSubscriptions: Array.isArray(payment.bundleSubscriptions) ? payment.bundleSubscriptions : [],
+        bundleTotalAmountMinor: Array.isArray(payment.bundleSubscriptions) && payment.bundleSubscriptions.length > 1
+          ? payment.bundleSubscriptions.reduce((sum, s) => sum + (Number(s?.totalAmountMinor) || 0), 0)
+          : null,
         proofAvailable: Boolean(payment.manual?.proofReference),
         manual: {
           method: payment.manual?.method || null,
@@ -1328,51 +1745,100 @@ router.patch('/admin/manual/:id/review', protect, authorize('admin'), async (req
       const placedRenewal = succeeded && (result.autoPlaced || result.renewalActivated);
       const awaitingPlacement = succeeded && result.awaitingPlacement;
 
+      const notificationTitle = succeeded
+        ? (queuedRenewal
+            ? { ar: 'تم اعتماد تجديد الباقة', en: 'Package renewal approved' }
+            : { ar: 'تم اعتماد تحويل الاشتراك', en: 'Subscription payment approved' })
+        : { ar: 'تعذر اعتماد تحويل الاشتراك', en: 'Subscription payment not approved' };
+      const notificationMessage = succeeded
+        ? (queuedRenewal
+            ? {
+                ar: 'التجديد مدفوع وجاهز. سيبدأ تلقائيًا بعد استخدام آخر حصة في باقتك الحالية.',
+                en: 'Your renewal is paid and ready. It will activate automatically after your current package ends.',
+              }
+            : placedRenewal
+              ? {
+                  ar: 'تم اعتماد التجديد وإعادتك تلقائيًا إلى نفس الجروب والمعلم.',
+                  en: 'Your renewal was approved and you were restored to the same group and tutor automatically.',
+                }
+              : awaitingPlacement
+                ? {
+                    ar: 'تم التأكد من وصول المبلغ. طلبك الآن في مرحلة التسكين مع المعلم الذي اخترته.',
+                    en: 'Your payment was verified. Your request is now waiting for placement with your selected tutor.',
+                  }
+                : {
+                    ar: 'تم اعتماد الدفع بنجاح.',
+                    en: 'Your payment was approved successfully.',
+                  })
+        : {
+            ar: 'لم يتم اعتماد التحويل. يمكنك مراجعة البيانات ورفع إثبات جديد.',
+            en: 'The transfer was not approved. You can review the details and submit a new proof.',
+          };
+      const notificationMeta = {
+        subscriptionId: result.subscriptionId,
+        paymentId: result.paymentId,
+        paymentStatus: result.paymentStatus,
+        renewalQueued: Boolean(result.renewalQueued),
+        autoPlaced: Boolean(result.autoPlaced),
+        ...(result.familyBundleId ? { familyBundleId: result.familyBundleId } : {}),
+      };
+      const retryPaymentUrl = result.familyBundleId
+        ? `/payment/manual?bundle=${encodeURIComponent(result.familyBundleId)}`
+        : `/payment/manual?subscription=${result.subscriptionId}`;
+
       notifyUser(result.studentId, {
         type: 'system',
-        title: succeeded
-          ? (queuedRenewal
-              ? { ar: 'تم اعتماد تجديد الباقة', en: 'Package renewal approved' }
-              : { ar: 'تم اعتماد تحويل الاشتراك', en: 'Subscription payment approved' })
-          : { ar: 'تعذر اعتماد تحويل الاشتراك', en: 'Subscription payment not approved' },
-        message: succeeded
-          ? (queuedRenewal
-              ? {
-                  ar: 'التجديد مدفوع وجاهز. سيبدأ تلقائيًا بعد استخدام آخر حصة في باقتك الحالية.',
-                  en: 'Your renewal is paid and ready. It will activate automatically after your current package ends.',
-                }
-              : placedRenewal
-                ? {
-                    ar: 'تم اعتماد التجديد وإعادتك تلقائيًا إلى نفس الجروب والمعلم.',
-                    en: 'Your renewal was approved and you were restored to the same group and tutor automatically.',
-                  }
-                : awaitingPlacement
-                  ? {
-                      ar: 'تم التأكد من وصول المبلغ. طلبك الآن في مرحلة التسكين مع المعلم الذي اخترته.',
-                      en: 'Your payment was verified. Your request is now waiting for placement with your selected tutor.',
-                    }
-                  : {
-                      ar: 'تم اعتماد الدفع بنجاح.',
-                      en: 'Your payment was approved successfully.',
-                    })
-          : {
-              ar: 'لم يتم اعتماد التحويل. يمكنك مراجعة البيانات ورفع إثبات جديد.',
-              en: 'The transfer was not approved. You can review the details and submit a new proof.',
-            },
+        title: notificationTitle,
+        message: notificationMessage,
         data: {
-          actionUrl: succeeded
-            ? '/student/dashboard'
-            : `/payment/manual?subscription=${result.subscriptionId}`,
-          metadata: {
-            subscriptionId: result.subscriptionId,
-            paymentId: result.paymentId,
-            paymentStatus: result.paymentStatus,
-            renewalQueued: Boolean(result.renewalQueued),
-            autoPlaced: Boolean(result.autoPlaced),
-          },
+          actionUrl: succeeded ? '/student/dashboard' : retryPaymentUrl,
+          metadata: notificationMeta,
         },
         priority: 'high',
       }).catch(() => {});
+
+      const extraBundleStudents = Array.isArray(result.bundleStudentIds)
+        ? result.bundleStudentIds.filter((sid) => String(sid) !== String(result.studentId))
+        : [];
+      for (const extraSid of extraBundleStudents) {
+        notifyUser(extraSid, {
+          type: 'system',
+          title: notificationTitle,
+          message: notificationMessage,
+          data: {
+            actionUrl: succeeded ? '/student/dashboard' : retryPaymentUrl,
+            metadata: { ...notificationMeta, studentId: String(extraSid) },
+          },
+          priority: 'high',
+        }).catch(() => {});
+      }
+
+      if (result.bundleGuardian) {
+        notifyUser(result.bundleGuardian, {
+          type: 'system',
+          title: notificationTitle,
+          message: notificationMessage,
+          data: {
+            actionUrl: succeeded ? '/guardian/dashboard' : retryPaymentUrl,
+            metadata: {
+              ...notificationMeta,
+              bundleStudentIds: result.bundleStudentIds || [String(result.studentId)],
+            },
+          },
+          priority: 'high',
+        }).catch(() => {});
+      } else {
+        notifyGuardiansForStudent(result.studentId, {
+          type: 'system',
+          title: notificationTitle,
+          message: notificationMessage,
+          data: {
+            actionUrl: succeeded ? '/guardian/dashboard' : retryPaymentUrl,
+            metadata: { ...notificationMeta, studentId: String(result.studentId) },
+          },
+          priority: 'high',
+        }).catch(() => {});
+      }
     }
 
     return res.json({
@@ -1382,6 +1848,8 @@ router.patch('/admin/manual/:id/review', protect, authorize('admin'), async (req
       enrollmentCreated: result.enrollmentCreated,
       enrollmentId: result.enrollmentId,
       subscriptionId: result.subscriptionId || null,
+      familyBundleId: result.familyBundleId || null,
+      bundleSubscriptionIds: result.bundleSubscriptionIds || null,
       awaitingPlacement: Boolean(result.awaitingPlacement),
       renewalQueued: Boolean(result.renewalQueued),
       autoPlaced: Boolean(result.autoPlaced),
@@ -1398,6 +1866,8 @@ router.patch('/admin/manual/:id/review', protect, authorize('admin'), async (req
       || error.code === 'PAYMENT_AMOUNT_MISMATCH'
       || error.code === 'PAYMENT_CURRENCY_MISMATCH'
       || error.code === 'SUBSCRIPTION_NOT_IN_REVIEW'
+      || error.code === 'BUNDLE_SUBSCRIPTIONS_INCOMPLETE'
+      || error.code === 'BUNDLE_STATE_CONFLICT'
       || error.code === 'COURSE_UNAVAILABLE'
     ) {
       return res.status(409).json({ error: safeErrorMessage(error, 409), code: error.code });
@@ -1544,15 +2014,23 @@ router.get('/:id/receipt', protect, async (req, res) => {
     const payment = await Payment.findById(req.params.id)
       .populate('student', 'name email')
       .populate('course', 'title slug')
-      .populate('subscription', 'planKey section sessionCount');
+      .populate('subscription', 'planKey section sessionCount')
+      .populate({
+        path: 'bundleSubscriptions',
+        select: 'student planKey section sessionCount totalAmountMinor currency',
+        populate: { path: 'student', select: 'name' },
+      });
 
     if (!payment) return res.status(404).json({ error: 'الدفعة غير موجودة' });
 
     const role = String(req.user?.role || '');
     const userId = String(req.user?.id || req.user?._id || '');
     const ownerId = payment.student?._id ? String(payment.student._id) : String(payment.student || '');
+    const bundleGuardianId = payment.bundleGuardian ? String(payment.bundleGuardian) : '';
 
-    let allowed = role === 'admin' || (ownerId && ownerId === userId);
+    let allowed = role === 'admin'
+      || (ownerId && ownerId === userId)
+      || (bundleGuardianId && bundleGuardianId === userId);
 
     if (!allowed && role === 'guardian' && ownerId) {
       const link = await Guardian.findOne({
@@ -1596,7 +2074,12 @@ router.get('/:id/receipt', protect, async (req, res) => {
       academyNameEn: 'Wahy Wa Namaa Academy',
       issuedAt,
       status: payment.status,
-      student: { name: payment.student?.name || '', email: payment.student?.email || '' },
+      student: {
+        name: payment.student?.name || '',
+        email: payment.student?.email && !isSyntheticAccountEmail(payment.student.email)
+          ? payment.student.email
+          : '',
+      },
       item: payment.kind === 'course_enrollment'
         ? { type: 'course', title: payment.course?.title?.ar || payment.course?.title?.en || payment.course?.slug || '' }
         : {
@@ -1614,6 +2097,17 @@ router.get('/:id/receipt', protect, async (req, res) => {
       net: netMinor / 100,
       method: payment.manual?.method || payment.provider || '',
       transferReference: payment.manual?.transferReference || '',
+      familyBundleId: payment.familyBundleId || null,
+      bundleSize: Array.isArray(payment.bundleSubscriptions) && payment.bundleSubscriptions.length > 1
+        ? payment.bundleSubscriptions.length
+        : null,
+      bundleStudents: Array.isArray(payment.bundleSubscriptions) && payment.bundleSubscriptions.length > 1
+        ? payment.bundleSubscriptions.map((sub) => ({
+            name: sub?.student?.name || '',
+            sessionCount: Number(sub?.sessionCount) || 0,
+            totalAmountMinor: Number(sub?.totalAmountMinor) || 0,
+          }))
+        : undefined,
       refunds,
     });
   } catch (error) {
@@ -1629,13 +2123,19 @@ router.get('/:id/status', protect, authorize('student', 'guardian', 'admin'), as
 
     const payment = await Payment.findById(req.params.id)
       .populate('course', 'slug title')
-      .populate('subscription', 'planKey section sessionCount status preferredTeacher pricingSnapshot')
-      .select('kind provider student course subscription amountMinor currency status manual createdAt updatedAt settledAt failedAt cancelledAt refundedAt');
+      .populate('subscription', 'planKey section sessionCount status preferredTeacher pricingSnapshot familyBundleId bundleSize')
+      .populate({
+        path: 'bundleSubscriptions',
+        select: 'student planKey section sessionCount status totalAmountMinor currency',
+        populate: { path: 'student', select: 'name' },
+      })
+      .select('kind provider student course subscription familyBundleId bundleGuardian bundleSubscriptions amountMinor currency status manual createdAt updatedAt settledAt failedAt cancelledAt refundedAt');
 
     if (!payment) return res.status(404).json({ error: 'Payment not found' });
 
     let isAllowed = req.user.role === 'admin'
       || String(payment.student || '') === String(req.user.id)
+      || String(payment.bundleGuardian || '') === String(req.user.id)
       || String(payment.manual?.submittedBy || '') === String(req.user.id);
 
     if (!isAllowed && req.user.role === 'guardian' && payment.student) {
@@ -1662,6 +2162,8 @@ router.get('/:id/status', protect, authorize('student', 'guardian', 'admin'), as
           title: payment.course.title,
         } : null,
         subscription: payment.subscription || null,
+        familyBundleId: payment.familyBundleId || null,
+        bundleSubscriptions: Array.isArray(payment.bundleSubscriptions) ? payment.bundleSubscriptions : [],
         createdAt: payment.createdAt,
         updatedAt: payment.updatedAt,
         settledAt: payment.settledAt || null,

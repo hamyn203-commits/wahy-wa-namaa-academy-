@@ -7,6 +7,7 @@ const Teacher = require('../models/Teacher');
 const TeacherProfileChangeRequest = require('../models/TeacherProfileChangeRequest');
 const TeacherTask = require('../models/TeacherTask');
 const GroupCircle = require('../models/GroupCircle');
+const Guardian = require('../models/Guardian');
 const User = require('../models/User');
 const mongoose = require('mongoose');
 const TeacherLedger = require('../models/TeacherLedger');
@@ -43,7 +44,44 @@ function serializeTaskForResponse(task) {
   };
 }
 const { isMockMode } = require('../config/runtime');
-const { safeTimeZone } = require('../services/sessionScheduling');
+const {
+  safeTimeZone,
+  normalizeAvailabilityRules,
+  isDateInVacation,
+  zonedParts,
+  localDateString,
+} = require('../services/sessionScheduling');
+const MushafProgress = require('../models/MushafProgress');
+const { buildStudentPedagogyBrief } = require('../services/quranPedagogyService');
+
+async function safeLoadMushafProgress(studentId) {
+  if (!studentId) return null;
+  if (!mongoose.connection?.db && MushafProgress.findOne === mongoose.Model.findOne) return null;
+  try {
+    const q = MushafProgress.findOne({ student: studentId });
+    const resolved = q && typeof q.lean === 'function' ? q.lean() : q;
+    return await resolved;
+  } catch {
+    return null;
+  }
+}
+
+async function safeLoadMushafProgressMap(studentIds) {
+  const map = new Map();
+  if (!Array.isArray(studentIds) || !studentIds.length) return map;
+  if (!mongoose.connection?.db && MushafProgress.find === mongoose.Model.find) return map;
+  try {
+    const q = MushafProgress.find({ student: { $in: studentIds } });
+    const resolved = q && typeof q.lean === 'function' ? q.lean() : q;
+    const rows = await resolved;
+    for (const row of rows || []) {
+      if (row?.student) map.set(String(row.student), row);
+    }
+  } catch {
+    // non-blocking
+  }
+  return map;
+}
 
 const shouldUseMockTeacherDashboard = () => (
   isMockMode
@@ -142,6 +180,25 @@ router.get('/profile-change', protect, authorize('teacher'), async (req, res) =>
   }
 });
 
+router.delete('/profile-change/pending', protect, authorize('teacher'), async (req, res) => {
+  try {
+    const teacher = await Teacher.findOne({ user: req.user.id }).select('_id');
+    if (!teacher) return res.status(404).json({ error: 'Teacher profile not found' });
+
+    const pending = await TeacherProfileChangeRequest.findOne({
+      teacher: teacher._id,
+      status: 'pending',
+    });
+    if (!pending) {
+      return res.status(404).json({ error: 'لا يوجد طلب تعديل معلّق لإلغائه' });
+    }
+    await TeacherProfileChangeRequest.deleteOne({ _id: pending._id, teacher: teacher._id, status: 'pending' });
+    return res.json({ success: true, withdrawnId: String(pending._id) });
+  } catch (error) {
+    return res.status(500).json({ error: safeErrorMessage(error, 500) });
+  }
+});
+
 router.post('/profile-change', protect, authorize('teacher'), async (req, res) => {
   try {
     if (isMockMode && require('mongoose').connection.readyState !== 1) {
@@ -231,8 +288,8 @@ router.get('/active-students', protect, authorize('teacher'), async (req, res) =
         type: { $in: ['regular', 'group_circle'] },
         status: { $in: ['accepted', 'completed'] },
       })
-        .populate('student', 'name avatar currentLevel preferredTrack')
-        .populate('attendance.student', 'name avatar currentLevel preferredTrack')
+        .populate('student', 'name avatar avatarPreset age isManagedChild currentLevel preferredTrack')
+        .populate('attendance.student', 'name avatar avatarPreset age isManagedChild currentLevel preferredTrack')
         .populate('circle', 'name status')
         .sort({ scheduledAt: -1 })
         .lean(),
@@ -240,7 +297,7 @@ router.get('/active-students', protect, authorize('teacher'), async (req, res) =
         teacher: teacher._id,
         status: { $in: ['active', 'full'] },
       })
-        .populate('students', 'name avatar currentLevel preferredTrack')
+        .populate('students', 'name avatar avatarPreset age isManagedChild currentLevel preferredTrack')
         .select('name status track level students')
         .lean(),
       TeacherTask.find({ teacher: teacher._id })
@@ -259,6 +316,10 @@ router.get('/active-students', protect, authorize('teacher'), async (req, res) =
           _id: studentDoc._id,
           name: studentDoc.name || 'طالب',
           avatar: studentDoc.avatar || '',
+          avatarPreset: studentDoc.avatarPreset || '',
+          age: typeof studentDoc.age === 'number' ? studentDoc.age : undefined,
+          isManagedChild: Boolean(studentDoc.isManagedChild),
+          guardian: null,
           currentLevel: studentDoc.currentLevel || 'beginner',
           preferredTrack: studentDoc.preferredTrack || 'memorization',
           circles: [],
@@ -377,6 +438,31 @@ router.get('/active-students', protect, authorize('teacher'), async (req, res) =
       if (task.status === 'pending') record.pendingHomework += 1;
     }
 
+    const activeStudentIds = [...map.keys()].filter((id) => mongoose.Types.ObjectId.isValid(id));
+    if (activeStudentIds.length > 0) {
+      const linkedGuardians = await Guardian.find({
+        isActive: { $ne: false },
+        'children.student': { $in: activeStudentIds },
+      })
+        .populate('user', 'name')
+        .select('user children.student')
+        .lean()
+        .catch(() => []);
+
+      for (const g of linkedGuardians || []) {
+        const guardianUserId = g?.user?._id ? String(g.user._id) : g?.user ? String(g.user) : '';
+        if (!guardianUserId) continue;
+        const guardianName = (typeof g.user === 'object' && g.user?.name) ? String(g.user.name) : 'ولي الأمر';
+        for (const ch of g.children || []) {
+          const cid = ch?.student ? String(ch.student) : '';
+          const rec = map.get(cid);
+          if (rec && !rec.guardian) {
+            rec.guardian = { userId: guardianUserId, name: guardianName };
+          }
+        }
+      }
+    }
+
     const students = [...map.values()].sort((a, b) => {
       const aNext = a.nextSession ? new Date(a.nextSession.scheduledAt).getTime() : Number.MAX_SAFE_INTEGER;
       const bNext = b.nextSession ? new Date(b.nextSession.scheduledAt).getTime() : Number.MAX_SAFE_INTEGER;
@@ -404,8 +490,8 @@ router.get('/students/:studentId/summary', protect, authorize('teacher'), async 
       return res.status(403).json({ error: 'لا يمكنك فتح ملف طالب غير مرتبط بحصصك' });
     }
 
-    const [studentDoc, circles, sessions, tasks] = await Promise.all([
-      User.findById(studentId).select('name avatar currentLevel preferredTrack').lean(),
+    const [studentDoc, circles, sessions, tasks, linkedGuardian, mushafProgress] = await Promise.all([
+      User.findById(studentId).select('name avatar avatarPreset age isManagedChild currentLevel preferredTrack').lean(),
       GroupCircle.find({
         teacher: teacher._id,
         students: studentId,
@@ -415,7 +501,7 @@ router.get('/students/:studentId/summary', protect, authorize('teacher'), async 
         .lean(),
       Session.find({
         teacher: teacher._id,
-        status: { $in: ['accepted', 'completed'] },
+        status: { $in: ['accepted', 'completed', 'no-show'] },
         $or: [
           { student: studentId },
           { type: 'group_circle', 'attendance.student': studentId },
@@ -434,6 +520,15 @@ router.get('/students/:studentId/summary', protect, authorize('teacher'), async 
         .sort({ createdAt: -1 })
         .limit(50)
         .lean(),
+      Guardian.findOne({
+        isActive: { $ne: false },
+        'children.student': studentId,
+      })
+        .populate('user', 'name')
+        .select('user')
+        .lean()
+        .catch(() => null),
+      safeLoadMushafProgress(studentId),
     ]);
 
     if (!studentDoc) {
@@ -509,8 +604,25 @@ router.get('/students/:studentId/summary', protect, authorize('teacher'), async 
       return entry?.status === 'attended';
     }).length;
 
+    const guardianSummary = linkedGuardian?.user
+      ? {
+          userId: String(linkedGuardian.user._id || linkedGuardian.user),
+          name: (typeof linkedGuardian.user === 'object' && linkedGuardian.user?.name)
+            ? String(linkedGuardian.user.name)
+            : 'ولي الأمر',
+        }
+      : null;
+
+    const pedagogyBrief = buildStudentPedagogyBrief({
+      student: studentDoc,
+      sessions,
+      tasks,
+      mushafProgress,
+    });
+
     return res.json({
       student: studentDoc,
+      guardian: guardianSummary,
       circles: circles || [],
       quranSummary: {
         recitedSurahs: [...surahsSet],
@@ -518,6 +630,7 @@ router.get('/students/:studentId/summary', protect, authorize('teacher'), async 
         avgMemorizationOutOf5: memCount ? Math.round((memSum / memCount) * 10) / 10 : null,
         avgTajweedOutOf5: tajCount ? Math.round((tajSum / tajCount) * 10) / 10 : null,
       },
+      pedagogyBrief,
       summary: {
         totalSessions: sessions.length,
         completedSessions: completedSessionsCount,
@@ -529,6 +642,326 @@ router.get('/students/:studentId/summary', protect, authorize('teacher'), async 
       },
       sessions: timeline,
       tasks: tasks.map(serializeTaskForResponse),
+    });
+  } catch (error) {
+    return res.status(500).json({ error: safeErrorMessage(error, 500) });
+  }
+});
+
+// @route   GET /api/teachers/dashboard/sessions/:sessionId/pre-class-brief
+// @desc    5-minute Pre-Class Brief: last recitation, open Mushaf notes, Tajweed radar, spaced-repetition alerts, 3-part Wird
+router.get('/sessions/:sessionId/pre-class-brief', protect, authorize('teacher'), async (req, res) => {
+  try {
+    const sessionId = String(req.params.sessionId || '').trim();
+    if (!mongoose.Types.ObjectId.isValid(sessionId)) {
+      return res.status(400).json({ error: 'معرّف الحصة غير صالح' });
+    }
+
+    const teacher = await Teacher.findOne({ user: req.user.id }).select('_id');
+    if (!teacher) return res.status(404).json({ error: 'Teacher profile not found' });
+
+    const session = await Session.findOne({ _id: sessionId, teacher: teacher._id })
+      .populate('student', 'name avatar avatarPreset age isManagedChild currentLevel preferredTrack')
+      .populate('attendance.student', 'name avatar avatarPreset age isManagedChild currentLevel preferredTrack')
+      .populate('circle', 'name track level currentSurah')
+      .lean();
+
+    if (!session) {
+      return res.status(404).json({ error: 'الحصة غير موجودة أو لا تخص هذا المعلم' });
+    }
+
+    const studentDocs = [];
+    if (session.type === 'group_circle') {
+      for (const entry of session.attendance || []) {
+        if (entry?.student?._id) studentDocs.push(entry.student);
+      }
+    } else if (session.student?._id) {
+      studentDocs.push(session.student);
+    }
+
+    const studentIds = [...new Set(studentDocs.map((s) => String(s._id)))];
+    if (!studentIds.length) {
+      return res.json({
+        session: {
+          _id: session._id,
+          type: session.type,
+          scheduledAt: session.scheduledAt,
+          duration: session.duration || 60,
+          circle: session.circle || null,
+        },
+        learners: [],
+      });
+    }
+
+    const [historySessions, allTasks, mushafMap, linkedGuardians] = await Promise.all([
+      Session.find({
+        teacher: teacher._id,
+        status: { $in: ['completed', 'no-show'] },
+        $or: [
+          { student: { $in: studentIds } },
+          { type: 'group_circle', 'attendance.student': { $in: studentIds } },
+        ],
+      })
+        .select('type status scheduledAt student attendance teacherEvaluation studentReports')
+        .sort({ scheduledAt: -1 })
+        .limit(120)
+        .lean(),
+      TeacherTask.find({
+        teacher: teacher._id,
+        student: { $in: studentIds },
+      })
+        .select('student status dueDate reviewedAt title type')
+        .sort({ createdAt: -1 })
+        .limit(120)
+        .lean(),
+      safeLoadMushafProgressMap(studentIds),
+      Guardian.find({
+        isActive: { $ne: false },
+        'children.student': { $in: studentIds },
+      })
+        .populate('user', 'name')
+        .select('user children.student')
+        .lean()
+        .catch(() => []),
+    ]);
+
+    const guardianByStudent = new Map();
+    for (const g of linkedGuardians || []) {
+      const uid = g?.user?._id ? String(g.user._id) : g?.user ? String(g.user) : '';
+      if (!uid) continue;
+      const gName = (typeof g.user === 'object' && g.user?.name) ? String(g.user.name) : 'ولي الأمر';
+      for (const ch of g.children || []) {
+        const cid = ch?.student ? String(ch.student) : '';
+        if (cid && !guardianByStudent.has(cid)) {
+          guardianByStudent.set(cid, { userId: uid, name: gName });
+        }
+      }
+    }
+
+    const learners = studentDocs.slice(0, 15).map((st) => {
+      const sid = String(st._id);
+      const stSessions = (historySessions || []).filter((s) => {
+        if (s.student && String(s.student) === sid) return true;
+        return Array.isArray(s.attendance) && s.attendance.some((a) => a?.student && String(a.student) === sid);
+      });
+      const stTasks = (allTasks || []).filter((t) => String(t.student) === sid);
+      const brief = buildStudentPedagogyBrief({
+        student: st,
+        sessions: stSessions,
+        tasks: stTasks,
+        mushafProgress: mushafMap.get(sid) || null,
+      });
+
+      return {
+        student: {
+          _id: st._id,
+          name: st.name || 'طالب',
+          avatarPreset: st.avatarPreset || '',
+          age: typeof st.age === 'number' ? st.age : undefined,
+          isManagedChild: Boolean(st.isManagedChild),
+          currentLevel: st.currentLevel || 'beginner',
+          preferredTrack: st.preferredTrack || 'memorization',
+        },
+        guardian: guardianByStudent.get(sid) || null,
+        brief,
+      };
+    });
+
+    return res.json({
+      session: {
+        _id: session._id,
+        type: session.type,
+        scheduledAt: session.scheduledAt,
+        duration: session.duration || 60,
+        circle: session.circle || null,
+      },
+      learners,
+    });
+  } catch (error) {
+    return res.status(500).json({ error: safeErrorMessage(error, 500) });
+  }
+});
+
+// @route   GET /api/teachers/dashboard/retention-radar
+// @desc    Teacher Retention Radar: at-risk students + unevaluated past sessions + monthly earnings forecast
+router.get('/retention-radar', protect, authorize('teacher'), async (req, res) => {
+  try {
+    const teacher = await Teacher.findOne({ user: req.user.id }).select('_id hourlyRate');
+    if (!teacher) return res.status(404).json({ error: 'Teacher profile not found' });
+
+    const now = new Date();
+    const nowMs = now.getTime();
+    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+    const monthEnd = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59, 999);
+    const sessionRate = Math.max(1, Number(teacher.hourlyRate || SESSION_RATE));
+
+    const [sessions, tasks, ledgerThisMonth] = await Promise.all([
+      Session.find({
+        teacher: teacher._id,
+        status: { $in: ['accepted', 'completed', 'no-show'] },
+      })
+        .populate('student', 'name avatarPreset age isManagedChild')
+        .populate('attendance.student', 'name avatarPreset age isManagedChild')
+        .populate('circle', 'name')
+        .sort({ scheduledAt: -1 })
+        .limit(400)
+        .lean(),
+      TeacherTask.find({ teacher: teacher._id })
+        .select('student status dueDate reviewedAt')
+        .sort({ createdAt: -1 })
+        .limit(400)
+        .lean(),
+      TeacherLedger.find({
+        teacher: teacher._id,
+        type: 'session_earning',
+        status: 'completed',
+        createdAt: { $gte: monthStart, $lte: monthEnd },
+      })
+        .select('amount currency')
+        .lean()
+        .catch(() => []),
+    ]);
+
+    // 1. Unevaluated past accepted sessions (ended already, teacher hasn't marked complete/evaluated yet)
+    const unevaluated = [];
+    let projectedUpcomingThisMonthEgp = 0;
+    let remainingSessionsThisMonth = 0;
+
+    const studentMap = new Map();
+    const ensureStudent = (doc) => {
+      if (!doc?._id) return null;
+      const id = String(doc._id);
+      if (!studentMap.has(id)) {
+        studentMap.set(id, { doc, sessions: [], tasks: [] });
+      }
+      return studentMap.get(id);
+    };
+
+    for (const sess of sessions || []) {
+      const startMs = new Date(sess.scheduledAt || 0).getTime();
+      const durMin = Math.max(15, Number(sess.duration || 60));
+      const endMs = startMs + (durMin * 60 * 1000);
+      const estEarning = Math.round((Number(sess.agreedHourlyRate || sessionRate) * durMin) / 60);
+
+      if (sess.status === 'accepted') {
+        if (endMs <= nowMs) {
+          unevaluated.push({
+            _id: sess._id,
+            type: sess.type,
+            scheduledAt: sess.scheduledAt,
+            title: sess.type === 'group_circle'
+              ? (sess.circle?.name || 'حلقة جماعية')
+              : (sess.student?.name || 'طالب'),
+            estimatedEgp: sess.type === 'trial' ? 0 : estEarning,
+          });
+        } else if (startMs >= nowMs && startMs <= monthEnd.getTime()) {
+          remainingSessionsThisMonth += 1;
+          if (sess.type !== 'trial') {
+            projectedUpcomingThisMonthEgp += estEarning;
+          }
+        }
+      }
+
+      if (sess.type === 'group_circle') {
+        for (const entry of sess.attendance || []) {
+          const rec = ensureStudent(entry?.student);
+          if (rec) rec.sessions.push(sess);
+        }
+      } else {
+        const rec = ensureStudent(sess.student);
+        if (rec) rec.sessions.push(sess);
+      }
+    }
+
+    for (const task of tasks || []) {
+      const rec = studentMap.get(String(task.student));
+      if (rec) rec.tasks.push(task);
+    }
+
+    const allStudentIds = [...studentMap.keys()].filter((id) => mongoose.Types.ObjectId.isValid(id));
+    const linkedGuardians = allStudentIds.length
+      ? await Guardian.find({
+          isActive: { $ne: false },
+          'children.student': { $in: allStudentIds },
+        })
+          .populate('user', 'name')
+          .select('user children.student')
+          .lean()
+          .catch(() => [])
+      : [];
+
+    const guardianByStudent = new Map();
+    for (const g of linkedGuardians || []) {
+      const uid = g?.user?._id ? String(g.user._id) : g?.user ? String(g.user) : '';
+      if (!uid) continue;
+      const gName = (typeof g.user === 'object' && g.user?.name) ? String(g.user.name) : 'ولي الأمر';
+      for (const ch of g.children || []) {
+        const cid = ch?.student ? String(ch.student) : '';
+        if (cid && !guardianByStudent.has(cid)) {
+          guardianByStudent.set(cid, { userId: uid, name: gName });
+        }
+      }
+    }
+
+    const atRiskStudents = [];
+    for (const [sid, entry] of studentMap.entries()) {
+      const brief = buildStudentPedagogyBrief({
+        student: entry.doc,
+        sessions: entry.sessions,
+        tasks: entry.tasks,
+        now,
+      });
+      if (brief.churnRisk.level !== 'low') {
+        atRiskStudents.push({
+          studentId: sid,
+          name: entry.doc.name || 'طالب',
+          isManagedChild: Boolean(entry.doc.isManagedChild),
+          guardian: guardianByStudent.get(sid) || null,
+          churnRisk: brief.churnRisk,
+        });
+      }
+    }
+    atRiskStudents.sort((a, b) => b.churnRisk.score - a.churnRisk.score);
+
+    const realizedThisMonthEgp = (ledgerThisMonth || [])
+      .filter((e) => (e.currency || 'EGP') === 'EGP')
+      .reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
+
+    const realizedThisMonthUsd = (ledgerThisMonth || [])
+      .filter((e) => String(e.currency || '').toUpperCase() === 'USD')
+      .reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
+
+    const unevaluatedEstimatedEgp = unevaluated.reduce((sum, item) => sum + item.estimatedEgp, 0);
+
+    return res.json({
+      atRiskStudents: atRiskStudents.slice(0, 10),
+      unevaluatedSessions: {
+        count: unevaluated.length,
+        estimatedPendingEgp: unevaluatedEstimatedEgp,
+        items: unevaluated.slice(0, 5),
+      },
+      earningsForecast: {
+        realizedThisMonthEgp: Math.round(realizedThisMonthEgp),
+        projectedUpcomingThisMonthEgp: Math.round(projectedUpcomingThisMonthEgp),
+        unevaluatedPendingEgp: Math.round(unevaluatedEstimatedEgp),
+        totalForecastThisMonthEgp: Math.round(realizedThisMonthEgp + projectedUpcomingThisMonthEgp + unevaluatedEstimatedEgp),
+        remainingSessionsThisMonth,
+        sessionRate,
+      },
+      earningsForecastByCurrency: {
+        EGP: {
+          realized: Math.round(realizedThisMonthEgp),
+          projectedUpcoming: Math.round(projectedUpcomingThisMonthEgp),
+          unevaluatedPending: Math.round(unevaluatedEstimatedEgp),
+          totalForecast: Math.round(realizedThisMonthEgp + projectedUpcomingThisMonthEgp + unevaluatedEstimatedEgp),
+        },
+        USD: {
+          realized: Math.round(realizedThisMonthUsd * 100) / 100,
+          projectedUpcoming: 0,
+          unevaluatedPending: 0,
+          totalForecast: Math.round(realizedThisMonthUsd * 100) / 100,
+        },
+      },
     });
   } catch (error) {
     return res.status(500).json({ error: safeErrorMessage(error, 500) });
@@ -903,26 +1336,60 @@ router.patch('/tasks/:id', protect, authorize('teacher'), async (req, res) => {
       priority: 'normal',
     }).catch(() => {});
 
-    User.findById(task.student).select('name').then((studentUser) => (
-      notifyGuardiansForStudent(task.student, {
+    try {
+      const studentQuery = User.findById(task.student);
+      const studentSelected = studentQuery && typeof studentQuery.select === 'function'
+        ? studentQuery.select('name')
+        : studentQuery;
+      const studentUser = await Promise.resolve(
+        studentSelected && typeof studentSelected.lean === 'function' ? studentSelected.lean() : studentSelected
+      ).catch(() => null);
+      const studentNameAr = String(studentUser?.name || '').trim() || 'الطالب';
+      const studentNameEn = String(studentUser?.name || '').trim() || 'your child';
+      const hasAudio = Boolean(task.hasTeacherFeedbackAudio);
+      const baseText = String(task.teacherFeedback || '').trim();
+      const messageAr = hasAudio
+        ? (baseText
+          ? `${baseText} — أرفق المعلم تعليقاً صوتياً.`
+          : (action === 'approve'
+            ? 'تم اعتماد الواجب وأرفق المعلم تعليقاً صوتياً.'
+            : 'أرفق المعلم تعليقاً صوتياً وملاحظات لإعادة الواجب من لوحة ولي الأمر.'))
+        : (baseText || (action === 'approve' ? 'تم اعتماد الواجب.' : 'راجع ملاحظات المعلم من لوحة ولي الأمر.'));
+      const messageEn = hasAudio
+        ? (baseText
+          ? `${baseText} — includes tutor voice feedback.`
+          : (action === 'approve'
+            ? 'Homework approved with voice feedback from the tutor.'
+            : 'Tutor left voice feedback for homework revision in the family dashboard.'))
+        : (baseText || (action === 'approve' ? 'Homework approved.' : 'Homework revision requested.'));
+      const studentIdStr = String(task.student);
+      await notifyGuardiansForStudent(task.student, {
         type: 'homework-assigned',
         title: {
           ar: action === 'approve'
-            ? `تم اعتماد واجب ${studentUser?.name || 'الطالب'}`
-            : `مطلوب إعادة واجب ${studentUser?.name || 'الطالب'}`,
-          en: action === 'approve' ? 'Homework approved' : 'Homework revision requested',
+            ? `تم اعتماد واجب ${studentNameAr}`
+            : `مطلوب إعادة واجب ${studentNameAr}`,
+          en: action === 'approve'
+            ? `Homework approved for ${studentNameEn}`
+            : `Homework revision requested for ${studentNameEn}`,
         },
         message: {
-          ar: task.teacherFeedback || (action === 'approve' ? 'تم اعتماد الواجب.' : 'راجع ملاحظات المعلم من لوحة ولي الأمر.'),
-          en: action === 'approve' ? 'Homework approved.' : 'Homework revision requested.',
+          ar: messageAr,
+          en: messageEn,
         },
         data: {
-          actionUrl: '/guardian/dashboard',
-          metadata: { taskId: String(task._id), studentId: String(task.student) },
+          actionUrl: `/guardian/dashboard?child=${encodeURIComponent(studentIdStr)}&tab=homework`,
+          metadata: {
+            taskId: String(task._id),
+            studentId: studentIdStr,
+            hasAudioFeedback: hasAudio,
+          },
         },
         priority: 'normal',
-      })
-    )).catch(() => {});
+      }).catch(() => {});
+    } catch {
+      // non-blocking
+    }
 
     return res.json({ success: true, task: serializeTaskForResponse(task) });
   } catch (error) {
@@ -1073,13 +1540,25 @@ router.get('/analytics', protect, authorize('teacher'), async (req, res) => {
     }
 
     const earnings = { daily: 0, weekly: 0, monthly: 0 };
+    const earningsUsd = { daily: 0, weekly: 0, monthly: 0 };
+    const monthlyRevEgp = {};
+    const monthlyRevUsd = {};
     for (const entry of ledgerEntries) {
-      if (entry.currency !== 'EGP') continue;
+      const cur = String(entry.currency || 'EGP').toUpperCase();
       const date = new Date(entry.createdAt);
+      const mKey = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
       const amount = Number(entry.amount) || 0;
-      if (date >= dayStart) earnings.daily += amount;
-      if (date >= weekStart) earnings.weekly += amount;
-      if (date >= monthStart) earnings.monthly += amount;
+      if (cur === 'USD') {
+        monthlyRevUsd[mKey] = Math.round(((monthlyRevUsd[mKey] || 0) + amount) * 100) / 100;
+        if (date >= dayStart) earningsUsd.daily += amount;
+        if (date >= weekStart) earningsUsd.weekly += amount;
+        if (date >= monthStart) earningsUsd.monthly += amount;
+      } else {
+        monthlyRevEgp[mKey] = Math.round(((monthlyRevEgp[mKey] || 0) + amount) * 100) / 100;
+        if (date >= dayStart) earnings.daily += amount;
+        if (date >= weekStart) earnings.weekly += amount;
+        if (date >= monthStart) earnings.monthly += amount;
+      }
     }
 
     const completedTrials = allSessions.filter((session) => (
@@ -1136,6 +1615,30 @@ router.get('/analytics', protect, authorize('teacher'), async (req, res) => {
         ...earnings,
         available: balances?.EGP?.available || 0,
         pendingPayouts: balances?.EGP?.pending || 0,
+      },
+      earningsByCurrency: {
+        EGP: {
+          daily: Math.round(earnings.daily * 100) / 100,
+          weekly: Math.round(earnings.weekly * 100) / 100,
+          monthly: Math.round(earnings.monthly * 100) / 100,
+          available: balances?.EGP?.available || 0,
+          pendingPayouts: balances?.EGP?.pending || 0,
+        },
+        USD: {
+          daily: Math.round(earningsUsd.daily * 100) / 100,
+          weekly: Math.round(earningsUsd.weekly * 100) / 100,
+          monthly: Math.round(earningsUsd.monthly * 100) / 100,
+          available: balances?.USD?.available || 0,
+          pendingPayouts: balances?.USD?.pending || 0,
+        },
+      },
+      monthlyRevenueByCurrency: {
+        EGP: Object.entries(monthlyRevEgp)
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([month, amount]) => ({ month, amount })),
+        USD: Object.entries(monthlyRevUsd)
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([month, amount]) => ({ month, amount })),
       },
     });
   } catch (error) {
@@ -1302,13 +1805,108 @@ function normalizeAvailabilityDays(availability) {
   return normalized;
 }
 
+const DATE_KEY_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+
+function normalizeAvailabilityOverrides(rawOverrides) {
+  if (!Array.isArray(rawOverrides)) return [];
+  const byDate = new Map();
+
+  for (const item of rawOverrides.slice(0, 60)) {
+    const dateKey = String(item?.date || '').trim();
+    if (!DATE_KEY_REGEX.test(dateKey)) {
+      const error = new Error('تاريخ الاستثناء يجب أن يكون بصيغة YYYY-MM-DD');
+      error.code = 'INVALID_OVERRIDE_DATE';
+      throw error;
+    }
+
+    const unavailable = item?.unavailable !== false && (!Array.isArray(item?.slots) || item.slots.length === 0);
+    const note = String(item?.note || '').trim().slice(0, 160);
+    const slots = [];
+
+    if (!unavailable) {
+      for (const slot of item.slots || []) {
+        const start = timeToMinutes(slot?.startTime);
+        const end = timeToMinutes(slot?.endTime);
+        if (start == null || end == null || start >= end) {
+          const error = new Error('فترات الاستثناء المخصصة يجب أن تحتوي وقت بداية ونهاية صحيحين');
+          error.code = 'INVALID_AVAILABILITY_SLOT';
+          throw error;
+        }
+        slots.push({ startTime: slot.startTime, endTime: slot.endTime, start, end });
+      }
+      slots.sort((a, b) => a.start - b.start);
+      for (let i = 1; i < slots.length; i += 1) {
+        if (slots[i].start < slots[i - 1].end) {
+          const error = new Error('لا يمكن حفظ فترات متداخلة في تاريخ الاستثناء نفسه');
+          error.code = 'OVERLAPPING_AVAILABILITY_SLOTS';
+          throw error;
+        }
+      }
+    }
+
+    byDate.set(dateKey, {
+      date: dateKey,
+      unavailable,
+      note,
+      slots: slots.map(({ startTime, endTime }) => ({ startTime, endTime })),
+    });
+  }
+
+  return [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date));
+}
+
+async function findVacationSessionConflicts(teacher) {
+  const rules = normalizeAvailabilityRules(teacher?.availabilityRules);
+  if (!rules.vacationMode.enabled) return [];
+  if (!mongoose.connection?.db && Session.find === mongoose.Model.find) return [];
+  try {
+    const teacherTz = safeTimeZone(teacher?.availabilityTimezone);
+    const q = Session.find({
+      teacher: teacher._id,
+      status: { $in: ['pending', 'accepted'] },
+      scheduledAt: { $gte: new Date() },
+    });
+    const populated = q && typeof q.populate === 'function' ? q.populate('student', 'name') : q;
+    const selected = populated && typeof populated.select === 'function'
+      ? populated.select('_id student type status scheduledAt duration timezone')
+      : populated;
+    const sorted = selected && typeof selected.sort === 'function' ? selected.sort({ scheduledAt: 1 }) : selected;
+    const rows = await sorted;
+    if (!Array.isArray(rows)) return [];
+    const conflicts = [];
+    for (const s of rows) {
+      if (!s?.scheduledAt) continue;
+      const dateStr = localDateString(zonedParts(new Date(s.scheduledAt), teacherTz));
+      if (isDateInVacation(dateStr, rules.vacationMode)) {
+        conflicts.push({
+          _id: String(s._id),
+          studentName: String(s.student?.name || ''),
+          type: s.type || 'regular',
+          status: s.status || 'accepted',
+          scheduledAt: s.scheduledAt,
+          duration: Number(s.duration || 60),
+          localDate: dateStr,
+        });
+      }
+    }
+    return conflicts;
+  } catch {
+    return [];
+  }
+}
+
 router.get('/availability', protect, authorize('teacher'), async (req, res) => {
   try {
-    const teacher = await Teacher.findOne({ user: req.user.id }).select('availability availabilityTimezone');
+    const teacher = await Teacher.findOne({ user: req.user.id })
+      .select('availability availabilityTimezone availabilityRules availabilityOverrides');
     if (!teacher) return res.status(404).json({ error: 'Teacher profile not found' });
+    const vacationConflicts = await findVacationSessionConflicts(teacher);
     res.json({
       availability: teacher.availability || [],
       timezone: safeTimeZone(teacher.availabilityTimezone),
+      rules: normalizeAvailabilityRules(teacher.availabilityRules),
+      overrides: Array.isArray(teacher.availabilityOverrides) ? teacher.availabilityOverrides : [],
+      vacationConflicts,
     });
   } catch (error) {
     res.status(500).json({ error: safeErrorMessage(error, 500) });
@@ -1320,7 +1918,7 @@ router.put('/availability', protect, authorize('teacher'), async (req, res) => {
     const teacher = await Teacher.findOne({ user: req.user.id });
     if (!teacher) return res.status(404).json({ error: 'Teacher profile not found' });
 
-    const { availability, timezone } = req.body;
+    const { availability, timezone, rules, overrides } = req.body || {};
     if (!Array.isArray(availability)) {
       return res.status(400).json({ error: 'availability must be an array' });
     }
@@ -1330,11 +1928,33 @@ router.put('/availability', protect, authorize('teacher'), async (req, res) => {
 
     teacher.availability = cleaned;
     teacher.availabilityTimezone = normalizedTimezone;
+
+    if (rules !== undefined) {
+      const normalizedRules = normalizeAvailabilityRules(rules);
+      if (
+        normalizedRules.vacationMode.enabled
+        && normalizedRules.vacationMode.from
+        && normalizedRules.vacationMode.to
+        && normalizedRules.vacationMode.to < normalizedRules.vacationMode.from
+      ) {
+        return res.status(400).json({ error: 'تاريخ نهاية الإجازة يجب أن يكون بعد تاريخ البداية' });
+      }
+      teacher.availabilityRules = normalizedRules;
+    }
+
+    if (overrides !== undefined) {
+      teacher.availabilityOverrides = normalizeAvailabilityOverrides(overrides);
+    }
+
     await teacher.save();
+    const vacationConflicts = await findVacationSessionConflicts(teacher);
     res.json({
       success: true,
       availability: teacher.availability,
       timezone: teacher.availabilityTimezone,
+      rules: normalizeAvailabilityRules(teacher.availabilityRules),
+      overrides: Array.isArray(teacher.availabilityOverrides) ? teacher.availabilityOverrides : [],
+      vacationConflicts,
     });
   } catch (error) {
     res.status(400).json({ error: safeErrorMessage(error, 400) });
@@ -1350,12 +1970,29 @@ router.get('/reviews', protect, authorize('teacher'), async (req, res) => {
     const rawReviews = await Review.find({ teacher: teacher._id, isApproved: true })
       .populate('student', 'name avatar')
       .sort({ createdAt: -1 })
-      .limit(20);
+      .limit(50);
 
     // Respect the student's anonymity choice: the reviewed teacher must never
     // learn the identity or the exact session behind an anonymous review.
+    const ratingBreakdown = { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 };
+    const catSums = { teaching: 0, patience: 0, communication: 0, punctuality: 0 };
+    const catCounts = { teaching: 0, patience: 0, communication: 0, punctuality: 0 };
+
     const reviews = rawReviews.map((review) => {
       const obj = typeof review?.toObject === 'function' ? review.toObject() : { ...review };
+      const star = Math.max(1, Math.min(5, Math.round(Number(obj.rating) || 5)));
+      ratingBreakdown[star] = (ratingBreakdown[star] || 0) + 1;
+
+      if (obj.categories && typeof obj.categories === 'object') {
+        for (const k of ['teaching', 'patience', 'communication', 'punctuality']) {
+          const v = Number(obj.categories[k]);
+          if (Number.isFinite(v) && v >= 1 && v <= 5) {
+            catSums[k] += v;
+            catCounts[k] += 1;
+          }
+        }
+      }
+
       if (obj.isAnonymous) {
         delete obj.session;
         obj.student = { name: 'طالب مجهول', avatar: '' };
@@ -1365,14 +2002,146 @@ router.get('/reviews', protect, authorize('teacher'), async (req, res) => {
       return obj;
     });
 
-    const totalReviews = Number(teacher.rating?.count || 0);
+    const categoryAverages = {};
+    for (const k of ['teaching', 'patience', 'communication', 'punctuality']) {
+      categoryAverages[k] = catCounts[k] > 0 ? Math.round((catSums[k] / catCounts[k]) * 10) / 10 : 0;
+    }
+
+    const totalReviews = Number(teacher.rating?.count || reviews.length || 0);
     res.json({
       reviews,
       averageRating: totalReviews > 0 ? Number(teacher.rating?.average || 0) : 0,
       totalReviews,
+      ratingBreakdown,
+      categoryAverages,
     });
   } catch (error) {
     res.status(500).json({ error: safeErrorMessage(error, 500) });
+  }
+});
+
+router.post('/reviews/:reviewId/reply', protect, authorize('teacher'), async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.reviewId)) {
+      return res.status(400).json({ error: 'Invalid review id' });
+    }
+    const teacher = await Teacher.findOne({ user: req.user.id }).select('_id');
+    if (!teacher) return res.status(404).json({ error: 'Teacher profile not found' });
+
+    const replyText = String(req.body?.text || '').trim();
+    if (!replyText || replyText.length > 500) {
+      return res.status(400).json({
+        error: 'يجب كتابة رد بين 1 و 500 حرف',
+        code: 'INVALID_REVIEW_REPLY',
+      });
+    }
+
+    const Review = require('../models/Review');
+    const review = await Review.findOne({
+      _id: req.params.reviewId,
+      teacher: teacher._id,
+      isApproved: true,
+    }).populate('student', 'name avatar');
+
+    if (!review) {
+      return res.status(404).json({ error: 'التقييم غير موجود' });
+    }
+
+    review.teacherReply = {
+      text: replyText,
+      repliedAt: new Date(),
+    };
+    await review.save();
+
+    const presented = typeof review.toObject === 'function' ? review.toObject() : { ...review };
+    if (presented.isAnonymous) {
+      delete presented.session;
+      presented.student = { name: 'طالب مجهول', avatar: '' };
+    } else if (presented.student && typeof presented.student === 'object') {
+      presented.student = { name: presented.student.name || '', avatar: presented.student.avatar || '' };
+    }
+
+    return res.json({ success: true, review: presented });
+  } catch (error) {
+    return res.status(400).json({ error: safeErrorMessage(error, 400) });
+  }
+});
+
+// Wave 10B: Reusable Teacher Tajweed & Feedback Snippet Library (teacher-private)
+const ALLOWED_SNIPPET_CATEGORIES = new Set(['tajweed', 'memorization', 'encouragement', 'revision', 'general']);
+const MAX_FEEDBACK_SNIPPETS = 30;
+
+router.get('/feedback-snippets', protect, authorize('teacher'), async (req, res) => {
+  try {
+    const teacher = await Teacher.findOne({ user: req.user.id }).select('+feedbackSnippets');
+    if (!teacher) return res.status(404).json({ error: 'Teacher profile not found' });
+    const snippets = Array.isArray(teacher.feedbackSnippets) ? teacher.feedbackSnippets : [];
+    return res.json({ snippets });
+  } catch (error) {
+    return res.status(500).json({ error: safeErrorMessage(error, 500) });
+  }
+});
+
+router.post('/feedback-snippets', protect, authorize('teacher'), async (req, res) => {
+  try {
+    const title = String(req.body?.title || '').trim().slice(0, 80);
+    const text = String(req.body?.text || '').trim().slice(0, 600);
+    const rawCat = String(req.body?.category || 'tajweed').trim().toLowerCase();
+    const category = ALLOWED_SNIPPET_CATEGORIES.has(rawCat) ? rawCat : 'tajweed';
+
+    if (!title || !text) {
+      return res.status(400).json({
+        error: 'يرجى إدخال عنوان ونص الملاحظة',
+        code: 'INVALID_SNIPPET',
+      });
+    }
+
+    const teacher = await Teacher.findOne({ user: req.user.id }).select('+feedbackSnippets');
+    if (!teacher) return res.status(404).json({ error: 'Teacher profile not found' });
+
+    const current = Array.isArray(teacher.feedbackSnippets) ? teacher.feedbackSnippets : [];
+    if (current.length >= MAX_FEEDBACK_SNIPPETS) {
+      return res.status(409).json({
+        error: `الحد الأقصى لمكتبة الملاحظات هو ${MAX_FEEDBACK_SNIPPETS} ملاحظة`,
+        code: 'SNIPPET_LIMIT_REACHED',
+      });
+    }
+
+    current.push({ title, category, text, createdAt: new Date() });
+    teacher.feedbackSnippets = current;
+    await teacher.save();
+
+    const created = teacher.feedbackSnippets[teacher.feedbackSnippets.length - 1];
+    return res.status(201).json({
+      success: true,
+      snippet: created,
+      snippets: teacher.feedbackSnippets,
+    });
+  } catch (error) {
+    return res.status(400).json({ error: safeErrorMessage(error, 400) });
+  }
+});
+
+router.delete('/feedback-snippets/:snippetId', protect, authorize('teacher'), async (req, res) => {
+  try {
+    const snippetId = String(req.params.snippetId || '').trim();
+    if (!mongoose.Types.ObjectId.isValid(snippetId)) {
+      return res.status(400).json({ error: 'معرّف الملاحظة غير صالح' });
+    }
+    const teacher = await Teacher.findOne({ user: req.user.id }).select('+feedbackSnippets');
+    if (!teacher) return res.status(404).json({ error: 'Teacher profile not found' });
+
+    const before = Array.isArray(teacher.feedbackSnippets) ? teacher.feedbackSnippets : [];
+    const next = before.filter((item) => String(item._id) !== snippetId);
+    if (next.length === before.length) {
+      return res.status(404).json({ error: 'الملاحظة غير موجودة' });
+    }
+
+    teacher.feedbackSnippets = next;
+    await teacher.save();
+    return res.json({ success: true, snippets: teacher.feedbackSnippets });
+  } catch (error) {
+    return res.status(400).json({ error: safeErrorMessage(error, 400) });
   }
 });
 

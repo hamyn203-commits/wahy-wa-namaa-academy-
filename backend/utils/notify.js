@@ -1,18 +1,27 @@
 const Notification = require('../models/Notification');
 const User = require('../models/User');
 const Guardian = require('../models/Guardian');
+const { isSyntheticAccountEmail } = require('./phone');
 
 async function notifyUser(userId, { type, title, message, data = {}, priority = 'medium', channels }) {
   const user = await User.findById(userId).select('preferences email phone pushToken telegramId');
   const prefs = user?.preferences?.notifications || {};
+  const hasRealEmail = Boolean(user?.email && !isSyntheticAccountEmail(user.email));
 
   const defaultChannels = {
     inApp: { enabled: true },
-    email: { enabled: prefs.email !== false },
+    email: { enabled: prefs.email !== false && hasRealEmail },
     push: { enabled: prefs.push !== false && !!user?.pushToken },
     telegram: { enabled: !!(prefs.telegram !== false && process.env.TELEGRAM_BOT_TOKEN && user?.telegramId) },
     sms: { enabled: !!(prefs.sms !== false && process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_AUTH_TOKEN && user?.phone) },
   };
+
+  const resolvedChannels = channels
+    ? {
+        ...channels,
+        ...(channels.email ? { email: { ...channels.email, enabled: Boolean(channels.email.enabled) && hasRealEmail } } : {}),
+      }
+    : defaultChannels;
 
   return Notification.createAndSend(userId, {
     type,
@@ -20,7 +29,7 @@ async function notifyUser(userId, { type, title, message, data = {}, priority = 
     message,
     data,
     priority,
-    channels: channels || defaultChannels,
+    channels: resolvedChannels,
   });
 }
 
@@ -39,7 +48,7 @@ async function notifyGuardiansForStudent(studentId, payload) {
   if (!studentId) return [];
 
   const guardians = await Guardian.find({
-    isActive: true,
+    isActive: { $ne: false },
     children: {
       $elemMatch: {
         student: studentId,
@@ -71,8 +80,30 @@ async function notifyTeacherForSessionRequest(session, teacherUserId) {
   });
 }
 
+function resolveSafeTimeZone(raw) {
+  const candidate = String(raw || 'Africa/Cairo').trim() || 'Africa/Cairo';
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: candidate });
+    return candidate;
+  } catch {
+    return 'Africa/Cairo';
+  }
+}
+
+async function loadStudentLean(studentId, fields) {
+  if (!studentId) return null;
+  try {
+    const query = User.findById(studentId);
+    const selected = query && typeof query.select === 'function' ? query.select(fields) : query;
+    const resolved = selected && typeof selected.lean === 'function' ? selected.lean() : selected;
+    return await resolved;
+  } catch {
+    return null;
+  }
+}
+
 async function notifySessionAccepted(session, studentId, meetingUrl) {
-  return notifyUser(studentId, {
+  const result = await notifyUser(studentId, {
     type: 'session-accepted',
     title: { ar: 'تم قبول الحصة', en: 'Session accepted' },
     message: {
@@ -86,6 +117,57 @@ async function notifySessionAccepted(session, studentId, meetingUrl) {
     },
     priority: 'high',
   });
+
+  const student = await loadStudentLean(studentId, 'name age isManagedChild');
+  const studentAge = Number(student?.age);
+  const isMinor = Boolean(
+    student?.isManagedChild === true
+    || (Number.isFinite(studentAge) && studentAge > 0 && studentAge < 18)
+  );
+  const cleanMeetingUrl = typeof meetingUrl === 'string' ? meetingUrl.trim() : '';
+  const guardianMeetingLink = cleanMeetingUrl.startsWith('/live/')
+    && isMinor
+    && !/[?&]asStudent=/.test(cleanMeetingUrl)
+    ? `${cleanMeetingUrl}${cleanMeetingUrl.includes('?') ? '&' : '?'}asStudent=${encodeURIComponent(String(studentId))}`
+    : meetingUrl;
+
+  const tz = resolveSafeTimeZone(session?.timezone);
+  const scheduledDate = session?.scheduledAt ? new Date(session.scheduledAt) : null;
+  const hasValidDate = Boolean(scheduledDate && !Number.isNaN(scheduledDate.getTime()));
+  const arTime = hasValidDate ? scheduledDate.toLocaleString('ar-EG', { timeZone: tz }) : '';
+  const enTime = hasValidDate ? scheduledDate.toLocaleString('en-US', { timeZone: tz }) : '';
+  const studentNameAr = String(student?.name || '').trim() || 'طفلك';
+  const studentNameEn = String(student?.name || '').trim() || 'your child';
+  const childIdStr = String(studentId);
+  const sessionIdStr = String(session._id);
+
+  await notifyGuardiansForStudent(studentId, {
+    type: 'session-accepted',
+    title: {
+      ar: `تم تأكيد موعد حصة ${studentNameAr}`,
+      en: `${studentNameEn}'s session is confirmed`,
+    },
+    message: {
+      ar: hasValidDate
+        ? `تم تأكيد موعد الحصة${session.type === 'trial' ? ' التجريبية' : ''} لـ ${studentNameAr} بتاريخ ${arTime} (${tz}). يمكنك المتابعة والانضمام من لوحة ولي الأمر.`
+        : `تم تأكيد موعد الحصة${session.type === 'trial' ? ' التجريبية' : ''} لـ ${studentNameAr}. يمكنك المتابعة والانضمام من لوحة ولي الأمر.`,
+      en: hasValidDate
+        ? `The ${session.type === 'trial' ? 'trial ' : ''}session for ${studentNameEn} is confirmed for ${enTime} (${tz}). View and join from the family dashboard.`
+        : `The ${session.type === 'trial' ? 'trial ' : ''}session for ${studentNameEn} is confirmed. View and join from the family dashboard.`,
+    },
+    data: {
+      session: session._id,
+      meetingLink: guardianMeetingLink,
+      actionUrl: `/guardian/dashboard?child=${encodeURIComponent(childIdStr)}`,
+      metadata: {
+        studentId: childIdStr,
+        sessionId: sessionIdStr,
+      },
+    },
+    priority: 'high',
+  }).catch(() => []);
+
+  return result;
 }
 
 async function notifyCourseEnrollment(userId, course) {

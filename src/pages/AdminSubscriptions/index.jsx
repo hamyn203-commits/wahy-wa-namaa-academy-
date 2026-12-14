@@ -299,7 +299,7 @@ export default function AdminSubscriptions() {
   const filteredSubscriptions = useMemo(
     () => subscriptions.filter((item) => {
       if (sectionFilter !== 'all' && item.section !== sectionFilter) return false;
-      return [item.student?.name, item.student?.email, teacherName(item), planName(item)].join(' ').toLowerCase().includes(search.trim().toLowerCase());
+      return [item.student?.name, item.student?.email, teacherName(item), planName(item), item.familyBundleId].filter(Boolean).join(' ').toLowerCase().includes(search.trim().toLowerCase());
     }),
     [subscriptions, search, sectionFilter, teacherName, planName]
   );
@@ -325,6 +325,7 @@ export default function AdminSubscriptions() {
         row.preferredTeacher?.personalInfo?.fullName,
         row.preferredTeacher?.user?.name,
         row.circle?.name,
+        row.familyBundleId,
         planName(row),
       ].filter(Boolean).join(' ').toLowerCase().includes(search.trim().toLowerCase())
     )),
@@ -890,6 +891,14 @@ export default function AdminSubscriptions() {
                               {isRTL ? 'منحة دراسية' : 'Scholarship'}
                             </span>
                           ) : null}
+                          {sub.familyBundleId ? (
+                            <span className="rounded-full bg-[var(--wn-emerald-soft)] border border-[var(--wn-border-mint)] text-[var(--wn-badge-emerald-text)] px-2.5 py-0.5 text-xs font-bold">
+                              {isRTL ? 'حزمة عيلة' : 'Family Bundle'}
+                              {sub.bundleSize ? ` (${sub.bundleSize})` : ''}
+                              {' · '}
+                              <span className="font-mono">#{String(sub.familyBundleId).slice(-6)}</span>
+                            </span>
+                          ) : null}
                         </div>
 
                         <p className="text-xs text-[var(--wn-text-secondary)]">
@@ -1013,6 +1022,14 @@ export default function AdminSubscriptions() {
                       {item.isScholarship ? (
                         <span className="rounded-full bg-[var(--wn-gold-soft)] text-[var(--wn-badge-gold-text)] px-2.5 py-0.5 text-xs font-bold">
                           {isRTL ? 'منحة دراسية' : 'Scholarship'}
+                        </span>
+                      ) : null}
+                      {item.familyBundleId ? (
+                        <span className="rounded-full bg-[var(--wn-emerald-soft)] border border-[var(--wn-border-mint)] text-[var(--wn-badge-emerald-text)] px-2.5 py-0.5 text-xs font-bold">
+                          {isRTL ? 'حزمة عيلة' : 'Family Bundle'}
+                          {item.bundleSize ? ` (${item.bundleSize})` : ''}
+                          {' · '}
+                          <span className="font-mono">#{String(item.familyBundleId).slice(-6)}</span>
                         </span>
                       ) : null}
                     </div>

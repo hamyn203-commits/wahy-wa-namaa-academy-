@@ -57,7 +57,7 @@ export const SURAHS: SurahMeta[] = [
   { number: 38, nameAr: 'ص', nameEn: 'Sad', ayahs: 88, juz: 23, startPage: 453 },
   { number: 39, nameAr: 'الزمر', nameEn: 'Az-Zumar', ayahs: 75, juz: 23, startPage: 458 },
   { number: 40, nameAr: 'غافر', nameEn: 'Ghafir', ayahs: 85, juz: 24, startPage: 467 },
-  { number: 41, nameAr: 'فصلت', nameEn: 'Fussilat', ayahs: 53, juz: 24, startPage: 477 },
+  { number: 41, nameAr: 'فصلت', nameEn: 'Fussilat', ayahs: 54, juz: 24, startPage: 477 },
   { number: 42, nameAr: 'الشورى', nameEn: 'Ash-Shuraa', ayahs: 53, juz: 25, startPage: 483 },
   { number: 43, nameAr: 'الزخرف', nameEn: 'Az-Zukhruf', ayahs: 89, juz: 25, startPage: 489 },
   { number: 44, nameAr: 'الدخان', nameEn: 'Ad-Dukhan', ayahs: 59, juz: 25, startPage: 496 },
