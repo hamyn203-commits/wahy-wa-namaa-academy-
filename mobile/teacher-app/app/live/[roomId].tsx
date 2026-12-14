@@ -217,7 +217,8 @@ export default function TeacherLiveClassroomScreen() {
   const [webStudentPreviewActive, setWebStudentPreviewActive] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
   const [webViewKey, setWebViewKey] = useState(0);
-  const [dockExpanded, setDockExpanded] = useState(true);
+  const [dockExpanded, setDockExpanded] = useState(false);
+  const [dockGroup, setDockGroup] = useState<'recitation' | 'manage' | 'motivate'>('recitation');
   const [roomState, setRoomState] = useState<RemoteClassroomState>({});
   const [sessionContext, setSessionContext] = useState<RemoteSessionContext | null>(null);
   const [roomPermissions, setRoomPermissions] = useState<{
@@ -894,502 +895,523 @@ export default function TeacherLiveClassroomScreen() {
         </View>
       ) : null}
 
-      {/* Teacher Quick Command Dock */}
+      {/* Teacher Quick Command Dock — organized into 3 clean step groups, collapsed by default for full-screen Mushaf */}
       {mobileIsHost && !webStudentPreviewActive && dockExpanded ? (
         <View style={styles.quickDock}>
           {statusFeedback ? <Text style={styles.feedbackToast}>{statusFeedback}</Text> : null}
 
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.dockRow}>
-            {/* 1. 114-Surah, 30-Juz & 604-Page Synced Navigator */}
-            <Pressable
-              onPress={() => jumpTeacherMushafToPage(activePage - 1)}
-              disabled={activePage <= 1}
-              hitSlop={4}
-              style={[styles.navStepBtn, activePage <= 1 && { opacity: 0.35 }]}
-              accessibilityLabel={ar ? 'الصفحة السابقة' : 'Previous Page'}
-            >
-              {isRTL ? <ChevronRight size={16} color={colors.goldBright} /> : <ChevronLeft size={16} color={colors.goldBright} />}
-            </Pressable>
-
-            <Pressable
-              onPress={() => {
-                setNavigatorTab('surahs');
-                setNavigatorOpen(true);
-              }}
-              style={styles.mushafNavBtn}
-            >
-              <BookOpen size={13} color={colors.emeraldNight} />
-              <Text style={styles.mushafNavBtnText}>
-                {ar
-                  ? `سورة ${activeSurah.nameAr} • ص ${activePage} ▾`
-                  : `${activeSurah.nameEn} • p.${activePage} ▾`}
-              </Text>
-            </Pressable>
-
-            <Pressable
-              onPress={() => {
-                setNavigatorTab('juz');
-                setNavigatorOpen(true);
-              }}
-              style={styles.juzNavBtn}
-            >
-              <Compass size={13} color={colors.goldBright} />
-              <Text style={styles.juzNavBtnText}>
-                {ar ? `الجزء ${activeJuz} ▾` : `Juz ${activeJuz} ▾`}
-              </Text>
-            </Pressable>
-
-            <Pressable
-              onPress={() => jumpTeacherMushafToPage(activePage + 1)}
-              disabled={activePage >= 604}
-              hitSlop={4}
-              style={[styles.navStepBtn, activePage >= 604 && { opacity: 0.35 }]}
-              accessibilityLabel={ar ? 'الصفحة التالية' : 'Next Page'}
-            >
-              {isRTL ? <ChevronLeft size={16} color={colors.goldBright} /> : <ChevronRight size={16} color={colors.goldBright} />}
-            </Pressable>
-
-            {/* 2. Quick Pin Mistake (auto-harvested to post-lesson evaluation!) */}
-            <Pressable
-              onPress={() => setMistakeModalOpen(true)}
-              style={[styles.veilBtn, pinnedMistakes.length > 0 && styles.veilBtnActive]}
-            >
-              <Flag size={13} color={pinnedMistakes.length > 0 ? colors.emeraldNight : colors.danger} />
-              <Text style={[styles.veilBtnText, pinnedMistakes.length > 0 && styles.veilBtnTextActive]}>
-                {ar
-                  ? `تثبيت خطأ${pinnedMistakes.length > 0 ? ` (${pinnedMistakes.length})` : ''}`
-                  : `Pin Note${pinnedMistakes.length > 0 ? ` (${pinnedMistakes.length})` : ''}`}
-              </Text>
-            </Pressable>
-
-            {/* 2b. Synced Al-Husary Muallim Qari Audio */}
-            <Pressable
-              onPress={() => {
-                const nextPlay = !qariPlaying;
-                void sendHostPatch(
-                  buildQariAudioPatch({
-                    playing: nextPlay,
-                    surah: activeSurah.number,
-                    ayah: activeAyahNumber,
-                    repeat: 2,
-                    pauseAfterEach: true,
-                  }),
-                  nextPlay
-                    ? ar
-                      ? `تشغيل المصحف المعلم (الحصري) — ${activeSurah.nameAr} آية ${activeAyahNumber} 🔊`
-                      : `Playing Al-Husary Muallim — ${activeSurah.nameEn} #${activeAyahNumber} 🔊`
-                    : ar
-                      ? 'تم إيقاف المصحف المعلم 🔇'
-                      : 'Stopped Qari audio 🔇'
-                );
-              }}
-              style={[styles.veilBtn, qariPlaying && styles.veilBtnActive]}
-            >
-              {qariPlaying ? (
-                <VolumeX size={13} color={colors.emeraldNight} />
-              ) : (
-                <Volume2 size={13} color={colors.mint} />
-              )}
-              <Text style={[styles.veilBtnText, qariPlaying && styles.veilBtnTextActive]}>
-                {qariPlaying
-                  ? ar ? 'إيقاف الحصري' : 'Stop Qari'
-                  : ar ? 'الحصري المعلم' : 'Qari Audio'}
-              </Text>
-            </Pressable>
-
-            {/* 2c. Roster, Reciter Picker & Per-Student Moderation */}
-            <Pressable
-              onPress={() => setRosterModalOpen(true)}
-              style={[styles.veilBtn, (waitingQueue.length > 0 || mutedStudentIds.length > 0) && styles.veilBtnActive]}
-            >
-              <Users
-                size={13}
-                color={waitingQueue.length > 0 || mutedStudentIds.length > 0 ? colors.emeraldNight : colors.mint}
-              />
-              <Text
-                style={[
-                  styles.veilBtnText,
-                  (waitingQueue.length > 0 || mutedStudentIds.length > 0) && styles.veilBtnTextActive,
-                ]}
-              >
-                {ar
-                  ? `الطلاب / الدور (${roster.length || waitingQueue.length})`
-                  : `Students (${roster.length || waitingQueue.length})`}
-              </Text>
-            </Pressable>
-
-            {/* 3. Close active Duaa ritual immediately */}
-            {currentRitual !== 'none' ? (
-              <Pressable
-                onPress={() =>
-                  void sendHostPatch(
-                    { tajweedLab: { ritualType: 'none' } },
-                    ar ? 'تم إغلاق نافذة الدعاء والعودة للمصحف ✅' : 'Closed prayer overlay ✅'
-                  )
-                }
-                style={styles.closeRitualBtn}
-              >
-                <X size={13} color={colors.white} />
-                <Text style={styles.closeRitualText}>{ar ? 'إغلاق الدعاء' : 'Close Prayer'}</Text>
-              </Pressable>
-            ) : null}
-
-            {/* 3b. Next Reciter in Queue (quick 1-tap when queue has waiting students) */}
-            {waitingQueue.length > 0 ? (
-              <Pressable
-                onPress={() =>
-                  void sendHostPatch(
-                    { circleQueue: { nextInQueue: true } },
-                    ar
-                      ? `بدأ دور التسميع للطالب ${waitingQueue[0].studentName} 🎙️`
-                      : `Now reciting: ${waitingQueue[0].studentName} 🎙️`
-                  )
-                }
-                style={styles.revealBtn}
-              >
-                <SkipForward size={13} color={colors.white} />
-                <Text style={styles.revealBtnText}>
-                  {ar ? `التالي: ${waitingQueue[0].studentName}` : `Next: ${waitingQueue[0].studentName}`}
-                </Text>
-              </Pressable>
-            ) : null}
-
-            {/* 4. Mic, Camera, Chat & Room Lock Governance */}
-            <Pressable
-              onPress={() => {
-                const nextMic =
-                  curMicPolicy === 'open' ? 'reciter_only' : curMicPolicy === 'reciter_only' ? 'locked' : 'open';
-                const msg =
-                  nextMic === 'reciter_only'
-                    ? ar ? 'المايك مفتوح لصاحب الدور فقط 🎙️' : 'Mic: Reciter only 🎙️'
-                    : nextMic === 'locked'
-                      ? ar ? 'تم قفل ميكروفونات جميع الطلاب 🔇' : 'All student mics muted 🔇'
-                      : ar ? 'الميكروفونات متاحة الآن' : 'Mics open for learners';
-                void sendHostPatch({ controls: { micPolicy: nextMic } }, msg);
-              }}
-              style={[styles.veilBtn, curMicPolicy !== 'open' && styles.veilBtnActive]}
-            >
-              <Text style={[styles.veilBtnText, curMicPolicy !== 'open' && styles.veilBtnTextActive]}>
-                {curMicPolicy === 'open'
-                  ? ar ? '🎙️ المايك: متاح' : '🎙️ Mic: Open'
-                  : curMicPolicy === 'reciter_only'
-                    ? ar ? '🎙️ المايك: للدور' : '🎙️ Mic: Reciter'
-                    : ar ? '🔇 المايك: مقفل' : '🔇 Mic: Locked'}
-              </Text>
-            </Pressable>
-
-            <Pressable
-              onPress={() => {
-                const nextCam =
-                  curCamPolicy === 'open' ? 'reciter_only' : curCamPolicy === 'reciter_only' ? 'locked' : 'open';
-                const msg =
-                  nextCam === 'open'
-                    ? ar ? 'الكاميرا متاحة للطالب الآن 📷' : 'Camera open for learners 📷'
-                    : nextCam === 'reciter_only'
-                      ? ar ? 'الكاميرا متاحة لصاحب الدور فقط 🎯' : 'Camera: Reciter only 🎯'
-                      : ar ? 'تم قفل كاميرات الطلاب 🔒' : 'Student cameras locked 🔒';
-                void sendHostPatch({ controls: { cameraPolicy: nextCam } }, msg);
-              }}
-              style={[styles.veilBtn, curCamPolicy === 'open' && styles.veilBtnActive]}
-            >
-              <Video size={13} color={curCamPolicy === 'open' ? colors.emeraldNight : colors.mint} />
-              <Text style={[styles.veilBtnText, curCamPolicy === 'open' && styles.veilBtnTextActive]}>
-                {curCamPolicy === 'open'
-                  ? ar ? '📷 الكاميرا: متاحة' : '📷 Cam: Open'
-                  : curCamPolicy === 'reciter_only'
-                    ? ar ? '🎯 الكاميرا: للدور' : '🎯 Cam: Reciter'
-                    : ar ? '🔒 الكاميرا: مقفلة' : '🔒 Cam: Locked'}
-              </Text>
-            </Pressable>
-
-            <Pressable
-              onPress={() => {
-                const nextChat =
-                  curChatMode === 'teacher_only' ? 'everyone' : curChatMode === 'everyone' ? 'locked' : 'teacher_only';
-                const msg =
-                  nextChat === 'everyone'
-                    ? ar ? 'شات القاعة مفتوح للجميع 💬' : 'Room chat: Everyone 💬'
-                    : nextChat === 'locked'
-                      ? ar ? 'تم إغلاق شات القاعة مؤقتاً 🔕' : 'Room chat locked 🔕'
-                      : ar ? 'شات القاعة خاص بالمعلم فقط 🛡️' : 'Room chat: Teacher only 🛡️';
-                void sendHostPatch({ controls: { chatMode: nextChat } }, msg);
-              }}
-              style={[styles.veilBtn, curChatMode === 'locked' && styles.veilBtnActive]}
-            >
-              <MessageSquare size={12} color={curChatMode === 'locked' ? colors.emeraldNight : colors.mint} />
-              <Text style={[styles.veilBtnText, curChatMode === 'locked' && styles.veilBtnTextActive]}>
-                {curChatMode === 'everyone'
-                  ? ar ? 'الشات: للجميع' : 'Chat: All'
-                  : curChatMode === 'locked'
-                    ? ar ? 'الشات: مغلق' : 'Chat: Off'
-                    : ar ? 'الشات: للمعلم' : 'Chat: Host'}
-              </Text>
-            </Pressable>
-
-            <Pressable
-              onPress={() => {
-                const nextLocked = !roomLocked;
-                void sendHostPatch(
-                  { moderation: { roomLocked: nextLocked } },
-                  nextLocked
-                    ? ar ? 'تم قفل دخول القاعة أمام الجدد 🔒' : 'Room locked 🔒'
-                    : ar ? 'تم فتح القاعة لدخول الطلاب 🔓' : 'Room unlocked 🔓'
-                );
-              }}
-              style={[styles.veilBtn, roomLocked && styles.veilBtnActive]}
-            >
-              {roomLocked ? (
-                <Lock size={12} color={colors.emeraldNight} />
-              ) : (
-                <Unlock size={12} color={colors.mint} />
-              )}
-              <Text style={[styles.veilBtnText, roomLocked && styles.veilBtnTextActive]}>
-                {roomLocked ? (ar ? 'القاعة مقفلة' : 'Locked') : ar ? 'قفل القاعة' : 'Lock Room'}
-              </Text>
-            </Pressable>
-
-            {/* 5. Hifz Veil (4 modes incl. alternating) & Student Whiteboards + Freeze */}
-            <Pressable
-              onPress={() => {
-                const nextVeil = nextHifzVeilMode(currentVeil);
-                const veilMsg =
-                  nextVeil === 'heads'
-                    ? ar ? 'تم تفعيل ستار رؤوس الآيات للطالب' : 'Ayah heads veil enabled'
-                    : nextVeil === 'alternating'
-                      ? ar ? 'تم تفعيل ستار الآيات التبادلي للطالب' : 'Alternating ayah veil enabled'
-                      : nextVeil === 'full'
-                        ? ar ? 'تم تفعيل الاختبار الغيبي الكامل للطالب' : 'Full memory veil enabled'
-                        : ar ? 'تم إظهار المصحف كاملاً' : 'Full Mushaf visible';
-                void sendHostPatch({ mushaf: { hifzVeilMode: nextVeil } }, veilMsg);
-              }}
-              style={[styles.veilBtn, currentVeil !== 'none' && styles.veilBtnActive]}
-            >
-              <Eye size={13} color={currentVeil !== 'none' ? colors.emeraldNight : colors.mint} />
-              <Text style={[styles.veilBtnText, currentVeil !== 'none' && styles.veilBtnTextActive]}>
-                {currentVeil === 'none'
-                  ? ar ? 'ستار: كامل' : 'Veil: Off'
-                  : currentVeil === 'heads'
-                    ? ar ? 'ستار: رؤوس الآيات' : 'Veil: Heads'
-                    : currentVeil === 'alternating'
-                      ? ar ? 'ستار: تبادلي' : 'Veil: Alt'
-                      : ar ? 'ستار: غيبي' : 'Veil: Full'}
-              </Text>
-            </Pressable>
-
-            <Pressable
-              onPress={() => {
-                const opening = !isMiniBoardsOpen;
-                void sendHostPatch(
-                  {
-                    whiteboard: {
-                      mode: 'miniboards',
-                      permission: opening ? 'all_miniboards' : 'teacher_only',
-                      teleport: opening,
-                    },
-                    controls: {
-                      activeStageTab: opening ? 'whiteboard' : 'mushaf',
-                      followTeacherTab: true,
-                    },
-                  },
-                  opening
-                    ? ar ? 'تم فتح ألواح الكتابة المستقلة لجميع طلاب الحلقة 🧩' : 'Opened student mini-boards 🧩'
-                    : ar ? 'عادت الشاشة للمصحف وشرح المعلم 📖' : 'Switched back to Mushaf 📖'
-                );
-              }}
-              style={[styles.veilBtn, isMiniBoardsOpen && styles.veilBtnActive]}
-            >
-              <Text style={[styles.veilBtnText, isMiniBoardsOpen && styles.veilBtnTextActive]}>
-                {isMiniBoardsOpen
-                  ? ar ? '🧩 إغلاق الألواح' : '🧩 Close Boards'
-                  : ar ? '🎨 ألواح الطلاب' : '🎨 Student Boards'}
-              </Text>
-            </Pressable>
-
-            {isMiniBoardsOpen ? (
-              <Pressable
-                onPress={() => {
-                  const nextFrozen = !boardsFrozen;
-                  void sendHostPatch(
-                    { whiteboard: { boardsFrozen: nextFrozen } },
-                    nextFrozen
-                      ? ar ? 'تم تجميد ألواح الطلاب للمراجعة ❄️' : 'Student boards frozen ❄️'
-                      : ar ? 'تم فك تجميد ألواح الطلاب ✏️' : 'Student boards unfrozen ✏️'
-                  );
-                }}
-                style={[styles.veilBtn, boardsFrozen && styles.veilBtnActive]}
-              >
-                <Snowflake size={12} color={boardsFrozen ? colors.emeraldNight : colors.mint} />
-                <Text style={[styles.veilBtnText, boardsFrozen && styles.veilBtnTextActive]}>
-                  {boardsFrozen ? (ar ? 'الألواح مجمدة' : 'Frozen') : (ar ? 'تجميد الألواح' : 'Freeze')}
-                </Text>
-              </Pressable>
-            ) : null}
-
-            {/* 5b. Tajweed Lab Tools (Metronome, Makharij, Qaida, Sajdah) */}
+          <View style={[styles.dockGroupTabs, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
             {(
               [
-                { key: 'metronome', ar: '⏱ المترونوم', en: '⏱ Metronome' },
-                { key: 'makharij', ar: '🗣️ المخارج', en: '🗣️ Makharij' },
-                { key: 'qaida', ar: '🔤 القاعدة', en: '🔤 Qaida' },
+                { key: 'recitation', ar: '📖 التلاوة والمصحف', en: '📖 Recitation' },
+                { key: 'manage', ar: '👥 الأدوار والإدارة', en: '👥 Manage' },
+                { key: 'motivate', ar: '✨ التحفيز والتحدي', en: '✨ Motivate' },
               ] as const
-            ).map((tool) => {
-              const active = currentTajweedModal === tool.key;
+            ).map((grp) => {
+              const active = dockGroup === grp.key;
               return (
                 <Pressable
-                  key={tool.key}
-                  onPress={() => {
-                    const nextModal = active ? 'none' : tool.key;
-                    void sendHostPatch(
-                      {
-                        tajweedLab: {
-                          activeModal: nextModal,
-                          ...(tool.key === 'metronome'
-                            ? { metronome: { active: !active, counts: 4, tempo: 'tadweer' } }
-                            : {}),
-                        },
-                      },
-                      active
-                        ? ar ? `تم إغلاق ${tool.ar}` : `Closed ${tool.en}`
-                        : ar ? `تم فتح ${tool.ar} للطلاب` : `Opened ${tool.en}`
-                    );
-                  }}
-                  style={[styles.badgeBtn, active && styles.veilBtnActive]}
+                  key={grp.key}
+                  onPress={() => setDockGroup(grp.key)}
+                  style={[styles.dockGroupTab, active && styles.dockGroupTabActive]}
                 >
-                  <Text style={[styles.badgeBtnText, active && styles.veilBtnTextActive]}>
-                    {ar ? tool.ar : tool.en}
+                  <Text style={[styles.dockGroupTabText, active && styles.dockGroupTabTextActive]}>
+                    {ar ? grp.ar : grp.en}
                   </Text>
                 </Pressable>
               );
             })}
+          </View>
 
-            {/* 6. Encouragement Badges & Duaa Rituals */}
-            <Pressable
-              onPress={() =>
-                void sendHostPatch(
-                  { reaction: { badgeKey: 'mashallah', label: 'ما شاء الله تبارك الله!', emoji: '🌟', starsDelta: 2 } },
-                  ar ? 'أُرسل وسام: ما شاء الله 🌟' : 'Sent badge: Mashallah 🌟'
-                )
-              }
-              style={styles.badgeBtn}
-            >
-              <Text style={styles.badgeBtnText}>{ar ? '🌟 ما شاء الله' : '🌟 Mashallah'}</Text>
-            </Pressable>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.dockRow}>
+            {dockGroup === 'recitation' ? (
+              <>
+                <Pressable
+                  onPress={() => jumpTeacherMushafToPage(activePage - 1)}
+                  disabled={activePage <= 1}
+                  hitSlop={4}
+                  style={[styles.navStepBtn, activePage <= 1 && { opacity: 0.35 }]}
+                  accessibilityLabel={ar ? 'الصفحة السابقة' : 'Previous Page'}
+                >
+                  {isRTL ? <ChevronRight size={16} color={colors.goldBright} /> : <ChevronLeft size={16} color={colors.goldBright} />}
+                </Pressable>
 
-            <Pressable
-              onPress={() =>
-                void sendHostPatch(
-                  { reaction: { badgeKey: 'tajweed', label: 'تجويد متقن ومخارج صافية', emoji: '🎙️', starsDelta: 2 } },
-                  ar ? 'أُرسل وسام: تجويد متقن 🎙️' : 'Sent badge: Great Tajweed 🎙️'
-                )
-              }
-              style={styles.badgeBtn}
-            >
-              <Text style={styles.badgeBtnText}>{ar ? '🎙️ تجويد متقن' : '🎙️ Great Tajweed'}</Text>
-            </Pressable>
+                <Pressable
+                  onPress={() => {
+                    setNavigatorTab('surahs');
+                    setNavigatorOpen(true);
+                  }}
+                  style={styles.mushafNavBtn}
+                >
+                  <BookOpen size={13} color={colors.emeraldNight} />
+                  <Text style={styles.mushafNavBtnText}>
+                    {ar
+                      ? `سورة ${activeSurah.nameAr} • ص ${activePage} ▾`
+                      : `${activeSurah.nameEn} • p.${activePage} ▾`}
+                  </Text>
+                </Pressable>
 
-            <Pressable
-              onPress={() =>
-                void sendHostPatch(
-                  { tajweedLab: { ritualType: currentRitual === 'opening' ? 'none' : 'opening' } },
-                  currentRitual === 'opening'
-                    ? ar ? 'تم إغلاق دعاء الافتتاح' : 'Closed opening prayer'
-                    : ar ? 'تم فتح دعاء بداية الحصة 🤲' : 'Opened session prayer 🤲'
-                )
-              }
-              style={[styles.badgeBtn, currentRitual === 'opening' && styles.veilBtnActive]}
-            >
-              <Text style={[styles.badgeBtnText, currentRitual === 'opening' && styles.veilBtnTextActive]}>
-                {currentRitual === 'opening'
-                  ? ar ? '✕ إغلاق الافتتاح' : '✕ Close Opening'
-                  : ar ? '🤲 دعاء الافتتاح' : '🤲 Opening Duaa'}
-              </Text>
-            </Pressable>
+                <Pressable
+                  onPress={() => {
+                    setNavigatorTab('juz');
+                    setNavigatorOpen(true);
+                  }}
+                  style={styles.juzNavBtn}
+                >
+                  <Compass size={13} color={colors.goldBright} />
+                  <Text style={styles.juzNavBtnText}>
+                    {ar ? `الجزء ${activeJuz} ▾` : `Juz ${activeJuz} ▾`}
+                  </Text>
+                </Pressable>
 
-            <Pressable
-              onPress={() =>
-                void sendHostPatch(
-                  { tajweedLab: { ritualType: currentRitual === 'closing' ? 'none' : 'closing' } },
-                  currentRitual === 'closing'
-                    ? ar ? 'تم إغلاق دعاء الختام' : 'Closed closing prayer'
-                    : ar ? 'تم فتح حصاد ودعاء الختام 📜' : 'Opened closing prayer 📜'
-                )
-              }
-              style={[styles.badgeBtn, currentRitual === 'closing' && styles.veilBtnActive]}
-            >
-              <Text style={[styles.badgeBtnText, currentRitual === 'closing' && styles.veilBtnTextActive]}>
-                {currentRitual === 'closing'
-                  ? ar ? '✕ إغلاق الختام' : '✕ Close Closing'
-                  : ar ? '📜 دعاء الختام' : '📜 Closing Duaa'}
-              </Text>
-            </Pressable>
+                <Pressable
+                  onPress={() => jumpTeacherMushafToPage(activePage + 1)}
+                  disabled={activePage >= 604}
+                  hitSlop={4}
+                  style={[styles.navStepBtn, activePage >= 604 && { opacity: 0.35 }]}
+                  accessibilityLabel={ar ? 'الصفحة التالية' : 'Next Page'}
+                >
+                  {isRTL ? <ChevronLeft size={16} color={colors.goldBright} /> : <ChevronRight size={16} color={colors.goldBright} />}
+                </Pressable>
 
-            <Pressable
-              onPress={() =>
-                void sendHostPatch(
-                  { tajweedLab: { ritualType: currentRitual === 'sajdah' ? 'none' : 'sajdah' } },
-                  currentRitual === 'sajdah'
-                    ? ar ? 'تم إغلاق سجدة التلاوة' : 'Closed Sajdah card'
-                    : ar ? 'تم فتح دعاء سجدة التلاوة 🕌' : 'Opened Sajdah prayer 🕌'
-                )
-              }
-              style={[styles.badgeBtn, currentRitual === 'sajdah' && styles.veilBtnActive]}
-            >
-              <Text style={[styles.badgeBtnText, currentRitual === 'sajdah' && styles.veilBtnTextActive]}>
-                {currentRitual === 'sajdah'
-                  ? ar ? '✕ إغلاق السجود' : '✕ Close Sajdah'
-                  : ar ? '🕌 سجدة التلاوة' : '🕌 Sajdah'}
-              </Text>
-            </Pressable>
+                <Pressable
+                  onPress={() => setMistakeModalOpen(true)}
+                  style={[styles.veilBtn, pinnedMistakes.length > 0 && styles.veilBtnActive]}
+                >
+                  <Flag size={13} color={pinnedMistakes.length > 0 ? colors.emeraldNight : colors.danger} />
+                  <Text style={[styles.veilBtnText, pinnedMistakes.length > 0 && styles.veilBtnTextActive]}>
+                    {ar
+                      ? `تثبيت خطأ${pinnedMistakes.length > 0 ? ` (${pinnedMistakes.length})` : ''}`
+                      : `Pin Note${pinnedMistakes.length > 0 ? ` (${pinnedMistakes.length})` : ''}`}
+                  </Text>
+                </Pressable>
 
-            {activeGameStatus === 'active' ? (
-              <Pressable
-                onPress={() =>
-                  void sendHostPatch(
-                    { activeGame: { status: 'revealed' } },
-                    ar ? 'تم كشف الإجابة الصحيحة للطلاب ✅' : 'Revealed correct answer ✅'
-                  )
-                }
-                style={styles.revealBtn}
-              >
-                <Text style={styles.revealBtnText}>
-                  {ar
-                    ? `✅ كشف الإجابة (${roomState.activeGame?.submissions?.length || 0})`
-                    : `✅ Reveal (${roomState.activeGame?.submissions?.length || 0})`}
-                </Text>
-              </Pressable>
-            ) : (
-              QUICK_MOBILE_CHALLENGES.map((ch) => {
-                const label = ar ? ch.labelAr : ch.labelEn;
-                return (
+                <Pressable
+                  onPress={() => {
+                    const nextPlay = !qariPlaying;
+                    void sendHostPatch(
+                      buildQariAudioPatch({
+                        playing: nextPlay,
+                        surah: activeSurah.number,
+                        ayah: activeAyahNumber,
+                        repeat: 2,
+                        pauseAfterEach: true,
+                      }),
+                      nextPlay
+                        ? ar
+                          ? `تشغيل المصحف المعلم (الحصري) — ${activeSurah.nameAr} آية ${activeAyahNumber} 🔊`
+                          : `Playing Al-Husary Muallim — ${activeSurah.nameEn} #${activeAyahNumber} 🔊`
+                        : ar
+                          ? 'تم إيقاف المصحف المعلم 🔇'
+                          : 'Stopped Qari audio 🔇'
+                    );
+                  }}
+                  style={[styles.veilBtn, qariPlaying && styles.veilBtnActive]}
+                >
+                  {qariPlaying ? (
+                    <VolumeX size={13} color={colors.emeraldNight} />
+                  ) : (
+                    <Volume2 size={13} color={colors.mint} />
+                  )}
+                  <Text style={[styles.veilBtnText, qariPlaying && styles.veilBtnTextActive]}>
+                    {qariPlaying
+                      ? ar ? 'إيقاف الحصري' : 'Stop Qari'
+                      : ar ? 'الحصري المعلم' : 'Qari Audio'}
+                  </Text>
+                </Pressable>
+
+                <Pressable
+                  onPress={() => {
+                    const nextVeil = nextHifzVeilMode(currentVeil);
+                    const veilMsg =
+                      nextVeil === 'heads'
+                        ? ar ? 'تم تفعيل ستار رؤوس الآيات للطالب' : 'Ayah heads veil enabled'
+                        : nextVeil === 'alternating'
+                          ? ar ? 'تم تفعيل ستار الآيات التبادلي للطالب' : 'Alternating ayah veil enabled'
+                          : nextVeil === 'full'
+                            ? ar ? 'تم تفعيل الاختبار الغيبي الكامل للطالب' : 'Full memory veil enabled'
+                            : ar ? 'تم إظهار المصحف كاملاً' : 'Full Mushaf visible';
+                    void sendHostPatch({ mushaf: { hifzVeilMode: nextVeil } }, veilMsg);
+                  }}
+                  style={[styles.veilBtn, currentVeil !== 'none' && styles.veilBtnActive]}
+                >
+                  <Eye size={13} color={currentVeil !== 'none' ? colors.emeraldNight : colors.mint} />
+                  <Text style={[styles.veilBtnText, currentVeil !== 'none' && styles.veilBtnTextActive]}>
+                    {currentVeil === 'none'
+                      ? ar ? 'ستار: كامل' : 'Veil: Off'
+                      : currentVeil === 'heads'
+                        ? ar ? 'ستار: رؤوس الآيات' : 'Veil: Heads'
+                        : currentVeil === 'alternating'
+                          ? ar ? 'ستار: تبادلي' : 'Veil: Alt'
+                          : ar ? 'ستار: غيبي' : 'Veil: Full'}
+                  </Text>
+                </Pressable>
+              </>
+            ) : dockGroup === 'manage' ? (
+              <>
+                <Pressable
+                  onPress={() => setRosterModalOpen(true)}
+                  style={[styles.veilBtn, (waitingQueue.length > 0 || mutedStudentIds.length > 0) && styles.veilBtnActive]}
+                >
+                  <Users
+                    size={13}
+                    color={waitingQueue.length > 0 || mutedStudentIds.length > 0 ? colors.emeraldNight : colors.mint}
+                  />
+                  <Text
+                    style={[
+                      styles.veilBtnText,
+                      (waitingQueue.length > 0 || mutedStudentIds.length > 0) && styles.veilBtnTextActive,
+                    ]}
+                  >
+                    {ar
+                      ? `الطلاب / الدور (${roster.length || waitingQueue.length})`
+                      : `Students (${roster.length || waitingQueue.length})`}
+                  </Text>
+                </Pressable>
+
+                {waitingQueue.length > 0 ? (
                   <Pressable
-                    key={ch.mode}
                     onPress={() =>
                       void sendHostPatch(
-                        {
-                          activeGame: {
-                            roundId: `mob_${ch.mode}_${Date.now()}`,
-                            status: 'active',
-                            mode: ch.mode,
-                            label: ch.labelAr,
-                            surahName: ch.surahName,
-                            ayahNumber: ch.ayahNumber,
-                            prompt: ch.prompt,
-                            options: ch.options,
-                            correctAnswer: ch.correctAnswer,
-                            explanation: ch.explanation,
-                            durationSec: 25,
-                          },
-                        },
-                        ar ? `انطلق تحدي: ${label}` : `Started challenge: ${label}`
+                        { circleQueue: { nextInQueue: true } },
+                        ar
+                          ? `بدأ دور التسميع للطالب ${waitingQueue[0].studentName} 🎙️`
+                          : `Now reciting: ${waitingQueue[0].studentName} 🎙️`
                       )
                     }
-                    style={styles.gameBtn}
+                    style={styles.revealBtn}
                   >
-                    <Gamepad2 size={13} color={colors.goldBright} />
-                    <Text style={styles.gameBtnText}>{label}</Text>
+                    <SkipForward size={13} color={colors.white} />
+                    <Text style={styles.revealBtnText}>
+                      {ar ? `التالي: ${waitingQueue[0].studentName}` : `Next: ${waitingQueue[0].studentName}`}
+                    </Text>
                   </Pressable>
-                );
-              })
+                ) : null}
+
+                <Pressable
+                  onPress={() => {
+                    const nextMic =
+                      curMicPolicy === 'open' ? 'reciter_only' : curMicPolicy === 'reciter_only' ? 'locked' : 'open';
+                    const msg =
+                      nextMic === 'reciter_only'
+                        ? ar ? 'المايك مفتوح لصاحب الدور فقط 🎙️' : 'Mic: Reciter only 🎙️'
+                        : nextMic === 'locked'
+                          ? ar ? 'تم قفل ميكروفونات جميع الطلاب 🔇' : 'All student mics muted 🔇'
+                          : ar ? 'الميكروفونات متاحة الآن' : 'Mics open for learners';
+                    void sendHostPatch({ controls: { micPolicy: nextMic } }, msg);
+                  }}
+                  style={[styles.veilBtn, curMicPolicy !== 'open' && styles.veilBtnActive]}
+                >
+                  <Text style={[styles.veilBtnText, curMicPolicy !== 'open' && styles.veilBtnTextActive]}>
+                    {curMicPolicy === 'open'
+                      ? ar ? '🎙️ المايك: متاح' : '🎙️ Mic: Open'
+                      : curMicPolicy === 'reciter_only'
+                        ? ar ? '🎙️ المايك: للدور' : '🎙️ Mic: Reciter'
+                        : ar ? '🔇 المايك: مقفل' : '🔇 Mic: Locked'}
+                  </Text>
+                </Pressable>
+
+                <Pressable
+                  onPress={() => {
+                    const nextCam =
+                      curCamPolicy === 'open' ? 'reciter_only' : curCamPolicy === 'reciter_only' ? 'locked' : 'open';
+                    const msg =
+                      nextCam === 'open'
+                        ? ar ? 'الكاميرا متاحة للطالب الآن 📷' : 'Camera open for learners 📷'
+                        : nextCam === 'reciter_only'
+                          ? ar ? 'الكاميرا متاحة لصاحب الدور فقط 🎯' : 'Camera: Reciter only 🎯'
+                          : ar ? 'تم قفل كاميرات الطلاب 🔒' : 'Student cameras locked 🔒';
+                    void sendHostPatch({ controls: { cameraPolicy: nextCam } }, msg);
+                  }}
+                  style={[styles.veilBtn, curCamPolicy === 'open' && styles.veilBtnActive]}
+                >
+                  <Video size={13} color={curCamPolicy === 'open' ? colors.emeraldNight : colors.mint} />
+                  <Text style={[styles.veilBtnText, curCamPolicy === 'open' && styles.veilBtnTextActive]}>
+                    {curCamPolicy === 'open'
+                      ? ar ? '📷 الكاميرا: متاحة' : '📷 Cam: Open'
+                      : curCamPolicy === 'reciter_only'
+                        ? ar ? '🎯 الكاميرا: للدور' : '🎯 Cam: Reciter'
+                        : ar ? '🔒 الكاميرا: مقفلة' : '🔒 Cam: Locked'}
+                  </Text>
+                </Pressable>
+
+                <Pressable
+                  onPress={() => {
+                    const nextChat =
+                      curChatMode === 'teacher_only' ? 'everyone' : curChatMode === 'everyone' ? 'locked' : 'teacher_only';
+                    const msg =
+                      nextChat === 'everyone'
+                        ? ar ? 'شات القاعة مفتوح للجميع 💬' : 'Room chat: Everyone 💬'
+                        : nextChat === 'locked'
+                          ? ar ? 'تم إغلاق شات القاعة مؤقتاً 🔕' : 'Room chat locked 🔕'
+                          : ar ? 'شات القاعة خاص بالمعلم فقط 🛡️' : 'Room chat: Teacher only 🛡️';
+                    void sendHostPatch({ controls: { chatMode: nextChat } }, msg);
+                  }}
+                  style={[styles.veilBtn, curChatMode === 'locked' && styles.veilBtnActive]}
+                >
+                  <MessageSquare size={12} color={curChatMode === 'locked' ? colors.emeraldNight : colors.mint} />
+                  <Text style={[styles.veilBtnText, curChatMode === 'locked' && styles.veilBtnTextActive]}>
+                    {curChatMode === 'everyone'
+                      ? ar ? 'الشات: للجميع' : 'Chat: All'
+                      : curChatMode === 'locked'
+                        ? ar ? 'الشات: مغلق' : 'Chat: Off'
+                        : ar ? 'الشات: للمعلم' : 'Chat: Host'}
+                  </Text>
+                </Pressable>
+
+                <Pressable
+                  onPress={() => {
+                    const nextLocked = !roomLocked;
+                    void sendHostPatch(
+                      { moderation: { roomLocked: nextLocked } },
+                      nextLocked
+                        ? ar ? 'تم قفل دخول القاعة أمام الجدد 🔒' : 'Room locked 🔒'
+                        : ar ? 'تم فتح القاعة لدخول الطلاب 🔓' : 'Room unlocked 🔓'
+                    );
+                  }}
+                  style={[styles.veilBtn, roomLocked && styles.veilBtnActive]}
+                >
+                  {roomLocked ? (
+                    <Lock size={12} color={colors.emeraldNight} />
+                  ) : (
+                    <Unlock size={12} color={colors.mint} />
+                  )}
+                  <Text style={[styles.veilBtnText, roomLocked && styles.veilBtnTextActive]}>
+                    {roomLocked ? (ar ? 'القاعة مقفلة' : 'Locked') : ar ? 'قفل القاعة' : 'Lock Room'}
+                  </Text>
+                </Pressable>
+
+                <Pressable
+                  onPress={() => {
+                    const opening = !isMiniBoardsOpen;
+                    void sendHostPatch(
+                      {
+                        whiteboard: {
+                          mode: 'miniboards',
+                          permission: opening ? 'all_miniboards' : 'teacher_only',
+                          teleport: opening,
+                        },
+                        controls: {
+                          activeStageTab: opening ? 'whiteboard' : 'mushaf',
+                          followTeacherTab: true,
+                        },
+                      },
+                      opening
+                        ? ar ? 'تم فتح ألواح الكتابة المستقلة لجميع طلاب الحلقة 🧩' : 'Opened student mini-boards 🧩'
+                        : ar ? 'عادت الشاشة للمصحف وشرح المعلم 📖' : 'Switched back to Mushaf 📖'
+                    );
+                  }}
+                  style={[styles.veilBtn, isMiniBoardsOpen && styles.veilBtnActive]}
+                >
+                  <Text style={[styles.veilBtnText, isMiniBoardsOpen && styles.veilBtnTextActive]}>
+                    {isMiniBoardsOpen
+                      ? ar ? '🧩 إغلاق الألواح' : '🧩 Close Boards'
+                      : ar ? '🎨 ألواح الطلاب' : '🎨 Student Boards'}
+                  </Text>
+                </Pressable>
+
+                {isMiniBoardsOpen ? (
+                  <Pressable
+                    onPress={() => {
+                      const nextFrozen = !boardsFrozen;
+                      void sendHostPatch(
+                        { whiteboard: { boardsFrozen: nextFrozen } },
+                        nextFrozen
+                          ? ar ? 'تم تجميد ألواح الطلاب للمراجعة ❄️' : 'Student boards frozen ❄️'
+                          : ar ? 'تم فك تجميد ألواح الطلاب ✏️' : 'Student boards unfrozen ✏️'
+                      );
+                    }}
+                    style={[styles.veilBtn, boardsFrozen && styles.veilBtnActive]}
+                  >
+                    <Snowflake size={12} color={boardsFrozen ? colors.emeraldNight : colors.mint} />
+                    <Text style={[styles.veilBtnText, boardsFrozen && styles.veilBtnTextActive]}>
+                      {boardsFrozen ? (ar ? 'الألواح مجمدة' : 'Frozen') : (ar ? 'تجميد الألواح' : 'Freeze')}
+                    </Text>
+                  </Pressable>
+                ) : null}
+              </>
+            ) : (
+              <>
+                {currentRitual !== 'none' ? (
+                  <Pressable
+                    onPress={() =>
+                      void sendHostPatch(
+                        { tajweedLab: { ritualType: 'none' } },
+                        ar ? 'تم إغلاق نافذة الدعاء والعودة للمصحف ✅' : 'Closed prayer overlay ✅'
+                      )
+                    }
+                    style={styles.closeRitualBtn}
+                  >
+                    <X size={13} color={colors.white} />
+                    <Text style={styles.closeRitualText}>{ar ? 'إغلاق الدعاء' : 'Close Prayer'}</Text>
+                  </Pressable>
+                ) : null}
+
+                {(
+                  [
+                    { key: 'metronome', ar: '⏱ المترونوم', en: '⏱ Metronome' },
+                    { key: 'makharij', ar: '🗣️ المخارج', en: '🗣️ Makharij' },
+                    { key: 'qaida', ar: '🔤 القاعدة', en: '🔤 Qaida' },
+                  ] as const
+                ).map((tool) => {
+                  const active = currentTajweedModal === tool.key;
+                  return (
+                    <Pressable
+                      key={tool.key}
+                      onPress={() => {
+                        const nextModal = active ? 'none' : tool.key;
+                        void sendHostPatch(
+                          {
+                            tajweedLab: {
+                              activeModal: nextModal,
+                              ...(tool.key === 'metronome'
+                                ? { metronome: { active: !active, counts: 4, tempo: 'tadweer' } }
+                                : {}),
+                            },
+                          },
+                          active
+                            ? ar ? `تم إغلاق ${tool.ar}` : `Closed ${tool.en}`
+                            : ar ? `تم فتح ${tool.ar} للطلاب` : `Opened ${tool.en}`
+                        );
+                      }}
+                      style={[styles.badgeBtn, active && styles.veilBtnActive]}
+                    >
+                      <Text style={[styles.badgeBtnText, active && styles.veilBtnTextActive]}>
+                        {ar ? tool.ar : tool.en}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+
+                <Pressable
+                  onPress={() =>
+                    void sendHostPatch(
+                      { reaction: { badgeKey: 'mashallah', label: 'ما شاء الله تبارك الله!', emoji: '🌟', starsDelta: 2 } },
+                      ar ? 'أُرسل وسام: ما شاء الله 🌟' : 'Sent badge: Mashallah 🌟'
+                    )
+                  }
+                  style={styles.badgeBtn}
+                >
+                  <Text style={styles.badgeBtnText}>{ar ? '🌟 ما شاء الله' : '🌟 Mashallah'}</Text>
+                </Pressable>
+
+                <Pressable
+                  onPress={() =>
+                    void sendHostPatch(
+                      { reaction: { badgeKey: 'tajweed', label: 'تجويد متقن ومخارج صافية', emoji: '🎙️', starsDelta: 2 } },
+                      ar ? 'أُرسل وسام: تجويد متقن 🎙️' : 'Sent badge: Great Tajweed 🎙️'
+                    )
+                  }
+                  style={styles.badgeBtn}
+                >
+                  <Text style={styles.badgeBtnText}>{ar ? '🎙️ تجويد متقن' : '🎙️ Great Tajweed'}</Text>
+                </Pressable>
+
+                <Pressable
+                  onPress={() =>
+                    void sendHostPatch(
+                      { tajweedLab: { ritualType: currentRitual === 'opening' ? 'none' : 'opening' } },
+                      currentRitual === 'opening'
+                        ? ar ? 'تم إغلاق دعاء الافتتاح' : 'Closed opening prayer'
+                        : ar ? 'تم فتح دعاء بداية الحصة 🤲' : 'Opened session prayer 🤲'
+                    )
+                  }
+                  style={[styles.badgeBtn, currentRitual === 'opening' && styles.veilBtnActive]}
+                >
+                  <Text style={[styles.badgeBtnText, currentRitual === 'opening' && styles.veilBtnTextActive]}>
+                    {currentRitual === 'opening'
+                      ? ar ? '✕ إغلاق الافتتاح' : '✕ Close Opening'
+                      : ar ? '🤲 دعاء الافتتاح' : '🤲 Opening Duaa'}
+                  </Text>
+                </Pressable>
+
+                <Pressable
+                  onPress={() =>
+                    void sendHostPatch(
+                      { tajweedLab: { ritualType: currentRitual === 'closing' ? 'none' : 'closing' } },
+                      currentRitual === 'closing'
+                        ? ar ? 'تم إغلاق دعاء الختام' : 'Closed closing prayer'
+                        : ar ? 'تم فتح حصاد ودعاء الختام 📜' : 'Opened closing prayer 📜'
+                    )
+                  }
+                  style={[styles.badgeBtn, currentRitual === 'closing' && styles.veilBtnActive]}
+                >
+                  <Text style={[styles.badgeBtnText, currentRitual === 'closing' && styles.veilBtnTextActive]}>
+                    {currentRitual === 'closing'
+                      ? ar ? '✕ إغلاق الختام' : '✕ Close Closing'
+                      : ar ? '📜 دعاء الختام' : '📜 Closing Duaa'}
+                  </Text>
+                </Pressable>
+
+                <Pressable
+                  onPress={() =>
+                    void sendHostPatch(
+                      { tajweedLab: { ritualType: currentRitual === 'sajdah' ? 'none' : 'sajdah' } },
+                      currentRitual === 'sajdah'
+                        ? ar ? 'تم إغلاق سجدة التلاوة' : 'Closed Sajdah card'
+                        : ar ? 'تم فتح دعاء سجدة التلاوة 🕌' : 'Opened Sajdah prayer 🕌'
+                    )
+                  }
+                  style={[styles.badgeBtn, currentRitual === 'sajdah' && styles.veilBtnActive]}
+                >
+                  <Text style={[styles.badgeBtnText, currentRitual === 'sajdah' && styles.veilBtnTextActive]}>
+                    {currentRitual === 'sajdah'
+                      ? ar ? '✕ إغلاق السجود' : '✕ Close Sajdah'
+                      : ar ? '🕌 سجدة التلاوة' : '🕌 Sajdah'}
+                  </Text>
+                </Pressable>
+
+                {activeGameStatus === 'active' ? (
+                  <Pressable
+                    onPress={() =>
+                      void sendHostPatch(
+                        { activeGame: { status: 'revealed' } },
+                        ar ? 'تم كشف الإجابة الصحيحة للطلاب ✅' : 'Revealed correct answer ✅'
+                      )
+                    }
+                    style={styles.revealBtn}
+                  >
+                    <Text style={styles.revealBtnText}>
+                      {ar
+                        ? `✅ كشف الإجابة (${roomState.activeGame?.submissions?.length || 0})`
+                        : `✅ Reveal (${roomState.activeGame?.submissions?.length || 0})`}
+                    </Text>
+                  </Pressable>
+                ) : (
+                  QUICK_MOBILE_CHALLENGES.map((ch) => {
+                    const label = ar ? ch.labelAr : ch.labelEn;
+                    return (
+                      <Pressable
+                        key={ch.mode}
+                        onPress={() =>
+                          void sendHostPatch(
+                            {
+                              activeGame: {
+                                roundId: `mob_${ch.mode}_${Date.now()}`,
+                                status: 'active',
+                                mode: ch.mode,
+                                label: ch.labelAr,
+                                surahName: ch.surahName,
+                                ayahNumber: ch.ayahNumber,
+                                prompt: ch.prompt,
+                                options: ch.options,
+                                correctAnswer: ch.correctAnswer,
+                                explanation: ch.explanation,
+                                durationSec: 25,
+                              },
+                            },
+                            ar ? `انطلق تحدي: ${label}` : `Started challenge: ${label}`
+                          )
+                        }
+                        style={styles.gameBtn}
+                      >
+                        <Gamepad2 size={13} color={colors.goldBright} />
+                        <Text style={styles.gameBtnText}>{label}</Text>
+                      </Pressable>
+                    );
+                  })
+                )}
+              </>
             )}
           </ScrollView>
         </View>
@@ -1655,9 +1677,39 @@ const styles = StyleSheet.create({
   listenerChipText: { color: colors.emeraldDeep, fontSize: 11, fontFamily: fonts.bold },
   quickDock: {
     backgroundColor: colors.emeraldNight,
-    paddingVertical: 7,
+    paddingVertical: 6,
     borderBottomWidth: 1,
     borderBottomColor: 'rgba(212, 175, 107, 0.2)',
+    gap: 6,
+  },
+  dockGroupTabs: {
+    paddingHorizontal: spacing.sm,
+    gap: 6,
+    alignItems: 'center',
+  },
+  dockGroupTab: {
+    flex: 1,
+    minHeight: 30,
+    borderRadius: radius.pill,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.16)',
+    backgroundColor: 'rgba(255,255,255,0.06)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 8,
+  },
+  dockGroupTabActive: {
+    backgroundColor: colors.goldBright,
+    borderColor: colors.goldBright,
+  },
+  dockGroupTabText: {
+    color: colors.mint,
+    fontSize: 11,
+    fontFamily: fonts.bold,
+  },
+  dockGroupTabTextActive: {
+    color: colors.emeraldNight,
+    fontFamily: fonts.extraBold,
   },
   feedbackToast: {
     color: colors.goldBright,

@@ -117,15 +117,15 @@ export default function LiveQuranGameArena({
     <div className="w-full h-full flex flex-col gap-4 overflow-y-auto p-3 md:p-5 text-[var(--wn-text-primary)]" dir={resolvedDir}>
       {/* Arena header & star counter */}
       <div className="rounded-2xl border border-[var(--wn-border)] bg-[var(--wn-surface)] p-4 flex flex-wrap items-center justify-between gap-3 shadow-sm">
-        <div className="flex items-center gap-3">
-          <div className="w-11 h-11 rounded-xl bg-[var(--wn-gold-soft)] text-[var(--wn-badge-gold-text)] flex items-center justify-center text-xl font-bold">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-9 h-9 sm:w-11 sm:h-11 rounded-xl bg-[var(--wn-gold-soft)] text-[var(--wn-badge-gold-text)] flex items-center justify-center text-lg sm:text-xl font-bold shrink-0">
             🎮
           </div>
-          <div>
-            <h3 className="font-bold text-base text-[var(--wn-heading)]">
+          <div className="min-w-0">
+            <h3 className="font-bold text-sm sm:text-base text-[var(--wn-heading)] truncate">
               {g.title || t.live?.room?.gamesTab || 'Live Quran Challenge Arena'}
             </h3>
-            <p className="text-xs text-[var(--wn-text-secondary)]">
+            <p className="hidden sm:block text-xs text-[var(--wn-text-secondary)]">
               {g.subtitle || 'Music-free interactive challenges to reinforce Hifz, Tajweed, and Mutashabihat'}
             </p>
           </div>
@@ -151,12 +151,12 @@ export default function LiveQuranGameArena({
 
       {/* Host launcher when idle */}
       {status === 'idle' && isTeacher && (
-        <div className="rounded-2xl border border-[var(--wn-border)] bg-[var(--wn-surface)] p-4 md:p-5 space-y-5 shadow-sm">
+        <div className="rounded-2xl border border-[var(--wn-border)] bg-[var(--wn-surface)] p-3 sm:p-5 space-y-3 sm:space-y-5 shadow-sm">
           {currentPageData?.verses?.length > 0 && (
-            <div className="p-4 rounded-2xl bg-[var(--wn-emerald-soft)] border border-[var(--wn-border-mint)] flex flex-wrap items-center justify-between gap-3">
-              <div className="space-y-1">
+            <div className="p-3 sm:p-4 rounded-2xl bg-[var(--wn-emerald-soft)] border border-[var(--wn-border-mint)] flex flex-wrap items-center justify-between gap-2.5">
+              <div className="space-y-0.5">
                 <div className="inline-flex items-center gap-1.5 text-xs font-bold text-[var(--wn-badge-emerald-text)]">
-                  <Zap size={15} aria-hidden="true" />
+                  <Zap size={14} aria-hidden="true" />
                   <span>
                     {fmtTpl(
                       g.pageGeneratorTitle || 'Instant smart challenge from open Mushaf page ({surah})!',
@@ -164,7 +164,7 @@ export default function LiveQuranGameArena({
                     )}
                   </span>
                 </div>
-                <p className="text-xs text-[var(--wn-text-secondary)]">
+                <p className="hidden sm:block text-xs text-[var(--wn-text-secondary)]">
                   {g.pageGeneratorDesc || 'Quiz learners directly on the verses currently open before you:'}
                 </p>
               </div>
@@ -243,27 +243,22 @@ export default function LiveQuranGameArena({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 sm:gap-3">
             {CLASSROOM_GAME_MODES.map((m) => {
               const modeLabel = g.modes?.[m.id]?.label || m.labelEn;
               const modeDesc = g.modes?.[m.id]?.desc || m.labelEn;
               return (
-                <div
+                <article
                   key={m.id}
                   onClick={() => setSelectedMode(m.id)}
-                  role="button"
-                  tabIndex={0}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') setSelectedMode(m.id);
-                  }}
-                  className={`p-4 rounded-2xl border text-start transition flex flex-col justify-between gap-3 cursor-pointer ${
+                  className={`p-3 sm:p-4 rounded-2xl border text-start transition flex flex-col justify-between gap-2.5 ${
                     selectedMode === m.id
                       ? 'border-[var(--wn-emerald)] bg-[var(--wn-emerald-soft)]'
                       : 'border-[var(--wn-border)] bg-[var(--wn-surface-soft)]'
                   }`}
                 >
                   <div className="space-y-1">
-                    <div className="text-lg font-bold text-[var(--wn-heading)] flex items-center gap-2">
+                    <div className="text-base sm:text-lg font-bold text-[var(--wn-heading)] flex items-center gap-2">
                       <span>{m.icon}</span>
                       <span>{modeLabel}</span>
                     </div>
@@ -271,16 +266,16 @@ export default function LiveQuranGameArena({
                   </div>
                   <button
                     type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
+                    onClick={() => {
+                      setSelectedMode(m.id);
                       launchFromBank(m.id);
                     }}
-                    className="min-h-[44px] w-full rounded-xl bg-[var(--wn-emerald)] hover:bg-[var(--wn-emerald-hover)] text-[var(--wn-white)] text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                    className="min-h-[40px] sm:min-h-[44px] w-full rounded-xl bg-[var(--wn-emerald)] hover:bg-[var(--wn-emerald-hover)] text-[var(--wn-white)] text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
                   >
                     <Play size={14} aria-hidden="true" />
                     <span>{g.launchRoundBtn || 'Launch round now'}</span>
                   </button>
-                </div>
+                </article>
               );
             })}
           </div>

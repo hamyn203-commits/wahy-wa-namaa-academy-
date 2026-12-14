@@ -106,7 +106,7 @@ export default function CircleTurnManager({
       onlineIds.add(bareId);
       liveStudentsMap.set(bareId, String(p.name || studentFallback).trim());
     }
-    if (cleanMe && !isTeacher && !isObserver) {
+    if (cleanMe && !isObserver) {
       onlineIds.add(cleanMe);
     }
 
@@ -146,7 +146,6 @@ export default function CircleTurnManager({
   }, [
     participants,
     cleanMe,
-    isTeacher,
     isObserver,
     rosterStudents,
     waitingQueue,
@@ -379,7 +378,7 @@ export default function CircleTurnManager({
                 </div>
               </div>
 
-              <div className="flex items-center gap-1.5 shrink-0">
+              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                 {student.isCompleted && !student.isRecitingNow && (
                   <CheckCircle2 size={15} className="text-[var(--wn-emerald)]" aria-hidden="true" />
                 )}
@@ -389,7 +388,7 @@ export default function CircleTurnManager({
                     #{student.queueNumber}
                   </span>
                 )}
-                {isTeacher && !student.isRecitingNow && !removedSet.has(student.userId) && (
+                {isTeacher && student.userId !== cleanMe && !student.isRecitingNow && !removedSet.has(student.userId) && (
                   <button
                     type="button"
                     onClick={() =>
@@ -407,7 +406,7 @@ export default function CircleTurnManager({
                     <span>{t.live.circle.reciteBtn}</span>
                   </button>
                 )}
-                {isTeacher && onMuteStudent && !removedSet.has(student.userId) && (
+                {isTeacher && student.userId !== cleanMe && onMuteStudent && !removedSet.has(student.userId) && (
                   <button
                     type="button"
                     onClick={() => onMuteStudent(student.userId, !mutedSet.has(student.userId))}
@@ -430,7 +429,7 @@ export default function CircleTurnManager({
                     {mutedSet.has(student.userId) ? <MicOff size={14} aria-hidden="true" /> : <Mic size={14} aria-hidden="true" />}
                   </button>
                 )}
-                {isTeacher && onRemoveStudent && (
+                {isTeacher && student.userId !== cleanMe && onRemoveStudent && (
                   <button
                     type="button"
                     onClick={() => onRemoveStudent(student.userId, removedSet.has(student.userId))}

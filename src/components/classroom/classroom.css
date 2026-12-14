@@ -618,14 +618,17 @@
 
 .student-seat-card {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   padding: 10px 12px;
   border-radius: var(--wn-radius-sm);
   border: 1px solid var(--wn-border);
   background: var(--wn-surface);
   transition: all 0.2s ease;
   position: relative;
+  min-width: 0;
 }
 
 .student-seat-card:hover {

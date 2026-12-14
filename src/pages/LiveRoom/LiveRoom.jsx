@@ -1533,6 +1533,7 @@ export function ClassroomStageCore({
         isTrainingRoom={isTrainingRoom}
         isObserver={isObserver}
         isChildMode={isChildExperience || isChildParticipant}
+        isEmbeddedMobile={isEmbeddedMobile}
         hasLiveKitMedia={hasLiveKitMedia}
         activeTab={activeTab}
         displayMode={effectiveDisplayMode}

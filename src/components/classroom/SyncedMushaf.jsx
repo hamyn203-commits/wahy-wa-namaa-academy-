@@ -1934,7 +1934,7 @@ export default function SyncedMushaf({
       {/* Main Quranic Matn Sheet */}
       <section className="wn-manuscript-matn">
         <header className="wn-ms-colophon-top">
-          <div className="flex items-center gap-2 min-w-0">
+          <div className="hidden lg:flex items-center gap-2 min-w-0">
             <span className="font-bold text-[var(--wn-heading)] truncate">
               {m.manuscriptHeaderTitle || 'Wahy Wa Namaa • Recitation Sanctuary'}
             </span>
@@ -1961,32 +1961,35 @@ export default function SyncedMushaf({
                 setIndexModalTab('surahs');
                 setShowSurahModal(true);
               }}
-              className="wn-ms-surah-trigger"
+              className="wn-ms-surah-trigger min-w-0 truncate"
             >
-              <span>
-                {t.live.mushaf.juzLabel} {currentJuz} • {t.live.mushaf.surahPrefix} {currentSurah.name} ▾
+              <span className="truncate">
+                <span className="hidden sm:inline">{t.live.mushaf.juzLabel} {currentJuz} • </span>
+                {t.live.mushaf.surahPrefix} {currentSurah.name} • {t.live.mushaf.pageAbbr} {currentPage} ▾
               </span>
             </button>
           ) : (
-            <span className="wn-ms-surah-static">
-              {t.live.mushaf.juzLabel} {currentJuz} • {t.live.mushaf.surahPrefix} {currentSurah.name}
+            <span className="wn-ms-surah-static truncate">
+              <span className="hidden sm:inline">{t.live.mushaf.juzLabel} {currentJuz} • </span>
+              {t.live.mushaf.surahPrefix} {currentSurah.name} • {t.live.mushaf.pageAbbr} {currentPage}
             </span>
           )}
 
           <div className="flex items-center gap-1.5 shrink-0">
-            <span className="text-xs font-bold text-[var(--wn-text-gold)]">
-              {t.live.mushaf.pageAbbr} {currentPage}
-            </span>
-            <button
-              type="button"
-              onClick={() => setShowMobileHashiyah(true)}
-              className="wn-ms-mode-pill wn-ms-hashiyah-trigger"
-              aria-label={m.openMarginaliaAria || 'Open marginalia and turns'}
-            >
-              <span>
-                📜 {m.marginaliaBtn || 'Margin'} {hashiyahBadgeCount > 0 ? `(${hashiyahBadgeCount})` : ''}
-              </span>
-            </button>
+            {!isTeacher && isIndependentMode && (
+              <button
+                type="button"
+                onClick={returnToTeacherMushaf}
+                className="lg:hidden wn-ms-mode-pill is-dark"
+              >
+                <span>
+                  {fmtTpl(m.tutorMushafShortBtn || '↩ Tutor ({abbr} {page})', {
+                    abbr: t.live.mushaf.pageAbbr,
+                    page: mushafState?.page || 1,
+                  })}
+                </span>
+              </button>
+            )}
             {onChangeDisplayMode && (
               <button
                 type="button"
@@ -2003,7 +2006,7 @@ export default function SyncedMushaf({
                 type="button"
                 onClick={onOpenCompass}
                 className="wn-ms-mode-pill is-dark"
-                title={m.openCompassShortcutTitle || 'Open Circle Compass (Ctrl+K)'}
+                title={m.openCompassShortcutTitle || 'Open Circle Compass'}
               >
                 <span>✦ {m.compassShortBtn || 'Compass'}</span>
               </button>
@@ -2219,46 +2222,70 @@ export default function SyncedMushaf({
           </div>
         )}
 
-        {/* Colophon Footer */}
+        {/* Colophon Footer — single ultra-clean row with inline mobile page arrows */}
         <footer className="wn-ms-colophon-bottom">
-          {isTeacher ? (
-            <button type="button" onClick={cycleVeilMode} className="wn-ms-footer-link">
-              👁️ {fmtTpl(m.veilModeFooterBtn || 'Memory veil: {mode} ▾', { mode: getVeilLabel(hifzVeilMode) })}
-            </button>
-          ) : (
-            <span className="text-xs font-semibold text-[var(--wn-text-gold)]">
-              {hifzVeilMode === 'none'
-                ? allowIndependentReading
-                  ? (m.independentAvailableFooter || '🔓 Independent reading enabled')
-                  : t.live.mushaf.syncedWithTeacher
-                : fmtTpl(m.veilStatusFooter || 'Veil mode: {mode}', { mode: getVeilLabel(hifzVeilMode) })}
-            </span>
-          )}
+          <div className="flex items-center gap-1.5 min-w-0">
+            {canLearnerNavigate && (
+              <button
+                type="button"
+                onClick={goToPrevPage}
+                disabled={currentPage <= 1}
+                aria-label={t.live.mushaf.prevPage}
+                className="md:hidden min-w-[30px] min-h-[30px] inline-flex items-center justify-center rounded-full border border-[var(--wn-border-strong)] bg-[var(--wn-surface)] text-[var(--wn-heading)] disabled:opacity-35 cursor-pointer"
+              >
+                {isRTL ? <ChevronRight size={15} aria-hidden="true" /> : <ChevronLeft size={15} aria-hidden="true" />}
+              </button>
+            )}
+            {isTeacher ? (
+              <button type="button" onClick={cycleVeilMode} className="wn-ms-footer-link truncate">
+                👁️ {getVeilLabel(hifzVeilMode)} ▾
+              </button>
+            ) : (
+              <span className="text-[11px] font-semibold text-[var(--wn-text-gold)] truncate">
+                {hifzVeilMode === 'none'
+                  ? allowIndependentReading
+                    ? (m.independentAvailableFooter || '🔓 Independent reading enabled')
+                    : t.live.mushaf.syncedWithTeacher
+                  : fmtTpl(m.veilStatusFooter || 'Veil mode: {mode}', { mode: getVeilLabel(hifzVeilMode) })}
+              </span>
+            )}
+          </div>
 
-          <span className="font-amiri font-bold text-sm text-[var(--wn-text-gold)]">— {currentPage} —</span>
+          <span className="hidden md:inline font-amiri font-bold text-sm text-[var(--wn-text-gold)]">— {currentPage} —</span>
 
-          {isTeacher ? (
-            <button
-              type="button"
-              onClick={() => (isAudioPlaying ? handleStopQari() : handlePlayQari(1))}
-              className="wn-ms-footer-link"
-            >
-              {isAudioPlaying
-                ? (m.stopAudioFooterBtn || '⏹ Stop recitation')
-                : fmtTpl(m.playHusaryFooterBtn || '▶ Play Al-Husary (Ayah {num})', {
-                    num: glossInfo?.ayahNum || 1,
-                  })}
-            </button>
-          ) : !isObserver && allowHandRaise ? (
-            <button type="button" onClick={handleStudentBell} className="wn-ms-footer-link">
-              🔔 {bellSentNotice ? (m.bellSentFooter || 'Notified ✓') : (m.listenerBellFooterBtn || 'Attentive listener bell')}
-            </button>
-          ) : (
-            <span />
-          )}
+          <div className="flex items-center gap-1.5 shrink-0">
+            {isTeacher ? (
+              <button
+                type="button"
+                onClick={() => (isAudioPlaying ? handleStopQari() : handlePlayQari(1))}
+                className="wn-ms-footer-link"
+              >
+                {isAudioPlaying
+                  ? (m.stopAudioFooterBtn || '⏹ Stop')
+                  : fmtTpl(m.playHusaryFooterBtn || '▶ Al-Husary ({num})', {
+                      num: glossInfo?.ayahNum || 1,
+                    })}
+              </button>
+            ) : !isObserver && allowHandRaise ? (
+              <button type="button" onClick={handleStudentBell} className="wn-ms-footer-link">
+                🔔 {bellSentNotice ? (m.bellSentFooter || 'Notified ✓') : (m.listenerBellFooterBtn || 'Listener bell')}
+              </button>
+            ) : null}
+            {canLearnerNavigate && (
+              <button
+                type="button"
+                onClick={goToNextPage}
+                disabled={currentPage >= 604}
+                aria-label={t.live.mushaf.nextPage}
+                className="md:hidden min-w-[30px] min-h-[30px] inline-flex items-center justify-center rounded-full border border-[var(--wn-border-strong)] bg-[var(--wn-surface)] text-[var(--wn-heading)] disabled:opacity-35 cursor-pointer"
+              >
+                {isRTL ? <ChevronLeft size={15} aria-hidden="true" /> : <ChevronRight size={15} aria-hidden="true" />}
+              </button>
+            )}
+          </div>
         </footer>
 
-        {/* Mobile manuscript dock (< 1024px) */}
+        {/* Mobile bottom navigation dock (< 1024px) — Clear, ordered, zero duplication */}
         <div className="wn-ms-mobile-dock lg:hidden">
           {!isTeacher && !isObserver && allowHandRaise && !isMeReciting && (
             <button
@@ -2279,6 +2306,11 @@ export default function SyncedMushaf({
               📜 {m.marginaliaAndTurnBtn || 'Margin & Turn'} {hashiyahBadgeCount > 0 ? `(${hashiyahBadgeCount})` : ''}
             </span>
           </button>
+          {isTeacher && onSelectStageTab && (
+            <button type="button" onClick={() => onSelectStageTab('whiteboard')} className="wn-ms-ink-btn">
+              <span>✏️ {t.live.room?.whiteboardTab || 'Board'}</span>
+            </button>
+          )}
           <button type="button" onClick={onOpenChat} className="wn-ms-ink-btn">
             <span>
               💬 {t.live.chat} {unreadCount > 0 ? `(${unreadCount})` : ''}

@@ -31,6 +31,7 @@ export default function ClassroomCompassModal({
   isTrainingRoom = false,
   isObserver = false,
   isChildMode = false,
+  isEmbeddedMobile = false,
   hasLiveKitMedia = false,
   activeTab = 'mushaf',
   displayMode = 'stream',
@@ -353,27 +354,29 @@ export default function ClassroomCompassModal({
                   </>
                 )}
               </div>
-              <div className="mt-2.5 flex flex-wrap items-center gap-2 text-[11px] text-[var(--wn-text-secondary)]">
-                <span className="font-bold text-[var(--wn-heading)]">
-                  {c.hotkeysHeading || 'Tutor shortcuts:'}
-                </span>
-                <span>
-                  <kbd className="px-1.5 py-0.5 rounded border border-[var(--wn-border)]" dir="ltr">Space</kbd>{' '}
-                  {c.hotkeySpace || 'Play verse'}
-                </span>
-                <span>
-                  <kbd className="px-1.5 py-0.5 rounded border border-[var(--wn-border)]" dir="ltr">1 / 2 / 3</kbd>{' '}
-                  {c.hotkeyStamps || 'Stamp Hifz/Tajweed/Tashkeel'}
-                </span>
-                <span>
-                  <kbd className="px-1.5 py-0.5 rounded border border-[var(--wn-border)]" dir="ltr">V</kbd>{' '}
-                  {c.hotkeyVeil || 'Memory veil'}
-                </span>
-                <span>
-                  <kbd className="px-1.5 py-0.5 rounded border border-[var(--wn-border)]" dir="ltr">N</kbd>{' '}
-                  {c.hotkeyNext || 'Next student'}
-                </span>
-              </div>
+              {!isEmbeddedMobile && (
+                <div className="hidden md:flex mt-2.5 flex-wrap items-center gap-2 text-[11px] text-[var(--wn-text-secondary)]">
+                  <span className="font-bold text-[var(--wn-heading)]">
+                    {c.hotkeysHeading || 'Tutor shortcuts:'}
+                  </span>
+                  <span>
+                    <kbd className="px-1.5 py-0.5 rounded border border-[var(--wn-border)]" dir="ltr">Space</kbd>{' '}
+                    {c.hotkeySpace || 'Play verse'}
+                  </span>
+                  <span>
+                    <kbd className="px-1.5 py-0.5 rounded border border-[var(--wn-border)]" dir="ltr">1 / 2 / 3</kbd>{' '}
+                    {c.hotkeyStamps || 'Stamp Hifz/Tajweed/Tashkeel'}
+                  </span>
+                  <span>
+                    <kbd className="px-1.5 py-0.5 rounded border border-[var(--wn-border)]" dir="ltr">V</kbd>{' '}
+                    {c.hotkeyVeil || 'Memory veil'}
+                  </span>
+                  <span>
+                    <kbd className="px-1.5 py-0.5 rounded border border-[var(--wn-border)]" dir="ltr">N</kbd>{' '}
+                    {c.hotkeyNext || 'Next student'}
+                  </span>
+                </div>
+              )}
             </section>
           )}
 
@@ -495,8 +498,8 @@ export default function ClassroomCompassModal({
                     : (c.lowDataOnBtn || 'Low-data mode (Audio + Mushaf)')}
                 </span>
               </button>
-            ) : !isChildMode ? (
-              <span className="text-xs text-[var(--wn-text-secondary)]">
+            ) : !isChildMode && !isEmbeddedMobile ? (
+              <span className="hidden md:inline text-xs text-[var(--wn-text-secondary)]">
                 {c.quickOpenHintPrefix || 'Quick open:'}{' '}
                 <kbd className="px-1.5 py-0.5 rounded border border-[var(--wn-border)]" dir="ltr">{isMac ? '⌘K' : 'Ctrl+K'}</kbd>
               </span>

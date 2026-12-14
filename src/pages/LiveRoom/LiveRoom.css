@@ -1504,14 +1504,15 @@
 .wn-ms-colophon-top,
 .wn-ms-colophon-bottom {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: space-between;
-  gap: 0.45rem;
-  padding: 0.35rem 0.25rem;
+  gap: 0.35rem;
+  padding: 0.3rem 0.2rem;
   font-size: var(--wn-text-xs);
   color: var(--wn-text-gold);
   flex-shrink: 0;
+  min-width: 0;
 }
 
 .wn-ms-colophon-top {
@@ -1571,7 +1572,13 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 0.5rem 2.35rem;
+  padding: 0.35rem 0.65rem;
+}
+
+@media (min-width: 768px) {
+  .wn-ms-viewport {
+    padding: 0.5rem 2.5rem;
+  }
 }
 
 .wn-ms-paper-body {
@@ -1584,9 +1591,9 @@
 }
 
 .wn-ms-surah-banner {
-  margin: 0.35rem auto 0.5rem;
-  width: min(92%, 34rem);
-  padding: 0.35rem 1rem;
+  margin: 0.15rem auto 0.3rem;
+  width: min(94%, 34rem);
+  padding: 0.25rem 0.75rem;
   text-align: center;
   border-top: 2px double var(--wn-gold);
   border-bottom: 2px double var(--wn-gold);
@@ -1597,7 +1604,7 @@
     transparent 100%
   );
   font-family: var(--wn-font-quran);
-  font-size: var(--wn-text-lg);
+  font-size: clamp(0.95rem, 3.6vw, var(--wn-text-lg));
   font-weight: 700;
   color: var(--wn-heading);
 }
@@ -1605,15 +1612,15 @@
 .wn-ms-bismillah {
   text-align: center;
   font-family: var(--wn-font-quran);
-  font-size: var(--wn-text-xl);
+  font-size: clamp(1.05rem, 4vw, var(--wn-text-xl));
   color: var(--wn-text-gold);
-  margin-bottom: 0.45rem;
+  margin-bottom: 0.25rem;
 }
 
 .wn-ms-verses-flow {
   font-family: var(--wn-font-quran);
-  font-size: clamp(1.35rem, 2.25vw, 1.95rem);
-  line-height: 2.16;
+  font-size: clamp(1.25rem, 4.4vw, 1.95rem);
+  line-height: 2.02;
   text-align: justify;
   text-align-last: center;
   direction: rtl;
@@ -1643,8 +1650,15 @@
 }
 
 .wn-ms-viewport .mushaf-nav-btn {
+  display: none;
   width: 34px;
   height: 34px;
+}
+
+@media (min-width: 768px) {
+  .wn-ms-viewport .mushaf-nav-btn {
+    display: flex;
+  }
 }
 
 .wn-ms-viewport .mushaf-nav-prev {
@@ -1657,11 +1671,20 @@
 
 .wn-ms-mobile-dock {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
+  justify-content: space-between;
+  gap: 0.3rem;
+  padding-top: 0.3rem;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.wn-ms-mobile-dock > button {
+  flex: 1 1 0;
   justify-content: center;
-  gap: 0.4rem;
-  padding-top: 0.35rem;
+  white-space: nowrap;
+  padding-inline: 0.45rem;
 }
 
 @media (min-width: 1024px) {
@@ -1891,9 +1914,10 @@
 
 .wn-compass-panel {
   width: 100%;
-  max-width: 40rem;
+  max-width: min(40rem, calc(100vw - 20px));
   max-height: 88dvh;
   overflow-y: auto;
+  overflow-x: hidden;
   border-radius: var(--wn-radius-lg);
   border: 1.5px solid color-mix(in srgb, var(--wn-gold) 55%, transparent);
   background: var(--wn-surface);

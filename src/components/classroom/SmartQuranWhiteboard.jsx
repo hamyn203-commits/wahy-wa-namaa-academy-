@@ -299,6 +299,7 @@ export default function SmartQuranWhiteboard({
   const [customInput, setCustomInput] = useState('');
   const [compareInput, setCompareInput] = useState('');
   const [showCompareEditor, setShowCompareEditor] = useState(false);
+  const [mobileToolsOpen, setMobileToolsOpen] = useState(false);
   const [draftPath, setDraftPath] = useState('');
   const [nowCutoff, setNowCutoff] = useState(0);
 
@@ -457,41 +458,58 @@ export default function SmartQuranWhiteboard({
       className="w-full h-full flex flex-col gap-2.5 p-2 md:p-3 bg-[var(--wn-surface-soft)] text-[var(--wn-text-primary)] overflow-y-auto"
       dir={resolvedDir}
     >
-      {/* Top bar: 3 modes + permissions + save as PNG */}
-      <div className="rounded-2xl border border-[var(--wn-border)] bg-[var(--wn-surface)] p-2.5 flex flex-wrap items-center justify-between gap-2 shadow-xs">
-        <div className="flex flex-wrap items-center gap-1.5">
-          {[
-            { id: 'ayah', icon: BookOpen, label: wb.modeAyah || '1. Verse & Tajweed Analysis' },
-            { id: 'tracing', icon: Sparkles, label: wb.modeTracing || '2. Kids Tracing & Syllables' },
-            { id: 'miniboards', icon: Users, label: wb.modeMiniboards || '3. Individual Student Boards' },
-          ].map((m) => {
-            const Icon = m.icon;
-            const active = mode === m.id;
-            return (
-              <button
-                key={m.id}
-                type="button"
-                disabled={!isTeacher}
-                onClick={() =>
-                  onHostUpdateWhiteboard?.({
-                    mode: m.id,
-                    ...(m.id === 'miniboards' ? { permission: 'all_miniboards', featuredStudentId: '' } : {}),
-                  })
-                }
-                className={`min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer disabled:cursor-default ${
-                  active
-                    ? 'bg-[var(--wn-emerald)] text-[var(--wn-white)]'
-                    : 'bg-[var(--wn-surface-soft)] text-[var(--wn-text-secondary)] border border-[var(--wn-border)]'
-                }`}
-              >
-                <Icon size={14} aria-hidden="true" />
-                <span>{m.label}</span>
-              </button>
-            );
-          })}
+      {/* Top bar: 3 modes + pinned mobile toggle for secondary controls */}
+      <div className="rounded-2xl border border-[var(--wn-border)] bg-[var(--wn-surface)] p-2 flex flex-wrap items-center justify-between gap-1.5 shadow-xs shrink-0">
+        <div className="flex items-center gap-1.5 w-full md:w-auto min-w-0">
+          <div className="flex flex-nowrap overflow-x-auto items-center gap-1.5 flex-1 min-w-0">
+            {[
+              { id: 'ayah', icon: BookOpen, label: wb.modeAyah || '1. Verse & Tajweed Analysis' },
+              { id: 'tracing', icon: Sparkles, label: wb.modeTracing || '2. Kids Tracing & Syllables' },
+              { id: 'miniboards', icon: Users, label: wb.modeMiniboards || '3. Individual Student Boards' },
+            ].map((m) => {
+              const Icon = m.icon;
+              const active = mode === m.id;
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  disabled={!isTeacher}
+                  onClick={() =>
+                    onHostUpdateWhiteboard?.({
+                      mode: m.id,
+                      ...(m.id === 'miniboards' ? { permission: 'all_miniboards', featuredStudentId: '' } : {}),
+                    })
+                  }
+                  className={`min-h-[36px] md:min-h-[40px] px-2.5 md:px-3 py-1 rounded-xl text-[11px] md:text-xs font-bold inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap transition cursor-pointer disabled:cursor-default ${
+                    active
+                      ? 'bg-[var(--wn-emerald)] text-[var(--wn-white)]'
+                      : 'bg-[var(--wn-surface-soft)] text-[var(--wn-text-secondary)] border border-[var(--wn-border)]'
+                  }`}
+                >
+                  <Icon size={13} aria-hidden="true" />
+                  <span>{m.label}</span>
+                </button>
+              );
+            })}
+          </div>
+          {isTeacher && (
+            <button
+              type="button"
+              onClick={() => setMobileToolsOpen((v) => !v)}
+              aria-label={wb.moreToolsAria || 'More whiteboard tools'}
+              className={`md:hidden min-w-[38px] min-h-[36px] px-2.5 py-1 rounded-xl text-xs font-bold border shrink-0 whitespace-nowrap cursor-pointer ${
+                mobileToolsOpen
+                  ? 'bg-[var(--wn-gold-soft)] border-[var(--wn-gold)] text-[var(--wn-badge-gold-text)]'
+                  : 'bg-[var(--wn-surface-soft)] border-[var(--wn-border)] text-[var(--wn-heading)]'
+              }`}
+              aria-expanded={mobileToolsOpen}
+            >
+              {mobileToolsOpen ? '▲' : '⚙️'}
+            </button>
+          )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className={`${mobileToolsOpen ? 'flex' : 'hidden md:flex'} flex-wrap items-center gap-1.5`}>
           {isTeacher && (
             <>
               <button
@@ -590,9 +608,9 @@ export default function SmartQuranWhiteboard({
         </div>
       </div>
 
-      {/* Host mode tools */}
+      {/* Host mode tools — collapsible on mobile so the drawing canvas stays immediately visible */}
       {isTeacher && (
-        <div className="rounded-2xl border border-[var(--wn-border)] bg-[var(--wn-surface)] p-2.5 space-y-2">
+        <div className={`${mobileToolsOpen ? 'block' : 'hidden md:block'} rounded-2xl border border-[var(--wn-border)] bg-[var(--wn-surface)] p-2.5 space-y-2 shrink-0`}>
           {mode !== 'tracing' ? (
             <div className="flex flex-wrap items-center gap-2">
               <form
@@ -728,10 +746,10 @@ export default function SmartQuranWhiteboard({
         </div>
       )}
 
-      {/* Tajweed pens & Harakat stamps toolbar */}
+      {/* Tajweed pens & Harakat stamps toolbar — compact 1-row horizontal scroll on mobile */}
       {canDrawOnActiveSurface && (
-        <div className="rounded-2xl border border-[var(--wn-border)] bg-[var(--wn-surface)] p-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-          <div className="flex flex-wrap items-center gap-1.5">
+        <div className="rounded-2xl border border-[var(--wn-border)] bg-[var(--wn-surface)] p-1.5 md:p-2 flex flex-nowrap md:flex-wrap overflow-x-auto items-center justify-between gap-1.5 md:gap-2 text-xs shrink-0">
+          <div className="flex flex-nowrap md:flex-wrap items-center gap-1.5 shrink-0">
             {TAJWEED_PENS.filter((pen) => isTeacher || !pen.isLaser).map((pen) => (
               <button
                 key={pen.id}
@@ -752,8 +770,8 @@ export default function SmartQuranWhiteboard({
             ))}
           </div>
 
-          <div className="flex flex-wrap items-center gap-1">
-            <span className="text-[var(--wn-text-secondary)] font-bold">
+          <div className="flex flex-nowrap md:flex-wrap items-center gap-1 shrink-0">
+            <span className="text-[var(--wn-text-secondary)] font-bold whitespace-nowrap">
               {wb.stampsLabel || 'Stamps:'}
             </span>
             {HARAKAT_STAMPS.map((st) => {

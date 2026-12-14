@@ -86,6 +86,8 @@ export default function CrescentHalaqahDock({
     for (const s of Array.isArray(rosterStudents) ? rosterStudents : []) {
       const bareId = String(s.userId || s.id || '').replace(/^student:/, '');
       if (!bareId) continue;
+      // Never list the active host/practice-host again as a student seat beside their own Sheikh seat
+      if (isHost && cleanMe && bareId === cleanMe) continue;
       const nm = s.name || studentFallback;
       const badge = extractArabicPersonBadge(nm, studentFallback.charAt(0) || 'S');
       map.set(bareId, {

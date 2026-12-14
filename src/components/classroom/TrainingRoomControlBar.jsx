@@ -443,17 +443,20 @@ export function TrainingRoomControlBar({
   return (
     <div
       dir={dir}
-      className="w-full shrink-0 border-b border-[#C9A24D]/35 bg-[#072620]/95 text-[#F6F1E3] backdrop-blur px-3 py-1.5 z-30"
+      className="w-full shrink-0 border-b border-[#C9A24D]/35 bg-[#072620]/95 text-[#F6F1E3] backdrop-blur px-2.5 sm:px-3 py-1 sm:py-1.5 z-30"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 max-w-7xl mx-auto">
-        <div className="flex flex-wrap items-center gap-2 min-w-0">
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-[#C9A24D]/20 border border-[#C9A24D]/55 px-2.5 py-1 text-[11px] font-extrabold text-[#F5D98E]">
-            <GraduationCap size={13} aria-hidden="true" />
-            <span>{tr.sandboxBadge}</span>
+      <div className="flex flex-wrap items-center justify-between gap-1.5 sm:gap-2 max-w-7xl mx-auto">
+        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1 sm:flex-initial">
+          {/* On compact mobile screens, show the single active role badge cleanly without stacking 2 tall pills */}
+          <span
+            className={`${isPracticeHost || !canManageRoom || studentPreviewMode ? 'hidden sm:inline-flex' : 'inline-flex'} items-center gap-1.5 rounded-full bg-[#C9A24D]/20 border border-[#C9A24D]/55 px-2.5 py-0.5 sm:py-1 text-[11px] font-extrabold text-[#F5D98E] truncate`}
+          >
+            <GraduationCap size={13} className="shrink-0" aria-hidden="true" />
+            <span className="truncate">{tr.sandboxBadge}</span>
           </span>
 
           {isSuperHost && (
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-white/10 border border-white/15 px-2.5 py-1 text-[11px] font-bold text-[#D7ECE4]">
+            <span className="inline-flex items-center gap-1 rounded-full bg-white/10 border border-white/15 px-2 py-0.5 sm:py-1 text-[11px] font-bold text-[#D7ECE4] shrink-0">
               <span
                 className={`w-2 h-2 rounded-full ${totalTraineesCount > 0 ? 'bg-emerald-400' : 'bg-amber-300'}`}
                 aria-hidden="true"
@@ -465,16 +468,16 @@ export function TrainingRoomControlBar({
           )}
 
           {isPracticeHost && !studentPreviewMode && (
-            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/25 border border-emerald-400/50 px-2.5 py-1 text-[11px] font-extrabold text-emerald-200">
-              <Sparkles size={12} aria-hidden="true" />
-              <span>{tr.practiceHostActiveBadge}</span>
+            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/25 border border-emerald-400/50 px-2.5 py-0.5 sm:py-1 text-[11px] font-extrabold text-emerald-200 truncate">
+              <Sparkles size={12} className="shrink-0" aria-hidden="true" />
+              <span className="truncate">{tr.practiceHostActiveBadge}</span>
             </span>
           )}
 
           {!canManageRoom && (
-            <span className="inline-flex items-center gap-1 rounded-full bg-white/10 border border-white/15 px-2.5 py-1 text-[11px] font-bold text-[#D7ECE4]">
-              <Eye size={12} aria-hidden="true" />
-              <span>
+            <span className="inline-flex items-center gap-1 rounded-full bg-white/10 border border-white/15 px-2.5 py-0.5 sm:py-1 text-[11px] font-bold text-[#D7ECE4] truncate">
+              <Eye size={12} className="shrink-0" aria-hidden="true" />
+              <span className="truncate">
                 {whiteboardOpenForLearners ? tr.traineeStudentViewBannerWithBoard : tr.traineeStudentViewBanner}
               </span>
             </span>
@@ -484,10 +487,23 @@ export function TrainingRoomControlBar({
             <button
               type="button"
               onClick={onToggleStudentPreview}
-              className="inline-flex items-center gap-1.5 rounded-full bg-[#C9A24D] hover:bg-[#D8B25D] px-3 py-1 text-[11px] font-extrabold text-[#072620] transition cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-full bg-[#C9A24D] hover:bg-[#D8B25D] px-2.5 py-0.5 sm:py-1 text-[11px] font-extrabold text-[#072620] transition cursor-pointer truncate"
+            >
+              <Eye size={12} className="shrink-0" aria-hidden="true" />
+              <span className="truncate">{tr.studentPreviewActiveBadge}</span>
+            </button>
+          )}
+
+          {canManageRoom && !isSuperHost && !studentPreviewMode && onToggleStudentPreview && (
+            <button
+              type="button"
+              onClick={onToggleStudentPreview}
+              title={tr.previewStudentScreen}
+              aria-label={tr.previewStudentScreen}
+              className="sm:hidden ms-auto inline-flex items-center gap-1 rounded-lg border border-white/20 bg-white/10 px-2 py-1 text-[11px] font-bold text-[#F6F1E3] shrink-0"
             >
               <Eye size={12} aria-hidden="true" />
-              <span>{tr.studentPreviewActiveBadge}</span>
+              <span className="truncate max-w-[115px]">{tr.previewStudentScreen}</span>
             </button>
           )}
 
@@ -495,7 +511,7 @@ export function TrainingRoomControlBar({
             <button
               type="button"
               onClick={() => setMobileExpanded((v) => !v)}
-              className="sm:hidden inline-flex items-center gap-1 rounded-lg border border-white/20 bg-white/10 px-2 py-1 text-[11px] font-bold text-[#F6F1E3]"
+              className="sm:hidden ms-auto inline-flex items-center gap-1 rounded-lg border border-white/20 bg-white/10 px-2 py-1 text-[11px] font-bold text-[#F6F1E3] shrink-0"
               aria-expanded={mobileExpanded}
             >
               <span>{tr.directorControlsBtn}</span>
