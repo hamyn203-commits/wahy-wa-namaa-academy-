@@ -1305,3 +1305,58 @@ export function buildWeeklyFamilyDigest(input: {
   ];
   return lines.join('\n');
 }
+
+export async function withSafeTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  fallback: T
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((resolve) => {
+        timer = setTimeout(() => resolve(fallback), Math.max(100, timeoutMs));
+      }),
+    ]);
+  } catch {
+    return fallback;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+export function resolveTrustedWebViewOrigins(siteUrl: string): string[] {
+  const origins = new Set<string>([
+    'https://wahywanamaa.com',
+    'https://www.wahywanamaa.com',
+  ]);
+  try {
+    const parsed = new URL(siteUrl);
+    if (parsed.origin && parsed.origin !== 'null') {
+      origins.add(parsed.origin);
+      if (parsed.hostname && !parsed.hostname.startsWith('www.') && parsed.protocol === 'https:') {
+        origins.add(`https://www.${parsed.hostname}`);
+      }
+    }
+  } catch {
+    // Keep canonical Wahy Wa Namaa origins
+  }
+  return Array.from(origins);
+}
+
+export function buildMobileWebViewTokenInjectionScript(
+  token: string | null | undefined,
+  siteUrl: string,
+  dispatchEvent = false
+): string {
+  const clean = typeof token === 'string' ? token.trim() : '';
+  if (!clean) return 'true;';
+  const trustedOrigins = resolveTrustedWebViewOrigins(siteUrl);
+  const escapedToken = JSON.stringify(clean);
+  const escapedOrigins = JSON.stringify(trustedOrigins);
+  const eventCode = dispatchEvent
+    ? `window.dispatchEvent(new CustomEvent('wwn:mobile-token', { detail: { token: ${escapedToken} } }));`
+    : '';
+  return `try { var __o = window.location && window.location.origin; var __allowed = ${escapedOrigins}; if (__allowed.indexOf(__o) !== -1) { window.sessionStorage.setItem('wwn_mobile_token', ${escapedToken}); ${eventCode} } } catch (e) {} true;`;
+}

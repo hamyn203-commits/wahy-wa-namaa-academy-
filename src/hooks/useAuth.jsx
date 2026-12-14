@@ -163,8 +163,33 @@ export function AuthProvider({ children }) {
     };
 
     bootstrap();
+
+    const handleMobileTokenInjected = async (event) => {
+      const injected = typeof event?.detail?.token === 'string' ? event.detail.token.trim() : '';
+      if (!injected || cancelled) return;
+      setAccessToken(injected);
+      try {
+        const data = await api.get('/api/auth/me?fresh=' + Date.now(), { auth: true });
+        if (!cancelled && data?.user) {
+          clearManualLogoutTarget();
+          setUser(data.user);
+          setIsAuthenticated(true);
+          setIsLoading(false);
+        }
+      } catch {
+        // Leave existing auth state unchanged if mobile token is invalid
+      }
+    };
+
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('wwn:mobile-token', handleMobileTokenInjected);
+    }
+
     return () => {
       cancelled = true;
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('wwn:mobile-token', handleMobileTokenInjected);
+      }
     };
   }, [clearManualLogoutTarget]);
 

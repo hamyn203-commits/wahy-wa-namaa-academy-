@@ -762,4 +762,24 @@ test('UX & P0 Regression Guards: Practice Host handlers, Hifz Veil anti-spoiler,
     teachersRouteSrc.includes('onboardingTraining: raw.onboardingTraining'),
     'teacherDossierPayload must expose onboardingTraining for TeacherReviewDossier readiness badge'
   );
+
+  // 6. Mobile WebView LiveRoom infinite-loading regression guards (Teacher + Student apps + Web Auth/LiveRoom)
+  for (const relPath of [
+    'mobile/teacher-app/app/live/[roomId].tsx',
+    'mobile/student-app/app/live/[roomId].tsx',
+  ]) {
+    const src = fs.readFileSync(path.join(repoRoot, relPath), 'utf8');
+    assert.doesNotMatch(
+      src,
+      /Promise\.allSettled\(\[\s*Audio\.requestPermissionsAsync/,
+      `${relPath} must NOT run Audio/Camera/PermissionsAndroid concurrently (causes Android Activity permission deadlock)`
+    );
+    assert.match(src, /finally\s*\{[\s\S]*?setReady\(true\)/, `${relPath} must always call setReady(true) in finally`);
+    assert.match(src, /onLoadEnd=/, `${relPath} must force-deliver mobile token and clear webLoading on WebView onLoadEnd`);
+    assert.match(src, /WWN_ROOM_READY/, `${relPath} must clear loading overlay when web LiveRoom posts WWN_ROOM_READY`);
+  }
+  const webAuthSrc = fs.readFileSync(path.join(repoRoot, 'src/hooks/useAuth.jsx'), 'utf8');
+  assert.match(webAuthSrc, /wwn:mobile-token/, 'Web AuthProvider must re-hydrate user when native WebView injects wwn:mobile-token');
+  assert.match(liveRoomSrc, /WWN_ROOM_READY/, 'Web LiveRoom must post WWN_ROOM_READY to native WebView');
+  assert.match(liveRoomSrc, /new AbortController\(\)/, 'Web LiveRoom bootstrap must enforce AbortController timeout');
 });

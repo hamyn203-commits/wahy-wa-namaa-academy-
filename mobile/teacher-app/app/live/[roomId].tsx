@@ -53,11 +53,14 @@ import { useI18n } from '../../src/i18n/I18nProvider';
 import { api } from '../../src/lib/api';
 import { SITE_URL } from '../../src/lib/config';
 import {
+  buildMobileWebViewTokenInjectionScript,
   buildQariAudioPatch,
   computeLiveSessionClock,
   HifzVeilMode,
   nextHifzVeilMode,
   parseAyahFromKey,
+  resolveTrustedWebViewOrigins,
+  withSafeTimeout,
 } from '../../src/lib/contracts';
 import { getJuzByPage, getSurahByPage, SurahMeta } from '../../src/lib/surahs';
 import { TeacherSession } from '../../src/types/teacher';
@@ -208,6 +211,7 @@ export default function TeacherLiveClassroomScreen() {
   const ar = locale === 'ar';
 
   const [ready, setReady] = useState(false);
+  const [webLoading, setWebLoading] = useState(true);
   const [token, setToken] = useState<string | null>(null);
   const [trainingTicket, setTrainingTicket] = useState<string>('');
   const [webStudentPreviewActive, setWebStudentPreviewActive] = useState(false);
@@ -266,11 +270,13 @@ export default function TeacherLiveClassroomScreen() {
 
   const allowedOrigins = useMemo(() => {
     const list = ['https://wahywanamaa.com', 'https://*.wahywanamaa.com', 'about:blank'];
-    if (siteOrigin && !list.includes(siteOrigin)) {
-      list.push(siteOrigin);
+    for (const origin of resolveTrustedWebViewOrigins(SITE_URL)) {
+      if (!list.includes(origin)) {
+        list.push(origin);
+      }
     }
     return list;
-  }, [siteOrigin]);
+  }, []);
 
   const showFeedback = useCallback((msg: string) => {
     if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
@@ -297,48 +303,67 @@ export default function TeacherLiveClassroomScreen() {
   }, []);
 
   const pushTokenToWebView = useCallback(
-    (nextToken: string | null) => {
-      if (!nextToken || nextToken === pushedWebTokenRef.current || !webViewRef.current) return;
+    (nextToken: string | null, force = false) => {
+      if (!nextToken || (!force && nextToken === pushedWebTokenRef.current) || !webViewRef.current) return;
       pushedWebTokenRef.current = nextToken;
-      const escapedToken = JSON.stringify(nextToken);
-      const escapedOrigin = JSON.stringify(siteOrigin);
       webViewRef.current.injectJavaScript(
-        `try { if (window.location.origin === ${escapedOrigin}) { window.sessionStorage.setItem('wwn_mobile_token', ${escapedToken}); window.dispatchEvent(new CustomEvent('wwn:mobile-token', { detail: { token: ${escapedToken} } })); } } catch (e) {} true;`
+        buildMobileWebViewTokenInjectionScript(nextToken, SITE_URL, true)
       );
     },
-    [siteOrigin]
+    []
   );
 
   useEffect(() => {
     let active = true;
     void (async () => {
       try {
-        await Promise.allSettled([
-          Audio.requestPermissionsAsync(),
-          ImagePicker.requestCameraPermissionsAsync(),
-          ...(Platform.OS === 'android'
-            ? [
-                PermissionsAndroid.requestMultiple([
-                  PermissionsAndroid.PERMISSIONS.CAMERA,
-                  PermissionsAndroid.PERMISSIONS.RECORD_AUDIO,
-                ]),
-              ]
-            : []),
-        ]);
+        // Request OS media permissions safely: on Android, ONLY a single requestMultiple call
+        // (concurrent requestPermissions calls collide on Android Activity and can deadlock forever).
+        if (Platform.OS === 'android') {
+          await withSafeTimeout(
+            PermissionsAndroid.requestMultiple([
+              PermissionsAndroid.PERMISSIONS.CAMERA,
+              PermissionsAndroid.PERMISSIONS.RECORD_AUDIO,
+            ]),
+            4000,
+            null
+          );
+        } else {
+          await withSafeTimeout(Audio.requestPermissionsAsync(), 4000, null);
+          await withSafeTimeout(ImagePicker.requestCameraPermissionsAsync(), 4000, null);
+        }
       } catch {
         // Non-blocking
       }
-      const accessToken = await api.hydrateToken();
-      if (active) {
-        pushedWebTokenRef.current = accessToken;
-        setToken(accessToken);
-        setReady(true);
+
+      let accessToken: string | null = api.getAccessToken();
+      try {
+        const hydrated = await withSafeTimeout(api.hydrateToken(), 8000, accessToken);
+        if (hydrated) accessToken = hydrated;
+      } catch {
+        // Fall back to in-memory token or allow training invite flow
+      } finally {
+        if (active) {
+          pushedWebTokenRef.current = null;
+          setToken(accessToken);
+          setReady(true);
+        }
       }
     })();
     return () => {
       active = false;
     };
   }, []);
+
+  // Watchdog: never leave the teacher staring at an infinite loading spinner if WebView stalls silently
+  useEffect(() => {
+    if (!ready || loadFailed || !webLoading) return undefined;
+    const timer = setTimeout(() => {
+      setWebLoading(false);
+      setLoadFailed(true);
+    }, 22000);
+    return () => clearTimeout(timer);
+  }, [ready, loadFailed, webLoading, webViewKey]);
 
   const navigateToPostSessionEval = useCallback(() => {
     if (hasExitedRef.current) return;
@@ -611,6 +636,8 @@ export default function TeacherLiveClassroomScreen() {
         };
         if (parsed?.type === 'WWN_SESSION_ENDED') {
           navigateToPostSessionEval();
+        } else if (parsed?.type === 'WWN_ROOM_READY') {
+          setWebLoading(false);
         } else if (parsed?.type === 'WWN_TRAINING_TICKET' && parsed.trainingToken) {
           setTrainingTicket(String(parsed.trainingToken));
         } else if (parsed?.type === 'WWN_STUDENT_PREVIEW') {
@@ -626,17 +653,23 @@ export default function TeacherLiveClassroomScreen() {
   );
 
   const handleRetryWebView = useCallback(async () => {
-    const freshToken = (await api.refreshAccessToken().catch(() => null)) || (await api.hydrateToken());
-    pushedWebTokenRef.current = freshToken;
+    const fallback = api.getAccessToken();
+    const freshToken =
+      (await withSafeTimeout(api.refreshAccessToken().catch(() => null), 8000, null))
+      || (await withSafeTimeout(api.hydrateToken().catch(() => null), 6000, fallback))
+      || fallback;
+    pushedWebTokenRef.current = null;
     setToken(freshToken);
     setLoadFailed(false);
+    setWebLoading(true);
     setWebViewKey((k) => k + 1);
   }, []);
 
   const classroomUrl = `${SITE_URL}/${locale}/live/${cleanRoom}?embed=mobile${rawInvite ? `&invite=${encodeURIComponent(rawInvite)}` : ''}`;
-  const injectedAuthJs = token
-    ? `try { if (window.location.origin === ${JSON.stringify(siteOrigin)}) { window.sessionStorage.setItem('wwn_mobile_token', ${JSON.stringify(token)}); } } catch (e) {} true;`
-    : 'true;';
+  const injectedAuthJs = useMemo(
+    () => buildMobileWebViewTokenInjectionScript(token, SITE_URL, true),
+    [token]
+  );
 
   const activePage = roomState.mushaf?.page || 1;
   const activeSurah = getSurahByPage(activePage);
@@ -1381,39 +1414,50 @@ export default function TeacherLiveClassroomScreen() {
             />
           </View>
         ) : (
-          <WebView
-            key={webViewKey}
-            ref={webViewRef}
-            source={{ uri: classroomUrl }}
-            injectedJavaScriptBeforeContentLoaded={injectedAuthJs}
-            javaScriptEnabled
-            domStorageEnabled
-            allowsInlineMediaPlayback
-            mediaPlaybackRequiresUserAction={false}
-            mediaCapturePermissionGrantType="grantIfSameHostElsePrompt"
-            allowsFullscreenVideo
-            originWhitelist={allowedOrigins}
-            onMessage={handleWebViewMessage}
-            onError={() => setLoadFailed(true)}
-            onHttpError={(syntheticEvent) => {
-              const { statusCode, url } = syntheticEvent.nativeEvent;
-              if (statusCode >= 500 && url?.startsWith(siteOrigin)) {
+          <>
+            <WebView
+              key={webViewKey}
+              ref={webViewRef}
+              source={{ uri: classroomUrl }}
+              injectedJavaScriptBeforeContentLoaded={injectedAuthJs}
+              javaScriptEnabled
+              domStorageEnabled
+              allowsInlineMediaPlayback
+              mediaPlaybackRequiresUserAction={false}
+              mediaCapturePermissionGrantType="grantIfSameHostElsePrompt"
+              allowsFullscreenVideo
+              originWhitelist={allowedOrigins}
+              onMessage={handleWebViewMessage}
+              onLoadStart={() => setWebLoading(true)}
+              onLoadEnd={() => {
+                setWebLoading(false);
+                pushTokenToWebView(token || api.getAccessToken(), true);
+              }}
+              onError={() => {
+                setWebLoading(false);
                 setLoadFailed(true);
-              }
-            }}
-            onRenderProcessGone={() => {
-              setLoadFailed(true);
-            }}
-            startInLoadingState
-            renderLoading={() => (
-              <View style={styles.overlayLoad}>
+              }}
+              onHttpError={(syntheticEvent) => {
+                const { statusCode, url } = syntheticEvent.nativeEvent;
+                if (statusCode >= 500 && url?.startsWith(siteOrigin)) {
+                  setWebLoading(false);
+                  setLoadFailed(true);
+                }
+              }}
+              onRenderProcessGone={() => {
+                setWebLoading(false);
+                setLoadFailed(true);
+              }}
+            />
+            {webLoading ? (
+              <View style={styles.overlayLoad} pointerEvents="none">
                 <ActivityIndicator size="large" color={colors.gold} />
                 <Text style={styles.loadingText}>
                   {ar ? 'جاري تجهيز قاعة الحلقة التفاعلية...' : 'Preparing interactive classroom...'}
                 </Text>
               </View>
-            )}
-          />
+            ) : null}
+          </>
         )}
       </View>
 

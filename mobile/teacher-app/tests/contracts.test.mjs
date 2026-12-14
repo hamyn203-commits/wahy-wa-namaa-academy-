@@ -570,3 +570,27 @@ test('Instant Teacher Training Room link parsing & notification invite preservat
     '/live/training_push123?invite=push_tok_77'
   );
 });
+
+test('LiveRoom WebView reliability: safe timeout prevents infinite hang and token script scopes strictly to Wahy Wa Namaa origins', async () => {
+  // Never-resolving promise must settle cleanly to fallback via withSafeTimeout
+  const neverResolves = new Promise(() => {});
+  const timedOut = await contracts.withSafeTimeout(neverResolves, 120, 'fallback_ok');
+  assert.equal(timedOut, 'fallback_ok');
+
+  // Rejecting promise must settle cleanly to fallback without throwing
+  const rejected = await contracts.withSafeTimeout(Promise.reject(new Error('net')), 200, 'recovered');
+  assert.equal(rejected, 'recovered');
+
+  // Trusted WebView origins include apex and www HTTPS origins
+  const origins = contracts.resolveTrustedWebViewOrigins('https://wahywanamaa.com');
+  assert.ok(origins.includes('https://wahywanamaa.com'));
+  assert.ok(origins.includes('https://www.wahywanamaa.com'));
+  assert.equal(origins.includes('https://evil.example'), false);
+
+  // Injection script includes origin check, sessionStorage token, and optional CustomEvent
+  const script = contracts.buildMobileWebViewTokenInjectionScript('aaa.bbb.ccc', 'https://wahywanamaa.com', true);
+  assert.match(script, /wwn_mobile_token/);
+  assert.match(script, /wwn:mobile-token/);
+  assert.match(script, /https:\/\/www\.wahywanamaa\.com/);
+  assert.equal(contracts.buildMobileWebViewTokenInjectionScript('', 'https://wahywanamaa.com', true), 'true;');
+});

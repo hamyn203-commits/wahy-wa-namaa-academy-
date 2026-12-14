@@ -88,9 +88,12 @@ function fetchRoomBootstrapDeduped(
   const extraHeaders = {};
   if (cleanInvite) extraHeaders['X-Room-Invite'] = cleanInvite;
   if (cleanAuthOverride) extraHeaders.Authorization = `Bearer ${cleanAuthOverride}`;
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  const timeoutId = controller ? setTimeout(() => controller.abort(), 20000) : null;
   const reqOpts = {
     auth: !cleanAuthOverride,
     ...(Object.keys(extraHeaders).length > 0 ? { headers: extraHeaders } : {}),
+    ...(controller ? { signal: controller.signal } : {}),
   };
   const promise = api
     .post('/api/live/token', {
@@ -116,6 +119,7 @@ function fetchRoomBootstrapDeduped(
       }
     })
     .finally(() => {
+      if (timeoutId) clearTimeout(timeoutId);
       setTimeout(() => inflightRoomTokenRequests.delete(key), 800);
     });
   inflightRoomTokenRequests.set(key, promise);
@@ -1898,6 +1902,16 @@ export default function LiveRoom() {
         setLoading(false);
         return undefined;
       }
+      if (isEmbeddedMobile) {
+        // Allow native WebView onLoadEnd a brief window to deliver wwn:mobile-token before redirecting
+        const waitTimer = setTimeout(() => {
+          const nextUrl = encodeURIComponent(
+            `${window.location.pathname}${window.location.search}${window.location.hash}`
+          );
+          navigate(`${localizedPath('/login', locale)}?redirect=${nextUrl}`, { replace: true });
+        }, 1400);
+        return () => clearTimeout(waitTimer);
+      }
       const nextUrl = encodeURIComponent(
         `${window.location.pathname}${window.location.search}${window.location.hash}`
       );
@@ -2022,7 +2036,18 @@ export default function LiveRoom() {
         }
         setError(err?.message || t.live.room.tokenError);
       } finally {
-        if (!cancelled) setLoading(false);
+        if (!cancelled) {
+          setLoading(false);
+          if (typeof window !== 'undefined' && window.ReactNativeWebView?.postMessage) {
+            try {
+              window.ReactNativeWebView.postMessage(
+                JSON.stringify({ type: 'WWN_ROOM_READY', roomId })
+              );
+            } catch {
+              // ignore WebView bridge failure
+            }
+          }
+        }
       }
     };
 
@@ -2030,7 +2055,7 @@ export default function LiveRoom() {
     return () => {
       cancelled = true;
     };
-  }, [roomId, bootstrapParticipantName, authLoading, effectiveAuthenticated, isAuthenticated, isTrainingUrl, inviteParam, trainingTicket, user?.role, role, navigate, locale, retryNonce, t, asStudent, asStudentParam, sharedIdsKey, isManagedKid, isRTL, toast]);
+  }, [roomId, bootstrapParticipantName, authLoading, effectiveAuthenticated, isAuthenticated, isEmbeddedMobile, isTrainingUrl, inviteParam, trainingTicket, user?.role, navigate, locale, retryNonce, t, asStudent, asStudentParam, sharedIdsKey, isManagedKid, isRTL, toast]);
 
   if (!authLoading && (!effectiveAuthenticated || isRoleMismatchForTraining) && isTrainingUrl && inviteParam) {
     return (

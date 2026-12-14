@@ -105,6 +105,8 @@ export default function LiveClassroomScreen() {
   const [activeChildId, setActiveChildId] = useState<string>(() => cleanAsStudent || sharedStudentIds[0] || '');
   const [activeChildName, setActiveChildName] = useState<string>('');
   const [ready, setReady] = useState(false);
+  const [webLoading, setWebLoading] = useState(true);
+  const [webViewKey, setWebViewKey] = useState(0);
   const [token, setToken] = useState<string | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [roomState, setRoomState] = useState<StudentRemoteClassroomState>({});
@@ -140,45 +142,75 @@ export default function LiveClassroomScreen() {
   const skipPostSessionRating =
     user?.role === 'guardian' || Boolean(cleanAsStudent) || Boolean(cleanAsStudents) || isManagedKidUser(user);
 
-  const pushTokenToWebView = useCallback((nextToken: string | null) => {
-    if (!nextToken || nextToken === pushedWebTokenRef.current || !webViewRef.current) return;
+  const siteOrigin = useMemo(() => {
+    try {
+      return new URL(SITE_URL).origin;
+    } catch {
+      return 'https://wahywanamaa.com';
+    }
+  }, []);
+
+  const pushTokenToWebView = useCallback((nextToken: string | null, force = false) => {
+    if (!nextToken || (!force && nextToken === pushedWebTokenRef.current) || !webViewRef.current) return;
     pushedWebTokenRef.current = nextToken;
     const escaped = JSON.stringify(nextToken);
     webViewRef.current.injectJavaScript(
-      `try { window.sessionStorage.setItem('wwn_mobile_token', ${escaped}); window.dispatchEvent(new CustomEvent('wwn:mobile-token', { detail: { token: ${escaped} } })); } catch (e) {} true;`
+      `try { if (window.location.origin === 'https://wahywanamaa.com' || window.location.origin === 'https://www.wahywanamaa.com' || window.location.origin === ${JSON.stringify(siteOrigin)}) { window.sessionStorage.setItem('wwn_mobile_token', ${escaped}); window.dispatchEvent(new CustomEvent('wwn:mobile-token', { detail: { token: ${escaped} } })); } } catch (e) {} true;`
     );
-  }, []);
+  }, [siteOrigin]);
 
   useEffect(() => {
     let active = true;
+    const withTimeout = <T,>(p: Promise<T>, ms: number, fallback: T): Promise<T> =>
+      Promise.race([
+        p.catch(() => fallback),
+        new Promise<T>((resolve) => setTimeout(() => resolve(fallback), ms)),
+      ]);
     void (async () => {
       try {
-        await Promise.allSettled([
-          Audio.requestPermissionsAsync(),
-          ImagePicker.requestCameraPermissionsAsync(),
-          ...(Platform.OS === 'android'
-            ? [
-                PermissionsAndroid.requestMultiple([
-                  PermissionsAndroid.PERMISSIONS.CAMERA,
-                  PermissionsAndroid.PERMISSIONS.RECORD_AUDIO,
-                ]),
-              ]
-            : []),
-        ]);
+        if (Platform.OS === 'android') {
+          await withTimeout(
+            PermissionsAndroid.requestMultiple([
+              PermissionsAndroid.PERMISSIONS.CAMERA,
+              PermissionsAndroid.PERMISSIONS.RECORD_AUDIO,
+            ]),
+            4000,
+            null
+          );
+        } else {
+          await withTimeout(Audio.requestPermissionsAsync(), 4000, null);
+          await withTimeout(ImagePicker.requestCameraPermissionsAsync(), 4000, null);
+        }
       } catch {
         // non-blocking
       }
-      const accessToken = await api.hydrateToken();
-      if (active) {
-        pushedWebTokenRef.current = accessToken;
-        setToken(accessToken);
-        setReady(true);
+      let accessToken: string | null = api.getAccessToken();
+      try {
+        const hydrated = await withTimeout(api.hydrateToken(), 8000, accessToken);
+        if (hydrated) accessToken = hydrated;
+      } catch {
+        // fall back to in-memory token
+      } finally {
+        if (active) {
+          pushedWebTokenRef.current = null;
+          setToken(accessToken);
+          setReady(true);
+        }
       }
     })();
     return () => {
       active = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (!ready || loadFailed || !webLoading) return undefined;
+    const timer = setTimeout(() => {
+      setWebLoading(false);
+      setLoadFailed(true);
+    }, 22000);
+    return () => clearTimeout(timer);
+  }, [ready, loadFailed, webLoading, webViewKey]);
 
   const triggerLearnerSessionEnd = useCallback((ctx?: EndedSessionContext | null) => {
     if (ctx) {
@@ -296,6 +328,8 @@ export default function LiveClassroomScreen() {
         };
         if (parsed?.type === 'WWN_SESSION_ENDED') {
           triggerLearnerSessionEnd(parsed.sessionContext || null);
+        } else if (parsed?.type === 'WWN_ROOM_READY') {
+          setWebLoading(false);
         } else if (parsed?.type === 'WWN_ACTIVE_CHILD_CHANGED' && typeof parsed.childId === 'string' && parsed.childId.trim()) {
           setActiveChildId(parsed.childId.trim());
           setActiveChildName(String(parsed.childName || '').trim());
@@ -395,7 +429,7 @@ export default function LiveClassroomScreen() {
         : ''
   }`;
   const injectedAuthJs = token
-    ? `try { window.sessionStorage.setItem('wwn_mobile_token', ${JSON.stringify(token)}); } catch (e) {} true;`
+    ? `try { if (window.location.origin === 'https://wahywanamaa.com' || window.location.origin === 'https://www.wahywanamaa.com' || window.location.origin === ${JSON.stringify(siteOrigin)}) { window.sessionStorage.setItem('wwn_mobile_token', ${JSON.stringify(token)}); window.dispatchEvent(new CustomEvent('wwn:mobile-token', { detail: { token: ${JSON.stringify(token)} } })); } } catch (e) {} true;`
     : 'true;';
 
   const totalStars = roomState.engagement?.totalStars ?? 0;
@@ -643,36 +677,55 @@ export default function LiveClassroomScreen() {
               title={locale === 'ar' ? 'تعذر تحميل الحلقة المباشرة' : 'Unable to load classroom'}
               description={locale === 'ar' ? 'تأكد من اتصال الإنترنت وحاول إعادة الدخول.' : 'Check your internet connection and retry.'}
               actionLabel={t.common.retry}
-              onAction={() => setLoadFailed(false)}
+              onAction={() => {
+                pushedWebTokenRef.current = null;
+                setLoadFailed(false);
+                setWebLoading(true);
+                setWebViewKey((k) => k + 1);
+              }}
             />
           </View>
         ) : (
-          <WebView
-            ref={webViewRef}
-            source={{
-              uri: classroomUrl,
-              headers: token ? { Authorization: `Bearer ${token}` } : undefined,
-            }}
-            injectedJavaScriptBeforeContentLoaded={injectedAuthJs}
-            javaScriptEnabled
-            domStorageEnabled
-            allowsInlineMediaPlayback
-            mediaPlaybackRequiresUserAction={false}
-            mediaCapturePermissionGrantType="grantIfSameHostElsePrompt"
-            allowsFullscreenVideo
-            originWhitelist={allowedOrigins}
-            onMessage={handleWebViewMessage}
-            onError={() => setLoadFailed(true)}
-            startInLoadingState
-            renderLoading={() => (
-              <View style={styles.overlayLoad}>
+          <>
+            <WebView
+              key={webViewKey}
+              ref={webViewRef}
+              source={{
+                uri: classroomUrl,
+                headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+              }}
+              injectedJavaScriptBeforeContentLoaded={injectedAuthJs}
+              javaScriptEnabled
+              domStorageEnabled
+              allowsInlineMediaPlayback
+              mediaPlaybackRequiresUserAction={false}
+              mediaCapturePermissionGrantType="grantIfSameHostElsePrompt"
+              allowsFullscreenVideo
+              originWhitelist={allowedOrigins}
+              onMessage={handleWebViewMessage}
+              onLoadStart={() => setWebLoading(true)}
+              onLoadEnd={() => {
+                setWebLoading(false);
+                pushTokenToWebView(token || api.getAccessToken(), true);
+              }}
+              onError={() => {
+                setWebLoading(false);
+                setLoadFailed(true);
+              }}
+              onRenderProcessGone={() => {
+                setWebLoading(false);
+                setLoadFailed(true);
+              }}
+            />
+            {webLoading ? (
+              <View style={styles.overlayLoad} pointerEvents="none">
                 <ActivityIndicator size="large" color={colors.gold} />
                 <Text style={styles.loadingText}>
                   {locale === 'ar' ? 'جاري تجهيز قاعة الحلقة التفاعلية...' : 'Preparing classroom...'}
                 </Text>
               </View>
-            )}
-          />
+            ) : null}
+          </>
         )}
 
         {/* بطاقة التحدي القرآني الفوري الأصلية للطالب على الهاتف */}
