@@ -78,13 +78,21 @@ if (process.env.NODE_ENV === 'production') {
   }
 }
 
+function resolveConfiguredSecret(current, fallback, label) {
+  if (current) return current;
+  const env = String(process.env.NODE_ENV || '');
+  const allowDevFallback = env === 'development' || env === 'test' || Boolean(process.env.NODE_TEST_CONTEXT);
+  if (allowDevFallback) return fallback;
+  throw new Error(`${label} must be configured. Refusing to use the built-in development secret outside explicit development or test.`);
+}
+
 const accessSecret = () => {
   if (process.env.NODE_ENV === 'production') assertProductionSecretsValid();
-  return process.env.JWT_SECRET || JWT_SECRET || DEFAULT_JWT_SECRET;
+  return resolveConfiguredSecret(process.env.JWT_SECRET || JWT_SECRET, DEFAULT_JWT_SECRET, 'JWT_SECRET');
 };
 const refreshSecret = () => {
   if (process.env.NODE_ENV === 'production') assertProductionSecretsValid();
-  return process.env.JWT_REFRESH_SECRET || JWT_REFRESH_SECRET || DEFAULT_REFRESH_SECRET;
+  return resolveConfiguredSecret(process.env.JWT_REFRESH_SECRET || JWT_REFRESH_SECRET, DEFAULT_REFRESH_SECRET, 'JWT_REFRESH_SECRET');
 };
 
 function isValidAccessPayload(decoded) {

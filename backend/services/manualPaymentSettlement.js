@@ -316,9 +316,27 @@ async function processManualPaymentReview({
               const circle = await GroupCircle.findById(subscription.circle).session(session);
               const plan = getPlan(subscription.planKey);
 
+              // Safeguarding parity with subscriptionPlacement.placeSubscription:
+              // never seat a student in a circle whose gender/age group excludes them.
+              const circleGender = String(circle?.gender || '');
+              const studentDoc = circle
+                ? await User.findById(payment.student).select('gender age').session(session).lean()
+                : null;
+              const sGender = String(studentDoc?.gender || '');
+              const sAge = Number(studentDoc?.age || 0);
+              const circleMatchesStudent = !circleGender
+                || (['boys', 'men'].includes(circleGender) && sGender === 'male'
+                  && !(circleGender === 'boys' && sAge >= 18)
+                  && !(circleGender === 'men' && sAge < 18))
+                || (['girls', 'women'].includes(circleGender) && sGender === 'female'
+                  && !(circleGender === 'girls' && sAge >= 18)
+                  && !(circleGender === 'women' && sAge < 18))
+                || (circleGender === 'kids_mixed' && sAge > 0 && sAge <= 12);
+
               if (
                 circle
                 && plan
+                && circleMatchesStudent
                 && !['paused', 'completed'].includes(circle.status)
                 && circle.subscriptionPlanKey === subscription.planKey
                 && (!circle.subscriptionSection || circle.subscriptionSection === subscription.section)

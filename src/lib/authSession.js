@@ -80,6 +80,14 @@ export function setAccessToken(token) {
 
 export function clearAccessToken() {
   accessToken = null;
+  lastInjectedMobileToken = null;
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      window.sessionStorage.removeItem('wwn_mobile_token');
+    }
+  } catch {
+    // Storage can be unavailable in private or embedded contexts.
+  }
 }
 
 async function performSingleRefresh(tokenBeforeLock) {

@@ -42,6 +42,19 @@ function attachOptionalSession(query, dbSession) {
   return query;
 }
 
+function individualSubscriptionQuery({ studentId, teacherId }) {
+  const query = {
+    student: studentId,
+    planKey: { $in: ['private', 'private_intensive'] },
+    status: { $in: ['active', 'placed'] },
+    sessionsRemaining: { $gt: 0 },
+  };
+  if (teacherId) {
+    query.$or = [{ preferredTeacher: teacherId }, { preferredTeacher: null }];
+  }
+  return query;
+}
+
 async function settleRegularSessionSubscriptionUsage(sessionDoc) {
   if (
     mongoose.connection
@@ -79,15 +92,7 @@ async function settleRegularSessionSubscriptionUsage(sessionDoc) {
       return;
     }
 
-    const query = {
-      student: studentId,
-      planKey: 'private',
-      status: { $in: ['active', 'placed'] },
-      sessionsRemaining: { $gt: 0 },
-    };
-    if (teacherId) {
-      query.$or = [{ preferredTeacher: teacherId }, { preferredTeacher: null }];
-    }
+    const query = individualSubscriptionQuery({ studentId, teacherId });
 
     const subscription = await attachOptionalSession(StudentSubscription.findOne(query), activeSession);
     if (!subscription || subscription.sessionsRemaining <= 0) {
@@ -478,6 +483,7 @@ async function settleSubscriptionUsageForSession(sessionDoc) {
 
 module.exports = {
   attendanceDecision,
+  individualSubscriptionQuery,
   shouldSendLowBalance,
   settleRegularSessionSubscriptionUsage,
   settleSubscriptionUsageForSession,
