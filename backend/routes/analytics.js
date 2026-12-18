@@ -248,6 +248,10 @@ router.post('/visit', readAccessTokenIfValid, async (req, res) => {
       createdAt: now,
     };
 
+    if (!mongoose.connection?.db && SiteVisit.create === mongoose.Model.create) {
+      return res.status(202).json({ ok: true, skipped: 'db_offline', waRef: waRef || waRefFor(visitorId) });
+    }
+
     await SiteVisit.create(doc);
 
     // The read model must never break ingestion: a profile failure is surfaced in
@@ -352,6 +356,9 @@ router.post('/event', readAccessTokenIfValid, async (req, res) => {
     }
 
     if (docs.length === 0) return res.status(202).json({ ok: true, accepted: 0 });
+    if (!mongoose.connection?.db && SiteVisit.insertMany === mongoose.Model.insertMany) {
+      return res.status(202).json({ ok: true, accepted: 0, skipped: 'db_offline' });
+    }
 
     await SiteVisit.insertMany(docs, { ordered: false });
 

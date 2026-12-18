@@ -26,6 +26,7 @@ import useModalFocusTrap from './useModalFocusTrap';
 export default function ClassroomCompassModal({
   isOpen = false,
   onClose,
+  roomProfile = null,
   isHost = false,
   canEndRoom,
   isTrainingRoom = false,
@@ -79,6 +80,7 @@ export default function ClassroomCompassModal({
 
   const canSwitchTabs = isHost;
   const canSwitchDisplayStyle = isHost || allowIndependent;
+  const features = roomProfile?.features || {};
 
   return (
     <div
@@ -172,6 +174,7 @@ export default function ClassroomCompassModal({
                     </div>
                   </button>
 
+                  {features.games !== false && (
                   <button
                     type="button"
                     onClick={() => {
@@ -188,7 +191,9 @@ export default function ClassroomCompassModal({
                       <div className="wn-compass-card__desc">{c.gamesDesc || 'Memorization & Mutashabihat quizzes'}</div>
                     </div>
                   </button>
+                  )}
 
+                  {features.turnQueue !== false && (
                   <button
                     type="button"
                     onClick={() => {
@@ -205,6 +210,7 @@ export default function ClassroomCompassModal({
                       <div className="wn-compass-card__desc">{c.turnsDesc || 'Recitation timers & circle order'}</div>
                     </div>
                   </button>
+                  )}
 
                   {hasLiveKitMedia && (
                     <button
@@ -276,6 +282,7 @@ export default function ClassroomCompassModal({
           {isHost && (
             <section className="wn-compass-section">
               <div className="wn-compass-label">{c.veilAndQariLabel || 'Memory Veil & Synced Qari'}</div>
+              {features.hifzVeil !== false && (
               <div className="flex flex-wrap items-center gap-1.5 mb-2.5">
                 {[
                   { id: 'none', label: c.veilNone || 'Full text' },
@@ -306,6 +313,7 @@ export default function ClassroomCompassModal({
                   </span>
                 </button>
               </div>
+              )}
 
               <div className="flex flex-wrap items-center gap-2">
                 <select

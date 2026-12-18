@@ -101,8 +101,64 @@ const INITIAL_CLASSROOM_STATE = {
     mutedStudentIds: [],
     removedStudentIds: [],
   },
+  workflow: {
+    profileKey: 'private',
+    activeStepId: 'opening',
+    completedStepIds: [],
+    stepStartedAtMs: 0,
+  },
   updatedAtMs: 0,
 };
+
+const SAFE_PUBLIC_MUSHAF_KEYS = [
+  'page',
+  'surahNumber',
+  'ayahKey',
+  'wordIndex',
+  'wordText',
+  'spotlightWord',
+  'displayMode',
+  'hifzVeilMode',
+  'allowIndependent',
+];
+const VALID_PUBLIC_STAGE_TABS = new Set(['mushaf', 'whiteboard', 'tajweed', 'game']);
+
+function extractOptimisticBroadcast(patch) {
+  if (!patch || typeof patch !== 'object') return null;
+  let publicMushaf = null;
+  let publicWorkflow = null;
+  let publicStageTab = '';
+
+  if (patch.mushaf && typeof patch.mushaf === 'object') {
+    const picked = {};
+    for (const key of SAFE_PUBLIC_MUSHAF_KEYS) {
+      if (patch.mushaf[key] !== undefined) {
+        picked[key] = patch.mushaf[key];
+      }
+    }
+    if (Object.keys(picked).length > 0) {
+      publicMushaf = picked;
+    }
+  }
+
+  if (patch.workflow && typeof patch.workflow === 'object') {
+    const requestedStep = String(patch.workflow.setStepId || patch.workflow.activeStepId || '').trim();
+    if (requestedStep) {
+      publicWorkflow = { activeStepId: requestedStep };
+    }
+  }
+
+  if (
+    patch.controls &&
+    typeof patch.controls === 'object' &&
+    VALID_PUBLIC_STAGE_TABS.has(patch.controls.activeStageTab)
+  ) {
+    publicStageTab = patch.controls.activeStageTab;
+  }
+
+  if (!publicMushaf && !publicWorkflow && !publicStageTab) return null;
+  return { publicMushaf, publicWorkflow, publicStageTab };
+}
 
 /**
  * محرك المزامنة المزدوج للغرفة المباشرة (LiveKit DataChannel + REST State Sync)
@@ -159,41 +215,44 @@ export default function useClassroomSync({
   const [syncedSessionContext, setSyncedSessionContext] = useState(null);
   const [syncedPermissions, setSyncedPermissions] = useState(null);
   const latestVersionRef = useRef(initialServerState?.updatedAtMs || 0);
+  const lastFastSyncTsRef = useRef(0);
+  const confirmedStateRef = useRef(initialServerState || INITIAL_CLASSROOM_STATE);
 
-  const applyIncomingState = useCallback((incoming, force = false) => {
+  const applyIncomingState = useCallback((incoming) => {
     if (!incoming || typeof incoming !== 'object') return;
+    const incomingTs = Number(incoming.updatedAtMs) || 0;
+    if (incomingTs > 0 && incomingTs < latestVersionRef.current) {
+      return;
+    }
     if (incoming.controls?.sessionEnded) {
       setSessionEnded(true);
     }
     if (!isHost && incoming.capabilities?.isRemoved) {
       setRemovedFromRoom(true);
     }
-    const incomingTs = Number(incoming.updatedAtMs) || 0;
-    if (!force && incomingTs > 0 && incomingTs < latestVersionRef.current) {
-      return;
-    }
     if (incomingTs > latestVersionRef.current) {
       latestVersionRef.current = incomingTs;
     }
-    setClassroomState((prev) => {
-      const next = {
-        ...prev,
-        ...incoming,
-        mushaf: { ...prev.mushaf, ...(incoming.mushaf || {}) },
-        tajweedLab: { ...prev.tajweedLab, ...(incoming.tajweedLab || {}) },
-        activeGame: { ...prev.activeGame, ...(incoming.activeGame || {}) },
-        engagement: { ...prev.engagement, ...(incoming.engagement || {}) },
-        whiteboard: { ...prev.whiteboard, ...(incoming.whiteboard || {}) },
-        circleQueue: { ...prev.circleQueue, ...(incoming.circleQueue || {}) },
-        chat: { ...prev.chat, ...(incoming.chat || {}) },
-        controls: { ...prev.controls, ...(incoming.controls || {}) },
-        moderation: { ...(prev.moderation || {}), ...(incoming.moderation || {}) },
-      };
-      if (!isHost) {
-        delete next.hostSignals;
-      }
-      return next;
-    });
+    const confirmed = confirmedStateRef.current;
+    const next = {
+      ...confirmed,
+      ...incoming,
+      mushaf: { ...confirmed.mushaf, ...(incoming.mushaf || {}) },
+      tajweedLab: { ...confirmed.tajweedLab, ...(incoming.tajweedLab || {}) },
+      activeGame: { ...confirmed.activeGame, ...(incoming.activeGame || {}) },
+      engagement: { ...confirmed.engagement, ...(incoming.engagement || {}) },
+      whiteboard: { ...confirmed.whiteboard, ...(incoming.whiteboard || {}) },
+      circleQueue: { ...confirmed.circleQueue, ...(incoming.circleQueue || {}) },
+      chat: { ...confirmed.chat, ...(incoming.chat || {}) },
+      controls: { ...confirmed.controls, ...(incoming.controls || {}) },
+      moderation: { ...(confirmed.moderation || {}), ...(incoming.moderation || {}) },
+      workflow: { ...(confirmed.workflow || {}), ...(incoming.workflow || {}) },
+    };
+    if (!isHost) {
+      delete next.hostSignals;
+    }
+    confirmedStateRef.current = next;
+    setClassroomState(next);
   }, [isHost]);
 
   const fetchServerState = useCallback(async (force = false) => {
@@ -243,6 +302,7 @@ export default function useClassroomSync({
       if (cancelled) return;
       const controller = new AbortController();
       currentAbort = controller;
+      let shouldReconnect = true;
 
       try {
         let token = cleanAuthOverride || getAccessToken();
@@ -272,20 +332,7 @@ export default function useClassroomSync({
 
         if (!res.ok || !res.body) {
           setSseConnected(false);
-          if (res.status === 401 && !cancelled) {
-            try {
-              await refreshAccessToken();
-            } catch {
-              // fallback to next cycle
-            }
-            if (!cancelled) {
-              reconnectTimer = setTimeout(connectStream, 400);
-            }
-            return;
-          }
-          if (!cancelled && res.status !== 403 && res.status !== 404) {
-            reconnectTimer = setTimeout(connectStream, 3500);
-          }
+          shouldReconnect = ![401, 403, 404].includes(res.status);
           return;
         }
 
@@ -335,7 +382,9 @@ export default function useClassroomSync({
       } finally {
         if (!cancelled) {
           setSseConnected(false);
-          reconnectTimer = setTimeout(connectStream, 2500);
+          if (shouldReconnect) {
+            reconnectTimer = setTimeout(connectStream, 2500);
+          }
         }
       }
     };
@@ -384,11 +433,27 @@ export default function useClassroomSync({
           }
           if (msg.nudge === 'REFRESH_STATE') {
             fetchServerState(true);
-          } else if (fromHost && msg.publicMushaf && !isHost) {
-            setClassroomState((prev) => ({
-              ...prev,
-              mushaf: { ...prev.mushaf, ...msg.publicMushaf },
-            }));
+          }
+          if (fromHost && !isHost) {
+            const packetTs = Number(msg.ts) || 0;
+            const matchesCanonical = Number.isFinite(msg.baseVersion)
+              ? msg.baseVersion >= latestVersionRef.current
+              : packetTs > latestVersionRef.current;
+            if (Number.isFinite(packetTs) && packetTs > lastFastSyncTsRef.current && matchesCanonical) {
+              lastFastSyncTsRef.current = packetTs;
+              if (msg.publicMushaf || msg.publicWorkflow || msg.publicStageTab) {
+                setClassroomState((prev) => ({
+                  ...prev,
+                  ...(msg.publicMushaf ? { mushaf: { ...prev.mushaf, ...msg.publicMushaf } } : {}),
+                  ...(msg.publicWorkflow
+                    ? { workflow: { ...(prev.workflow || {}), ...msg.publicWorkflow } }
+                    : {}),
+                  ...(msg.publicStageTab
+                    ? { controls: { ...prev.controls, activeStageTab: msg.publicStageTab } }
+                    : {}),
+                }));
+              }
+            }
           }
         }
       } catch {
@@ -437,6 +502,30 @@ export default function useClassroomSync({
 
   const updateClassroomState = useCallback(async (patch) => {
     if (!effectiveCanHostMutate || !roomId) return null;
+    const fastSync = extractOptimisticBroadcast(patch);
+    const packetTs = fastSync ? Math.max(Date.now(), lastFastSyncTsRef.current + 1) : 0;
+    if (fastSync) {
+      lastFastSyncTsRef.current = packetTs;
+      setClassroomState((prev) => ({
+        ...prev,
+        ...(fastSync.publicMushaf ? { mushaf: { ...prev.mushaf, ...fastSync.publicMushaf } } : {}),
+        ...(fastSync.publicWorkflow
+          ? { workflow: { ...(prev.workflow || {}), ...fastSync.publicWorkflow } }
+          : {}),
+        ...(fastSync.publicStageTab
+          ? { controls: { ...prev.controls, activeStageTab: fastSync.publicStageTab } }
+          : {}),
+      }));
+      // Instant (<80ms) public-safe projection over LiveKit DataChannel; never leaks game answers, chat, or student boards
+      publishRealtimePacket({
+        type: 'CLASSROOM_SYNC',
+        ts: packetTs,
+        baseVersion: latestVersionRef.current,
+        ...(fastSync.publicMushaf ? { publicMushaf: fastSync.publicMushaf } : {}),
+        ...(fastSync.publicWorkflow ? { publicWorkflow: fastSync.publicWorkflow } : {}),
+        ...(fastSync.publicStageTab ? { publicStageTab: fastSync.publicStageTab } : {}),
+      });
+    }
     try {
       const res = await api.patch(
         `/api/live/sessions/${encodeURIComponent(roomId)}/state${stateQuery}`,
@@ -444,15 +533,22 @@ export default function useClassroomSync({
         buildReqOpts()
       );
       if (res?.classroomState) {
-        applyIncomingState(res.classroomState, true);
+        applyIncomingState(res.classroomState);
         // Never broadcast raw host state over WebRTC DataChannel (protects game answers, private chat & student boards)
         publishRealtimePacket({ type: 'CLASSROOM_SYNC', nudge: 'REFRESH_STATE' });
       }
       return res?.classroomState || null;
     } catch {
+      if (fastSync) {
+        if (lastFastSyncTsRef.current === packetTs) {
+          setClassroomState(confirmedStateRef.current);
+        }
+        publishRealtimePacket({ type: 'CLASSROOM_SYNC', nudge: 'REFRESH_STATE' });
+        await fetchServerState(false);
+      }
       return null;
     }
-  }, [effectiveCanHostMutate, roomId, stateQuery, buildReqOpts, applyIncomingState, publishRealtimePacket]);
+  }, [effectiveCanHostMutate, roomId, stateQuery, buildReqOpts, applyIncomingState, publishRealtimePacket, fetchServerState]);
 
   const submitGameAnswer = useCallback(async (answer) => {
     if (!effectiveCanActAsLearner || !roomId) return null;
@@ -614,13 +710,8 @@ export default function useClassroomSync({
 
   const endClassroomForAll = useCallback(async () => {
     if (!effectiveCanHostMutate || !roomId) return false;
-    publishRealtimePacket({
-      type: 'CLASSROOM_SYNC',
-      roomEnded: true,
-    });
     try {
       await api.post(`/api/live/sessions/${encodeURIComponent(roomId)}/end${stateQuery}`, {}, buildReqOpts());
-      return true;
     } catch {
       try {
         await api.patch(
@@ -628,11 +719,12 @@ export default function useClassroomSync({
           { isLive: false, endSession: true },
           buildReqOpts()
         );
-        return true;
       } catch {
         return false;
       }
     }
+    publishRealtimePacket({ type: 'CLASSROOM_SYNC', roomEnded: true });
+    return true;
   }, [effectiveCanHostMutate, roomId, stateQuery, buildReqOpts, publishRealtimePacket]);
 
   const muteClassroomStudent = useCallback(async (studentId, muted = true) => {

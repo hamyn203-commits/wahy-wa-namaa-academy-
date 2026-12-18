@@ -443,20 +443,20 @@ export function TrainingRoomControlBar({
   return (
     <div
       dir={dir}
-      className="w-full shrink-0 border-b border-[#C9A24D]/35 bg-[#072620]/95 text-[#F6F1E3] backdrop-blur px-2.5 sm:px-3 py-1 sm:py-1.5 z-30"
+      className="w-full shrink-0 border-b border-[var(--wn-gold)]/35 bg-[var(--wn-emerald-deep)]/95 text-[var(--wn-text-inverse)] backdrop-blur px-2.5 sm:px-3 py-1 sm:py-1.5 z-30"
     >
       <div className="flex flex-wrap items-center justify-between gap-1.5 sm:gap-2 max-w-7xl mx-auto">
         <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1 sm:flex-initial">
           {/* On compact mobile screens, show the single active role badge cleanly without stacking 2 tall pills */}
           <span
-            className={`${isPracticeHost || !canManageRoom || studentPreviewMode ? 'hidden sm:inline-flex' : 'inline-flex'} items-center gap-1.5 rounded-full bg-[#C9A24D]/20 border border-[#C9A24D]/55 px-2.5 py-0.5 sm:py-1 text-[11px] font-extrabold text-[#F5D98E] truncate`}
+            className={`${isPracticeHost || !canManageRoom || studentPreviewMode ? 'hidden sm:inline-flex' : 'inline-flex'} items-center gap-1.5 rounded-full bg-[var(--wn-gold)]/20 border border-[var(--wn-gold)]/55 px-2.5 py-0.5 sm:py-1 text-[11px] font-extrabold text-[var(--wn-sand)] truncate`}
           >
             <GraduationCap size={13} className="shrink-0" aria-hidden="true" />
             <span className="truncate">{tr.sandboxBadge}</span>
           </span>
 
           {isSuperHost && (
-            <span className="inline-flex items-center gap-1 rounded-full bg-white/10 border border-white/15 px-2 py-0.5 sm:py-1 text-[11px] font-bold text-[#D7ECE4] shrink-0">
+            <span className="inline-flex items-center gap-1 rounded-full bg-white/10 border border-white/15 px-2 py-0.5 sm:py-1 text-[11px] font-bold text-[var(--wn-mint)] shrink-0">
               <span
                 className={`w-2 h-2 rounded-full ${totalTraineesCount > 0 ? 'bg-emerald-400' : 'bg-amber-300'}`}
                 aria-hidden="true"
@@ -475,7 +475,7 @@ export function TrainingRoomControlBar({
           )}
 
           {!canManageRoom && (
-            <span className="inline-flex items-center gap-1 rounded-full bg-white/10 border border-white/15 px-2.5 py-0.5 sm:py-1 text-[11px] font-bold text-[#D7ECE4] truncate">
+            <span className="inline-flex items-center gap-1 rounded-full bg-white/10 border border-white/15 px-2.5 py-0.5 sm:py-1 text-[11px] font-bold text-[var(--wn-mint)] truncate">
               <Eye size={12} className="shrink-0" aria-hidden="true" />
               <span className="truncate">
                 {whiteboardOpenForLearners ? tr.traineeStudentViewBannerWithBoard : tr.traineeStudentViewBanner}
@@ -487,7 +487,7 @@ export function TrainingRoomControlBar({
             <button
               type="button"
               onClick={onToggleStudentPreview}
-              className="inline-flex items-center gap-1.5 rounded-full bg-[#C9A24D] hover:bg-[#D8B25D] px-2.5 py-0.5 sm:py-1 text-[11px] font-extrabold text-[#072620] transition cursor-pointer truncate"
+              className="inline-flex items-center gap-1.5 rounded-full bg-[var(--wn-gold)] hover:bg-[var(--wn-gold)] px-2.5 py-0.5 sm:py-1 text-[11px] font-extrabold text-[var(--wn-emerald-deep)] transition cursor-pointer truncate"
             >
               <Eye size={12} className="shrink-0" aria-hidden="true" />
               <span className="truncate">{tr.studentPreviewActiveBadge}</span>
@@ -500,7 +500,7 @@ export function TrainingRoomControlBar({
               onClick={onToggleStudentPreview}
               title={tr.previewStudentScreen}
               aria-label={tr.previewStudentScreen}
-              className="sm:hidden ms-auto inline-flex items-center gap-1 rounded-lg border border-white/20 bg-white/10 px-2 py-1 text-[11px] font-bold text-[#F6F1E3] shrink-0"
+              className="sm:hidden ms-auto inline-flex items-center gap-1 rounded-lg border border-white/20 bg-white/10 px-2 py-1 text-[11px] font-bold text-[var(--wn-text-inverse)] shrink-0"
             >
               <Eye size={12} aria-hidden="true" />
               <span className="truncate max-w-[115px]">{tr.previewStudentScreen}</span>
@@ -511,7 +511,7 @@ export function TrainingRoomControlBar({
             <button
               type="button"
               onClick={() => setMobileExpanded((v) => !v)}
-              className="sm:hidden ms-auto inline-flex items-center gap-1 rounded-lg border border-white/20 bg-white/10 px-2 py-1 text-[11px] font-bold text-[#F6F1E3] shrink-0"
+              className="sm:hidden ms-auto inline-flex items-center gap-1 rounded-lg border border-white/20 bg-white/10 px-2 py-1 text-[11px] font-bold text-[var(--wn-text-inverse)] shrink-0"
               aria-expanded={mobileExpanded}
             >
               <span>{tr.directorControlsBtn}</span>
@@ -529,7 +529,7 @@ export function TrainingRoomControlBar({
                 disabled={rotatingInvite}
                 onClick={handleCopyInvite}
                 title={activeInviteUrl ? tr.copyInviteBtn : tr.generateNewInviteHint}
-                className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border border-[#C9A24D]/50 bg-[#C9A24D]/15 hover:bg-[#C9A24D]/25 px-2.5 py-1 text-xs font-extrabold text-[#F5D98E] transition cursor-pointer disabled:opacity-50"
+                className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border border-[var(--wn-gold)]/50 bg-[var(--wn-gold)]/15 hover:bg-[var(--wn-gold)]/25 px-2.5 py-1 text-xs font-extrabold text-[var(--wn-sand)] transition cursor-pointer disabled:opacity-50"
               >
                 {rotatingInvite ? (
                   <Loader2 size={13} className="animate-spin" aria-hidden="true" />
@@ -566,8 +566,8 @@ export function TrainingRoomControlBar({
           {/* Practice Host Switcher (Admin only) */}
           {isSuperHost && (
             <div className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border border-white/20 bg-white/10 px-2.5 py-1 text-xs">
-              <UserCheck size={14} className="text-[#F5D98E] shrink-0" aria-hidden="true" />
-              <label htmlFor="training-practice-host-select" className="text-[11px] font-bold text-[#D7ECE4]">
+              <UserCheck size={14} className="text-[var(--wn-sand)] shrink-0" aria-hidden="true" />
+              <label htmlFor="training-practice-host-select" className="text-[11px] font-bold text-[var(--wn-mint)]">
                 {tr.practiceHostLabel}
               </label>
               <select
@@ -575,7 +575,7 @@ export function TrainingRoomControlBar({
                 disabled={assigningPracticeHost}
                 value={practiceHostId || ''}
                 onChange={(e) => onAssignPracticeHost?.(e.target.value)}
-                className="bg-[#072620] text-xs font-extrabold text-[#F6F1E3] focus:outline-none cursor-pointer rounded px-1 py-0.5"
+                className="bg-[var(--wn-emerald-deep)] text-xs font-extrabold text-[var(--wn-text-inverse)] focus:outline-none cursor-pointer rounded px-1 py-0.5"
               >
                 <option value="">
                   {totalTraineesCount === 0 ? tr.waitingForTraineesOption : tr.adminOnlyOption}
@@ -594,7 +594,7 @@ export function TrainingRoomControlBar({
                   );
                 })}
               </select>
-              {assigningPracticeHost && <Loader2 size={12} className="animate-spin text-[#F5D98E]" aria-hidden="true" />}
+              {assigningPracticeHost && <Loader2 size={12} className="animate-spin text-[var(--wn-sand)]" aria-hidden="true" />}
             </div>
           )}
 
@@ -605,8 +605,8 @@ export function TrainingRoomControlBar({
               onClick={onToggleStudentPreview}
               className={`min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border px-3 py-1 text-xs font-extrabold transition cursor-pointer ${
                 studentPreviewMode
-                  ? 'bg-emerald-500 border-emerald-400 text-[#05201B]'
-                  : 'bg-white/10 border-white/20 text-[#F6F1E3] hover:bg-white/15'
+                  ? 'bg-emerald-500 border-emerald-400 text-[var(--wn-emerald-deep)]'
+                  : 'bg-white/10 border-white/20 text-[var(--wn-text-inverse)] hover:bg-white/15'
               }`}
             >
               <Eye size={14} aria-hidden="true" />
@@ -624,8 +624,8 @@ export function TrainingRoomControlBar({
               }}
               className={`min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1 text-xs font-bold cursor-pointer transition ${
                 showSummonDrawer
-                  ? 'border-[#C9A24D] bg-[#C9A24D]/25 text-[#F5D98E]'
-                  : 'border-white/20 bg-white/10 text-[#F6F1E3] hover:border-[#C9A24D]'
+                  ? 'border-[var(--wn-gold)] bg-[var(--wn-gold)]/25 text-[var(--wn-sand)]'
+                  : 'border-white/20 bg-white/10 text-[var(--wn-text-inverse)] hover:border-[var(--wn-gold)]'
               }`}
             >
               <UserPlus size={13} aria-hidden="true" />
@@ -641,7 +641,7 @@ export function TrainingRoomControlBar({
                 setShowChecklist((v) => !v);
                 setShowSummonDrawer(false);
               }}
-              className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border border-white/20 bg-white/10 px-2.5 py-1 text-xs font-bold text-[#F6F1E3] hover:border-[#C9A24D] cursor-pointer"
+              className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border border-white/20 bg-white/10 px-2.5 py-1 text-xs font-bold text-[var(--wn-text-inverse)] hover:border-[var(--wn-gold)] cursor-pointer"
             >
               <Users size={13} aria-hidden="true" />
               <span>
@@ -669,11 +669,11 @@ export function TrainingRoomControlBar({
           <div className="max-w-7xl mx-auto mt-2 pt-2 border-t border-white/15 max-h-64 overflow-y-auto grid grid-cols-1 lg:grid-cols-3 gap-3 text-xs">
             {/* Column 1: Joined Trainees + Quick Readiness Sign-off */}
             <div className="space-y-1.5">
-              <div className="text-[11px] font-extrabold text-[#F5D98E]">
+              <div className="text-[11px] font-extrabold text-[var(--wn-sand)]">
                 {tr.readinessSectionTitle} ({rosterStudents.length})
               </div>
               {rosterStudents.length === 0 ? (
-                <p className="text-[11px] text-[#B9D7CE]">{tr.waitingForTraineesOption}</p>
+                <p className="text-[11px] text-[var(--wn-mint)]">{tr.waitingForTraineesOption}</p>
               ) : (
                 rosterStudents.map((st) => {
                   const uid = String(st.userId || st.id || '').replace(/^student:/, '');
@@ -682,7 +682,7 @@ export function TrainingRoomControlBar({
                       key={uid || st.name}
                       className="flex flex-wrap items-center justify-between gap-1.5 rounded-lg border border-white/15 bg-white/5 px-2 py-1.5"
                     >
-                      <span className="font-bold text-[#F6F1E3] truncate max-w-[140px]">{st.name}</span>
+                      <span className="font-bold text-[var(--wn-text-inverse)] truncate max-w-[140px]">{st.name}</span>
                       <div className="flex items-center gap-1">
                         {st.readinessStatus === 'ready' ? (
                           <span className="rounded-full bg-emerald-500/25 px-2 py-0.5 text-[10px] font-extrabold text-emerald-200">
@@ -715,11 +715,11 @@ export function TrainingRoomControlBar({
 
             {/* Column 2: Invited & Waiting + Remind */}
             <div className="space-y-1.5">
-              <div className="text-[11px] font-extrabold text-[#D7ECE4]">
+              <div className="text-[11px] font-extrabold text-[var(--wn-mint)]">
                 {tr.waitingInvitedTitle} ({invitedNotJoined.length})
               </div>
               {invitedNotJoined.length === 0 ? (
-                <p className="text-[11px] text-[#B9D7CE]">—</p>
+                <p className="text-[11px] text-[var(--wn-mint)]">—</p>
               ) : (
                 invitedNotJoined.map((inv) => (
                   <div
@@ -727,7 +727,7 @@ export function TrainingRoomControlBar({
                     className="flex items-center justify-between gap-1.5 rounded-lg border border-white/15 bg-white/5 px-2 py-1.5"
                   >
                     <div className="min-w-0 flex items-center gap-1">
-                      <span className="font-bold text-[#F6F1E3] truncate">{inv.name}</span>
+                      <span className="font-bold text-[var(--wn-text-inverse)] truncate">{inv.name}</span>
                       {inv.rsvpStatus === 'accepted' && (
                         <span className="text-[10px] text-emerald-300 font-bold">{tr.rsvpAcceptedTag}</span>
                       )}
@@ -739,7 +739,7 @@ export function TrainingRoomControlBar({
                       type="button"
                       disabled={Boolean(summoningUserId)}
                       onClick={() => handleSummonOne(inv.userId, true)}
-                      className="rounded-md border border-[#C9A24D]/50 bg-[#C9A24D]/15 hover:bg-[#C9A24D]/30 px-2 py-0.5 text-[10px] font-extrabold text-[#F5D98E] cursor-pointer shrink-0 inline-flex items-center gap-1"
+                      className="rounded-md border border-[var(--wn-gold)]/50 bg-[var(--wn-gold)]/15 hover:bg-[var(--wn-gold)]/30 px-2 py-0.5 text-[10px] font-extrabold text-[var(--wn-sand)] cursor-pointer shrink-0 inline-flex items-center gap-1"
                     >
                       <BellRing size={10} aria-hidden="true" />
                       <span>{tr.remindBtn}</span>
@@ -751,23 +751,23 @@ export function TrainingRoomControlBar({
 
             {/* Column 3: Summon Additional Teachers Now */}
             <div className="space-y-1.5">
-              <div className="text-[11px] font-extrabold text-[#F5D98E]">{tr.summonSectionTitle}</div>
+              <div className="text-[11px] font-extrabold text-[var(--wn-sand)]">{tr.summonSectionTitle}</div>
               <div className="relative">
-                <Search size={12} className="absolute top-1/2 -translate-y-1/2 start-2.5 text-[#B9D7CE]" aria-hidden="true" />
+                <Search size={12} className="absolute top-1/2 -translate-y-1/2 start-2.5 text-[var(--wn-mint)]" aria-hidden="true" />
                 <input
                   type="text"
                   value={summonSearch}
                   onChange={(e) => setSummonSearch(e.target.value)}
                   placeholder={tr.summonSearchPlaceholder}
-                  className="w-full rounded-lg border border-white/20 bg-white/10 ps-7 pe-2 py-1 text-[11px] text-[#F6F1E3] placeholder:text-[#B9D7CE]/70 focus:outline-none focus:border-[#C9A24D]"
+                  className="w-full rounded-lg border border-white/20 bg-white/10 ps-7 pe-2 py-1 text-[11px] text-[var(--wn-text-inverse)] placeholder:text-[var(--wn-mint)]/70 focus:outline-none focus:border-[var(--wn-gold)]"
                 />
               </div>
               {loadingCandidates ? (
                 <div className="py-2 flex items-center justify-center">
-                  <Loader2 size={14} className="animate-spin text-[#F5D98E]" aria-hidden="true" />
+                  <Loader2 size={14} className="animate-spin text-[var(--wn-sand)]" aria-hidden="true" />
                 </div>
               ) : availableToSummon.length === 0 ? (
-                <p className="text-[11px] text-[#B9D7CE]">{tr.noCandidatesHint}</p>
+                <p className="text-[11px] text-[var(--wn-mint)]">{tr.noCandidatesHint}</p>
               ) : (
                 <div className="space-y-1 max-h-36 overflow-y-auto">
                   {availableToSummon.slice(0, 12).map((c) => (
@@ -776,7 +776,7 @@ export function TrainingRoomControlBar({
                       className="flex items-center justify-between gap-1.5 rounded-lg border border-white/15 bg-white/5 px-2 py-1"
                     >
                       <div className="min-w-0 flex items-center gap-1.5">
-                        <span className="font-bold text-[#F6F1E3] truncate">{c.name}</span>
+                        <span className="font-bold text-[var(--wn-text-inverse)] truncate">{c.name}</span>
                         {c.hasPushToken && <Smartphone size={11} className="text-emerald-300 shrink-0" title={tr.pushReadyTag} aria-hidden="true" />}
                         {c.isInLiveSessionNow && <AlertTriangle size={11} className="text-amber-300 shrink-0" title={tr.busyInLessonTag} aria-hidden="true" />}
                       </div>
@@ -784,7 +784,7 @@ export function TrainingRoomControlBar({
                         type="button"
                         disabled={Boolean(summoningUserId)}
                         onClick={() => handleSummonOne(c.userId, false)}
-                        className="rounded-md bg-emerald-500 hover:bg-emerald-400 px-2 py-0.5 text-[10px] font-extrabold text-[#05201B] cursor-pointer shrink-0"
+                        className="rounded-md bg-emerald-500 hover:bg-emerald-400 px-2 py-0.5 text-[10px] font-extrabold text-[var(--wn-emerald-deep)] cursor-pointer shrink-0"
                       >
                         {summoningUserId === c.userId ? '…' : tr.summonNowBtn}
                       </button>
@@ -809,7 +809,7 @@ export function TrainingRoomControlBar({
                 className={`flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-start text-xs font-semibold transition cursor-pointer ${
                   done
                     ? 'border-emerald-400/45 bg-emerald-500/20 text-emerald-200 line-through opacity-85'
-                    : 'border-white/15 bg-white/5 text-[#F6F1E3] hover:bg-white/10'
+                    : 'border-white/15 bg-white/5 text-[var(--wn-text-inverse)] hover:bg-white/10'
                 }`}
               >
                 {done ? <CheckSquare size={14} className="shrink-0" aria-hidden="true" /> : <Square size={14} className="shrink-0" aria-hidden="true" />}
@@ -818,7 +818,7 @@ export function TrainingRoomControlBar({
             );
           })}
           {practiceHostName && (
-            <div className="sm:col-span-2 lg:col-span-3 text-[11px] font-bold text-[#F5D98E]">
+            <div className="sm:col-span-2 lg:col-span-3 text-[11px] font-bold text-[var(--wn-sand)]">
               {tr.currentPracticeHostPrefix} {practiceHostName}
             </div>
           )}

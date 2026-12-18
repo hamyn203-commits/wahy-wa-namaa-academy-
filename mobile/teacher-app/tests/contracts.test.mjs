@@ -594,3 +594,30 @@ test('LiveRoom WebView reliability: safe timeout prevents infinite hang and toke
   assert.match(script, /https:\/\/www\.wahywanamaa\.com/);
   assert.equal(contracts.buildMobileWebViewTokenInjectionScript('', 'https://wahywanamaa.com', true), 'true;');
 });
+
+test('Unified LiveRoom Workflow contract: resolveMobileWorkflowStepLabel formats plan-aware step pills in AR & EN', () => {
+  assert.equal(
+    contracts.resolveMobileWorkflowStepLabel(
+      { profileKey: 'private', activeStepId: 'recitation' },
+      { profileKey: 'private', steps: ['opening', 'recitation', 'coaching', 'harvest'] },
+      'ar'
+    ),
+    '2/4 • التسميع'
+  );
+  assert.equal(
+    contracts.resolveMobileWorkflowStepLabel(
+      { profileKey: 'family_mini', activeStepId: 'sibling_turns' },
+      { profileKey: 'family_mini', steps: ['opening', 'sibling_turns', 'shared_coaching', 'family_challenge', 'harvest'] },
+      'ar'
+    ),
+    '2/5 • تسميع الإخوة'
+  );
+  assert.equal(
+    contracts.resolveMobileWorkflowStepLabel(
+      { profileKey: 'trial', activeStepId: 'placement' },
+      { profileKey: 'trial' },
+      'en'
+    ),
+    '4/4 • Placement'
+  );
+});

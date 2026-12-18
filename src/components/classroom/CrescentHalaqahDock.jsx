@@ -26,6 +26,7 @@ import { formatTurnCountdown as formatCountdown } from './turnState.js';
  * Crescent Halaqah Arc Dock — localized across all 9 supported academy locales.
  */
 export default function CrescentHalaqahDock({
+  roomProfile = null,
   isHost = false,
   canEndRoom,
   isTrainingRoom = false,
@@ -65,6 +66,13 @@ export default function CrescentHalaqahDock({
   const resolvedCanEndRoom = canEndRoom !== undefined ? Boolean(canEndRoom) : Boolean(isHost);
   const showEndButton = resolvedCanEndRoom && (!isTrainingRoom || isHost);
   const resolvedDir = dir || (isRTL ? 'rtl' : 'ltr');
+  const showTurnArc = roomProfile ? Boolean(roomProfile?.features?.turnQueue) : true;
+  const showHandRaise = Boolean(
+    allowHandRaise && (roomProfile ? roomProfile?.features?.handRaise : true)
+  );
+  const showListenerBell = Boolean(
+    allowHandRaise && (roomProfile ? roomProfile?.features?.listenerBell : true)
+  );
   const studentFallback = d.studentFallback || t.live?.circle?.studentFallback || 'Student';
   const youLabel = d.youLabel || 'You';
   const reciterFallback = d.reciterFallback || 'Reciter';
@@ -162,19 +170,29 @@ export default function CrescentHalaqahDock({
     [sheikhDisplayName, resolvedTeacherName]
   );
 
-  return (
-    <footer className="wn-crescent-dock" dir={resolvedDir} aria-label={d.dockAria || 'Circle dock and quick controls'}>
-      <svg className="wn-crescent-arc-svg" viewBox="0 0 920 92" fill="none" aria-hidden="true">
-        <path
-          d="M 36 82 Q 460 -10 884 82"
-          stroke="var(--wn-gold)"
-          strokeWidth="1.4"
-          strokeDasharray="5 7"
-          opacity="0.34"
-        />
-      </svg>
+  if (isObserver && !showTurnArc && isEmbeddedMobile) {
+    return null;
+  }
 
-      <div className="wn-crescent-seats">
+  return (
+    <footer
+      className={`wn-crescent-dock ${!showTurnArc ? 'is-slim-capsule' : ''}`}
+      dir={resolvedDir}
+      aria-label={d.dockAria || 'Circle dock and quick controls'}
+    >
+      {showTurnArc && (
+        <>
+          <svg className="wn-crescent-arc-svg" viewBox="0 0 920 92" fill="none" aria-hidden="true">
+            <path
+              d="M 36 82 Q 460 -10 884 82"
+              stroke="var(--wn-gold)"
+              strokeWidth="1.4"
+              strokeDasharray="5 7"
+              opacity="0.34"
+            />
+          </svg>
+
+          <div className="wn-crescent-seats">
         {/* Completed student seats */}
         {sideStudents
           .filter((st) => completedSet.has(st.userId))
@@ -322,7 +340,7 @@ export default function CrescentHalaqahDock({
           })}
 
         {/* Learner hand-raise & attentive listener bell */}
-        {!isHost && !isObserver && allowHandRaise && !isMeReciting && (
+        {!isHost && !isObserver && showHandRaise && !isMeReciting && (
           <button
             type="button"
             onClick={() => onToggleHandRaise?.(!isMyHandRaised)}
@@ -338,7 +356,7 @@ export default function CrescentHalaqahDock({
           </button>
         )}
 
-        {!isHost && !isObserver && allowHandRaise && (
+        {!isHost && !isObserver && showListenerBell && (
           <button
             type="button"
             onClick={onRingListenerBell}
@@ -367,9 +385,11 @@ export default function CrescentHalaqahDock({
           <span className="wn-seat-name">{d.circleChatLabel || t.live?.chat || 'Chat'}</span>
         </button>
       </div>
+        </>
+      )}
 
       {/* Compact media & leave capsule */}
-      {(hasLiveKitMedia || !isEmbeddedMobile) && (
+      {(hasLiveKitMedia || !isEmbeddedMobile || !showTurnArc) && (
         <div className="wn-arc-media-capsule">
           {!isObserver && hasLiveKitMedia && (
             <>
@@ -421,7 +441,7 @@ export default function CrescentHalaqahDock({
             </>
           )}
 
-          {isHost && activeReciterObj && (
+          {isHost && showTurnArc && activeReciterObj && (
             <>
               <button
                 type="button"
@@ -490,10 +510,23 @@ export default function CrescentHalaqahDock({
             </span>
           )}
 
-          {isHost && !hasLiveKitMedia && (
+          {isHost && showTurnArc && !hasLiveKitMedia && (
             <button type="button" onClick={onOpenPermissions} className="wn-arc-mini-btn">
               <Shield size={14} aria-hidden="true" />
               <span>{d.permissionsLabel || 'Permissions'}</span>
+            </button>
+          )}
+
+          {!showTurnArc && !isObserver && onOpenChat && (
+            <button
+              type="button"
+              onClick={onOpenChat}
+              className="wn-arc-mini-btn relative"
+              aria-label={d.openChatAria || 'Open circle chat'}
+            >
+              <MessageSquare size={14} aria-hidden="true" />
+              <span>{d.circleChatLabel || t.live?.chat || 'Chat'}</span>
+              {unreadCount > 0 && <span className="header-unread-badge">{unreadCount}</span>}
             </button>
           )}
 

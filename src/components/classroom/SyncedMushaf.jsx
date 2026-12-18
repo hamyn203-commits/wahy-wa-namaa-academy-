@@ -33,6 +33,11 @@ import {
 import { useTurnState } from './useTurnState';
 import { deriveTurnState, formatTurnCountdown } from './turnState.js';
 import useModalFocusTrap from './useModalFocusTrap';
+import {
+  fetchMushafPageWithCache,
+  getCachedMushafPage,
+  prefetchAdjacentMushafPages,
+} from './mushafCache';
 import './classroom.css';
 
 export {
@@ -153,6 +158,7 @@ export default function SyncedMushaf({
   onOpenCompass = null,
   onEndOrLeave = null,
   openIndexNonce = 0,
+  externalJumpNonce = 0,
   selectedReciter: controlledReciter,
   onAudioStateChange,
   mushafFontScale = 'normal',
@@ -200,6 +206,9 @@ export default function SyncedMushaf({
   const qariVolumeRef = useRef(qariVolume);
   const lastAudioNonceRef = useRef(mushafState?.qariAudio?.nonce || 0);
   const lastIndexNonceRef = useRef(openIndexNonce);
+  const lastLocalTurnTsRef = useRef(0);
+  const lastSeenPropPageRef = useRef(mushafState?.page || 1);
+  const lastExternalJumpNonceRef = useRef(externalJumpNonce);
 
   useEffect(() => {
     qariVolumeRef.current = qariVolume;
@@ -252,9 +261,22 @@ export default function SyncedMushaf({
 
   useEffect(() => {
     if (!mushafState) return;
-    if (mushafState.page) {
-      if (!isTeacher && !isIndependentMode && mushafState.page !== currentPage) {
-        setCurrentPage(mushafState.page);
+    const incomingPage = Number(mushafState.page) || 0;
+    const jumpForced = externalJumpNonce > lastExternalJumpNonceRef.current;
+    if (jumpForced) {
+      lastExternalJumpNonceRef.current = externalJumpNonce;
+    }
+    if (incomingPage) {
+      const propPageChanged = incomingPage !== lastSeenPropPageRef.current;
+      lastSeenPropPageRef.current = incomingPage;
+      if (!isTeacher && !isIndependentMode && incomingPage !== currentPage) {
+        setCurrentPage(incomingPage);
+      } else if (
+        isTeacher &&
+        incomingPage !== currentPage &&
+        (jumpForced || (propPageChanged && Date.now() - lastLocalTurnTsRef.current > 1100))
+      ) {
+        setCurrentPage(incomingPage);
       }
     }
     if (!isTeacher && !isIndependentMode) {
@@ -273,6 +295,7 @@ export default function SyncedMushaf({
     mushafState?.ayahKey,
     mushafState?.wordIndex,
     mushafState?.allowIndependent,
+    externalJumpNonce,
     isTeacher,
     isIndependentMode,
     currentPage,
@@ -470,6 +493,10 @@ export default function SyncedMushaf({
       if (!isTeacher && allowIndependentReading) {
         setIsIndependentMode(true);
       }
+      if (isTeacher) {
+        lastLocalTurnTsRef.current = Date.now();
+        lastSeenPropPageRef.current = nextPage;
+      }
       setCurrentPage(nextPage);
       setHighlightedAyah(null);
       setHighlightedWordIdx(-1);
@@ -533,7 +560,9 @@ export default function SyncedMushaf({
     [jumpToPage]
   );
 
-  const pageVerseData = SAMPLE_PAGE_VERSES[currentPage] || dynamicPageVerses[currentPage];
+  const cachedVerseData = useMemo(() => getCachedMushafPage(currentPage), [currentPage]);
+  const pageVerseData =
+    SAMPLE_PAGE_VERSES[currentPage] || dynamicPageVerses[currentPage] || cachedVerseData;
 
   useEffect(() => {
     if (pageVerseData && onPageDataReady) {
@@ -542,34 +571,23 @@ export default function SyncedMushaf({
   }, [pageVerseData, onPageDataReady]);
 
   useEffect(() => {
-    if (SAMPLE_PAGE_VERSES[currentPage] || dynamicPageVerses[currentPage]) {
+    const cancelPrefetch = prefetchAdjacentMushafPages(currentPage, currentSurah.id);
+    if (
+      SAMPLE_PAGE_VERSES[currentPage] ||
+      dynamicPageVerses[currentPage] ||
+      getCachedMushafPage(currentPage)
+    ) {
       setAyahFetchError(false);
-      return undefined;
+      return cancelPrefetch;
     }
     let cancelled = false;
     setAyahFetchError(false);
-    fetch(`https://api.alquran.cloud/v1/page/${currentPage}/quran-uthmani`)
-      .then((res) => (res.ok ? res.json() : Promise.reject(new Error('Fetch failed'))))
-      .then((json) => {
+    fetchMushafPageWithCache(currentPage, currentSurah.id)
+      .then((normalized) => {
         if (cancelled) return;
-        if (!json?.data?.ayahs?.length) {
-          setAyahFetchError(true);
-          return;
-        }
-        const ayahs = json.data.ayahs;
-        const firstSurah = ayahs[0]?.surah?.name || '';
         setDynamicPageVerses((prev) => ({
           ...prev,
-          [currentPage]: {
-            surahName: firstSurah,
-            isBismillah: false,
-            verses: ayahs.map((a) => ({
-              num: a.numberInSurah,
-              surahNum: a.surah?.number || currentSurah.id,
-              key: `${a.surah?.number || currentSurah.id}:${a.numberInSurah}`,
-              text: a.text,
-            })),
-          },
+          [currentPage]: normalized,
         }));
       })
       .catch(() => {
@@ -577,6 +595,7 @@ export default function SyncedMushaf({
       });
     return () => {
       cancelled = true;
+      cancelPrefetch();
     };
   }, [currentPage, dynamicPageVerses, ayahRetryNonce, currentSurah.id]);
 

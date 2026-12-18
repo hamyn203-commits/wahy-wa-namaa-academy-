@@ -20,9 +20,7 @@ import {
   Shield,
   Sparkles,
   Eye,
-  Lock,
   RotateCcw,
-  FileText,
   CheckCircle2,
 } from 'lucide-react';
 import BrandLogo from '../../components/BrandLogo';
@@ -33,20 +31,20 @@ import { dashboardPathForRole } from '../../lib/navigation';
 import { useI18n } from '../../i18n';
 import { useToast } from '../../context/ToastProvider';
 import SyncedMushaf, { getSurahForPage } from '../../components/classroom/SyncedMushaf';
-import CircleTurnManager from '../../components/classroom/CircleTurnManager';
-import LiveQuranGameArena from '../../components/classroom/LiveQuranGameArena';
-import TajweedMakharijModal from '../../components/classroom/TajweedMakharijModal';
 import LiveEncouragementOverlay from '../../components/classroom/LiveEncouragementOverlay';
-import TeacherPermissionsModal from '../../components/classroom/TeacherPermissionsModal';
 import PostSessionRatingModal from '../../components/classroom/PostSessionRatingModal';
 import HalaqahVideoStage from '../../components/classroom/HalaqahVideoStage';
 import ClassroomChatDrawer from '../../components/classroom/ClassroomChatDrawer';
 import ClassroomCompassModal from '../../components/classroom/ClassroomCompassModal';
 import CrescentHalaqahDock from '../../components/classroom/CrescentHalaqahDock';
 import useClassroomSync from '../../components/classroom/useClassroomSync';
+import { resolveClientRoomProfile } from '../../components/classroom/roomProfile';
+import { collectOnlineUserIds } from '../../components/classroom/classroomPresence';
 import { inspectMessage } from '../../components/classroom/ChatSafetyFilter';
 import { resolveTajweedVisibility, nextTajweedDismissed } from '../../components/classroom/tajweedDismiss.js';
 import FamilySharedDeviceBar from './FamilySharedDeviceBar';
+import ClassroomWorkflowBar from './ClassroomWorkflowBar';
+import ClassroomActionDrawer from './ClassroomActionDrawer';
 import {
   TrainingRoomControlBar,
   TrainingRoomJoinGate,
@@ -54,6 +52,21 @@ import {
 } from '../../components/classroom/TrainingRoomControlBar';
 
 const SmartQuranWhiteboard = lazy(() => import('../../components/classroom/SmartQuranWhiteboard'));
+const CircleTurnManager = lazy(() => import('../../components/classroom/CircleTurnManager'));
+const LiveQuranGameArena = lazy(() => import('../../components/classroom/LiveQuranGameArena'));
+const TajweedMakharijModal = lazy(() => import('../../components/classroom/TajweedMakharijModal'));
+const TeacherPermissionsModal = lazy(() => import('../../components/classroom/TeacherPermissionsModal'));
+const InRoomHarvestCard = lazy(() => import('./InRoomHarvestCard'));
+
+function postMobileHaptic(style = 'light') {
+  if (typeof window !== 'undefined' && window.ReactNativeWebView?.postMessage) {
+    try {
+      window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'WWN_HAPTIC', style }));
+    } catch {
+      // ignore WebView bridge failure
+    }
+  }
+}
 
 const inflightRoomTokenRequests = new Map();
 
@@ -168,6 +181,17 @@ export function ClassroomStageCore({
     () => initialServerState?.mushaf?.displayMode || 'stream'
   );
   const [lowDataMode, setLowDataMode] = useState(false);
+  const [poorConnection, setPoorConnection] = useState(false);
+  const [videoPipCollapsed, setVideoPipCollapsed] = useState(false);
+  const [activeMenu, setActiveMenu] = useState('');
+  const [showHarvestCard, setShowHarvestCard] = useState(false);
+  const [hasOpenedHarvestCard, setHasOpenedHarvestCard] = useState(false);
+  const openHarvestCard = useCallback(() => {
+    setHasOpenedHarvestCard(true);
+    setShowHarvestCard(true);
+  }, []);
+  const [resumeDismissed, setResumeDismissed] = useState(false);
+  const [externalJumpNonce, setExternalJumpNonce] = useState(0);
   const [showPermissionsModal, setShowPermissionsModal] = useState(false);
   const [showCompassModal, setShowCompassModal] = useState(false);
   const [currentPageData, setCurrentPageData] = useState(null);
@@ -215,6 +239,7 @@ export function ClassroomStageCore({
   const [mountedSeconds, setMountedSeconds] = useState(0);
   const [clockNowMs, setClockNowMs] = useState(() => Date.now());
   const [endingRoom, setEndingRoom] = useState(false);
+  const endingRoomRef = useRef(false);
 
   const lastAutoSwitchedRoundRef = useRef('');
   const lastAutoReciterChildRef = useRef('');
@@ -393,17 +418,34 @@ export function ClassroomStageCore({
   }, [isTrainingRoom, roomId, activeInviteToken, locale]);
 
   const onlineUserIds = useMemo(() => {
-    const ids = new Set();
-    if (cleanUserId) ids.add(cleanUserId);
-    for (const p of Array.isArray(participants) ? participants : []) {
-      const raw = String(p?.identity || '');
-      if (!raw) continue;
-      ids.add(raw.replace(/^(student|teacher|admin|guardian|supervisor):/, ''));
-    }
-    return ids;
+    return collectOnlineUserIds(participants, cleanUserId);
   }, [participants, cleanUserId]);
 
   const effectiveSessionContext = syncedSessionContext || sessionContext;
+  const roomProfile = useMemo(
+    () =>
+      resolveClientRoomProfile(effectiveSessionContext, {
+        isTrainingRoom,
+        isSharedFamilyDevice: Array.isArray(sharedChildren) && sharedChildren.length >= 2,
+      }),
+    [effectiveSessionContext, isTrainingRoom, sharedChildren]
+  );
+  const realSessionId = String(effectiveSessionContext?.sessionId || '');
+  const canOpenHarvest = Boolean(canEndRoom && !isTrainingRoom && realSessionId);
+
+  const handleToggleMenu = useCallback((menuKey) => {
+    postMobileHaptic('selection');
+    setActiveMenu((prev) => {
+      const next = prev === menuKey ? '' : menuKey;
+      if (next) {
+        setShowChatSheet(false);
+        setShowCompassModal(false);
+        setShowPermissionsModal(false);
+        setShowHarvestCard(false);
+      }
+      return next;
+    });
+  }, []);
 
   useEffect(() => {
     if (!isTrainingRoom || typeof document === 'undefined') return undefined;
@@ -490,6 +532,19 @@ export function ClassroomStageCore({
   ).replace(/^student:/, '');
   const isActiveReciter = Boolean(cleanUserId && activeReciterId && cleanUserId === activeReciterId);
 
+  const activeResume = useMemo(() => {
+    const roster = Array.isArray(effectiveSessionContext?.roster)
+      ? effectiveSessionContext.roster
+      : [];
+    if (activeReciterId) {
+      const matched = roster.find(
+        (r) => String(r?.userId || r?.id || '').replace(/^student:/, '') === activeReciterId
+      );
+      if (matched?.resume) return matched.resume;
+    }
+    return effectiveSessionContext?.resumeMemory || roster[0]?.resume || null;
+  }, [effectiveSessionContext, activeReciterId]);
+
   // Auto-switch the active sibling on a shared family device when the tutor
   // calls on one of the siblings sitting at this device.
   useEffect(() => {
@@ -526,19 +581,51 @@ export function ClassroomStageCore({
         ? Boolean(capabilities.canPublishCamera)
         : cameraPolicy === 'open' || (cameraPolicy === 'reciter_only' && isActiveReciter)));
 
-  const handleHostEndRoom = useCallback(async () => {
-    if (!canEndRoom || endingRoom) return;
+  const handleHostEndRoom = useCallback(async (endOpts = {}) => {
+    if (!canEndRoom || endingRoomRef.current) return false;
+    endingRoomRef.current = true;
     setEndingRoom(true);
-    await endClassroomForAll();
     try {
-      room?.disconnect();
-    } catch {
-      // ignore
+      const ended = await endClassroomForAll();
+      if (!ended) {
+        toast.error(isRTL ? '\u062a\u0639\u0630\u0631 \u0625\u0646\u0647\u0627\u0621 \u0627\u0644\u063a\u0631\u0641\u0629. \u0627\u062a\u0635\u0627\u0644\u0643 \u0645\u0633\u062a\u0645\u0631\u061b \u062d\u0627\u0648\u0644 \u0645\u0631\u0629 \u0623\u062e\u0631\u0649.' : 'Could not end the room. You are still connected; please retry.');
+        return false;
+      }
+      try {
+        room?.disconnect();
+      } catch {
+        // ignore
+      }
+      if (typeof window !== 'undefined' && window.ReactNativeWebView?.postMessage && endOpts?.evaluatedInRoom) {
+        try {
+          window.ReactNativeWebView.postMessage(
+            JSON.stringify({
+              type: 'WWN_SESSION_ENDED',
+              evaluatedInRoom: true,
+              isTrainingRoom: false,
+              sessionContext: effectiveSessionContext || {},
+            })
+          );
+          return true;
+        } catch {
+          // fall through to web navigation
+        }
+      }
+      if (onEndAndEvaluate) {
+        await onEndAndEvaluate({
+          alreadyEndedOnServer: true,
+          evaluatedInRoom: Boolean(endOpts?.evaluatedInRoom),
+        });
+      }
+      return true;
+    } catch (error) {
+      toast.error(error?.message || 'Could not end the room. Please retry.');
+      return false;
+    } finally {
+      endingRoomRef.current = false;
+      setEndingRoom(false);
     }
-    if (onEndAndEvaluate) {
-      await onEndAndEvaluate({ alreadyEndedOnServer: true });
-    }
-  }, [canEndRoom, endingRoom, endClassroomForAll, room, onEndAndEvaluate]);
+  }, [canEndRoom, endClassroomForAll, room, effectiveSessionContext, onEndAndEvaluate, toast, isRTL]);
 
   const handleLearnerLeave = useCallback(() => {
     onStudentVoluntaryLeave?.();
@@ -565,11 +652,16 @@ export function ClassroomStageCore({
       return;
     }
     if (canEndRoom) {
+      if (canOpenHarvest) {
+        setActiveMenu('');
+        openHarvestCard();
+        return;
+      }
       void handleHostEndRoom();
     } else {
       handleLearnerLeave();
     }
-  }, [isTrainingRoom, canEndRoom, studentPreviewMode, toast, isRTL, handleHostEndRoom, handleLearnerLeave]);
+  }, [isTrainingRoom, canEndRoom, canOpenHarvest, studentPreviewMode, toast, isRTL, handleHostEndRoom, handleLearnerLeave, openHarvestCard]);
 
   useEffect(() => {
     if (!sessionEnded || canEndRoom) return;
@@ -687,6 +779,18 @@ export function ClassroomStageCore({
       api.patch('/api/live/sessions/' + encodeURIComponent(roomId) + '/live', { isLive: true }, { auth: true }).catch(() => {});
     }
   }, [canEndRoom, roomId]);
+
+  useEffect(() => {
+    if (!room) return undefined;
+    const onQuality = (quality, participant) => {
+      const localId = localParticipant?.localParticipant?.identity;
+      if (localId && participant?.identity && participant.identity !== localId) return;
+      const qStr = String(quality || '').toLowerCase();
+      setPoorConnection(qStr === 'poor' || qStr === 'lost' || quality === 0 || quality === 1);
+    };
+    room.on('connectionQualityChanged', onQuality);
+    return () => room.off('connectionQualityChanged', onQuality);
+  }, [room, localParticipant]);
 
   useEffect(() => {
     if (!room) return undefined;
@@ -956,6 +1060,70 @@ export function ClassroomStageCore({
     [canManageRoom, mushafAyahForBell, updateClassroomState, selectedReciter, currentSurahObj.id, pauseForStudentRepeat]
   );
 
+  const handleSelectWorkflowStep = useCallback(
+    (stepId) => {
+      if (!canManageRoom || !stepId) return;
+      postMobileHaptic('selection');
+      setActiveMenu('');
+      updateClassroomState({ workflow: { setStepId: stepId } });
+    },
+    [canManageRoom, updateClassroomState]
+  );
+
+  const handleSwitchSibling = useCallback(
+    (sibling) => {
+      if (!canManageRoom || !sibling) return;
+      const sibId = String(sibling?.userId || sibling?.id || '').replace(/^student:/, '');
+      if (!sibId) return;
+      postMobileHaptic('medium');
+      const resumePage = Number(sibling?.resume?.page) || 0;
+      const validPage =
+        resumePage >= 1 && resumePage <= 604 ? resumePage : 0;
+      if (validPage) {
+        setExternalJumpNonce((n) => n + 1);
+      }
+      updateClassroomState({
+        circleQueue: {
+          startReciter: { studentId: sibId, studentName: sibling?.name || '' },
+        },
+        ...(validPage
+          ? {
+              mushaf: {
+                page: validPage,
+                surahNumber: getSurahForPage(validPage).id,
+                ayahKey: '',
+                wordIndex: -1,
+                wordText: '',
+                spotlightWord: '',
+              },
+            }
+          : {}),
+      });
+    },
+    [canManageRoom, updateClassroomState]
+  );
+
+  const handleJumpToResume = useCallback(
+    (resumeObj) => {
+      if (!canManageRoom || !resumeObj) return;
+      const targetPage = Math.max(1, Math.min(604, Number(resumeObj.page) || 1));
+      postMobileHaptic('light');
+      setExternalJumpNonce((n) => n + 1);
+      setResumeDismissed(true);
+      updateClassroomState({
+        mushaf: {
+          page: targetPage,
+          surahNumber: getSurahForPage(targetPage).id,
+          ayahKey: '',
+          wordIndex: -1,
+          wordText: '',
+          spotlightWord: '',
+        },
+      });
+    },
+    [canManageRoom, updateClassroomState]
+  );
+
   const handleStopQariFromCompass = useCallback(() => {
     if (!canManageRoom) return;
     updateClassroomState({
@@ -971,7 +1139,6 @@ export function ClassroomStageCore({
     });
   }, [canManageRoom, updateClassroomState, selectedReciter, currentSurahObj.id]);
 
-  const isMacShortcut = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent || '');
   const whiteboardOpenForLearners = Boolean(
     classroomState?.whiteboard?.permission && classroomState.whiteboard.permission !== 'teacher_only'
   );
@@ -1067,7 +1234,11 @@ export function ClassroomStageCore({
 
       {/* ═══ العالم ١: تيار الوحي الحي وقوس الحلقة الهلالي (Zero-Chrome Sanctuary) ═══ */}
       {isInStreamSanctuary && (
-        <div className="wn-sanctuary-world">
+        <div
+          className="wn-sanctuary-world"
+          aria-hidden={Boolean(activeMenu) || undefined}
+          inert={Boolean(activeMenu) || undefined}
+        >
           {/* قوس المحراب الهندسي في الخلفية */}
           <svg className="wn-mihrab-arch-svg" viewBox="0 0 1440 900" fill="none" aria-hidden="true">
             <path
@@ -1085,95 +1256,61 @@ export function ClassroomStageCore({
             />
           </svg>
 
-          {/* همستان رقيقتان في الزاويتين فقط — بلا أي شريط علوي يقطع الشاشة! */}
-          <header className="wn-whisper-header">
-            <div className="wn-whisper-identity">
-              {!isEmbeddedMobile && (
-                <span className="wn-whisper-emblem" aria-hidden="true">و</span>
-              )}
-              <button
-                type="button"
-                disabled={!uiIsHost && !classroomState?.mushaf?.allowIndependent}
-                onClick={() => setOpenIndexNonce((n) => n + 1)}
-                className="wn-whisper-surah-btn"
-                title={uiIsHost ? t.live.mushaf.surahIndexTitle : undefined}
-              >
-                <span>
-                  {t.live.mushaf.surahPrefix} {currentSurahObj.name} • {t.live.mushaf.pageAbbr} {currentPageNum}
-                </span>
-                {(uiIsHost || classroomState?.mushaf?.allowIndependent) && <span className="opacity-60">▾</span>}
-              </button>
-              <span className="wn-whisper-dot" aria-hidden="true" />
-              <span className="wn-whisper-timer">{formatElapsed(elapsedSeconds)}</span>
-              {!isTrainingRoom && <span className="wn-whisper-stars">★ {totalStars}</span>}
-              {isChildParticipant && (
-                <span
-                  role="status"
-                  className="inline-flex items-center gap-1.5 rounded-full bg-[var(--wn-emerald-soft)] text-[var(--wn-badge-emerald-text)] border border-[var(--wn-border-mint)] px-2.5 py-0.5 text-[11px] font-bold"
-                >
-                  <Shield size={12} aria-hidden="true" />
-                  <span>
-                    {isRTL
-                      ? `أنت داخل الحلقة باسم ${participantName} (صوت وكاميرا)`
-                      : `In class as ${participantName} (mic & camera)`}
-                  </span>
-                </span>
-              )}
-              {uiIsHost && observerPresent && (
-                <span
-                  className="wn-whisper-pill"
-                  role="status"
-                  title={t.live.dock?.guardianWatchingTitle || 'A parent/guardian is silently observing the circle'}
-                >
-                  <Eye size={13} aria-hidden="true" />
-                  <span>{t.live.dock?.guardianWatchingBadge || 'Guardian watching'}</span>
-                </span>
-              )}
-              {uiIsHost && roomLocked && (
-                <span className="wn-whisper-pill" title={t.live.dock?.roomLockedTitle || 'Room is locked against late entry'}>
-                  <Lock size={13} aria-hidden="true" />
-                  <span>{t.live.dock?.lockedCameraLabel || 'Locked'}</span>
-                </span>
-              )}
-              {!uiIsHost && studentPointerAllowed && (
-                <span className="wn-whisper-pill">{t.live.room.pointerAvailablePill || '👆 Pointer enabled'}</span>
-              )}
-              {!uiIsHost && classroomState?.mushaf?.allowIndependent && (
-                <span className="wn-whisper-pill">{t.live.room.freeBrowsingPill || '🔓 Free browsing'}</span>
-              )}
-            </div>
+          {/* شريط خطوات الحصة المتكيف مع الباقة + القوائم التبادلية المنفردة */}
+          <ClassroomWorkflowBar
+            roomProfile={roomProfile}
+            workflow={classroomState?.workflow}
+            isHost={uiIsHost}
+            isObserver={isObserver}
+            isTrainingRoom={isTrainingRoom}
+            isEmbeddedMobile={isEmbeddedMobile}
+            isChildParticipant={isChildParticipant}
+            participantName={participantName}
+            currentSurahName={currentSurahObj.name}
+            currentPageNum={currentPageNum}
+            allowIndependent={Boolean(classroomState?.mushaf?.allowIndependent)}
+            elapsedFormatted={formatElapsed(elapsedSeconds)}
+            totalStars={totalStars}
+            observerPresent={observerPresent}
+            roomLocked={roomLocked}
+            studentPointerAllowed={studentPointerAllowed}
+            hasLiveKitMedia={hasLiveKitMedia}
+            lowDataMode={lowDataMode}
+            poorConnection={poorConnection}
+            videoPipCollapsed={videoPipCollapsed}
+            isGameActive={isGameActive}
+            isQariPlaying={isQariPlaying}
+            waitingCount={waitingQueue.length}
+            unreadCount={unreadCount}
+            rosterStudents={effectiveSessionContext?.roster || []}
+            activeReciterId={activeReciterId}
+            activeMenu={activeMenu}
+            activeResume={activeResume}
+            resumeDismissed={resumeDismissed}
+            canOpenHarvest={canOpenHarvest && uiIsHost}
+            onOpenSurahIndex={() => {
+              setActiveMenu('');
+              setOpenIndexNonce((n) => n + 1);
+            }}
+            onSelectStep={handleSelectWorkflowStep}
+            onOpenHarvest={() => {
+              setActiveMenu('');
+              openHarvestCard();
+            }}
+            onToggleMenu={handleToggleMenu}
+            onOpenChat={() => {
+              setActiveMenu('');
+              setShowChatSheet(true);
+            }}
+            onToggleLowData={toggleLowDataMode}
+            onToggleVideoPip={() => setVideoPipCollapsed((v) => !v)}
+            onSwitchSibling={handleSwitchSibling}
+            onJumpToResume={handleJumpToResume}
+            onDismissResume={() => setResumeDismissed(true)}
+          />
 
-            <div className="wn-whisper-actions">
-              {(uiIsHost || classroomState?.mushaf?.allowIndependent) && (
-                <button
-                  type="button"
-                  onClick={() => handleChangeDisplayMode('manuscript')}
-                  className="wn-whisper-pill"
-                  title={t.live.room.switchToManuscriptTitle || 'Switch to full Samarkand manuscript & marginalia'}
-                >
-                  <FileText size={14} aria-hidden="true" />
-                  <span>{t.live.room.fullManuscriptBtn || 'Full Manuscript'}</span>
-                </button>
-              )}
-
-              <button
-                type="button"
-                onClick={() => setShowCompassModal(true)}
-                className="wn-whisper-pill is-compass"
-                title={t.live.mushaf?.openCompassShortcutTitle || 'Open Circle Compass (Ctrl+K)'}
-              >
-                <Sparkles size={14} aria-hidden="true" />
-                <span>{t.live.room.circleCompassBtn || 'Circle Compass'}</span>
-                {isGameActive && <span className="wn-compass-ping" aria-hidden="true" />}
-                {!(isChildExperience || isChildParticipant) && (
-                  <kbd className="wn-kbd-badge hidden sm:inline" dir="ltr">{isMacShortcut ? '⌘K' : 'Ctrl+K'}</kbd>
-                )}
-              </button>
-            </div>
-          </header>
-
-          {/* نافذة فيديو عائمة رشيقة عند تفعيل LiveKit */}
-          {hasLiveKitMedia && !lowDataMode && (
+          {/* نافذة فيديو عائمة رشيقة قابلة للطي لا تغطي المصحف على الهاتف */}
+          {hasLiveKitMedia && !lowDataMode && !videoPipCollapsed && (
             <div className="wn-floating-video-island">
               <HalaqahVideoStage
                 participants={participants}
@@ -1222,6 +1359,7 @@ export function ClassroomStageCore({
               compactChrome={isEmbeddedMobile}
               hasLiveKitMedia={hasLiveKitMedia}
               openIndexNonce={openIndexNonce}
+              externalJumpNonce={externalJumpNonce}
               selectedReciter={selectedReciter}
               onSelectedReciterChange={setSelectedReciter}
               onAudioStateChange={setIsQariPlaying}
@@ -1234,6 +1372,7 @@ export function ClassroomStageCore({
 
           {/* قوس الحلقة الهلالي في أسفل المحراب */}
           <CrescentHalaqahDock
+            roomProfile={roomProfile}
             isHost={uiIsHost}
             canEndRoom={canEndRoom}
             isTrainingRoom={isTrainingRoom}
@@ -1260,8 +1399,14 @@ export function ClassroomStageCore({
             onMuteStudent={handleMuteStudent}
             onToggleHandRaise={handleStudentHandToggle}
             onRingListenerBell={handleRingBell}
-            onOpenChat={() => setShowChatSheet(true)}
-            onOpenPermissions={() => setShowPermissionsModal(true)}
+            onOpenChat={() => {
+              setActiveMenu('');
+              setShowChatSheet(true);
+            }}
+            onOpenPermissions={() => {
+              setActiveMenu('');
+              setShowPermissionsModal(true);
+            }}
             onExplainLockedMic={explainLockedMic}
             onExplainLockedCamera={explainLockedCamera}
             onEndOrLeave={!isEmbeddedMobile ? handleEndOrLeaveAction : null}
@@ -1325,6 +1470,7 @@ export function ClassroomStageCore({
             onOpenCompass={() => setShowCompassModal(true)}
             onEndOrLeave={!isEmbeddedMobile ? handleEndOrLeaveAction : null}
             openIndexNonce={openIndexNonce}
+            externalJumpNonce={externalJumpNonce}
             selectedReciter={selectedReciter}
             onSelectedReciterChange={setSelectedReciter}
             onAudioStateChange={setIsQariPlaying}
@@ -1444,50 +1590,60 @@ export function ClassroomStageCore({
             )}
 
             {activeTab === 'games' && (
-              <LiveQuranGameArena
-                isTeacher={uiIsHost}
-                isObserver={isObserver}
-                currentUserId={cleanUserId}
-                activeGame={classroomState?.activeGame}
-                engagement={classroomState?.engagement}
-                currentPageData={currentPageData}
-                onLaunchGame={(gamePayload) => updateClassroomState({ activeGame: gamePayload })}
-                onRevealGame={() => updateClassroomState({ activeGame: { status: 'revealed' } })}
-                onResetGame={() => updateClassroomState({ activeGame: { status: 'idle' } })}
-                onSubmitAnswer={submitGameAnswer}
-                dir={dir}
-              />
+              <Suspense
+                fallback={
+                  <div className="flex-1 flex items-center justify-center text-sm font-bold text-[var(--wn-text-secondary)]">
+                    {t.live.room.gamesTab}
+                  </div>
+                }
+              >
+                <LiveQuranGameArena
+                  isTeacher={uiIsHost}
+                  isObserver={isObserver}
+                  currentUserId={cleanUserId}
+                  activeGame={classroomState?.activeGame}
+                  engagement={classroomState?.engagement}
+                  currentPageData={currentPageData}
+                  onLaunchGame={(gamePayload) => updateClassroomState({ activeGame: gamePayload })}
+                  onRevealGame={() => updateClassroomState({ activeGame: { status: 'revealed' } })}
+                  onResetGame={() => updateClassroomState({ activeGame: { status: 'idle' } })}
+                  onSubmitAnswer={submitGameAnswer}
+                  dir={dir}
+                />
+              </Suspense>
             )}
 
             {activeTab === 'circle' && (
               <div className="w-full h-full p-3 flex flex-col overflow-y-auto min-h-0 bg-[var(--wn-bg)]">
-                <CircleTurnManager
-                  participants={participants}
-                  isTeacher={uiIsHost}
-                  isObserver={isObserver}
-                  currentUserId={cleanUserId}
-                  currentUserName={participantName}
-                  rosterStudents={effectiveSessionContext?.roster || []}
-                  circleQueue={circleQueue}
-                  micPolicy={micPolicy}
-                  allowHandRaise={allowHandRaise}
-                  roomLocked={roomLocked}
-                  mutedStudentIds={moderation.mutedStudentIds || []}
-                  removedStudentIds={moderation.removedStudentIds || []}
-                  onHostQueueAction={handleHostQueueAction}
-                  onToggleHandRaise={handleStudentHandToggle}
-                  onToggleRoomLock={handleToggleRoomLock}
-                  onMuteStudent={handleMuteStudent}
-                  onRemoveStudent={handleRemoveStudent}
-                  onLockMicsToReciter={() =>
-                    updateClassroomState({
-                      controls: {
-                        micPolicy: micPolicy === 'reciter_only' ? 'open' : 'reciter_only',
-                        cameraPolicy: micPolicy === 'reciter_only' ? cameraPolicy : 'reciter_only',
-                      },
-                    })
-                  }
-                />
+                <Suspense fallback={null}>
+                  <CircleTurnManager
+                    participants={participants}
+                    isTeacher={uiIsHost}
+                    isObserver={isObserver}
+                    currentUserId={cleanUserId}
+                    currentUserName={participantName}
+                    rosterStudents={effectiveSessionContext?.roster || []}
+                    circleQueue={circleQueue}
+                    micPolicy={micPolicy}
+                    allowHandRaise={allowHandRaise}
+                    roomLocked={roomLocked}
+                    mutedStudentIds={moderation.mutedStudentIds || []}
+                    removedStudentIds={moderation.removedStudentIds || []}
+                    onHostQueueAction={handleHostQueueAction}
+                    onToggleHandRaise={handleStudentHandToggle}
+                    onToggleRoomLock={handleToggleRoomLock}
+                    onMuteStudent={handleMuteStudent}
+                    onRemoveStudent={handleRemoveStudent}
+                    onLockMicsToReciter={() =>
+                      updateClassroomState({
+                        controls: {
+                          micPolicy: micPolicy === 'reciter_only' ? 'open' : 'reciter_only',
+                          cameraPolicy: micPolicy === 'reciter_only' ? cameraPolicy : 'reciter_only',
+                        },
+                      })
+                    }
+                  />
+                </Suspense>
               </div>
             )}
 
@@ -1524,10 +1680,91 @@ export function ClassroomStageCore({
         t={t}
       />
 
+      {/* القائمة التبادلية المنفردة المتكيفة (Bottom Sheet على الهاتف / Drawer على التابلت / Popover على اللابتوب) */}
+      <ClassroomActionDrawer
+        activeMenu={activeMenu}
+        onClose={() => setActiveMenu('')}
+        roomProfile={roomProfile}
+        isHost={uiIsHost}
+        isObserver={isObserver}
+        hasLiveKitMedia={hasLiveKitMedia}
+        activeTab={activeTab}
+        displayMode={effectiveDisplayMode}
+        hifzVeilMode={classroomState?.mushaf?.hifzVeilMode || 'none'}
+        allowIndependent={Boolean(classroomState?.mushaf?.allowIndependent)}
+        studentPointerAllowed={studentPointerAllowed}
+        micPolicy={micPolicy}
+        lowDataMode={lowDataMode}
+        selectedReciter={selectedReciter}
+        isAudioPlaying={isQariPlaying}
+        pauseForStudentRepeat={pauseForStudentRepeat}
+        currentAyahLabel={`${t.live.mushaf.surahPrefix} ${currentSurahObj.name}`}
+        isGameActive={isGameActive}
+        waitingCount={waitingQueue.length}
+        unreadCount={unreadCount}
+        rosterStudents={effectiveSessionContext?.roster || []}
+        activeReciterId={activeReciterId}
+        pinnedMistakes={classroomState?.mushaf?.pinnedMistakes || []}
+        totalStars={totalStars}
+        canOpenHarvest={canOpenHarvest && uiIsHost}
+        mushafFontScale={mushafFontScale}
+        learnerSurfaceTone={learnerSurfaceTone}
+        qariVolume={qariVolume}
+        onSelectStageAndStyle={(nextTab, nextStyle) => selectStageTab(nextTab, nextStyle)}
+        onOpenSurahIndex={() => setOpenIndexNonce((n) => n + 1)}
+        onToggleIndependent={() =>
+          updateClassroomState({
+            mushaf: {
+              allowIndependent: !classroomState?.mushaf?.allowIndependent,
+              page: currentPageNum,
+            },
+          })
+        }
+        onTogglePointerAllowed={() =>
+          updateClassroomState({
+            controls: { studentPointerAllowed: !studentPointerAllowed },
+          })
+        }
+        onChangeVeilMode={(mode) =>
+          updateClassroomState({ mushaf: { hifzVeilMode: mode, peekWordKey: '' } })
+        }
+        onChangeReciter={setSelectedReciter}
+        onPlayQari={handlePlayQariFromCompass}
+        onStopQari={handleStopQariFromCompass}
+        onToggleRepeatPause={() => setPauseForStudentRepeat((v) => !v)}
+        onOpenTajweedModal={(modalName) =>
+          updateClassroomState({ tajweedLab: { activeModal: modalName || 'makharij' } })
+        }
+        onSendReaction={(reaction) =>
+          updateClassroomState({
+            reaction: { ...reaction, targetStudentId: targetMistakeStudentId },
+          })
+        }
+        onSwitchSibling={handleSwitchSibling}
+        onHostQueueAction={handleHostQueueAction}
+        onToggleMicPolicy={() =>
+          updateClassroomState({
+            controls: {
+              micPolicy: micPolicy === 'reciter_only' ? 'open' : 'reciter_only',
+              cameraPolicy: micPolicy === 'reciter_only' ? cameraPolicy : 'reciter_only',
+            },
+          })
+        }
+        onOpenPermissions={() => setShowPermissionsModal(true)}
+        onOpenChat={() => setShowChatSheet(true)}
+        onOpenHarvest={openHarvestCard}
+        onToggleLowData={toggleLowDataMode}
+        onChangeFontScale={setMushafFontScale}
+        onChangeSurfaceTone={setLearnerSurfaceTone}
+        onChangeQariVolume={setQariVolume}
+        dir={dir}
+      />
+
       {/* بوصلة الحلقة الذكية (⌘K) */}
       <ClassroomCompassModal
         isOpen={showCompassModal}
         onClose={() => setShowCompassModal(false)}
+        roomProfile={roomProfile}
         isHost={uiIsHost}
         canEndRoom={canEndRoom}
         isTrainingRoom={isTrainingRoom}
@@ -1581,39 +1818,81 @@ export function ClassroomStageCore({
       />
 
       {/* مختبر التجويد ومخارج الحروف */}
-      <TajweedMakharijModal
-        isOpen={resolveTajweedVisibility({
-          isHost: uiIsHost,
-          serverOpen: isTajweedModalOpen,
-          dismissed: learnerTajweedDismissed,
-        })}
-        onClose={() => {
-          if (uiIsHost) {
-            updateClassroomState({ tajweedLab: { activeModal: 'none' } });
-          } else {
-            setLearnerTajweedDismissed(true);
-          }
-        }}
-        isTeacher={uiIsHost}
-        tajweedLabState={classroomState?.tajweedLab}
-        onUpdateLab={(labPatch) => updateClassroomState({ tajweedLab: labPatch })}
-        dir={dir}
-      />
+      {resolveTajweedVisibility({
+        isHost: uiIsHost,
+        serverOpen: isTajweedModalOpen,
+        dismissed: learnerTajweedDismissed,
+      }) && (
+        <Suspense fallback={null}>
+          <TajweedMakharijModal
+            isOpen
+            onClose={() => {
+              if (uiIsHost) {
+                updateClassroomState({ tajweedLab: { activeModal: 'none' } });
+              } else {
+                setLearnerTajweedDismissed(true);
+              }
+            }}
+            isTeacher={uiIsHost}
+            tajweedLabState={classroomState?.tajweedLab}
+            onUpdateLab={(labPatch) => updateClassroomState({ tajweedLab: labPatch })}
+            dir={dir}
+          />
+        </Suspense>
+      )}
 
-      {canManageRoom && (
-        <TeacherPermissionsModal
-          isOpen={showPermissionsModal}
-          onClose={() => setShowPermissionsModal(false)}
-          controls={controls}
-          moderation={moderation}
-          rosterStudents={effectiveSessionContext?.roster || []}
-          participants={participants}
-          onUpdateControls={(ctrlPatch) => updateClassroomState({ controls: ctrlPatch })}
-          onToggleRoomLock={handleToggleRoomLock}
-          onMuteStudent={handleMuteStudent}
-          onRemoveStudent={handleRemoveStudent}
-          dir={dir}
-        />
+      {canManageRoom && showPermissionsModal && (
+        <Suspense fallback={null}>
+          <TeacherPermissionsModal
+            isOpen={showPermissionsModal}
+            onClose={() => setShowPermissionsModal(false)}
+            controls={controls}
+            moderation={moderation}
+            rosterStudents={effectiveSessionContext?.roster || []}
+            participants={participants}
+            onUpdateControls={(ctrlPatch) => updateClassroomState({ controls: ctrlPatch })}
+            onToggleRoomLock={handleToggleRoomLock}
+            onMuteStudent={handleMuteStudent}
+            onRemoveStudent={handleRemoveStudent}
+            dir={dir}
+          />
+        </Suspense>
+      )}
+
+      {canOpenHarvest && (showHarvestCard || hasOpenedHarvestCard) && (
+        <Suspense fallback={showHarvestCard ? (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-sm p-4" role="status" aria-live="polite" dir={dir}>
+            <div className="rounded-2xl bg-[var(--wn-surface)] p-6 text-[var(--wn-text-primary)]">
+              {t.common?.loading || 'Loading…'}
+            </div>
+          </div>
+        ) : null}>
+          <InRoomHarvestCard
+            isOpen={showHarvestCard}
+            onClose={() => setShowHarvestCard(false)}
+            sessionId={realSessionId}
+            sessionType={effectiveSessionContext?.sessionType || 'regular'}
+            roomProfile={roomProfile}
+            currentSurahName={currentSurahObj.name}
+            currentPageNum={currentPageNum}
+            visitedPages={classroomState?.engagement?.visitedPages || [currentPageNum]}
+            pinnedMistakes={classroomState?.mushaf?.pinnedMistakes || []}
+            rosterStudents={effectiveSessionContext?.roster || []}
+            onlineUserIds={onlineUserIds}
+            completedStudentIds={circleQueue?.completedStudentIds || []}
+            onCompletedInRoom={async () => {
+              const ended = await handleHostEndRoom({ evaluatedInRoom: true });
+              if (ended) setShowHarvestCard(false);
+              return ended;
+            }}
+            onSkipAndEnd={async () => {
+              const ended = await handleHostEndRoom({ evaluatedInRoom: false });
+              if (ended) setShowHarvestCard(false);
+              return ended;
+            }}
+            dir={dir}
+          />
+        </Suspense>
       )}
 
       {/* تأكيد إنهاء غرفة التدريب للجميع (للمدير فقط — يمنع الإغلاق بالخطأ) */}
@@ -2156,6 +2435,10 @@ export default function LiveRoom() {
         );
     }
     if (!isTrainingRoom && role === 'teacher' && sessionContext?.sessionId) {
+      if (opts?.evaluatedInRoom) {
+        navigate(localizedPath('/teacher/dashboard?tab=sessions', locale));
+        return;
+      }
       navigate(
         localizedPath(
           `/teacher/dashboard?tab=sessions&evaluate=${encodeURIComponent(sessionContext.sessionId)}`,

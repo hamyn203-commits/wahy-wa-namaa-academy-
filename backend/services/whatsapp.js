@@ -34,8 +34,10 @@ async function sendRawWhatsAppMessage(toPhone, messageText) {
   // 1. Meta WhatsApp Cloud API
   const cloudApiToken = process.env.WHATSAPP_CLOUD_TOKEN || process.env.WHATSAPP_TOKEN;
   const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID;
+  let providerAttempted = false;
 
   if (cloudApiToken && phoneNumberId) {
+    providerAttempted = true;
     try {
       const url = `https://graph.facebook.com/v18.0/${phoneNumberId}/messages`;
       const res = await fetch(url, {
@@ -59,9 +61,23 @@ async function sendRawWhatsAppMessage(toPhone, messageText) {
         return { success: true, provider: 'whatsapp-cloud', data };
       } else {
         console.error('❌ [WhatsApp Cloud API Error]:', data);
+        if (res.status === 408 || res.status >= 500) {
+          return {
+            success: false,
+            deliveryUnknown: true,
+            provider: 'whatsapp-cloud',
+            reason: 'WhatsApp provider returned an ambiguous server error',
+          };
+        }
       }
     } catch (err) {
       console.error('❌ [WhatsApp Cloud API Exception]:', err.message);
+      return {
+        success: false,
+        deliveryUnknown: true,
+        provider: 'whatsapp-cloud',
+        reason: 'WhatsApp provider request ended without a delivery result',
+      };
     }
   }
 
@@ -71,6 +87,7 @@ async function sendRawWhatsAppMessage(toPhone, messageText) {
   const twilioFrom = process.env.TWILIO_WHATSAPP_FROM;
 
   if (twilioSid && twilioAuth && twilioFrom) {
+    providerAttempted = true;
     try {
       const body = new URLSearchParams({
         From: twilioFrom.startsWith('whatsapp:') ? twilioFrom : `whatsapp:${twilioFrom}`,
@@ -93,10 +110,32 @@ async function sendRawWhatsAppMessage(toPhone, messageText) {
         return { success: true, provider: 'twilio-whatsapp', data };
       } else {
         console.error('❌ [Twilio WhatsApp Error]:', data);
+        if (res.status === 408 || res.status >= 500) {
+          return {
+            success: false,
+            deliveryUnknown: true,
+            provider: 'twilio-whatsapp',
+            reason: 'WhatsApp provider returned an ambiguous server error',
+          };
+        }
       }
     } catch (err) {
       console.error('❌ [Twilio WhatsApp Exception]:', err.message);
+      return {
+        success: false,
+        deliveryUnknown: true,
+        provider: 'twilio-whatsapp',
+        reason: 'WhatsApp provider request ended without a delivery result',
+      };
     }
+  }
+
+  if (providerAttempted) {
+    return {
+      success: false,
+      provider: 'unavailable',
+      reason: 'Configured WhatsApp providers rejected the message',
+    };
   }
 
   // 3. Never simulate successful delivery in production.

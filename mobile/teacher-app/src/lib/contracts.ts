@@ -1360,3 +1360,80 @@ export function buildMobileWebViewTokenInjectionScript(
     : '';
   return `try { var __o = window.location && window.location.origin; var __allowed = ${escapedOrigins}; if (__allowed.indexOf(__o) !== -1) { window.sessionStorage.setItem('wwn_mobile_token', ${escapedToken}); ${eventCode} } } catch (e) {} true;`;
 }
+
+export interface WorkflowStateContract {
+  profileKey?: string;
+  activeStepId?: string;
+  completedStepIds?: string[];
+  stepStartedAtMs?: number;
+}
+
+export interface RoomProfileContract {
+  profileKey?: string;
+  planKey?: string;
+  steps?: string[];
+  features?: {
+    turnQueue?: boolean;
+    siblingSwitcher?: boolean;
+    handRaise?: boolean;
+    listenerBell?: boolean;
+    games?: boolean;
+    hifzVeil?: boolean;
+    trialPlacement?: boolean;
+    trainingControls?: boolean;
+  };
+}
+
+const MOBILE_WORKFLOW_STEP_LABELS: Record<string, { ar: string; en: string }> = {
+  opening: { ar: 'الاستفتاح', en: 'Opening' },
+  recitation: { ar: 'التسميع', en: 'Recitation' },
+  coaching: { ar: 'التصحيح', en: 'Coaching' },
+  harvest: { ar: 'الحصاد', en: 'Harvest' },
+  major_review: { ar: 'المراجعة الكبرى', en: 'Major Review' },
+  new_recitation: { ar: 'الورد الجديد', en: 'New Portion' },
+  tajweed_stop: { ar: 'وقفة التجويد', en: 'Tajweed' },
+  sibling_turns: { ar: 'تسميع الإخوة', en: 'Siblings' },
+  shared_coaching: { ar: 'تصحيح مشترك', en: 'Coaching' },
+  family_challenge: { ar: 'تحدي الأسرة', en: 'Challenge' },
+  circle_turns: { ar: 'أدوار الحلقة', en: 'Turns' },
+  group_coaching: { ar: 'تصحيح جماعي', en: 'Coaching' },
+  circle_challenge: { ar: 'مسابقة الحلقة', en: 'Quiz' },
+  welcome: { ar: 'ترحيب', en: 'Welcome' },
+  reading_check: { ar: 'فحص التلاوة', en: 'Reading' },
+  hifz_tajweed_check: { ar: 'الحفظ والتجويد', en: 'Hifz & Tajweed' },
+  placement: { ar: 'تحديد المستوى', en: 'Placement' },
+  summon_welcome: { ar: 'استقبال', en: 'Welcome' },
+  tools_walkthrough: { ar: 'جولة الأدوات', en: 'Tools' },
+  practice_handoff: { ar: 'دور المعلم', en: 'Practice' },
+  readiness_signoff: { ar: 'الجاهزية', en: 'Readiness' },
+};
+
+const DEFAULT_STEPS_BY_PROFILE: Record<string, string[]> = {
+  private: ['opening', 'recitation', 'coaching', 'harvest'],
+  private_intensive: ['opening', 'major_review', 'new_recitation', 'tajweed_stop', 'harvest'],
+  family_mini: ['opening', 'sibling_turns', 'shared_coaching', 'family_challenge', 'harvest'],
+  group_focused: ['opening', 'circle_turns', 'group_coaching', 'circle_challenge', 'harvest'],
+  trial: ['welcome', 'reading_check', 'hifz_tajweed_check', 'placement'],
+  teacher_training: ['summon_welcome', 'tools_walkthrough', 'practice_handoff', 'readiness_signoff'],
+};
+
+export function resolveMobileWorkflowStepLabel(
+  workflow: WorkflowStateContract | null | undefined,
+  roomProfile: RoomProfileContract | null | undefined,
+  locale: AppLocale = 'ar'
+): string {
+  const profileKey = String(
+    roomProfile?.profileKey || workflow?.profileKey || 'private'
+  ).trim();
+  const steps =
+    Array.isArray(roomProfile?.steps) && roomProfile.steps.length > 0
+      ? roomProfile.steps
+      : DEFAULT_STEPS_BY_PROFILE[profileKey] || DEFAULT_STEPS_BY_PROFILE.private;
+  const rawStep = String(workflow?.activeStepId || '').trim();
+  const idx = steps.indexOf(rawStep);
+  const safeIdx = idx >= 0 ? idx : 0;
+  const stepId = steps[safeIdx] || 'opening';
+  const entry = MOBILE_WORKFLOW_STEP_LABELS[stepId];
+  const title = entry ? (locale === 'ar' ? entry.ar : entry.en) : stepId;
+  return `${safeIdx + 1}/${steps.length} • ${title}`;
+}

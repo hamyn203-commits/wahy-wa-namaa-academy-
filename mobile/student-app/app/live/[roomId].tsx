@@ -19,7 +19,7 @@ import { useKeepAwake } from 'expo-keep-awake';
 import { Audio } from 'expo-av';
 import * as ImagePicker from 'expo-image-picker';
 import * as Haptics from 'expo-haptics';
-import { Bell, BookOpen, CheckCircle, PhoneOff, Radio, Sparkles, Star, Trophy } from 'lucide-react-native';
+import { Bell, CheckCircle, PhoneOff, Radio, Sparkles, Star, Trophy } from 'lucide-react-native';
 import { useAuth } from '../../src/context/AuthContext';
 import { useI18n } from '../../src/i18n/I18nProvider';
 import { api } from '../../src/lib/api';
@@ -62,6 +62,11 @@ interface StudentRemoteClassroomState {
     sessionEnded?: boolean;
     endedAtMs?: number;
   };
+  workflow?: {
+    profileKey?: string;
+    activeStepId?: string;
+    completedStepIds?: string[];
+  };
 }
 
 interface EndedSessionContext {
@@ -70,7 +75,36 @@ interface EndedSessionContext {
   teacherId?: string | null;
   teacherName?: string;
   title?: string;
+  roomProfile?: {
+    profileKey?: string;
+    steps?: string[];
+    features?: {
+      listenerBell?: boolean;
+      handRaise?: boolean;
+      turnQueue?: boolean;
+    };
+  };
 }
+
+const STUDENT_STEP_LABELS: Record<string, { ar: string; en: string }> = {
+  opening: { ar: 'الاستفتاح', en: 'Opening' },
+  recitation: { ar: 'التسميع', en: 'Recitation' },
+  coaching: { ar: 'التصحيح', en: 'Coaching' },
+  harvest: { ar: 'الحصاد', en: 'Harvest' },
+  major_review: { ar: 'المراجعة', en: 'Review' },
+  new_recitation: { ar: 'الورد الجديد', en: 'New Portion' },
+  tajweed_stop: { ar: 'التجويد', en: 'Tajweed' },
+  sibling_turns: { ar: 'تسميع الإخوة', en: 'Siblings' },
+  shared_coaching: { ar: 'تصحيح مشترك', en: 'Coaching' },
+  family_challenge: { ar: 'تحدي الأسرة', en: 'Challenge' },
+  circle_turns: { ar: 'أدوار الحلقة', en: 'Turns' },
+  group_coaching: { ar: 'تصحيح جماعي', en: 'Coaching' },
+  circle_challenge: { ar: 'مسابقة الحلقة', en: 'Quiz' },
+  welcome: { ar: 'ترحيب', en: 'Welcome' },
+  reading_check: { ar: 'فحص التلاوة', en: 'Reading' },
+  hifz_tajweed_check: { ar: 'الحفظ والتجويد', en: 'Hifz & Tajweed' },
+  placement: { ar: 'تحديد المستوى', en: 'Placement' },
+};
 
 const MOBILE_PRAISE_TAGS_AR = ['إتقان التجويد', 'صبر وتشجيع', 'شرح واضح', 'التزام بالموعد'];
 const MOBILE_PRAISE_TAGS_EN = ['Great Tajweed', 'Patient & kind', 'Clear teaching', 'On time'];
@@ -325,6 +359,7 @@ export default function LiveClassroomScreen() {
           sessionContext?: EndedSessionContext;
           childId?: string;
           childName?: string;
+          style?: string;
         };
         if (parsed?.type === 'WWN_SESSION_ENDED') {
           triggerLearnerSessionEnd(parsed.sessionContext || null);
@@ -333,6 +368,12 @@ export default function LiveClassroomScreen() {
         } else if (parsed?.type === 'WWN_ACTIVE_CHILD_CHANGED' && typeof parsed.childId === 'string' && parsed.childId.trim()) {
           setActiveChildId(parsed.childId.trim());
           setActiveChildName(String(parsed.childName || '').trim());
+        } else if (parsed?.type === 'WWN_HAPTIC') {
+          if (parsed.style === 'selection') {
+            void Haptics.selectionAsync().catch(() => {});
+          } else {
+            void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+          }
         }
       } catch {
         // ignore non-JSON messages
@@ -433,8 +474,24 @@ export default function LiveClassroomScreen() {
     : 'true;';
 
   const totalStars = roomState.engagement?.totalStars ?? 0;
-  const syncedPage = roomState.mushaf?.page ?? 1;
   const activeGame = roomState.activeGame;
+  const showListenerBell = Boolean(
+    !isSilentObserver &&
+      sessionContext?.roomProfile?.features?.listenerBell === true &&
+      roomState.controls?.allowHandRaise !== false
+  );
+  const syncedStepLabel = useMemo(() => {
+    const steps = Array.isArray(sessionContext?.roomProfile?.steps) && sessionContext.roomProfile.steps.length > 0
+      ? sessionContext.roomProfile.steps
+      : ['opening', 'recitation', 'coaching', 'harvest'];
+    const rawStep = String(roomState.workflow?.activeStepId || '').trim();
+    const idx = steps.indexOf(rawStep);
+    const safeIdx = idx >= 0 ? idx : 0;
+    const stepId = steps[safeIdx] || 'opening';
+    const entry = STUDENT_STEP_LABELS[stepId];
+    const title = entry ? (locale === 'ar' ? entry.ar : entry.en) : stepId;
+    return `${safeIdx + 1}/${steps.length} • ${title}`;
+  }, [sessionContext?.roomProfile?.steps, roomState.workflow?.activeStepId, locale]);
   const showNativeQuickQuiz =
     activeGame?.status === 'active' &&
     Boolean(activeGame.roundId) &&
@@ -612,9 +669,8 @@ export default function LiveClassroomScreen() {
               : (locale === 'ar' ? 'الحلقة التفاعلية' : 'Interactive Room')}
           </Text>
           <View style={styles.metaChip}>
-            <BookOpen size={11} color={colors.mint} />
-            <Text style={styles.metaChipText}>
-              {locale === 'ar' ? `ص ${syncedPage}` : `p. ${syncedPage}`}
+            <Text style={styles.metaChipText} numberOfLines={1}>
+              {syncedStepLabel}
             </Text>
           </View>
           {roomState.whiteboard?.permission === 'all_miniboards' ? (
@@ -631,7 +687,7 @@ export default function LiveClassroomScreen() {
         </View>
 
         <View style={[styles.actionsRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-          {!isSilentObserver && roomState.controls?.allowHandRaise !== false ? (
+          {showListenerBell ? (
             <Pressable
               onPress={() => void handleListenerBell()}
               style={({ pressed }) => [styles.bellBtn, bellNotice && styles.bellBtnSent, pressed && styles.pressed]}

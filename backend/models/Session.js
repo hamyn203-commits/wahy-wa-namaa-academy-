@@ -118,6 +118,7 @@ const SessionSchema = new mongoose.Schema({
     toAyah: Number,
     nextHomework: String,
     notes: String,
+    reportVersion: { type: String, default: '' },
     sentToWhatsApp: { type: Boolean, default: false },
     sentAt: Date
   }],
