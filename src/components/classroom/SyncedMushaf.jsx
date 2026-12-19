@@ -27,6 +27,7 @@ import {
   QURAN_JUZ_INDEX,
   getJuzFromPage,
   getSurahForPage,
+  resolveQariTarget,
   extractArabicPersonBadge,
   fmtTpl,
 } from './classroomQuranContent';
@@ -140,6 +141,7 @@ export default function SyncedMushaf({
   allowHandRaise = true,
   studentPointerAllowed = false,
   onPageDataReady = null,
+  onVisibleAyahChange = null,
   compactChrome = false,
   currentUserId = '',
   participantName = '',
@@ -566,9 +568,11 @@ export default function SyncedMushaf({
 
   useEffect(() => {
     if (pageVerseData && onPageDataReady) {
-      onPageDataReady(pageVerseData);
+      // Stamp the page so the parent never resolves a Qari target from the
+      // previous page while a newly selected page is still loading.
+      onPageDataReady({ ...pageVerseData, page: currentPage });
     }
-  }, [pageVerseData, onPageDataReady]);
+  }, [pageVerseData, currentPage, onPageDataReady]);
 
   useEffect(() => {
     const cancelPrefetch = prefetchAdjacentMushafPages(currentPage, currentSurah.id);
@@ -788,6 +792,11 @@ export default function SyncedMushaf({
   const nextStreamAyah =
     activeStreamIndex < streamVerses.length - 1 ? streamVerses[activeStreamIndex + 1] : null;
 
+  useEffect(() => {
+    onVisibleAyahChange?.(currentStreamAyah ? { ...currentStreamAyah, page: currentPage } : null);
+    return () => onVisibleAyahChange?.(null);
+  }, [currentStreamAyah, currentPage, onVisibleAyahChange]);
+
   const stepStreamVerse = useCallback(
     (delta) => {
       if (!canLearnerNavigate) return;
@@ -869,21 +878,24 @@ export default function SyncedMushaf({
   const handlePlayQari = useCallback(
     (repeatCount = 1) => {
       if (!isTeacher) return;
-      const targetSurah =
-        derivedSelectedWordInfo?.surahNumber || currentStreamAyah?.surahNum || currentSurah.id;
-      const targetAyah = derivedSelectedWordInfo?.ayahNum || currentStreamAyah?.num || 1;
+      const target = resolveQariTarget({
+        ayahKey: derivedSelectedWordInfo?.ayahKey || '',
+        visibleAyah: currentStreamAyah,
+        pageData: pageVerseData,
+        page: currentPage,
+      });
       onSyncMushaf?.({
         qariAudio: {
           reciter: selectedReciter,
-          surah: targetSurah,
-          ayah: targetAyah,
+          surah: target.surah,
+          ayah: target.ayah,
           repeat: repeatCount,
           pauseAfterEach: Boolean(pauseForStudentRepeat),
           playing: true,
         },
       });
     },
-    [isTeacher, derivedSelectedWordInfo, currentStreamAyah, currentSurah.id, onSyncMushaf, selectedReciter, pauseForStudentRepeat]
+    [isTeacher, derivedSelectedWordInfo?.ayahKey, currentStreamAyah, pageVerseData, currentPage, onSyncMushaf, selectedReciter, pauseForStudentRepeat]
   );
 
   const handleStopQari = useCallback(() => {

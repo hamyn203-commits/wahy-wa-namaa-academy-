@@ -36,6 +36,7 @@ export default function LiveSessions() {
 
   const role = user?.role || '';
   const canManage = role === 'teacher' || role === 'admin';
+  const canUseDemoRoom = import.meta.env.DEV && role === 'admin';
 
   useEffect(() => () => {
     if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
@@ -152,9 +153,11 @@ export default function LiveSessions() {
             <Radio size={16} className="shrink-0" aria-hidden="true" />
             {liveStatus.configured
               ? t.live.liveKitReady
-              : t.live.liveKitPending}
+              : canUseDemoRoom
+                ? t.live.liveKitPending
+                : t.live.liveKitPendingNoDemo}
           </span>
-          {import.meta.env.DEV && role === 'admin' && (
+          {canUseDemoRoom && (
             <button
               type="button"
               onClick={startDemo}

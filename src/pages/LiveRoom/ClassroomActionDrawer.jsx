@@ -379,7 +379,7 @@ export default function ClassroomActionDrawer({
                       onClick={() => runAndClose(() => onOpenTajweedModal?.('metronome'))}
                       className="wn-compass-chip"
                     >
-                      <span>{t?.live?.tajweed?.metronomeTab || 'Madd Metronome'}</span>
+                      <span>{t?.live?.tajweedLab?.tabMetronome || 'Madd Metronome'}</span>
                     </button>
                   )}
                   {features.qaida !== false && (
@@ -388,7 +388,7 @@ export default function ClassroomActionDrawer({
                       onClick={() => runAndClose(() => onOpenTajweedModal?.('qaida'))}
                       className="wn-compass-chip"
                     >
-                      <span>{t?.live?.tajweed?.qaidaTab || 'Noorani Qaida'}</span>
+                      <span>{t?.live?.tajweedLab?.tabQaida || 'Noorani Qaida'}</span>
                     </button>
                   )}
                 </div>

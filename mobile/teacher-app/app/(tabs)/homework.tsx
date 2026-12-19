@@ -34,7 +34,7 @@ import { useAuth } from '../../src/context/AuthContext';
 import { useI18n } from '../../src/i18n/I18nProvider';
 import { useTheme } from '../../src/context/ThemeContext';
 import { api } from '../../src/lib/api';
-import { normalizeArabicSearch } from '../../src/lib/contracts';
+import { normalizeArabicSearch, submissionAudioCacheKey } from '../../src/lib/contracts';
 import { uploadTeacherFeedbackAudio } from '../../src/lib/directUpload';
 import { formatSeconds, formatShortDate } from '../../src/lib/formatters';
 import { ActiveStudent, TeacherCircle, TeacherTaskItem } from '../../src/types/teacher';
@@ -457,7 +457,7 @@ export default function TeacherHomeworkScreen() {
     ({ item }: { item: TeacherTaskItem }) => {
       const isSubmitted = item.status === 'submitted';
       const isDone = item.status === 'done';
-      const subKey = `sub_${item._id}`;
+      const subKey = submissionAudioCacheKey(item);
       const fbKey = `fb_${item._id}`;
       const isSubPlaying = playingKey === subKey;
       const isSubLoading = loadingAudioKey === subKey;

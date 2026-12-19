@@ -621,3 +621,56 @@ test('Unified LiveRoom Workflow contract: resolveMobileWorkflowStepLabel formats
     '4/4 • Placement'
   );
 });
+
+test('Live room ending only reports success after the canonical request or its legacy fallback succeeds', async () => {
+  let primaryCalls = 0;
+  let fallbackCalls = 0;
+  const primaryOk = await contracts.endLiveRoomWithFallback(
+    async () => { primaryCalls += 1; },
+    async () => { fallbackCalls += 1; }
+  );
+  assert.equal(primaryOk, true);
+  assert.equal(primaryCalls, 1);
+  assert.equal(fallbackCalls, 0);
+
+  const fallbackOk = await contracts.endLiveRoomWithFallback(
+    async () => { throw new Error('primary failed'); },
+    async () => { fallbackCalls += 1; }
+  );
+  assert.equal(fallbackOk, true);
+  assert.equal(fallbackCalls, 1);
+
+  const bothFailed = await contracts.endLiveRoomWithFallback(
+    async () => { throw new Error('primary failed'); },
+    async () => { throw new Error('fallback failed'); }
+  );
+  assert.equal(bothFailed, false);
+});
+
+test('Homework submission audio cache key changes with each new submission and stays filesystem-safe', () => {
+  const first = contracts.submissionAudioCacheKey({
+    _id: 'task-1',
+    submittedAt: '2026-12-19T21:10:00.000Z',
+    submissionFile: 'uploads/old.m4a',
+  });
+  const revised = contracts.submissionAudioCacheKey({
+    _id: 'task-1',
+    submittedAt: '2026-12-19T21:25:00.000Z',
+    submissionFile: 'uploads/new.m4a',
+  });
+  const same = contracts.submissionAudioCacheKey({
+    _id: 'task-1',
+    submittedAt: '2026-12-19T21:10:00.000Z',
+    submissionFile: 'uploads/old.m4a',
+  });
+  const sameTimestampNewFile = contracts.submissionAudioCacheKey({
+    _id: 'task-1',
+    submittedAt: '2026-12-19T21:10:00.000Z',
+    submissionFile: 'uploads/new.m4a',
+  });
+  assert.notEqual(first, revised);
+  assert.equal(first, same);
+  assert.notEqual(first, sameTimestampNewFile);
+  assert.match(first, /^sub_task-1_[a-zA-Z0-9]+$/);
+  assert.match(revised, /^sub_task-1_[a-zA-Z0-9]+$/);
+});

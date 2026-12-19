@@ -31,6 +31,8 @@ import { dashboardPathForRole } from '../../lib/navigation';
 import { useI18n } from '../../i18n';
 import { useToast } from '../../context/ToastProvider';
 import SyncedMushaf, { getSurahForPage } from '../../components/classroom/SyncedMushaf';
+import { resolveQariTarget } from '../../components/classroom/classroomQuranContent';
+import { nextMicPolicyControls } from '../../components/classroom/micPolicy';
 import LiveEncouragementOverlay from '../../components/classroom/LiveEncouragementOverlay';
 import PostSessionRatingModal from '../../components/classroom/PostSessionRatingModal';
 import HalaqahVideoStage from '../../components/classroom/HalaqahVideoStage';
@@ -195,6 +197,10 @@ export function ClassroomStageCore({
   const [showPermissionsModal, setShowPermissionsModal] = useState(false);
   const [showCompassModal, setShowCompassModal] = useState(false);
   const [currentPageData, setCurrentPageData] = useState(null);
+  const visibleMushafAyahRef = useRef(null);
+  const handleVisibleMushafAyahChange = useCallback((ayah) => {
+    visibleMushafAyahRef.current = ayah;
+  }, []);
   const [openIndexNonce, setOpenIndexNonce] = useState(0);
   const [selectedReciter, setSelectedReciter] = useState('Husary_Muallim_128kbps');
   const [isQariPlaying, setIsQariPlaying] = useState(false);
@@ -1042,14 +1048,18 @@ export function ClassroomStageCore({
   const handlePlayQariFromCompass = useCallback(
     (repeatCount = 1) => {
       if (!canManageRoom) return;
-      const ayahKey = String(mushafAyahForBell || '');
-      const parsedAyah = ayahKey.includes(':') ? Number.parseInt(ayahKey.split(':')[1], 10) || 1 : 1;
+      const target = resolveQariTarget({
+        ayahKey: mushafAyahForBell,
+        visibleAyah: visibleMushafAyahRef.current,
+        pageData: currentPageData,
+        page: currentPageNum,
+      });
       updateClassroomState({
         mushaf: {
           qariAudio: {
             reciter: selectedReciter,
-            surah: currentSurahObj.id,
-            ayah: parsedAyah,
+            surah: target.surah,
+            ayah: target.ayah,
             repeat: repeatCount,
             pauseAfterEach: Boolean(pauseForStudentRepeat),
             playing: true,
@@ -1057,7 +1067,7 @@ export function ClassroomStageCore({
         },
       });
     },
-    [canManageRoom, mushafAyahForBell, updateClassroomState, selectedReciter, currentSurahObj.id, pauseForStudentRepeat]
+    [canManageRoom, mushafAyahForBell, currentPageData, currentPageNum, updateClassroomState, selectedReciter, pauseForStudentRepeat]
   );
 
   const handleSelectWorkflowStep = useCallback(
@@ -1356,6 +1366,7 @@ export function ClassroomStageCore({
               allowHandRaise={allowHandRaise}
               studentPointerAllowed={studentPointerAllowed}
               onPageDataReady={setCurrentPageData}
+              onVisibleAyahChange={handleVisibleMushafAyahChange}
               compactChrome={isEmbeddedMobile}
               hasLiveKitMedia={hasLiveKitMedia}
               openIndexNonce={openIndexNonce}
@@ -1451,8 +1462,9 @@ export function ClassroomStageCore({
             onStudentPointWord={submitStudentPointer}
             allowHandRaise={allowHandRaise}
             studentPointerAllowed={studentPointerAllowed}
-            onPageDataReady={setCurrentPageData}
-            compactChrome={isEmbeddedMobile}
+              onPageDataReady={setCurrentPageData}
+              onVisibleAyahChange={handleVisibleMushafAyahChange}
+              compactChrome={isEmbeddedMobile}
             currentUserId={cleanUserId}
             participantName={participantName}
             teacherName={effectiveSessionContext?.teacherName || t.live.room.roleTeacher}
@@ -1635,12 +1647,7 @@ export function ClassroomStageCore({
                     onMuteStudent={handleMuteStudent}
                     onRemoveStudent={handleRemoveStudent}
                     onLockMicsToReciter={() =>
-                      updateClassroomState({
-                        controls: {
-                          micPolicy: micPolicy === 'reciter_only' ? 'open' : 'reciter_only',
-                          cameraPolicy: micPolicy === 'reciter_only' ? cameraPolicy : 'reciter_only',
-                        },
-                      })
+                      updateClassroomState({ controls: nextMicPolicyControls(micPolicy) })
                     }
                   />
                 </Suspense>
@@ -1743,12 +1750,7 @@ export function ClassroomStageCore({
         onSwitchSibling={handleSwitchSibling}
         onHostQueueAction={handleHostQueueAction}
         onToggleMicPolicy={() =>
-          updateClassroomState({
-            controls: {
-              micPolicy: micPolicy === 'reciter_only' ? 'open' : 'reciter_only',
-              cameraPolicy: micPolicy === 'reciter_only' ? cameraPolicy : 'reciter_only',
-            },
-          })
+          updateClassroomState({ controls: nextMicPolicyControls(micPolicy) })
         }
         onOpenPermissions={() => setShowPermissionsModal(true)}
         onOpenChat={() => setShowChatSheet(true)}

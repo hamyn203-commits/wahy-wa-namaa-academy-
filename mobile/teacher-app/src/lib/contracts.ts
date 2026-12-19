@@ -1437,3 +1437,43 @@ export function resolveMobileWorkflowStepLabel(
   const title = entry ? (locale === 'ar' ? entry.ar : entry.en) : stepId;
   return `${safeIdx + 1}/${steps.length} • ${title}`;
 }
+
+/**
+ * End the live room using the canonical endpoint first and the legacy PATCH as
+ * a fallback. Only a confirmed success may move the teacher out of the room.
+ */
+export async function endLiveRoomWithFallback(
+  primary: () => Promise<unknown>,
+  fallback: () => Promise<unknown>
+): Promise<boolean> {
+  try {
+    await primary();
+    return true;
+  } catch {
+    try {
+      await fallback();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
+/**
+ * Homework submission media changes after a revision request. Cache versions
+ * must therefore include the submission timestamp (or file reference), not
+ * only the immutable task id, or the OS cache would replay the old recording.
+ */
+export function submissionAudioCacheKey(task: {
+  _id: string;
+  submittedAt?: string;
+  submissionFile?: string;
+}): string {
+  // The uploaded file reference changes on every new upload and is the
+  // authoritative content version. Fall back to the timestamp only if a
+  // future/legacy API response omits the file reference.
+  const version = String(task.submissionFile || task.submittedAt || '')
+    .replace(/[^a-zA-Z0-9]/g, '')
+    .slice(-24);
+  return `sub_${task._id}${version ? `_${version}` : ''}`;
+}

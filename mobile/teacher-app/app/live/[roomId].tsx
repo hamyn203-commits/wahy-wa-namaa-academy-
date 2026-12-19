@@ -34,6 +34,7 @@ import { SITE_URL } from '../../src/lib/config';
 import {
   buildMobileWebViewTokenInjectionScript,
   computeLiveSessionClock,
+  endLiveRoomWithFallback,
   resolveMobileWorkflowStepLabel,
   resolveTrustedWebViewOrigins,
   RoomProfileContract,
@@ -120,6 +121,14 @@ export default function TeacherLiveClassroomScreen() {
   const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const appStateRef = useRef(AppState.currentState);
   const hasExitedRef = useRef(false);
+  const screenActiveRef = useRef(true);
+
+  useEffect(() => {
+    screenActiveRef.current = true;
+    return () => {
+      screenActiveRef.current = false;
+    };
+  }, []);
 
   const rawRoom = String(roomId || '').trim();
   const rawSessionId = String(sessionId || '').trim();
@@ -361,22 +370,36 @@ export default function TeacherLiveClassroomScreen() {
   const endSessionForEveryone = useCallback(async () => {
     if (!rawRoom || endingSession) return;
     setEndingSession(true);
-    void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    const requestOptions = {
+      auth: !trainingTicket,
+      timeoutMs: 20000,
+      ...(inviteHeaders ? { headers: inviteHeaders } : {}),
+    };
+    let ended = false;
     try {
-      await api.post(`/api/live/sessions/${encodeURIComponent(rawRoom)}/end`, {}, { auth: true });
-    } catch {
-      try {
-        await api.patch(
+      ended = await endLiveRoomWithFallback(
+        () => api.post(`/api/live/sessions/${encodeURIComponent(rawRoom)}/end`, {}, requestOptions),
+        () => api.patch(
           `/api/live/sessions/${encodeURIComponent(rawRoom)}/live`,
           { isLive: false, endSession: true },
-          { auth: true }
-        );
-      } catch {
-        // non-blocking
-      }
+          requestOptions
+        )
+      );
+    } finally {
+      if (screenActiveRef.current) setEndingSession(false);
     }
+    if (!screenActiveRef.current) return;
+    if (!ended) {
+      showFeedback(
+        ar
+          ? 'تعذر إنهاء الحصة. ما زالت الغرفة مفتوحة؛ حاول مرة أخرى.'
+          : 'Could not end the session. The room is still open — try again.'
+      );
+      return;
+    }
+    void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     navigateToPostSessionEval(false);
-  }, [rawRoom, endingSession, navigateToPostSessionEval]);
+  }, [rawRoom, endingSession, trainingTicket, inviteHeaders, ar, showFeedback, navigateToPostSessionEval]);
 
   const confirmEndSession = useCallback(() => {
     Alert.alert(

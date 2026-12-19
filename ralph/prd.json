@@ -1,0 +1,338 @@
+{
+  "project": "Wahy Wa Namaa Academy",
+  "branchName": "ralph/classroom-teacher-app-closed-loop",
+  "description": "Closed-loop upgrade of the live classroom and teacher app with verified code and user experience",
+  "userStories": [
+    {
+      "id": "US-001",
+      "title": "Clear CI blockers",
+      "priority": 1,
+      "passes": true,
+      "notes": "Done in round 1: Session partial index uses seriesId:null; stage2 proof passes with index assertion; brittle settlement regex contracts replaced by existing behavioral tests; certificate palette tokenized; design:scan passes. Also removed Badge duplicate code index and warm all model indexes in seed-playwright after dropDatabase, because E2E first registration was blocked behind cold index builds. Added self-heal for legacy Session index (drop/recreate when the seriesId filter is missing), called in app middleware, Node startup and the stage-2 proof; simulated legacy index on rs0 healed and stage-2 proof passed. Final full E2E 33/33, backend 510/510, classroom Playwright 39/39.",
+      "description": "As a developer, I need design:scan, test:security and the real rs0 stage-2 proof to pass so the branch can merge.",
+      "acceptanceCriteria": [
+        "Session partial index uses supported seriesId:null predicate and is asserted on rs0",
+        "test:security passes with behavioral settlement coverage",
+        "design:scan passes with zero regressions",
+        "Typecheck/build/lint pass"
+      ]
+    },
+    {
+      "id": "US-002",
+      "title": "Accurate LiveKit banner and localized classroom tool labels",
+      "priority": 2,
+      "passes": true,
+      "notes": "Done: liveKitPendingNoDemo added to 9 locales; dev demo button only for dev admin; drawer uses live.tajweedLab.tabMetronome/tabQaida; verified in real browser on /ar/live and classroom Tools drawer.",
+      "description": "As a teacher, I want an actionable status and tool names in my language.",
+      "acceptanceCriteria": [
+        "Non-dev-admin users see liveKitPendingNoDemo in 9 locales",
+        "Demo button only for dev admin",
+        "Tool labels resolve from live.tajweedLab in Arabic and all locales"
+      ]
+    },
+    {
+      "id": "US-003",
+      "title": "Decouple microphone policy from camera policy",
+      "priority": 3,
+      "passes": true,
+      "notes": "Done: nextMicPolicyControls helper used by both classroom handlers; reciter-only labels now mention microphone only in 9 locales; micPolicy unit test passes.",
+      "description": "As a teacher, I want the reciter-only microphone action to never change camera access.",
+      "acceptanceCriteria": [
+        "Mic toggle patch contains no cameraPolicy key",
+        "Drawer and CircleTurnManager use the shared helper",
+        "Labels across 9 locales describe microphone only",
+        "Unit test passes"
+      ]
+    },
+    {
+      "id": "US-004",
+      "title": "Single Qari target for drawer, compass and Mushaf",
+      "priority": 4,
+      "passes": true,
+      "notes": "Done: resolveQariTarget helper, visible-ayah callback, page-stamped page data, stale-page guard; unit tests 7/7; real browser page 62 sent surah 3 ayah 92 matching visible ayah 92. Visible ayah is now page-stamped and stale/mismatched page references are ignored (test added).",
+      "description": "As a teacher, playing the current ayah from tools must match the ayah shown to students.",
+      "acceptanceCriteria": [
+        "Selected ayah wins, then visible ayah, then first loaded page verse, then surah start",
+        "Stale page data is ignored",
+        "Browser verification matches visible ayah"
+      ]
+    },
+    {
+      "id": "US-005",
+      "title": "Teacher app ends room only after server confirmation",
+      "priority": 5,
+      "passes": true,
+      "notes": "Done: endLiveRoomWithFallback used with training/invite headers; failure keeps room, resets endingSession and shows feedback; contract tests pass; typecheck 0. Each end attempt now has a 20s timeout and late completion after leaving the screen does not navigate or update state.",
+      "description": "As a teacher, a failed end request must not navigate me to evaluation while the room stays open.",
+      "acceptanceCriteria": [
+        "Primary then fallback; both failures return false",
+        "No navigation on failure; visible error and retry allowed",
+        "Training/invite credentials used",
+        "Unit tests pass and typecheck passes"
+      ]
+    },
+    {
+      "id": "US-006",
+      "title": "Homework audio cache key includes submission version",
+      "priority": 6,
+      "passes": true,
+      "notes": "Done: submissionAudioCacheKey uses submittedAt/submissionFile; homework.tsx keys playback with it; contract tests pass. Key now prioritizes submissionFile, with a same-timestamp/new-file test.",
+      "description": "As a teacher, after a revision request I must hear the new recording, not the cached old one.",
+      "acceptanceCriteria": [
+        "Cache key changes between submissions",
+        "Filesystem-safe key",
+        "homework.tsx uses the helper",
+        "Tests pass"
+      ]
+    },
+    {
+      "id": "US-007",
+      "title": "Persist harvest draft across reload",
+      "priority": 7,
+      "passes": false,
+      "notes": "",
+      "description": "As a teacher, I must not lose attendance, scores and notes if the classroom tab reloads before saving.",
+      "acceptanceCriteria": [
+        "Local draft keyed by user+session+schema version",
+        "Restored on reload without overwriting newer server rows",
+        "Cleared only after confirmed final save",
+        "Remount test and page.reload browser test pass"
+      ]
+    },
+    {
+      "id": "US-008",
+      "title": "No false success in classroom operations",
+      "priority": 8,
+      "passes": false,
+      "notes": "",
+      "description": "As a teacher or student, success toasts for pointers, notes, games and queue must appear only after server confirmation.",
+      "acceptanceCriteria": [
+        "updateClassroomState returns explicit success/failure",
+        "Failed operations keep context and show error with retry",
+        "Drawers close only after success or preserve action context",
+        "503/409 tests and browser test pass"
+      ]
+    },
+    {
+      "id": "US-009",
+      "title": "Reconnect classroom SSE after token expiry",
+      "priority": 9,
+      "passes": false,
+      "notes": "",
+      "description": "As a returning student, sync should recover after a 401 by refreshing once and reconnecting.",
+      "acceptanceCriteria": [
+        "401 without fixed auth override triggers one refresh and reconnect",
+        "403/404 stay terminal; attempts bounded",
+        "401-then-success test preserves fixed-token test"
+      ]
+    },
+    {
+      "id": "US-010",
+      "title": "Notification preferences survive failed load",
+      "priority": 10,
+      "passes": false,
+      "notes": "",
+      "description": "As a teacher, a failed preferences GET must not let defaults overwrite my real choices.",
+      "acceptanceCriteria": [
+        "Save blocked until GET succeeds",
+        "Error and retry shown in modal",
+        "Late GET does not overwrite newer edits",
+        "Failure-then-retry test passes"
+      ]
+    },
+    {
+      "id": "US-011",
+      "title": "Resolve attendance inside group session completion",
+      "priority": 11,
+      "passes": false,
+      "notes": "",
+      "description": "As a teacher, I want to mark pending students attended/absent inside the evaluation modal before ending a group session.",
+      "acceptanceCriteria": [
+        "Modal shows group roster and attendance state",
+        "excused stays untouched; submission blocked with clear message if unresolved or nobody attended",
+        "Integration test covers two pending students resolved then completion"
+      ]
+    },
+    {
+      "id": "US-012",
+      "title": "Bind circle queue to a specific session",
+      "priority": 12,
+      "passes": false,
+      "notes": "",
+      "description": "As a teacher, grades from the recitation queue must never be attributed to a different group session.",
+      "acceptanceCriteria": [
+        "Queue opened with sessionId and built from session roster",
+        "Draft key includes sessionId+student; unbound legacy drafts ignored",
+        "Two-session test proves no grade mixing"
+      ]
+    },
+    {
+      "id": "US-013",
+      "title": "Load older messages in teacher chat",
+      "priority": 13,
+      "passes": false,
+      "notes": "",
+      "description": "As a teacher, I need access to messages older than the latest 50 in long conversations.",
+      "acceptanceCriteria": [
+        "Top scroll requests older page with beforeSeq and merges without duplicates",
+        "Scroll position preserved; hasMore stops requests",
+        "Periodic refresh preserves older loaded messages",
+        "More-than-50 test passes"
+      ]
+    },
+    {
+      "id": "US-014",
+      "title": "Wallet and review stats reflect server truth",
+      "priority": 14,
+      "passes": false,
+      "notes": "",
+      "description": "As a teacher, rejected payouts must not look deducted and rating summaries must use server aggregates.",
+      "acceptanceCriteria": [
+        "Wallet sign/label depends on type+status for pending/completed/rejected/cancelled",
+        "Reviews use ratingBreakdown and categoryAverages from backend",
+        "Unit/data tests cover both"
+      ]
+    },
+    {
+      "id": "US-015",
+      "title": "Teacher app join window and honest empty/error states",
+      "priority": 15,
+      "passes": false,
+      "notes": "",
+      "description": "As a teacher, the join button should respect joinOpen and network failures must show retryable errors rather than empty data.",
+      "acceptanceCriteria": [
+        "Button disabled/labeled with opening time when outside window",
+        "MEETING_OUTSIDE_JOIN_WINDOW translated to clear message",
+        "Chat, circle queue and mushaf show error+retry distinct from empty"
+      ]
+    },
+    {
+      "id": "US-016",
+      "title": "Active child exit context and localized shared-device UI",
+      "priority": 16,
+      "passes": false,
+      "notes": "",
+      "description": "As a guardian on a shared device, leaving/ending after switching children must use the active child and messages in my locale.",
+      "acceptanceCriteria": [
+        "Exit/end paths use activeChildId || asStudent",
+        "FamilySharedDeviceBar and critical messages use useI18n across 9 locales",
+        "Browser test switches child then exits/ends"
+      ]
+    },
+    {
+      "id": "US-017",
+      "title": "Student app does not claim failed quiz answer was sent",
+      "priority": 17,
+      "passes": false,
+      "notes": "",
+      "description": "As a student on a weak network, failed quiz submissions must keep my options and allow retry.",
+      "acceptanceCriteria": [
+        "answeredRoundId set only after 201 or 409 already-answered",
+        "Network/5xx show error and keep options enabled"
+      ]
+    },
+    {
+      "id": "US-018",
+      "title": "Whiteboard stamps and eraser respect student board target",
+      "priority": 18,
+      "passes": false,
+      "notes": "",
+      "description": "As a teacher reviewing a student board, stamps and removal must apply to that board, not the main board.",
+      "acceptanceCriteria": [
+        "Server addStamp/removeStampId honor targetStudentBoardId",
+        "Client eraser sends target board id",
+        "Backend and browser tests cover student-board review"
+      ]
+    },
+    {
+      "id": "US-019",
+      "title": "Renewal refunds must not eject student from active circle",
+      "priority": 19,
+      "passes": false,
+      "notes": "",
+      "description": "As the academy, refunding a queued renewal must not remove the student from the original active circle.",
+      "acceptanceCriteria": [
+        "renewal_queued/awaiting_placement refunds never touch circle membership, attendance or User.circle",
+        "Only live subscriptions with no other active membership lose the seat",
+        "Behavioral/real test proves original seat remains"
+      ]
+    },
+    {
+      "id": "US-020",
+      "title": "Public launch gate cannot be narrowed by env",
+      "priority": 20,
+      "passes": false,
+      "notes": "",
+      "description": "As launch owner, public mode must always require email, manual-payment, livekit and whatsapp.",
+      "acceptanceCriteria": [
+        "LAUNCH_REQUIRED_FEATURES only adds to public defaults",
+        "Partial explicit list still returns ready:false with missing blockers",
+        "Test covers narrowing attempt"
+      ]
+    },
+    {
+      "id": "US-021",
+      "title": "Real MongoDB tests for sensitive finance flows",
+      "priority": 21,
+      "passes": false,
+      "notes": "",
+      "description": "As an engineering team, we need real replica-set evidence rather than mocked transactions.",
+      "acceptanceCriteria": [
+        "rs0 scenarios: concurrent manual approvals, approval+reject, audit failure rollback, concurrent payouts, webhook replay, booking race",
+        "Green npm test alone is not treated as atomicity proof"
+      ]
+    },
+    {
+      "id": "US-022",
+      "title": "Upgrade runtime dependencies with critical advisories",
+      "priority": 22,
+      "passes": false,
+      "notes": "",
+      "description": "As a security owner, close the backend critical advisories and root production high advisory.",
+      "acceptanceCriteria": [
+        "mongoose/mongodb/semver upgraded safely with lockfile",
+        "dompurify upgrade removes production high",
+        "Backend tests and production build pass"
+      ]
+    },
+    {
+      "id": "US-023",
+      "title": "Complete i18n parity and fallback ordering",
+      "priority": 23,
+      "passes": false,
+      "notes": "",
+      "description": "As a non-Arabic user, I want complete translations and RTL fallback English before Arabic.",
+      "acceptanceCriteria": [
+        "128 missing keys added to seven locales",
+        "deepFallback order is active -> en -> ar with CI parity test",
+        "Critical components stop using isRTL for language selection"
+      ]
+    },
+    {
+      "id": "US-024",
+      "title": "Diagnose cold-start E2E failure and complete real acceptance",
+      "priority": 24,
+      "passes": false,
+      "notes": "Cold-start root cause fixed (seed warms all model indexes); final full E2E 33/33 passed locally on Node 24 after all review fixes. Remaining: Node 22 CI confirmation and real Android/LiveKit acceptance before deploy.",
+      "description": "As release owner, I need stable full E2E plus real device/LiveKit verification before deploy.",
+      "acceptanceCriteria": [
+        "Root cause of pending register POST on first cold test identified and fixed or proven environmental",
+        "Full Playwright E2E passes on Node 22 or environmental failure documented with evidence",
+        "Real Android device/emulator + LiveKit room verified; deploy and live check documented"
+      ]
+    },
+    {
+      "id": "US-025",
+      "title": "Admin workflow for unknown/failed report deliveries",
+      "priority": 25,
+      "passes": false,
+      "notes": "",
+      "description": "As an admin, I need to inspect unknown/failed WhatsApp deliveries and retry explicitly with audit.",
+      "acceptanceCriteria": [
+        "Protected admin endpoint lists sending/unknown/failed with session, student, attempts, error",
+        "No automatic retry for unknown; manual confirm/retry audited",
+        "Tests on isolated MongoDB and service level pass"
+      ]
+    }
+  ]
+}
