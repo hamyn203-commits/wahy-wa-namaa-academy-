@@ -168,7 +168,10 @@ SessionSchema.index(
     partialFilterExpression: {
       type: 'regular',
       status: { $in: ['pending', 'accepted'] },
-      seriesId: { $exists: false },
+      // Partial-index filters support $exists: true but not $exists: false.
+      // Equality to null matches both null and missing values, so it covers
+      // one-off regular sessions while ObjectId series occurrences stay out.
+      seriesId: null,
     },
   }
 );
@@ -184,4 +187,64 @@ SessionSchema.index(
   }
 );
 
-module.exports = mongoose.model('Session', SessionSchema);
+const Session = mongoose.model('Session', SessionSchema);
+
+let regularActiveIndexPromise = null;
+
+/**
+ * Databases created before the partial-filter fix may still have a legacy
+ * `student_teacher_regular_active_unique` index whose filter omits seriesId
+ * (it applied to every regular session, including series occurrences). The
+ * invalid $exists:false revision never built a new index, so that legacy index
+ * can survive. Creating the corrected spec under the same name raises
+ * IndexOptionsConflict, so drop/recreate once before the first business API
+ * request and before the stage-2 proof calls Session.init().
+ *
+ * Existing duplicate one-off regular sessions (possible only if the legacy
+ * index was absent) cannot be auto-resolved safely; the failure is logged and
+ * the API keeps running without the DB-level guard until operations clean it.
+ */
+async function ensureRegularSessionUniqueIndex() {
+  if (mongoose.connection.readyState !== 1 || !Session.collection) return false;
+  if (!regularActiveIndexPromise) {
+    regularActiveIndexPromise = (async () => {
+      const name = 'student_teacher_regular_active_unique';
+      const partialFilterExpression = {
+        type: 'regular',
+        status: { $in: ['pending', 'accepted'] },
+        seriesId: null,
+      };
+      let indexes = [];
+      try {
+        indexes = await Session.collection.indexes();
+      } catch (error) {
+        if (error?.code !== 26) throw error;
+      }
+      const existing = indexes.find((index) => index.name === name);
+      const matchesDesired =
+        existing?.unique === true
+        && existing?.key?.student === 1
+        && existing?.key?.teacher === 1
+        && existing?.key?.type === 1
+        && existing?.partialFilterExpression?.type === 'regular'
+        && existing?.partialFilterExpression?.seriesId === null;
+      if (matchesDesired) return true;
+      if (existing) {
+        await Session.collection.dropIndex(name);
+      }
+      await Session.collection.createIndex(
+        { student: 1, teacher: 1, type: 1 },
+        { name, unique: true, partialFilterExpression, background: true }
+      );
+      return true;
+    })().catch((error) => {
+      console.warn('[session-index] regular-session unique index could not be rebuilt:', error?.message || error);
+      return false;
+    });
+  }
+  return regularActiveIndexPromise;
+}
+
+Session.ensureRegularSessionUniqueIndex = ensureRegularSessionUniqueIndex;
+
+module.exports = Session;

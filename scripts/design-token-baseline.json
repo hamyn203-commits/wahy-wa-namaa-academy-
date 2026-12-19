@@ -2,9 +2,9 @@
   "generatedBy": "scripts/design-token-scan.mjs",
   "totals": {
     "important": 87,
-    "hex": 896,
-    "rgba": 927,
-    "fontSize": 386,
+    "hex": 895,
+    "rgba": 924,
+    "fontSize": 385,
     "radiusPx": 7
   },
   "files": {
@@ -26,9 +26,6 @@
     "src/pages/AdminDashboard/TeacherReviewDossier.css": {
       "rgba": 2,
       "fontSize": 28
-    },
-    "src/pages/FreeTrial/FreeTrial.jsx": {
-      "hex": 1
     },
     "src/pages/Library/index.jsx": {
       "hex": 12
@@ -67,8 +64,8 @@
     },
     "src/styles/public-experience.css": {
       "hex": 110,
-      "rgba": 204,
-      "fontSize": 54,
+      "rgba": 201,
+      "fontSize": 53,
       "radiusPx": 2,
       "important": 18
     },

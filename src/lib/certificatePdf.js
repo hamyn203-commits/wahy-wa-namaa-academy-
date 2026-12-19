@@ -2,6 +2,32 @@ import { jsPDF } from 'jspdf';
 
 const ARABIC_FONT_STACK = 'Amiri, Tajawal, "Segoe UI", Tahoma, sans-serif';
 
+// Canvas cannot consume CSS variables directly, so resolve the certificate
+// palette from the brand token source at render time. The fallbacks mirror the
+// English jsPDF path below and keep rendering safe when styles are unavailable.
+const CERTIFICATE_COLOR_FALLBACKS = Object.freeze({
+  paper: 'rgb(255, 255, 255)',
+  header: 'rgb(5, 150, 105)',
+  ink: 'rgb(30, 30, 30)',
+  name: 'rgb(13, 122, 82)',
+  muted: 'rgb(60, 60, 60)',
+});
+
+function readCertificatePalette() {
+  if (typeof document === 'undefined' || typeof getComputedStyle !== 'function') {
+    return CERTIFICATE_COLOR_FALLBACKS;
+  }
+  const styles = getComputedStyle(document.documentElement);
+  const read = (name, fallback) => styles.getPropertyValue(name).trim() || fallback;
+  return {
+    paper: read('--wn-certificate-paper', CERTIFICATE_COLOR_FALLBACKS.paper),
+    header: read('--wn-certificate-header', CERTIFICATE_COLOR_FALLBACKS.header),
+    ink: read('--wn-certificate-ink', CERTIFICATE_COLOR_FALLBACKS.ink),
+    name: read('--wn-certificate-name', CERTIFICATE_COLOR_FALLBACKS.name),
+    muted: read('--wn-certificate-muted', CERTIFICATE_COLOR_FALLBACKS.muted),
+  };
+}
+
 function loadImageElement(src) {
   return new Promise((resolve, reject) => {
     const image = new Image();
@@ -29,30 +55,31 @@ async function renderArabicCertificatePage({ certificate, courseTitle, studentNa
   canvas.height = height;
   const ctx = canvas.getContext('2d');
   if (!ctx) return null;
+  const palette = readCertificatePalette();
 
-  ctx.fillStyle = '#ffffff';
+  ctx.fillStyle = palette.paper;
   ctx.fillRect(0, 0, width, height);
-  ctx.fillStyle = '#059669';
+  ctx.fillStyle = palette.header;
   ctx.fillRect(0, 0, width, 400);
 
   ctx.textAlign = 'center';
   ctx.direction = 'rtl';
-  ctx.fillStyle = '#ffffff';
+  ctx.fillStyle = palette.paper;
   ctx.font = `700 92px ${ARABIC_FONT_STACK}`;
   ctx.fillText('شهادة إتمام — أكاديمية وَحْيٌ وَنَمَاء', width / 2, 190);
   ctx.font = `400 44px ${ARABIC_FONT_STACK}`;
   ctx.fillText('V4.0', width / 2, 290);
 
-  ctx.fillStyle = '#1e1e1e';
+  ctx.fillStyle = palette.ink;
   ctx.font = `400 56px ${ARABIC_FONT_STACK}`;
   ctx.fillText('تشهد هذه الشهادة بأن', width / 2, 560);
-  ctx.fillStyle = '#0d7a52';
+  ctx.fillStyle = palette.name;
   ctx.font = `700 110px ${ARABIC_FONT_STACK}`;
   ctx.fillText(studentName, width / 2, 720);
-  ctx.fillStyle = '#3c3c3c';
+  ctx.fillStyle = palette.muted;
   ctx.font = `400 56px ${ARABIC_FONT_STACK}`;
   ctx.fillText('قد أتم بنجاح دورة', width / 2, 880);
-  ctx.fillStyle = '#1e1e1e';
+  ctx.fillStyle = palette.ink;
   ctx.font = `700 72px ${ARABIC_FONT_STACK}`;
   ctx.fillText(courseTitle, width / 2, 1020);
 
@@ -60,7 +87,7 @@ async function renderArabicCertificatePage({ certificate, courseTitle, studentNa
   const issuedDate = certificate.issuedAt ? new Date(certificate.issuedAt).toLocaleDateString('ar-EG') : '';
   ctx.textAlign = 'right';
   ctx.direction = 'rtl';
-  ctx.fillStyle = '#3c3c3c';
+  ctx.fillStyle = palette.muted;
   ctx.font = `400 44px ${ARABIC_FONT_STACK}`;
   ctx.fillText(`التاريخ: ${issuedDate}`, width - 300, 1220);
   ctx.fillText(`النتيجة: ${Number.isFinite(score) ? score : 100}%`, width - 300, 1300);
@@ -111,7 +138,7 @@ export async function downloadCertificatePdf({ certificate, locale = 'ar' }) {
   doc.setFontSize(14);
   doc.text(ar ? 'تشهد هذه الشهادة بأن' : 'This certifies that', 148, 55, { align: 'center' });
   doc.setFontSize(26);
-  doc.setTextColor(5, 120, 80);
+  doc.setTextColor(13, 122, 82);
   doc.text(studentName, 148, 70, { align: 'center' });
   doc.setFontSize(14);
   doc.setTextColor(60, 60, 60);

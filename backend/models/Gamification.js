@@ -81,7 +81,6 @@ const BadgeSchema = new mongoose.Schema({
   timestamps: true
 });
 
-BadgeSchema.index({ code: 1 });
 BadgeSchema.index({ category: 1 });
 BadgeSchema.index({ rarity: 1 });
 BadgeSchema.index({ isActive: 1 });

@@ -1,6 +1,8 @@
 'use strict';
 
 const mongoose = require('mongoose');
+const fs = require('fs');
+const path = require('path');
 const User = require('../models/User');
 const Teacher = require('../models/Teacher');
 const Session = require('../models/Session');
@@ -102,6 +104,32 @@ async function createTeacher(index) {
   return { user, teacher };
 }
 
+/**
+ * The E2E seed drops the isolated database, so all collections start empty
+ * while Mongo builds their indexes. Wait for those indexes before the backend
+ * starts; otherwise the first registration/visit can sit behind index builds
+ * and hit the test's 12s URL expectation on a cold local machine.
+ */
+async function warmPlaywrightIndexes() {
+  const modelsDir = path.join(__dirname, '..', 'models');
+  for (const file of fs.readdirSync(modelsDir).filter((name) => name.endsWith('.js'))) {
+    require(path.join(modelsDir, file));
+  }
+  const warnings = (await Promise.all(
+    Object.values(mongoose.models).map(async (model) => {
+      try {
+        await model.init();
+        return null;
+      } catch (error) {
+        return `${model.modelName}: ${error.message}`;
+      }
+    })
+  )).filter(Boolean);
+  if (warnings.length) {
+    console.warn(`Playwright index warm-up warnings (${warnings.length}): ${warnings.join(' | ').slice(0, 500)}`);
+  }
+}
+
 async function main() {
   assertSafeTestDatabase(MONGODB_URI);
   await mongoose.connect(MONGODB_URI);
@@ -188,6 +216,9 @@ async function main() {
   }
   await circle.save();
 
+  // Make /api/health reflect a fully ready database, not one still building indexes.
+  await warmPlaywrightIndexes();
+
   console.log(JSON.stringify({
     seeded: true,
     database: mongoose.connection.name,
@@ -207,4 +238,3 @@ main().catch(async (error) => {
   try { await mongoose.disconnect(); } catch {}
   process.exit(1);
 });
-

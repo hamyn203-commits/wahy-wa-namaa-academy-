@@ -180,6 +180,13 @@
   /* ── Mobile chrome ────────────────────────────────────────────── */
   --wn-mobile-bar-h: 72px;        /* sticky bar height incl. padding */
 
+  /* ── Certificate PDF palette (canvas/jsPDF need resolved values) ─ */
+  --wn-certificate-paper: #ffffff;
+  --wn-certificate-header: #059669;
+  --wn-certificate-ink: #1e1e1e;
+  --wn-certificate-name: #0d7a52;
+  --wn-certificate-muted: #3c3c3c;
+
   /* ═══ Legacy aliases → one token each (do not use in new code) ═══ */
   --athar-navy: var(--wn-emerald-deep);
   --athar-navy-mid: var(--wn-emerald-dark);

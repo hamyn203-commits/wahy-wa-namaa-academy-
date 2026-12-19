@@ -329,6 +329,9 @@ app.use('/api', async (req, res, next) => {
 
   try {
     await connectDB();
+    if (mongoose.connection.readyState === 1) {
+      await require('./models/Session').ensureRegularSessionUniqueIndex?.().catch(() => {});
+    }
     return next();
   } catch {
     return res.status(503).json({ error: 'Database temporarily unavailable' });

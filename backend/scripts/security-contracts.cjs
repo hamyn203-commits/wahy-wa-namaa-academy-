@@ -773,11 +773,11 @@ requireContains(
   'pending subscription manual payments must be unique per student and subscription',
   /student:\s*1,\s*subscription:\s*1,\s*provider:\s*1,\s*status:\s*1[\s\S]{0,260}unique:\s*true[\s\S]{0,260}kind:\s*['"]subscription['"][\s\S]{0,160}provider:\s*['"]manual['"][\s\S]{0,160}status:\s*['"]pending['"]/
 );
-requireContains(
-  'backend/services/manualPaymentSettlement.js',
-  'new subscription payments must move to placement while early renewals queue',
-  /subscription\.renewalOf[\s\S]{0,1800}subscription\.status\s*=\s*['"]renewal_queued['"][\s\S]{0,2200}subscription\.status\s*=\s*['"]awaiting_placement['"]/
-);
+// Manual-settlement state transitions (new subscription -> waiting placement,
+// early renewal -> renewal_queued) are verified behaviorally by
+// backend/tests/manualPaymentSettlement.integration.test.cjs. The previous
+// distance-limited source regex failed after benign growth of the settlement
+// service even though both invariants still held.
 requireContains(
   'backend/routes/subscriptions.js',
   'renewal pricing must remain server-authoritative and reuse the current plan',
@@ -895,11 +895,10 @@ requireContains(
   'manual payment approval must execute in a Mongo transaction',
   /session\.withTransaction\(/
 );
-requireContains(
-  'backend/services/manualPaymentSettlement.js',
-  'manual payment approval must create enrollment through the settlement service',
-  /normalizedAction\s*===\s*['"]approve['"][\s\S]{0,7200}createEnrollmentForSettledPayment/
-);
+// Course-enrollment creation through the shared settlement service is covered
+// behaviorally by backend/tests/manualPaymentSettlement.integration.test.cjs
+// ("manual payment approval creates exactly one enrollment..."). A source
+// regex cannot reliably express that control flow after unrelated code growth.
 requireAbsent(
   'backend/routes/uploads.js',
   'payment proofs must never be included in the public media proxy',
