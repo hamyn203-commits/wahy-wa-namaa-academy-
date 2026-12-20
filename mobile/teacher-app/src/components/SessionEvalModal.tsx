@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Alert,
   KeyboardAvoidingView,
@@ -20,12 +20,21 @@ import { useTheme } from '../context/ThemeContext';
 import { api } from '../lib/api';
 import { clearCircleQueueDraft, loadCircleQueueDraft } from '../lib/circleQueueBridge';
 import {
+  buildEffectiveGroupEvalRows,
+  buildGroupAttendanceRoster,
+  buildGroupStudentReportPayloads,
+  buildInitialGroupAttendanceOverrides,
   buildTrialConversionReport,
   extractLiveHarvestForEval,
+  GroupAttendanceMark,
+  GroupAttendanceSyncMarker,
+  GroupEvaluationScoreRow,
   mergeCircleQueueWithAttendance,
   normalizeDigits,
   normalizeTrialLevel,
   normalizeTrialTrack,
+  prepareGroupAttendanceSubmission,
+  syncGroupAttendanceBeforeComplete,
   TRIAL_LEVEL_OPTIONS,
   TRIAL_TRACK_OPTIONS,
   TrialLevelValue,
@@ -36,15 +45,6 @@ import { PrimaryButton } from './PrimaryButton';
 import { ScoreStepper } from './ScoreStepper';
 import { SurahPickerModal } from './SurahPickerModal';
 import { colors, fonts, radius, spacing } from '../theme/tokens';
-
-interface StudentGroupScoreRow {
-  studentId: string;
-  name: string;
-  memorization: number;
-  tajweed: number;
-  note: string;
-  needsAttendanceSync?: boolean;
-}
 
 interface FailedFollowUpStep {
   key: string;
@@ -89,8 +89,11 @@ export function SessionEvalModal({ session, onClose, onCompleted }: SessionEvalM
   const [selectedSurahMaxAyahs, setSelectedSurahMaxAyahs] = useState<number | null>(null);
   const [surahPickerOpen, setSurahPickerOpen] = useState(false);
 
-  // Per-student scores for group circles (Web parity + Circle Queue handoff)
-  const [groupScores, setGroupScores] = useState<StudentGroupScoreRow[]>([]);
+  // Score bank for group circles (Web parity + Circle Queue handoff). The rows that
+  // are actually averaged/reported are derived from the live effective attendance.
+  const [groupScoreBank, setGroupScoreBank] = useState<GroupEvaluationScoreRow[]>([]);
+  const [attendanceOverrides, setAttendanceOverrides] = useState<Record<string, GroupAttendanceMark>>({});
+  const attendanceSyncRef = useRef<GroupAttendanceSyncMarker | null>(null);
   const [skippedQueueStudentIds, setSkippedQueueStudentIds] = useState<string[]>([]);
   const [loadedFromQueue, setLoadedFromQueue] = useState(false);
   const [harvestedBanner, setHarvestedBanner] = useState(false);
@@ -104,6 +107,7 @@ export function SessionEvalModal({ session, onClose, onCompleted }: SessionEvalM
   useEffect(() => {
     if (!session) return;
     let active = true;
+    attendanceSyncRef.current = null;
     setAttendanceScore(5);
     setMemScore(5);
     setTajweedScore(5);
@@ -120,6 +124,8 @@ export function SessionEvalModal({ session, onClose, onCompleted }: SessionEvalM
     setTrialRequestId('');
     setSelectedSurahMaxAyahs(null);
     setExtraHomeworks([]);
+    setGroupScoreBank([]);
+    setAttendanceOverrides({});
     setSkippedQueueStudentIds([]);
     setFailedFollowUps([]);
     setRetryingFollowUps(false);
@@ -152,22 +158,29 @@ export function SessionEvalModal({ session, onClose, onCompleted }: SessionEvalM
           })),
           t.common.studentFallback
         );
-        const rows: StudentGroupScoreRow[] = merged.map((row) => ({
+        const scoreBank: GroupEvaluationScoreRow[] = merged.map((row) => ({
           studentId: row.studentId,
           name: row.name,
           memorization: row.memorizationScore,
           tajweed: row.tajweedScore,
           note: row.notes,
-          needsAttendanceSync: row.needsAttendanceSync,
         }));
-        setGroupScores(rows);
+        setGroupScoreBank(scoreBank);
+        // Keep the Circle Queue handoff: graded queue students are marked attended and
+        // skipped ones absent, while previously excused students stay untouched.
+        const seededOverrides = buildInitialGroupAttendanceOverrides(session.attendance || [], {
+          attendedStudentIds: merged.filter((r) => r.needsAttendanceSync).map((r) => r.studentId),
+          skippedStudentIds: skippedIds,
+        });
+        // Never clobber an attendance pick the teacher already made while the queue draft loaded.
+        setAttendanceOverrides((prev) => ({ ...seededOverrides, ...prev }));
         if (gradedDraftEntries.length > 0) {
           setLoadedFromQueue(true);
           const firstSurah = gradedDraftEntries.find((e) => e.surah)?.surah;
           if (firstSurah) setSurahRecited(firstSurah);
         }
       } else {
-        setGroupScores([]);
+        setGroupScoreBank([]);
       }
 
       // 2. Auto-harvest Live Classroom state (Web parity: extractClassroomHarvestSummary)
@@ -212,9 +225,50 @@ export function SessionEvalModal({ session, onClose, onCompleted }: SessionEvalM
     };
   }, [session, t.common.studentFallback]);
 
-  const updateGroupRow = (studentId: string, patch: Partial<StudentGroupScoreRow>) => {
-    setGroupScores((prev) => prev.map((r) => (r.studentId === studentId ? { ...r, ...patch } : r)));
+  const isGroupSession = session?.type === 'group_circle';
+  const groupAttendanceRows = isGroupSession
+    ? buildGroupAttendanceRoster(session?.attendance || [], attendanceOverrides, t.common.studentFallback)
+    : [];
+  // Effective evaluation rows follow the same overrides as the attendance roster:
+  // pending→attended adds a (default or queued) row, attended→absent/excused removes it,
+  // and queue grades for students outside the roster never enter averages or reports.
+  const effectiveGroupScores = isGroupSession
+    ? buildEffectiveGroupEvalRows(
+        session?.attendance || [],
+        attendanceOverrides,
+        groupScoreBank,
+        { fallbackName: t.common.studentFallback }
+      )
+    : [];
+
+  const updateGroupRow = (studentId: string, patch: Partial<GroupEvaluationScoreRow>) => {
+    setGroupScoreBank((prev) => {
+      if (prev.some((r) => r.studentId === studentId)) {
+        return prev.map((r) => (r.studentId === studentId ? { ...r, ...patch } : r));
+      }
+      const base = effectiveGroupScores.find((r) => r.studentId === studentId);
+      if (!base) return prev;
+      return [...prev, { ...base, ...patch }];
+    });
   };
+
+  const setAttendanceOverride = (studentId: string, status: GroupAttendanceMark) => {
+    setAttendanceOverrides((prev) => ({ ...prev, [studentId]: status }));
+  };
+
+  const groupAttendanceCheck = isGroupSession
+    ? prepareGroupAttendanceSubmission(session, attendanceOverrides, t.common.studentFallback)
+    : null;
+  const groupAttendanceIssue =
+    groupAttendanceCheck && !groupAttendanceCheck.ok
+      ? groupAttendanceCheck.code === 'unresolved_attendance'
+        ? locale === 'ar'
+          ? `ما زال ${groupAttendanceCheck.unresolvedStudentIds?.length || 0} طالب دون حضور أو غياب. حدّد الحالة قبل الإنهاء.`
+          : `${groupAttendanceCheck.unresolvedStudentIds?.length || 0} student(s) still need an attendance mark before completing.`
+        : locale === 'ar'
+          ? 'يجب تسجيل حضور طالب واحد على الأقل قبل إنهاء الحلقة الجماعية.'
+          : 'At least one student must be marked attended before completing the group session.'
+      : '';
 
   const addHomeworkDraft = () => {
     setExtraHomeworks((prev) => [
@@ -225,6 +279,7 @@ export function SessionEvalModal({ session, onClose, onCompleted }: SessionEvalM
 
   const submitComplete = async () => {
     if (!session || submitting) return;
+    const isGroup = session.type === 'group_circle';
 
     const cleanFrom = normalizeDigits(fromAyah).trim();
     const cleanTo = normalizeDigits(toAyah).trim();
@@ -258,16 +313,49 @@ export function SessionEvalModal({ session, onClose, onCompleted }: SessionEvalM
       return;
     }
 
+    // Resolve group attendance locally (same rules as backend completion) before any write.
+    let groupAttendanceRecords: Array<{ studentId: string; status: GroupAttendanceMark }> = [];
+    if (isGroup) {
+      const attendanceCheck = prepareGroupAttendanceSubmission(
+        session,
+        attendanceOverrides,
+        t.common.studentFallback
+      );
+      if (!attendanceCheck.ok) {
+        if (attendanceCheck.code === 'unresolved_attendance') {
+          const names = (attendanceCheck.unresolvedNames || []).filter(Boolean);
+          Alert.alert(
+            locale === 'ar' ? 'الحضور غير مكتمل' : 'Attendance incomplete',
+            locale === 'ar'
+              ? `حدّد حضور أو غياب كل الطلاب قبل إنهاء الحلقة${names.length ? `: ${names.join('، ')}` : ''}.`
+              : `Mark every student attended or absent before completing${names.length ? `: ${names.join(', ')}` : ''}.`
+          );
+        } else {
+          Alert.alert(
+            locale === 'ar' ? 'لا يوجد حضور مسجل' : 'No attendance recorded',
+            locale === 'ar'
+              ? 'يجب تسجيل حضور طالب واحد على الأقل قبل إنهاء الحلقة الجماعية.'
+              : 'At least one student must be marked attended before completing the group session.'
+          );
+        }
+        return;
+      }
+      groupAttendanceRecords = attendanceCheck.records;
+    }
+
     setSubmitting(true);
     try {
-      const isGroup = session.type === 'group_circle';
       const avgMem =
-        isGroup && groupScores.length > 0
-          ? Math.round(groupScores.reduce((acc, r) => acc + r.memorization, 0) / groupScores.length)
+        isGroup && effectiveGroupScores.length > 0
+          ? Math.round(
+              effectiveGroupScores.reduce((acc, r) => acc + r.memorization, 0) / effectiveGroupScores.length
+            )
           : memScore;
       const avgTaj =
-        isGroup && groupScores.length > 0
-          ? Math.round(groupScores.reduce((acc, r) => acc + r.tajweed, 0) / groupScores.length)
+        isGroup && effectiveGroupScores.length > 0
+          ? Math.round(
+              effectiveGroupScores.reduce((acc, r) => acc + r.tajweed, 0) / effectiveGroupScores.length
+            )
           : tajweedScore;
 
       const structuredHomeworks = [
@@ -279,26 +367,18 @@ export function SessionEvalModal({ session, onClose, onCompleted }: SessionEvalM
           .map((hw) => ({ type: hw.type, description: hw.description.trim() })),
       ];
 
-      // Auto-sync attendance for students graded in Circle Queue so scores & earnings are never dropped
+      // Persist resolved roster attendance (including queue-derived marks) once per plan
+      // before completing. A retry after a lost `/complete` response skips the PATCH, and a
+      // 409 GROUP_ATTENDANCE_LOCKED still falls through to the idempotent PUT `/complete`.
       if (isGroup) {
-        const syncRecords: Array<{ studentId: string; status: 'attended' | 'absent' }> = [];
-        for (const row of groupScores) {
-          if (row.needsAttendanceSync && row.studentId) {
-            syncRecords.push({ studentId: row.studentId, status: 'attended' });
-          }
-        }
-        for (const absentSid of skippedQueueStudentIds) {
-          if (absentSid && !syncRecords.some((r) => r.studentId === absentSid)) {
-            syncRecords.push({ studentId: absentSid, status: 'absent' });
-          }
-        }
-        if (syncRecords.length > 0) {
-          await api.patch(
-            `/api/sessions/${session._id}/attendance`,
-            { records: syncRecords },
-            { auth: true }
-          );
-        }
+        const syncResult = await syncGroupAttendanceBeforeComplete({
+          sessionId: session._id,
+          records: groupAttendanceRecords,
+          synced: attendanceSyncRef.current,
+          patchAttendance: (records) =>
+            api.patch(`/api/sessions/${session._id}/attendance`, { records }, { auth: true }),
+        });
+        attendanceSyncRef.current = syncResult.synced;
       }
 
       await api.put(
@@ -330,7 +410,7 @@ export function SessionEvalModal({ session, onClose, onCompleted }: SessionEvalM
 
       const followUpTasks: Array<{ key: string; label: string; run: () => Promise<void> }> = [];
       if (isGroup) {
-        if (groupScores.length > 0) {
+        if (effectiveGroupScores.length > 0) {
           followUpTasks.push({
             key: 'group_report',
             label: locale === 'ar' ? 'إرسال تقارير طلاب الحلقة' : 'Send circle student reports',
@@ -338,16 +418,13 @@ export function SessionEvalModal({ session, onClose, onCompleted }: SessionEvalM
               await api.post(
                 `/api/sessions/${session._id}/report`,
                 {
-                  studentReports: groupScores.map((row) => ({
-                    student: row.studentId,
-                    memorizationScore: Math.min(10, Math.max(0, row.memorization * 2)),
-                    tajweedScore: Math.min(10, Math.max(0, row.tajweed * 2)),
-                    surahRecited: surahRecited.trim(),
+                  studentReports: buildGroupStudentReportPayloads(effectiveGroupScores, {
+                    surahRecited,
                     fromAyah: fromNum,
                     toAyah: toNum,
-                    nextHomework: nextHomework.trim(),
-                    notes: row.note.trim() || overallNotes.trim(),
-                  })),
+                    nextHomework,
+                    overallNotes,
+                  }),
                 },
                 { auth: true }
               );
@@ -571,6 +648,109 @@ export function SessionEvalModal({ session, onClose, onCompleted }: SessionEvalM
                 </View>
               ) : null}
 
+              {/* Group session roster & attendance resolution before completion */}
+              {session?.type === 'group_circle' ? (
+                <View style={styles.groupBox}>
+                  <Text style={[styles.fieldLabel, { textAlign: align, color: palette.text }]}>
+                    {locale === 'ar'
+                      ? `حضور طلاب الحلقة (${groupAttendanceRows.length})`
+                      : `Circle Attendance (${groupAttendanceRows.length})`}
+                  </Text>
+                  {groupAttendanceRows.length === 0 ? (
+                    <Text style={[styles.hintText, { textAlign: align, color: colors.warning }]}>
+                      {locale === 'ar'
+                        ? 'لا يوجد كشف طلاب لهذه الحلقة — لا يمكن إنهاء الحصة دون حضور طالب واحد على الأقل.'
+                        : 'No student roster is available — the session cannot be completed without at least one attended student.'}
+                    </Text>
+                  ) : null}
+                  {groupAttendanceRows.map((row, idx) => {
+                    const statusLabel =
+                      row.status === 'attended'
+                        ? t.sessions.attended
+                        : row.status === 'absent'
+                          ? t.sessions.absent
+                          : row.status === 'excused'
+                            ? t.sessions.excused
+                            : locale === 'ar'
+                              ? 'لم يُحسم'
+                              : 'Unresolved';
+                    const statusColor =
+                      row.status === 'attended'
+                        ? palette.emerald
+                        : row.status === 'absent'
+                          ? colors.danger
+                          : row.status === 'excused'
+                            ? isDark
+                              ? palette.gold
+                              : colors.goldDark
+                            : colors.warning;
+                    return (
+                      <View
+                        key={`${row.studentId}-${idx}`}
+                        style={[styles.groupRow, { backgroundColor: palette.surfaceAlt, borderColor: palette.border }]}
+                      >
+                        <View style={[styles.attendanceHead, { flexDirection: rowDir }]}>
+                          <Text
+                            style={[styles.groupStudentName, styles.flex, { textAlign: align, color: palette.text }]}
+                            numberOfLines={1}
+                          >
+                            {row.name}
+                          </Text>
+                          <View
+                            style={[
+                              styles.attendanceBadge,
+                              { backgroundColor: palette.surface, borderColor: statusColor },
+                            ]}
+                          >
+                            <Text style={[styles.attendanceBadgeText, { color: statusColor }]}>{statusLabel}</Text>
+                          </View>
+                        </View>
+                        {row.editable ? (
+                          <View style={[styles.attendanceActions, { flexDirection: rowDir }]}>
+                            {(['attended', 'absent'] as const).map((st) => {
+                              const active = row.status === st;
+                              const activeBg = st === 'attended' ? colors.emerald : colors.danger;
+                              return (
+                                <Pressable
+                                  key={st}
+                                  onPress={() => setAttendanceOverride(row.studentId, st)}
+                                  accessibilityRole="button"
+                                  accessibilityState={{ selected: active }}
+                                  style={[
+                                    styles.attendanceBtn,
+                                    {
+                                      backgroundColor: active ? activeBg : palette.surface,
+                                      borderColor: active ? activeBg : palette.border,
+                                    },
+                                  ]}
+                                >
+                                  <Text
+                                    style={[styles.attendanceBtnText, { color: active ? colors.white : palette.textSecondary }]}
+                                  >
+                                    {st === 'attended' ? t.sessions.attended : t.sessions.absent}
+                                  </Text>
+                                </Pressable>
+                              );
+                            })}
+                          </View>
+                        ) : (
+                          <Text style={[styles.hintText, { textAlign: align, color: palette.textSecondary }]}>
+                            {locale === 'ar'
+                              ? 'معذور مسبقاً — تبقى حالته كما هي ولا تُرسل ضمن سجل الحضور.'
+                              : 'Previously excused — kept as-is and never sent as attended/absent.'}
+                          </Text>
+                        )}
+                      </View>
+                    );
+                  })}
+                  {groupAttendanceIssue ? (
+                    <Text style={[styles.hintText, { textAlign: align, color: colors.warning }]}>
+                      ⚠ {groupAttendanceIssue}
+                    </Text>
+                  ) : null}
+                </View>
+              ) : null}
+
               {session?.type !== 'group_circle' ? (
                 <>
                   <ScoreStepper label={t.sessions.scoreMemorization} value={memScore} onChange={setMemScore} isRTL={isRTL} />
@@ -582,14 +762,14 @@ export function SessionEvalModal({ session, onClose, onCompleted }: SessionEvalM
               ) : null}
 
               {/* Per-Student Group Circle Scores (Web Parity) */}
-              {session?.type === 'group_circle' && groupScores.length > 0 ? (
+              {session?.type === 'group_circle' && effectiveGroupScores.length > 0 ? (
                 <View style={styles.groupBox}>
                   <Text style={[styles.fieldLabel, { textAlign: align, color: palette.text }]}>
                     {locale === 'ar'
-                      ? `تقييم كل طالب حاضر (${groupScores.length})`
-                      : `Per-student Evaluation (${groupScores.length})`}
+                      ? `تقييم كل طالب حاضر (${effectiveGroupScores.length})`
+                      : `Per-student Evaluation (${effectiveGroupScores.length})`}
                   </Text>
-                  {groupScores.map((row) => (
+                  {effectiveGroupScores.map((row) => (
                     <View
                       key={row.studentId}
                       style={[styles.groupRow, { backgroundColor: palette.surfaceAlt, borderColor: palette.border }]}
@@ -878,6 +1058,25 @@ const styles = StyleSheet.create({
     padding: spacing.md,
     gap: spacing.sm,
   },
+  attendanceHead: { alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm },
+  attendanceBadge: {
+    borderRadius: radius.pill,
+    borderWidth: 1,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 3,
+  },
+  attendanceBadgeText: { fontSize: 11, fontFamily: fonts.bold },
+  attendanceActions: { gap: spacing.sm },
+  attendanceBtn: {
+    flex: 1,
+    minHeight: 40,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: spacing.sm,
+  },
+  attendanceBtnText: { fontSize: 12, fontFamily: fonts.bold },
   groupStudentName: { fontSize: 14, fontFamily: fonts.extraBold },
   fieldLabel: { fontSize: 13, fontFamily: fonts.bold },
   hintText: { fontSize: 12, fontFamily: fonts.medium },

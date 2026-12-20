@@ -8,6 +8,8 @@ import {
   KeyboardAvoidingView,
   Linking,
   Modal,
+  NativeScrollEvent,
+  NativeSyntheticEvent,
   Platform,
   Pressable,
   ScrollView,
@@ -46,7 +48,14 @@ import { useI18n } from '../../src/i18n/I18nProvider';
 import { useTheme } from '../../src/context/ThemeContext';
 import { api } from '../../src/lib/api';
 import { swrCache } from '../../src/lib/cache';
-import { normalizeDigits } from '../../src/lib/contracts';
+import {
+  canAutoScrollChatToLatest,
+  mergeChatMessages,
+  normalizeDigits,
+  resolveChatScrollAnchor,
+  resolveOlderChatPageMeta,
+  shouldDeferChatMergeForOlderPage,
+} from '../../src/lib/contracts';
 import { uploadChatAudioDirect, uploadChatMediaDirect } from '../../src/lib/directUpload';
 import { SurahMeta } from '../../src/lib/surahs';
 import { IslamicHero } from '../../src/components/IslamicHero';
@@ -154,6 +163,9 @@ export default function TeacherChatThreadScreen() {
 
   const [messages, setMessages] = useState<ChatMsg[]>([]);
   const [loading, setLoading] = useState(true);
+  const [hasMoreOlder, setHasMoreOlder] = useState(false);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [olderError, setOlderError] = useState('');
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
   const [replyTo, setReplyTo] = useState<ChatMsg | null>(null);
@@ -210,9 +222,42 @@ export default function TeacherChatThreadScreen() {
   const soundRef = useRef<Audio.Sound | null>(null);
   const listRef = useRef<FlatList<ChatMsg>>(null);
   const lastSeqRef = useRef(0);
+  const olderCursorRef = useRef<number | null>(null);
+  const hasMoreOlderRef = useRef(false);
+  const loadingOlderRef = useRef(false);
+  const olderErrorRef = useRef('');
+  const olderRequestRef = useRef(0);
+  const contentHeightRef = useRef(0);
+  const scrollOffsetRef = useRef(0);
+  const pendingScrollAdjustRef = useRef<{ height: number } | null>(null);
+  const pendingAnchorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const autoScrollGuardUntilRef = useRef(0);
+  const scrollToLatestTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sendingTextRef = useRef(false);
   const pollTickRef = useRef(0);
   const appStateRef = useRef(AppState.currentState);
+
+  // Programmatic scroll-to-bottom must not be mistaken for the teacher reaching the top,
+  // otherwise opening/flinging a thread would immediately request an older page.
+  const scrollToLatest = useCallback((animated: boolean, delayMs = 80) => {
+    const settleMs = animated ? 900 : 300;
+    autoScrollGuardUntilRef.current = Date.now() + delayMs + settleMs;
+    if (scrollToLatestTimerRef.current) clearTimeout(scrollToLatestTimerRef.current);
+    scrollToLatestTimerRef.current = setTimeout(() => {
+      scrollToLatestTimerRef.current = null;
+      // Never yank the reader to the bottom while an older page is loading or anchored.
+      if (
+        !canAutoScrollChatToLatest({
+          loadingOlder: loadingOlderRef.current,
+          pendingScrollAnchor: pendingScrollAdjustRef.current !== null,
+        })
+      ) {
+        return;
+      }
+      autoScrollGuardUntilRef.current = Math.max(autoScrollGuardUntilRef.current, Date.now() + settleMs);
+      listRef.current?.scrollToEnd({ animated });
+    }, delayMs);
+  }, []);
 
   useEffect(() => {
     const sub = AppState.addEventListener('change', (next) => {
@@ -220,6 +265,8 @@ export default function TeacherChatThreadScreen() {
     });
     return () => {
       sub.remove();
+      if (scrollToLatestTimerRef.current) clearTimeout(scrollToLatestTimerRef.current);
+      if (pendingAnchorTimerRef.current) clearTimeout(pendingAnchorTimerRef.current);
       if (recTimerRef.current) clearInterval(recTimerRef.current);
       if (recRef.current) void recRef.current.stopAndUnloadAsync().catch(() => {});
       if (soundRef.current) void soundRef.current.unloadAsync().catch(() => {});
@@ -230,7 +277,30 @@ export default function TeacherChatThreadScreen() {
     async (mode: 'initial' | 'delta' | 'syncWindow' = 'initial') => {
       if (!convId) return;
       if (mode !== 'initial' && appStateRef.current !== 'active') return;
-      if (mode === 'initial') setLoading(true);
+      if (mode === 'initial') {
+        setLoading(true);
+        // Fresh thread/window load: invalidate in-flight older-page requests and their cursor.
+        lastSeqRef.current = 0;
+        olderRequestRef.current += 1;
+        olderCursorRef.current = null;
+        hasMoreOlderRef.current = false;
+        loadingOlderRef.current = false;
+        olderErrorRef.current = '';
+        contentHeightRef.current = 0;
+        scrollOffsetRef.current = 0;
+        pendingScrollAdjustRef.current = null;
+        if (pendingAnchorTimerRef.current) {
+          clearTimeout(pendingAnchorTimerRef.current);
+          pendingAnchorTimerRef.current = null;
+        }
+        if (scrollToLatestTimerRef.current) {
+          clearTimeout(scrollToLatestTimerRef.current);
+          scrollToLatestTimerRef.current = null;
+        }
+        setHasMoreOlder(false);
+        setLoadingOlder(false);
+        setOlderError('');
+      }
       try {
         if (mode === 'initial') {
           const inbox = await api.get<{ conversations?: Array<Record<string, unknown>> }>(
@@ -253,6 +323,8 @@ export default function TeacherChatThreadScreen() {
         const res = await api.get<{
           messages?: ChatMsg[];
           lastSeq?: number;
+          hasMore?: boolean;
+          nextBeforeSeq?: number | null;
           chatPolicy?: 'everyone' | 'teacher_only' | 'locked';
           pinnedMessages?: Array<{ textSnippet?: string }>;
         }>(`/api/chat/conversations/${encodeURIComponent(convId)}/messages${q}`, { auth: true });
@@ -263,20 +335,36 @@ export default function TeacherChatThreadScreen() {
         const incoming = res.messages || [];
         const prevMaxSeq = lastSeqRef.current;
 
-        if (incoming.length > 0 || mode === 'initial') {
+        if (mode === 'initial') {
+          // Only the initial latest-page response seeds older pagination; delta/syncWindow
+          // polling must never reset a cursor that has already walked further back.
+          const meta = resolveOlderChatPageMeta({
+            hasMore: res.hasMore,
+            nextBeforeSeq: res.nextBeforeSeq,
+            messages: incoming,
+          });
+          olderCursorRef.current = meta.nextBeforeSeq;
+          hasMoreOlderRef.current = meta.hasMore;
+          setHasMoreOlder(meta.hasMore);
+        }
+
+        // Do not apply live/delta rows while an older page is loading or its prepend is
+        // waiting for layout: appended growth would otherwise inflate the scroll-anchor delta.
+        // Skipping leaves lastSeqRef untouched so the next delta poll re-fetches the same rows.
+        const deferLiveMerge = shouldDeferChatMergeForOlderPage({
+          mode,
+          loadingOlder: loadingOlderRef.current,
+          pendingScrollAnchor: pendingScrollAdjustRef.current !== null,
+        });
+        if (!deferLiveMerge && (incoming.length > 0 || mode === 'initial')) {
           setMessages((prev) => {
-            const base = mode === 'initial' ? [] : prev.filter((m) => !m._optimistic);
-            const map = new Map<string, ChatMsg>();
-            for (const item of [...base, ...incoming]) {
-              map.set(String(item._id), item);
-            }
-            const sorted = [...map.values()].sort((a, b) => (a.seq || 0) - (b.seq || 0));
-            lastSeqRef.current = sorted.reduce((acc, m) => Math.max(acc, m.seq || 0), 0);
-            return sorted;
+            const merged = mergeChatMessages(prev, incoming, { replace: mode === 'initial' });
+            lastSeqRef.current = merged.reduce((acc, m) => Math.max(acc, Number(m.seq) || 0), 0);
+            return merged;
           });
           const hasNewSeq = incoming.some((m) => (m.seq || 0) > prevMaxSeq);
           if (mode === 'initial' || hasNewSeq) {
-            setTimeout(() => listRef.current?.scrollToEnd({ animated: mode !== 'initial' }), 80);
+            scrollToLatest(mode !== 'initial', 80);
           }
         }
 
@@ -291,8 +379,111 @@ export default function TeacherChatThreadScreen() {
         if (mode === 'initial') setLoading(false);
       }
     },
-    [ar, convId, locale]
+    [ar, convId, locale, scrollToLatest]
   );
+
+  const loadOlder = useCallback(
+    async (auto = false) => {
+      if (!convId) return;
+      // A failed page must be retried deliberately from the header, not on every scroll tick.
+      if (auto && olderErrorRef.current) return;
+      const cursor = olderCursorRef.current;
+      if (!hasMoreOlderRef.current || loadingOlderRef.current || cursor === null) return;
+
+      // A queued scroll-to-bottom must not fight the older-page anchor we are about to take.
+      if (scrollToLatestTimerRef.current) {
+        clearTimeout(scrollToLatestTimerRef.current);
+        scrollToLatestTimerRef.current = null;
+      }
+      loadingOlderRef.current = true;
+      const requestId = olderRequestRef.current + 1;
+      olderRequestRef.current = requestId;
+      setLoadingOlder(true);
+      olderErrorRef.current = '';
+      setOlderError('');
+
+      try {
+        const res = await api.get<{
+          messages?: ChatMsg[];
+          hasMore?: boolean;
+          nextBeforeSeq?: number | null;
+        }>(
+          `/api/chat/conversations/${encodeURIComponent(convId)}/messages?beforeSeq=${cursor}&limit=50&lang=${locale}`,
+          { auth: true }
+        );
+        if (requestId !== olderRequestRef.current) return;
+
+        const incoming = Array.isArray(res.messages) ? res.messages : [];
+        const meta = resolveOlderChatPageMeta({
+          hasMore: res.hasMore,
+          nextBeforeSeq: res.nextBeforeSeq,
+          messages: incoming,
+          requestedBeforeSeq: cursor,
+        });
+        olderCursorRef.current = meta.nextBeforeSeq;
+        hasMoreOlderRef.current = meta.hasMore;
+        setHasMoreOlder(meta.hasMore);
+
+        if (incoming.length > 0) {
+          // Anchor the viewport before the list grows; onContentSizeChange restores the offset.
+          if (scrollToLatestTimerRef.current) {
+            clearTimeout(scrollToLatestTimerRef.current);
+            scrollToLatestTimerRef.current = null;
+          }
+          const anchor = { height: contentHeightRef.current };
+          pendingScrollAdjustRef.current = anchor;
+          if (pendingAnchorTimerRef.current) clearTimeout(pendingAnchorTimerRef.current);
+          // Safety net: if the native layout event never arrives, release the deferred
+          // polling/scroll guards instead of leaving the chat frozen.
+          pendingAnchorTimerRef.current = setTimeout(() => {
+            pendingAnchorTimerRef.current = null;
+            if (pendingScrollAdjustRef.current === anchor) pendingScrollAdjustRef.current = null;
+          }, 1200);
+          setMessages((prev) => mergeChatMessages(prev, incoming));
+        }
+      } catch (err) {
+        if (requestId !== olderRequestRef.current) return;
+        const message = err instanceof Error ? err.message : t.common.errorGeneric;
+        olderErrorRef.current = message;
+        setOlderError(message);
+      } finally {
+        if (requestId === olderRequestRef.current) {
+          loadingOlderRef.current = false;
+          setLoadingOlder(false);
+        }
+      }
+    },
+    [convId, locale, t.common.errorGeneric]
+  );
+
+  const handleThreadScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const { contentOffset, contentSize } = event.nativeEvent;
+    scrollOffsetRef.current = contentOffset.y;
+    contentHeightRef.current = contentSize.height;
+    if (contentOffset.y <= 24 && Date.now() >= autoScrollGuardUntilRef.current) {
+      void loadOlder(true);
+    }
+  };
+
+  const handleContentSizeChange = useCallback((_width: number, height: number) => {
+    const anchor = resolveChatScrollAnchor({
+      anchorHeight: pendingScrollAdjustRef.current ? pendingScrollAdjustRef.current.height : null,
+      nextContentHeight: height,
+      currentOffset: scrollOffsetRef.current,
+    });
+    contentHeightRef.current = height;
+    if (anchor.clearAnchor) {
+      pendingScrollAdjustRef.current = null;
+      if (pendingAnchorTimerRef.current) {
+        clearTimeout(pendingAnchorTimerRef.current);
+        pendingAnchorTimerRef.current = null;
+      }
+    }
+    if (anchor.offset !== null) {
+      // Keep the previously visible message under the reader's eye after older rows are prepended.
+      listRef.current?.scrollToOffset({ offset: anchor.offset, animated: false });
+    }
+  }, []);
 
   useEffect(() => {
     if (!convId) return undefined;
@@ -371,7 +562,7 @@ export default function TeacherChatThreadScreen() {
       }
       setAyahModalOpen(false);
       setAyahNote('');
-      setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 80);
+      scrollToLatest(true, 80);
     } catch (err) {
       Alert.alert(t.common.errorTitle, err instanceof Error ? err.message : t.common.errorGeneric);
     } finally {
@@ -420,7 +611,7 @@ export default function TeacherChatThreadScreen() {
     const activeReplyId = replyTo?._id;
     setReplyTo(null);
     setMessages((prev) => [...prev, optimistic]);
-    setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 60);
+    scrollToLatest(true, 60);
 
     try {
       const res = await api.post<{ message?: ChatMsg }>(
@@ -895,6 +1086,45 @@ export default function TeacherChatThreadScreen() {
             data={messages}
             keyExtractor={(item) => item._id}
             contentContainerStyle={styles.list}
+            onScroll={handleThreadScroll}
+            scrollEventThrottle={16}
+            onContentSizeChange={handleContentSizeChange}
+            ListHeaderComponent={
+              <View style={styles.olderWrap}>
+                {loadingOlder ? (
+                  <View style={[styles.olderStatusRow, { flexDirection: rowDir }]}>
+                    <ActivityIndicator size="small" color={palette.emerald} />
+                    <Text style={[styles.olderStatusText, { color: palette.textSecondary }]}>
+                      {ar ? 'جارٍ تحميل رسائل أقدم...' : 'Loading older messages...'}
+                    </Text>
+                  </View>
+                ) : olderError ? (
+                  <View style={[styles.olderErrorBox, { backgroundColor: palette.surface, borderColor: palette.border }]}>
+                    <Text style={[styles.olderErrorTitle, { color: colors.danger }]}>
+                      {ar ? 'تعذر تحميل الرسائل الأقدم' : 'Could not load older messages'}
+                    </Text>
+                    <Text style={[styles.olderErrorSub, { color: palette.textSecondary }]}>{olderError}</Text>
+                    <PrimaryButton
+                      label={t.common.retry}
+                      variant="secondary"
+                      onPress={() => void loadOlder(false)}
+                      style={styles.olderBtn}
+                    />
+                  </View>
+                ) : hasMoreOlder ? (
+                  <PrimaryButton
+                    label={ar ? 'تحميل رسائل أقدم' : 'Load older messages'}
+                    variant="secondary"
+                    onPress={() => void loadOlder(false)}
+                    style={styles.olderBtn}
+                  />
+                ) : messages.length > 0 ? (
+                  <Text style={[styles.olderStartText, { color: palette.textTertiary }]}>
+                    {ar ? 'بداية المحادثة' : 'Beginning of conversation'}
+                  </Text>
+                ) : null}
+              </View>
+            }
             ListEmptyComponent={
               <StateView
                 mode="empty"
@@ -1675,6 +1905,20 @@ const styles = StyleSheet.create({
   },
   pinText: { flex: 1, fontFamily: fonts.bold, fontSize: 12 },
   list: { padding: spacing.md, gap: spacing.sm, paddingBottom: spacing.lg },
+  olderWrap: { paddingBottom: spacing.xs, gap: spacing.sm },
+  olderStatusRow: { alignItems: 'center', justifyContent: 'center', gap: spacing.sm, paddingVertical: spacing.sm },
+  olderStatusText: { fontFamily: fonts.medium, fontSize: 12 },
+  olderErrorBox: {
+    borderRadius: radius.md,
+    borderWidth: 1,
+    padding: spacing.md,
+    gap: spacing.xs,
+    alignItems: 'center',
+  },
+  olderErrorTitle: { fontFamily: fonts.bold, fontSize: 13, textAlign: 'center' },
+  olderErrorSub: { fontFamily: fonts.regular, fontSize: 12, textAlign: 'center', lineHeight: 18 },
+  olderBtn: { alignSelf: 'stretch' },
+  olderStartText: { fontFamily: fonts.medium, fontSize: 11, textAlign: 'center', paddingVertical: spacing.xs },
   bubbleRow: { width: '100%' },
   bubble: {
     maxWidth: '84%',

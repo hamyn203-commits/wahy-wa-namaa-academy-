@@ -2,6 +2,7 @@ import {
   AvailabilityDateOverride,
   AvailabilitySlot,
   FinanceTransaction,
+  SessionAttendanceEntry,
   SessionEvaluationData,
   StudentPedagogyBrief,
   StudentSummaryResponse,
@@ -1476,4 +1477,592 @@ export function submissionAudioCacheKey(task: {
     .replace(/[^a-zA-Z0-9]/g, '')
     .slice(-24);
   return `sub_${task._id}${version ? `_${version}` : ''}`;
+}
+
+export type NotificationPreferenceKey = 'email' | 'push' | 'telegram' | 'sms';
+export type NotificationPreferences = Record<NotificationPreferenceKey, boolean>;
+
+export const NOTIFICATION_PREFERENCE_KEYS: readonly NotificationPreferenceKey[] = [
+  'email',
+  'push',
+  'telegram',
+  'sms',
+];
+
+/** Mirrors the backend User schema defaults (backend/models/User.js). */
+export const DEFAULT_NOTIFICATION_PREFERENCES: NotificationPreferences = {
+  email: true,
+  push: true,
+  telegram: true,
+  sms: false,
+};
+
+export type NotificationPreferencesLoadStatus = 'idle' | 'loading' | 'ready' | 'error';
+
+export interface NotificationPreferencesState {
+  open: boolean;
+  status: NotificationPreferencesLoadStatus;
+  requestId: number;
+  values: NotificationPreferences;
+  editedKeys: NotificationPreferenceKey[];
+  error: string;
+}
+
+export const INITIAL_NOTIFICATION_PREFERENCES_STATE: NotificationPreferencesState = {
+  open: false,
+  status: 'idle',
+  requestId: 0,
+  values: DEFAULT_NOTIFICATION_PREFERENCES,
+  editedKeys: [],
+  error: '',
+};
+
+export type NotificationPreferencesAction =
+  | { type: 'open'; requestId: number }
+  | { type: 'load_start'; requestId: number }
+  | { type: 'load_success'; requestId: number; preferences: NotificationPreferences | null | undefined }
+  | { type: 'load_error'; requestId: number; message: string }
+  | { type: 'edit'; key: NotificationPreferenceKey; value: boolean }
+  | { type: 'close' };
+
+/**
+ * Validates a notification-preferences GET payload. All four canonical boolean
+ * keys (email, push, telegram, sms — the backend schema defaults and GET
+ * fallback) are required: a partial or malformed body must never be treated as
+ * "ready" or padded with client defaults that could then overwrite real server
+ * preferences on PUT.
+ */
+export function normalizeNotificationPreferences(raw: unknown): NotificationPreferences | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const source = raw as Record<string, unknown>;
+  const normalized = {} as NotificationPreferences;
+  for (const key of NOTIFICATION_PREFERENCE_KEYS) {
+    if (typeof source[key] !== 'boolean') return null;
+    normalized[key] = source[key] as boolean;
+  }
+  return normalized;
+}
+
+/**
+ * Backend PUT /api/notifications/preferences expects `{ preferences: {...} }`
+ * with the canonical keys (email, push, telegram, sms) — never a flat body.
+ */
+export function buildNotificationPreferencesPutBody(
+  preferences: NotificationPreferences
+): { preferences: NotificationPreferences } {
+  return { preferences: { ...preferences } };
+}
+
+/**
+ * A PUT result may only close/alert the modal session that started it. Closing
+ * or reopening the modal, or starting another save, advances one of these
+ * counters so stale success/error responses are ignored.
+ */
+export function isNotificationPreferencesSaveCurrent(input: {
+  saveGeneration: number;
+  currentSaveGeneration: number;
+  requestId: number;
+  currentRequestId: number;
+}): boolean {
+  return (
+    input.saveGeneration === input.currentSaveGeneration
+    && input.requestId === input.currentRequestId
+  );
+}
+
+/**
+ * Modal state for notification preferences.
+ * - `status` is only `ready` after a matching GET succeeds, so Save can be gated on it.
+ * - Responses whose `requestId` no longer matches (closed modal, retry, reopen) are ignored.
+ * - Keys edited by the teacher while the GET is in flight are never overwritten by it.
+ */
+export function notificationPreferencesReducer(
+  state: NotificationPreferencesState,
+  action: NotificationPreferencesAction
+): NotificationPreferencesState {
+  switch (action.type) {
+    case 'open':
+      return {
+        open: true,
+        status: 'loading',
+        requestId: action.requestId,
+        values: { ...DEFAULT_NOTIFICATION_PREFERENCES },
+        editedKeys: [],
+        error: '',
+      };
+    case 'load_start':
+      if (!state.open) return state;
+      return { ...state, status: 'loading', requestId: action.requestId, error: '' };
+    case 'load_success': {
+      if (!state.open || action.requestId !== state.requestId) return state;
+      // Callers normalize first; re-validate here so a partial/malformed payload
+      // can never flip the reducer to `ready` or fill omitted keys with defaults.
+      const server = normalizeNotificationPreferences(action.preferences);
+      if (!server) return state;
+      const nextValues: NotificationPreferences = { ...state.values };
+      for (const key of NOTIFICATION_PREFERENCE_KEYS) {
+        if (state.editedKeys.includes(key)) continue;
+        nextValues[key] = server[key];
+      }
+      return { ...state, status: 'ready', values: nextValues, error: '' };
+    }
+    case 'load_error':
+      if (!state.open || action.requestId !== state.requestId) return state;
+      return { ...state, status: 'error', error: action.message };
+    case 'edit': {
+      if (!state.open || state.values[action.key] === action.value) return state;
+      return {
+        ...state,
+        values: { ...state.values, [action.key]: action.value },
+        editedKeys: state.editedKeys.includes(action.key)
+          ? state.editedKeys
+          : [...state.editedKeys, action.key],
+      };
+    }
+    case 'close':
+      return {
+        ...state,
+        open: false,
+        status: 'idle',
+        error: '',
+        requestId: state.requestId + 1,
+      };
+    default:
+      return state;
+  }
+}
+
+export interface ChatMergeMessage {
+  _id: string;
+  seq?: number | null;
+  clientId?: string | null;
+  _optimistic?: boolean;
+}
+
+/**
+ * Merges chat pages/live updates without duplicates:
+ * - incoming messages win over older copies of the same `_id` (edits, reactions, deletion);
+ * - a confirmed server message supersedes a pending optimistic copy with the same `clientId`;
+ * - messages missing from `incoming` are preserved (older loaded pages, in-flight optimistic rows)
+ *   unless `replace` is true, which resets to a fresh page while keeping pending optimistic rows.
+ */
+export function mergeChatMessages<T extends ChatMergeMessage>(
+  existing: readonly T[],
+  incoming: readonly T[],
+  options: { replace?: boolean } = {}
+): T[] {
+  const replace = Boolean(options.replace);
+  const merged = new Map<string, T>();
+  const incomingServerClientIds = new Set<string>();
+  for (const message of incoming) {
+    if (message?.clientId && !message._optimistic) {
+      incomingServerClientIds.add(String(message.clientId));
+    }
+  }
+
+  for (const message of existing) {
+    if (!message?._id) continue;
+    if (!message._optimistic && replace) continue;
+    if (message._optimistic && message.clientId && incomingServerClientIds.has(String(message.clientId))) continue;
+    merged.set(String(message._id), message);
+  }
+
+  for (const message of incoming) {
+    if (!message?._id) continue;
+    merged.set(String(message._id), message);
+  }
+
+  const confirmedClientIds = new Set<string>();
+  for (const message of merged.values()) {
+    if (message.clientId && !message._optimistic) confirmedClientIds.add(String(message.clientId));
+  }
+
+  return Array.from(merged.values())
+    .filter((message) => !(message._optimistic && message.clientId && confirmedClientIds.has(String(message.clientId))))
+    .sort((a, b) => {
+      const seqA = Number(a.seq);
+      const seqB = Number(b.seq);
+      return (Number.isFinite(seqA) ? seqA : 0) - (Number.isFinite(seqB) ? seqB : 0);
+    });
+}
+
+/**
+ * Turns an initial/older-page response into the cursor for the next `beforeSeq`
+ * request. Stops on `hasMore: false`, empty pages, or a cursor that would not move
+ * backwards (which would otherwise re-request the same window forever).
+ */
+export function resolveOlderChatPageMeta(input: {
+  hasMore?: boolean | null;
+  nextBeforeSeq?: number | null;
+  messages?: ReadonlyArray<{ seq?: number | null } | null | undefined> | null;
+  requestedBeforeSeq?: number | null;
+}): { hasMore: boolean; nextBeforeSeq: number | null } {
+  const messages = Array.isArray(input.messages) ? input.messages : [];
+  if (!input.hasMore || messages.length === 0) {
+    return { hasMore: false, nextBeforeSeq: null };
+  }
+
+  const seqs = messages
+    .map((message) => Number(message?.seq))
+    .filter((seq) => Number.isFinite(seq) && seq > 0);
+  const oldestInPage = seqs.length > 0 ? Math.min(...seqs) : NaN;
+  const serverCursor = Number(input.nextBeforeSeq);
+  let cursor: number | null = null;
+  if (Number.isFinite(serverCursor) && serverCursor > 0) {
+    cursor = serverCursor;
+  } else if (Number.isFinite(oldestInPage)) {
+    cursor = oldestInPage;
+  }
+  if (cursor === null) return { hasMore: false, nextBeforeSeq: null };
+
+  const requested = Number(input.requestedBeforeSeq);
+  if (Number.isFinite(requested) && requested > 0 && cursor >= requested) {
+    return { hasMore: false, nextBeforeSeq: null };
+  }
+  return { hasMore: true, nextBeforeSeq: cursor };
+}
+
+/**
+ * While an older page is being fetched or its prepend is waiting for layout,
+ * live polling merges are deferred (the next delta poll re-fetches from the
+ * unchanged `lastSeqRef`) so appended rows cannot inflate the scroll-anchor
+ * height delta.
+ */
+export function shouldDeferChatMergeForOlderPage(input: {
+  mode: 'initial' | 'delta' | 'syncWindow';
+  loadingOlder: boolean;
+  pendingScrollAnchor: boolean;
+}): boolean {
+  return input.mode !== 'initial' && (input.loadingOlder || input.pendingScrollAnchor);
+}
+
+/**
+ * Programmatic scroll-to-bottom must not yank the reader while an older page is
+ * loading or its anchor correction is still pending.
+ */
+export function canAutoScrollChatToLatest(input: {
+  loadingOlder: boolean;
+  pendingScrollAnchor: boolean;
+}): boolean {
+  return !input.loadingOlder && !input.pendingScrollAnchor;
+}
+
+/**
+ * Computes the offset correction after content height changes while an older
+ * page anchor is pending. `null` means no pending anchor (e.g. appended rows,
+ * which must not move the viewport). An unchanged/shrunk/zero height clears the
+ * anchor without scrolling.
+ */
+export function resolveChatScrollAnchor(input: {
+  anchorHeight: number | null;
+  nextContentHeight: number;
+  currentOffset: number;
+}): { offset: number | null; clearAnchor: boolean } {
+  if (input.anchorHeight === null) return { offset: null, clearAnchor: false };
+  if (input.anchorHeight <= 0 || input.nextContentHeight <= input.anchorHeight) {
+    return { offset: null, clearAnchor: true };
+  }
+  const delta = input.nextContentHeight - input.anchorHeight;
+  return {
+    offset: Math.max(0, input.currentOffset) + delta,
+    clearAnchor: true,
+  };
+}
+
+export type GroupAttendanceMark = 'attended' | 'absent';
+
+export interface GroupAttendanceRosterRow {
+  studentId: string;
+  name: string;
+  status: string;
+  editable: boolean;
+}
+
+export function resolveAttendanceStudentId(entry: SessionAttendanceEntry | null | undefined): string {
+  const student = entry?.student;
+  if (!student) return '';
+  if (typeof student === 'string') return student;
+  return String(student._id || '');
+}
+
+/**
+ * Roster view for a group session. `excused` is always locked and can never be
+ * overridden from the completion modal; every other student shows the teacher's
+ * local pick (if any) or the server state.
+ */
+export function buildGroupAttendanceRoster(
+  attendance: SessionAttendanceEntry[] | null | undefined,
+  overrides: Record<string, GroupAttendanceMark> = {},
+  fallbackName = 'Student'
+): GroupAttendanceRosterRow[] {
+  const rows: GroupAttendanceRosterRow[] = [];
+  for (const entry of attendance || []) {
+    const studentId = resolveAttendanceStudentId(entry);
+    if (!studentId) continue;
+    const rawStatus = String(entry.status || 'pending');
+    const excused = rawStatus === 'excused';
+    const name = typeof entry.student === 'object' && entry.student?.name ? entry.student.name : fallbackName;
+    rows.push({
+      studentId,
+      name,
+      status: excused ? 'excused' : overrides[studentId] || rawStatus,
+      editable: !excused,
+    });
+  }
+  return rows;
+}
+
+/**
+ * Circle Queue rows that were graded are treated as attended and skipped queue
+ * rows as absent, matching the previous auto-sync behavior — but only for
+ * non-excused roster members. `excused` students are never seeded.
+ */
+export function buildInitialGroupAttendanceOverrides(
+  attendance: SessionAttendanceEntry[] | null | undefined,
+  seeds: { attendedStudentIds?: string[]; skippedStudentIds?: string[] } = {}
+): Record<string, GroupAttendanceMark> {
+  const lockedExcusedIds = new Set<string>();
+  const rosterIds = new Set<string>();
+  for (const entry of attendance || []) {
+    const studentId = resolveAttendanceStudentId(entry);
+    if (!studentId) continue;
+    rosterIds.add(studentId);
+    if (String(entry.status || 'pending') === 'excused') lockedExcusedIds.add(studentId);
+  }
+  const allowed = (studentId: string) => Boolean(studentId) && rosterIds.has(studentId) && !lockedExcusedIds.has(studentId);
+  const overrides: Record<string, GroupAttendanceMark> = {};
+  for (const studentId of seeds.attendedStudentIds || []) {
+    if (allowed(studentId)) overrides[studentId] = 'attended';
+  }
+  for (const studentId of seeds.skippedStudentIds || []) {
+    if (allowed(studentId) && !overrides[studentId]) overrides[studentId] = 'absent';
+  }
+  return overrides;
+}
+
+export type GroupAttendanceSubmissionCheck =
+  | {
+      ok: true;
+      records: Array<{ studentId: string; status: GroupAttendanceMark }>;
+      attendedCount: number;
+    }
+  | {
+      ok: false;
+      code: 'unresolved_attendance' | 'no_attendance';
+      unresolvedStudentIds?: string[];
+      unresolvedNames?: string[];
+    };
+
+/**
+ * Mirrors the backend completion gate locally so the modal never sends a
+ * completion request that is guaranteed to fail:
+ * - every non-excused student needs a final status (not pending/confirmed);
+ * - at least one student must be attended;
+ * - excused students are never included in attendance records;
+ * - only students whose final state differs from the snapshot are written.
+ */
+export function prepareGroupAttendanceSubmission(
+  session: Pick<TeacherSession, 'attendance'> | null | undefined,
+  overrides: Record<string, GroupAttendanceMark> = {},
+  fallbackName = 'Student'
+): GroupAttendanceSubmissionCheck {
+  const attendance = session?.attendance || [];
+  const rows = buildGroupAttendanceRoster(attendance, overrides, fallbackName);
+  const unresolved = rows.filter(
+    (row) => row.status !== 'attended' && row.status !== 'absent' && row.status !== 'excused'
+  );
+  if (unresolved.length > 0) {
+    return {
+      ok: false,
+      code: 'unresolved_attendance',
+      unresolvedStudentIds: unresolved.map((row) => row.studentId),
+      unresolvedNames: unresolved.map((row) => row.name),
+    };
+  }
+
+  const attendedCount = rows.filter((row) => row.status === 'attended').length;
+  if (attendedCount === 0) {
+    return { ok: false, code: 'no_attendance' };
+  }
+
+  const rawStatusByStudent = new Map<string, string>();
+  for (const entry of attendance) {
+    const studentId = resolveAttendanceStudentId(entry);
+    if (studentId && !rawStatusByStudent.has(studentId)) {
+      rawStatusByStudent.set(studentId, String(entry.status || 'pending'));
+    }
+  }
+
+  const records: Array<{ studentId: string; status: GroupAttendanceMark }> = [];
+  const seen = new Set<string>();
+  for (const row of rows) {
+    if (!row.editable || seen.has(row.studentId)) continue;
+    const rawStatus = rawStatusByStudent.get(row.studentId);
+    if (rawStatus === 'excused') continue;
+    if ((row.status === 'attended' || row.status === 'absent') && row.status !== rawStatus) {
+      seen.add(row.studentId);
+      records.push({ studentId: row.studentId, status: row.status });
+    }
+  }
+  return { ok: true, records, attendedCount };
+}
+
+export interface GroupEvaluationScoreRow {
+  studentId: string;
+  name: string;
+  memorization: number;
+  tajweed: number;
+  note: string;
+}
+
+export interface GroupStudentReportPayload {
+  student: string;
+  memorizationScore: number;
+  tajweedScore: number;
+  surahRecited: string;
+  fromAyah?: number;
+  toAyah?: number;
+  nextHomework: string;
+  notes: string;
+}
+
+/**
+ * Derives the effective per-student evaluation roster from the live attendance
+ * state (raw attendance + teacher overrides):
+ * - every effectively attended, non-excused roster student gets a row — queue
+ *   scores are joined by resolved student ID, otherwise a default 4/4 row is
+ *   created so the student is included in averages and reports;
+ * - effectively absent, excused, or still-unresolved students are excluded;
+ * - queue entries outside the session roster are ignored.
+ * `scoredRows` doubles as the score bank, so toggling a student absent and back
+ * to attended preserves the teacher's entered scores/notes.
+ */
+export function buildEffectiveGroupEvalRows(
+  attendance: SessionAttendanceEntry[] | null | undefined,
+  overrides: Record<string, GroupAttendanceMark> = {},
+  scoredRows: ReadonlyArray<GroupEvaluationScoreRow> = [],
+  options: { fallbackName?: string; defaultMemorization?: number; defaultTajweed?: number } = {}
+): GroupEvaluationScoreRow[] {
+  const fallbackName = options.fallbackName || 'Student';
+  const defaultMemorization = options.defaultMemorization ?? 4;
+  const defaultTajweed = options.defaultTajweed ?? 4;
+  const roster = buildGroupAttendanceRoster(attendance, overrides, fallbackName);
+  const scoreByStudent = new Map<string, GroupEvaluationScoreRow>();
+  for (const row of scoredRows || []) {
+    if (row?.studentId) scoreByStudent.set(String(row.studentId), row);
+  }
+
+  const effective: GroupEvaluationScoreRow[] = [];
+  const seen = new Set<string>();
+  for (const member of roster) {
+    if (!member.studentId || member.status !== 'attended' || seen.has(member.studentId)) continue;
+    seen.add(member.studentId);
+    const existing = scoreByStudent.get(member.studentId);
+    const rosterHasName = Boolean(member.name) && member.name !== fallbackName;
+    effective.push({
+      studentId: member.studentId,
+      name: rosterHasName ? member.name : existing?.name || member.name || fallbackName,
+      memorization: existing ? existing.memorization : defaultMemorization,
+      tajweed: existing ? existing.tajweed : defaultTajweed,
+      note: existing?.note || '',
+    });
+  }
+  return effective;
+}
+
+/**
+ * Builds the `/api/sessions/:id/report` student rows from the effective
+ * evaluation roster only (attended, non-excused, in-roster students).
+ */
+export function buildGroupStudentReportPayloads(
+  rows: ReadonlyArray<GroupEvaluationScoreRow>,
+  common: {
+    surahRecited?: string;
+    fromAyah?: number;
+    toAyah?: number;
+    nextHomework?: string;
+    overallNotes?: string;
+  } = {}
+): GroupStudentReportPayload[] {
+  const surahRecited = String(common.surahRecited || '').trim();
+  const nextHomework = String(common.nextHomework || '').trim();
+  const overallNotes = String(common.overallNotes || '').trim();
+  const toTen = (score: number) => Math.min(10, Math.max(0, Number(score) * 2));
+  return (rows || []).map((row) => ({
+    student: row.studentId,
+    memorizationScore: toTen(row.memorization),
+    tajweedScore: toTen(row.tajweed),
+    surahRecited,
+    ...(common.fromAyah !== undefined ? { fromAyah: common.fromAyah } : {}),
+    ...(common.toAyah !== undefined ? { toAyah: common.toAyah } : {}),
+    nextHomework,
+    notes: String(row.note || '').trim() || overallNotes,
+  }));
+}
+
+export interface GroupAttendanceSyncMarker {
+  sessionId: string;
+  signature: string;
+}
+
+export function buildGroupAttendanceSignature(
+  records: ReadonlyArray<{ studentId: string; status: GroupAttendanceMark }>
+): string {
+  return (records || [])
+    .map((record) => ({ studentId: String(record.studentId || ''), status: record.status }))
+    .sort((a, b) => a.studentId.localeCompare(b.studentId))
+    .map((record) => `${record.studentId}:${record.status}`)
+    .join('|');
+}
+
+/** Backend PATCH /api/sessions/:id/attendance returns 409 GROUP_ATTENDANCE_LOCKED once completed. */
+export function isGroupAttendanceLockedConflict(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const candidate = error as { status?: unknown; code?: unknown; data?: { code?: unknown } | null };
+  const status = Number(candidate.status);
+  const code = String(candidate.code || candidate.data?.code || '');
+  return status === 409 && code === 'GROUP_ATTENDANCE_LOCKED';
+}
+
+/**
+ * Sends the group attendance PATCH at most once per attendance plan for the
+ * current modal session:
+ * - retries after a lost `/complete` response skip the already-accepted PATCH
+ *   (otherwise the completed session returns 409 GROUP_ATTENDANCE_LOCKED);
+ * - a 409 GROUP_ATTENDANCE_LOCKED is treated as "session already completed" so
+ *   the caller still invokes the idempotent PUT /complete;
+ * - changing the attendance plan produces a new signature and re-syncs;
+ * - any other error is rethrown so completion is not attempted blindly.
+ */
+export async function syncGroupAttendanceBeforeComplete(input: {
+  sessionId: string;
+  records: ReadonlyArray<{ studentId: string; status: GroupAttendanceMark }>;
+  synced: GroupAttendanceSyncMarker | null;
+  patchAttendance: (records: Array<{ studentId: string; status: GroupAttendanceMark }>) => Promise<unknown>;
+}): Promise<{ synced: GroupAttendanceSyncMarker | null; skipped: boolean; lockedConflict: boolean }> {
+  const records = (input.records || []).map((record) => ({
+    studentId: record.studentId,
+    status: record.status,
+  }));
+  if (records.length === 0) {
+    return { synced: input.synced, skipped: true, lockedConflict: false };
+  }
+  const signature = buildGroupAttendanceSignature(records);
+  if (
+    input.synced
+    && input.synced.sessionId === input.sessionId
+    && input.synced.signature === signature
+  ) {
+    return { synced: input.synced, skipped: true, lockedConflict: false };
+  }
+  const marker: GroupAttendanceSyncMarker = { sessionId: input.sessionId, signature };
+  try {
+    await input.patchAttendance(records);
+    return { synced: marker, skipped: false, lockedConflict: false };
+  } catch (error) {
+    if (isGroupAttendanceLockedConflict(error)) {
+      return { synced: marker, skipped: false, lockedConflict: true };
+    }
+    throw error;
+  }
 }
