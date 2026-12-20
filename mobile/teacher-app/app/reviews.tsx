@@ -18,7 +18,7 @@ import { MessageSquare, Send, Star, X } from 'lucide-react-native';
 import { useI18n } from '../src/i18n/I18nProvider';
 import { useTheme } from '../src/context/ThemeContext';
 import { api } from '../src/lib/api';
-import { computeReviewCategoryAverages } from '../src/lib/contracts';
+import { resolveTeacherReviewSummary, ReviewCategoryAverages } from '../src/lib/contracts';
 import { formatShortDate } from '../src/lib/formatters';
 import { TeacherReviewItem } from '../src/types/teacher';
 import { IslamicHero } from '../src/components/IslamicHero';
@@ -43,6 +43,13 @@ export default function TeacherReviewsScreen() {
   const [average, setAverage] = useState(0);
   const [total, setTotal] = useState(0);
   const [reviews, setReviews] = useState<TeacherReviewItem[]>([]);
+  const [breakdown, setBreakdown] = useState<Record<number, number>>({ 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 });
+  const [categoryAvgs, setCategoryAvgs] = useState<ReviewCategoryAverages>({
+    teaching: 0,
+    patience: 0,
+    communication: 0,
+    punctuality: 0,
+  });
   const [ratingFilter, setRatingFilter] = useState<RatingFilter>('all');
 
   // Teacher Reply Modal
@@ -59,10 +66,15 @@ export default function TeacherReviewsScreen() {
         reviews?: TeacherReviewItem[];
         averageRating?: number;
         totalReviews?: number;
+        ratingBreakdown?: Record<string, number> | null;
+        categoryAverages?: Partial<ReviewCategoryAverages> | null;
       }>('/api/teachers/dashboard/reviews', { auth: true });
+      const summary = resolveTeacherReviewSummary(res);
       setReviews(res.reviews || []);
-      setAverage(Number(res.averageRating || 0));
-      setTotal(Number(res.totalReviews || 0));
+      setAverage(summary.averageRating);
+      setTotal(summary.totalReviews);
+      setBreakdown(summary.ratingBreakdown);
+      setCategoryAvgs(summary.categoryAverages);
     } catch (err) {
       setError(err instanceof Error ? err.message : t.common.errorGeneric);
     } finally {
@@ -74,17 +86,6 @@ export default function TeacherReviewsScreen() {
   useEffect(() => {
     void loadReviews(false);
   }, [loadReviews]);
-
-  const categoryAvgs = useMemo(() => computeReviewCategoryAverages(reviews), [reviews]);
-
-  const breakdown = useMemo(() => {
-    const counts: Record<number, number> = { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 };
-    for (const r of reviews) {
-      const s = Math.max(1, Math.min(5, Math.round(Number(r.rating) || 5)));
-      counts[s] = (counts[s] || 0) + 1;
-    }
-    return counts;
-  }, [reviews]);
 
   const filteredReviews = useMemo(() => {
     if (ratingFilter === 'all') return reviews;
@@ -200,7 +201,9 @@ export default function TeacherReviewsScreen() {
   );
 
   const hasCatData = Object.values(categoryAvgs).some((v) => v > 0);
-  const maxStarCount = Math.max(1, reviews.length);
+  const breakdownTotal = [5, 4, 3, 2, 1].reduce((sum, star) => sum + (breakdown[star] || 0), 0);
+  // Bars use the all-time denominator (server total), never just the paged list.
+  const maxStarCount = Math.max(1, total, breakdownTotal);
 
   return (
     <SafeAreaView style={[styles.safe, { backgroundColor: palette.bg }]} edges={['top', 'bottom']}>

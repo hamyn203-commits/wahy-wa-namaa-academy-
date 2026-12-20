@@ -6,6 +6,7 @@ import {
   SessionEvaluationData,
   StudentPedagogyBrief,
   StudentSummaryResponse,
+  TeacherCircle,
   TeacherProfileData,
   TeacherSession,
 } from '../types/teacher';
@@ -461,6 +462,115 @@ export function getFinanceStatusLabel(status: FinanceTransaction['status'] | str
   };
   const found = map[String(status || '').toLowerCase()];
   return found ? found[locale] : String(status || '');
+}
+
+export type FinanceTransactionFlow = 'in' | 'out' | 'pending' | 'neutral';
+export type FinanceTransactionTone = 'positive' | 'negative' | 'pending' | 'neutral';
+
+export interface FinanceTransactionDisplay {
+  flow: FinanceTransactionFlow;
+  isDeducted: boolean;
+  sign: '+' | '-' | '';
+  amountTone: FinanceTransactionTone;
+  typeLabel: string;
+  statusLabel: string;
+  label: string;
+}
+
+/**
+ * A wallet row's sign, color tone, and label must reflect type + status.
+ * Only completed payouts/deductions reduce the teacher's balance. Pending
+ * payouts are reserved (no minus sign yet), while rejected/cancelled payouts
+ * were returned to the available balance and must render as neutral, not as
+ * deductions.
+ */
+export function getFinanceTransactionDisplay(
+  tx: Pick<FinanceTransaction, 'type' | 'status'> | { type?: string; status?: string } | null | undefined,
+  locale: AppLocale
+): FinanceTransactionDisplay {
+  const ar = locale === 'ar';
+  const type = String(tx?.type || '').toLowerCase();
+  const status = String(tx?.status || '').toLowerCase();
+  const isOutType = type === 'payout' || type === 'deduction';
+
+  const typeMap: Record<string, { ar: string; en: string }> = {
+    session_earning: { ar: 'أرباح حصة', en: 'Session Earning' },
+    payout: { ar: 'سحب أرباح', en: 'Payout' },
+    bonus: { ar: 'مكافأة', en: 'Bonus' },
+    deduction: { ar: 'خصم', en: 'Deduction' },
+  };
+  const adjustment = { ar: 'تسوية مالية', en: 'Adjustment' };
+  const typeLabel = (typeMap[type] || adjustment)[locale];
+  const statusLabel = getFinanceStatusLabel(status, locale);
+
+  let flow: FinanceTransactionFlow = 'neutral';
+  let sign: '+' | '-' | '' = '';
+  let amountTone: FinanceTransactionTone = 'neutral';
+  let label = typeLabel;
+
+  if (status === 'completed') {
+    if (isOutType) {
+      flow = 'out';
+      sign = '-';
+      amountTone = 'negative';
+    } else {
+      flow = 'in';
+      sign = '+';
+      amountTone = 'positive';
+    }
+
+    if (type === 'payout') {
+      label = ar ? 'سحب أرباح مكتمل' : 'Completed payout';
+    } else if (type === 'deduction') {
+      label = ar ? 'خصم مطبّق' : 'Deduction applied';
+    } else {
+      label = typeLabel;
+    }
+  } else if (status === 'pending' || status === 'processing') {
+    flow = 'pending';
+    amountTone = 'pending';
+    if (type === 'payout') {
+      label = status === 'processing'
+        ? (ar ? 'سحب أرباح قيد التحويل' : 'Payout processing')
+        : (ar ? 'طلب سحب قيد المراجعة' : 'Payout pending review');
+    } else if (type === 'deduction') {
+      label = ar ? 'خصم قيد المراجعة — لم يُطبّق بعد' : 'Deduction pending — not applied yet';
+    } else {
+      label = ar ? `${typeLabel} ${statusLabel}` : `${typeLabel} ${statusLabel.toLowerCase()}`;
+    }
+  } else if (status === 'rejected' || status === 'cancelled') {
+    flow = 'neutral';
+    amountTone = 'neutral';
+    if (type === 'payout') {
+      label = status === 'rejected'
+        ? (ar ? 'طلب سحب مرفوض — لم يُخصم' : 'Payout rejected — not deducted')
+        : (ar ? 'طلب سحب ملغى — لم يُخصم' : 'Payout cancelled — not deducted');
+    } else if (type === 'deduction') {
+      label = status === 'rejected'
+        ? (ar ? 'خصم مرفوض — لم يُطبّق' : 'Deduction rejected — not applied')
+        : (ar ? 'خصم ملغى — لم يُطبّق' : 'Deduction cancelled — not applied');
+    } else if (type === 'session_earning' || type === 'bonus' || type === 'adjustment') {
+      label = status === 'rejected'
+        ? (ar ? `${typeLabel} — مرفوض وغير محتسب` : `${typeLabel} — rejected, not credited`)
+        : (ar ? `${typeLabel} — ملغى وغير محتسب` : `${typeLabel} — cancelled, not credited`);
+    } else {
+      label = ar ? `${typeLabel} — ${statusLabel}` : `${typeLabel} — ${statusLabel.toLowerCase()}`;
+    }
+  } else {
+    flow = 'neutral';
+    amountTone = 'neutral';
+    label = ar ? `${typeLabel} • ${statusLabel}` : `${typeLabel} • ${statusLabel}`;
+  }
+
+  return {
+    flow,
+    isDeducted: status === 'completed' && isOutType,
+    sign,
+    amountTone,
+    typeLabel,
+    statusLabel,
+    label,
+  };
 }
 
 const HHMM_REGEX = /^([01]\d|2[0-3]):([0-5]\d)$/;
@@ -962,6 +1072,285 @@ export function mergeCircleQueueWithAttendance(
   return Array.from(rowsById.values());
 }
 
+export interface CircleQueueRosterEntry {
+  studentId: string;
+  name: string;
+  done: boolean;
+  skipped?: boolean;
+  memorization: number;
+  tajweed: number;
+  surah: string;
+  note: string;
+}
+
+export interface CircleQueueBoundDraft {
+  version: 2;
+  sessionId: string;
+  circleId: string;
+  studentId: string;
+  updatedAt: number;
+  entry: CircleQueueRosterEntry;
+}
+
+type CircleQueueSessionLike = Pick<TeacherSession, '_id' | 'type' | 'status' | 'circle' | 'attendance'>;
+
+export function isAcceptedGroupCircleSession(
+  session: Pick<TeacherSession, 'type' | 'status'> | null | undefined
+): boolean {
+  return Boolean(session && session.type === 'group_circle' && session.status === 'accepted');
+}
+
+/**
+ * Injective, filename-safe encoding for one key part. Every Unicode code point
+ * becomes exactly 4 base-36 digits (36^4 > 0x10FFFF), so underscores remain
+ * unambiguous separators and characters that the cache filename sanitizer
+ * would replace (including `_`, `%`, `/`, spaces) can never collide. A 24-char
+ * ObjectId encodes to 96 chars, keeping the full cache filename under 255.
+ */
+function encodeCircleQueueKeyPart(value: string): string {
+  let encoded = '';
+  for (const char of Array.from(value)) {
+    const codePoint = char.codePointAt(0);
+    encoded += (codePoint === undefined ? 0 : codePoint).toString(36).padStart(4, '0');
+  }
+  return encoded;
+}
+
+/**
+ * Bound draft storage key. Both the session and the student are part of the
+ * key, encoded injectively so drafts can never collide across two sessions of
+ * the same circle or across students (e.g. ('a_b','c') vs ('a','b_c')).
+ * Legacy `circle_queue_draft_<circleId>` keys are never read.
+ */
+export function getCircleQueueDraftKey(sessionId: string, studentId: string): string {
+  const cleanSessionId = String(sessionId || '').trim();
+  const cleanStudentId = String(studentId || '').trim();
+  if (!cleanSessionId || !cleanStudentId) return '';
+  return `circle_queue_draft_v2_${encodeCircleQueueKeyPart(cleanSessionId)}_${encodeCircleQueueKeyPart(cleanStudentId)}`;
+}
+
+/**
+ * Picks the most relevant accepted group-circle session for a circle:
+ * currently running session first, otherwise the nearest upcoming one,
+ * otherwise the most recently ended one (never the oldest by default).
+ */
+export function pickPreferredCircleQueueSession<
+  T extends {
+    type?: string;
+    status?: string;
+    circle?: { _id?: string };
+    scheduledAt?: string;
+    duration?: number;
+  }
+>(sessions: T[] | null | undefined, circleId: string, nowMs = Date.now()): T | null {
+  const cleanCircleId = String(circleId || '').trim();
+  if (!cleanCircleId || !Array.isArray(sessions)) return null;
+  const candidates = sessions
+    .filter((session) => isAcceptedGroupCircleSession(session as Pick<TeacherSession, 'type' | 'status'>))
+    .filter((session) => String(session.circle?._id || '') === cleanCircleId)
+    .map((session) => {
+      const startMs = session.scheduledAt ? Date.parse(session.scheduledAt) : NaN;
+      if (!Number.isFinite(startMs)) return null;
+      const durationMinutes = Number(session.duration) > 0 ? Number(session.duration) : 60;
+      return { session, startMs, endMs: startMs + durationMinutes * 60 * 1000 };
+    })
+    .filter((item): item is { session: T; startMs: number; endMs: number } => Boolean(item));
+  if (candidates.length === 0) return null;
+
+  const current = candidates
+    .filter((item) => item.startMs <= nowMs && nowMs < item.endMs)
+    .sort((a, b) => b.startMs - a.startMs)[0];
+  if (current) return current.session;
+
+  const upcoming = candidates
+    .filter((item) => item.startMs > nowMs)
+    .sort((a, b) => a.startMs - b.startMs)[0];
+  if (upcoming) return upcoming.session;
+
+  const past = candidates
+    .filter((item) => item.startMs <= nowMs)
+    .sort((a, b) => b.startMs - a.startMs)[0];
+  return past ? past.session : null;
+}
+
+export interface CircleQueueInitialBinding {
+  circleId: string;
+  sessionId: string;
+  activeSession: TeacherSession | null;
+}
+
+/**
+ * Resolves the initial queue binding. Only an explicit, accepted, matching
+ * `sessionId` may bind a session; without it the queue stays unbound so the
+ * teacher explicitly chooses from the session picker (Home/More shortcuts
+ * must not silently attach to an arbitrary old session).
+ */
+export function resolveInitialCircleQueueBinding(input: {
+  sessions?: TeacherSession[] | null;
+  circles?: Array<Pick<TeacherCircle, '_id'>> | null;
+  requestedSessionId?: string | null;
+  requestedCircleId?: string | null;
+}): CircleQueueInitialBinding {
+  const accepted = (input?.sessions || []).filter(isAcceptedGroupCircleSession);
+  const requestedSessionId = String(input?.requestedSessionId || '').trim();
+  const requestedCircleId = String(input?.requestedCircleId || '').trim();
+  const requestedSession = requestedSessionId
+    ? accepted.find(
+        (session) =>
+          session._id === requestedSessionId &&
+          (!requestedCircleId || session.circle?._id === requestedCircleId)
+      ) || null
+    : null;
+
+  if (requestedSession) {
+    return {
+      circleId: requestedSession.circle?._id || '',
+      sessionId: requestedSession._id,
+      activeSession: requestedSession,
+    };
+  }
+
+  const circleOptions = (input?.circles || [])
+    .map((circle) => String(circle?._id || ''))
+    .filter(Boolean);
+  const firstCircleWithSession =
+    accepted.find((session) => session.circle?._id)?.circle?._id || '';
+  const fallbackCircleId =
+    requestedCircleId || firstCircleWithSession || circleOptions[0] || '';
+  return {
+    circleId: fallbackCircleId,
+    sessionId: '',
+    activeSession: null,
+  };
+}
+
+/**
+ * Produces the handoff snapshot for a queue action. Marking the last student
+ * done must be reflected in the snapshot passed to completion/handoff rather
+ * than relying on a stale render closure.
+ */
+export function buildCircleQueueHandoffSnapshot(
+  queue: CircleQueueRosterEntry[] | null | undefined,
+  completedStudentId?: string | null
+): CircleQueueRosterEntry[] {
+  const cleanCompletedId = String(completedStudentId || '').trim();
+  return (queue || []).map((row) =>
+    cleanCompletedId && row.studentId === cleanCompletedId
+      ? { ...row, done: true, skipped: false }
+      : { ...row }
+  );
+}
+
+/**
+ * The live queue roster comes strictly from the bound session's attendance,
+ * never from the circle's full student list. Excused students are not called.
+ */
+export function buildCircleQueueRoster(
+  session: CircleQueueSessionLike | null | undefined,
+  fallbackName = 'Student'
+): CircleQueueRosterEntry[] {
+  if (!session?._id) return [];
+  const rows: CircleQueueRosterEntry[] = [];
+  const seen = new Set<string>();
+  for (const entry of session.attendance || []) {
+    const studentId = resolveAttendanceStudentId(entry);
+    if (!studentId || seen.has(studentId)) continue;
+    if (String(entry.status || 'pending') === 'excused') continue;
+    seen.add(studentId);
+    const name =
+      typeof entry.student === 'object' && entry.student?.name ? entry.student.name : fallbackName;
+    rows.push({
+      studentId,
+      name,
+      done: false,
+      skipped: false,
+      memorization: 5,
+      tajweed: 5,
+      surah: '',
+      note: '',
+    });
+  }
+  return rows;
+}
+
+/**
+ * Validates a persisted draft against its exact binding. Unbound/legacy
+ * payloads, drafts from another session, another circle, or another student
+ * are rejected.
+ */
+export function normalizeCircleQueueBoundDraft(
+  payload: unknown,
+  expected: { sessionId: string; circleId?: string; studentId: string }
+): CircleQueueRosterEntry | null {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
+  const record = payload as Partial<CircleQueueBoundDraft> & { entry?: unknown };
+  const expectedSessionId = String(expected?.sessionId || '').trim();
+  const expectedStudentId = String(expected?.studentId || '').trim();
+  const expectedCircleId = String(expected?.circleId || '').trim();
+  if (!expectedSessionId || !expectedStudentId) return null;
+  if (record.version !== 2) return null;
+  if (String(record.sessionId || '').trim() !== expectedSessionId) return null;
+  if (String(record.studentId || '').trim() !== expectedStudentId) return null;
+  if (expectedCircleId && String(record.circleId || '').trim() !== expectedCircleId) return null;
+  if (!record.entry || typeof record.entry !== 'object' || Array.isArray(record.entry)) return null;
+
+  const entry = record.entry as Partial<CircleQueueRosterEntry>;
+  if (String(entry.studentId || '').trim() !== expectedStudentId) return null;
+  const memorization = Number(entry.memorization);
+  const tajweed = Number(entry.tajweed);
+  if (!Number.isFinite(memorization) || !Number.isFinite(tajweed)) return null;
+
+  return {
+    studentId: expectedStudentId,
+    name: typeof entry.name === 'string' ? entry.name : '',
+    done: Boolean(entry.done),
+    skipped: Boolean(entry.skipped),
+    memorization: Math.max(1, Math.min(5, Math.round(memorization))),
+    tajweed: Math.max(1, Math.min(5, Math.round(tajweed))),
+    surah: typeof entry.surah === 'string' ? entry.surah : '',
+    note: typeof entry.note === 'string' ? entry.note : '',
+  };
+}
+
+/**
+ * Orchestrates bound draft lookup: roster (from session attendance) ->
+ * per-(session, student) key -> validated merge. Drafts stored under any
+ * other key or bound to another session are never mixed into the result.
+ */
+export function resolveCircleQueueDraftEntries(input: {
+  session: CircleQueueSessionLike | null | undefined;
+  storedByKey: Record<string, unknown> | null | undefined;
+  fallbackName?: string;
+}): CircleQueueRosterEntry[] {
+  const session = input?.session;
+  if (!session?._id) return [];
+  const fallbackName = input.fallbackName || 'Student';
+  const roster = buildCircleQueueRoster(session, fallbackName);
+  const sessionId = String(session._id);
+  const circleId = String(session.circle?._id || '');
+  const stored = input.storedByKey || {};
+  if (!circleId) return roster;
+
+  return roster.map((row) => {
+    const key = getCircleQueueDraftKey(sessionId, row.studentId);
+    const entry =
+      key && Object.prototype.hasOwnProperty.call(stored, key)
+        ? normalizeCircleQueueBoundDraft(stored[key], { sessionId, circleId, studentId: row.studentId })
+        : null;
+    if (!entry) return row;
+    return {
+      studentId: row.studentId,
+      name: row.name || entry.name || fallbackName,
+      done: entry.done,
+      skipped: entry.skipped,
+      memorization: entry.memorization,
+      tajweed: entry.tajweed,
+      surah: entry.surah,
+      note: entry.note,
+    };
+  });
+}
+
 export type LiveClockPhase = 'normal' | 'wrapup' | 'overrun';
 
 export interface LiveSessionClock {
@@ -1229,11 +1618,18 @@ export function computeProfileCompleteness(
   };
 }
 
+export interface ReviewCategoryAverages {
+  teaching: number;
+  patience: number;
+  communication: number;
+  punctuality: number;
+}
+
 export function computeReviewCategoryAverages(
   reviews: Array<{
     categories?: { teaching?: number; patience?: number; communication?: number; punctuality?: number };
   }>
-): { teaching: number; patience: number; communication: number; punctuality: number } {
+): ReviewCategoryAverages {
   const keys = ['teaching', 'patience', 'communication', 'punctuality'] as const;
   const sums = { teaching: 0, patience: 0, communication: 0, punctuality: 0 };
   const counts = { teaching: 0, patience: 0, communication: 0, punctuality: 0 };
@@ -1254,6 +1650,115 @@ export function computeReviewCategoryAverages(
     patience: counts.patience > 0 ? Math.round((sums.patience / counts.patience) * 10) / 10 : 0,
     communication: counts.communication > 0 ? Math.round((sums.communication / counts.communication) * 10) / 10 : 0,
     punctuality: counts.punctuality > 0 ? Math.round((sums.punctuality / counts.punctuality) * 10) / 10 : 0,
+  };
+}
+
+export function computeReviewRatingBreakdown(
+  reviews: Array<{ rating?: number }>
+): Record<number, number> {
+  const counts: Record<number, number> = { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 };
+  for (const r of reviews || []) {
+    const star = Math.max(1, Math.min(5, Math.round(Number(r?.rating) || 5)));
+    counts[star] = (counts[star] || 0) + 1;
+  }
+  return counts;
+}
+
+export interface TeacherReviewSummary {
+  averageRating: number;
+  totalReviews: number;
+  ratingBreakdown: Record<number, number>;
+  categoryAverages: ReviewCategoryAverages;
+  usedServerBreakdown: boolean;
+  usedServerCategoryAverages: boolean;
+}
+
+/**
+ * Resolves review stats from the server's all-time aggregates whenever they
+ * are present. The reviews array is paged (latest 50), so it is only a legacy
+ * fallback and must never override server truth for breakdown/categories.
+ */
+export function resolveTeacherReviewSummary(input: {
+  reviews?: Array<{
+    rating?: number;
+    categories?: { teaching?: number; patience?: number; communication?: number; punctuality?: number };
+  }>;
+  averageRating?: number;
+  totalReviews?: number;
+  ratingBreakdown?: Record<string | number, number> | null;
+  categoryAverages?: Partial<ReviewCategoryAverages> | null;
+}): TeacherReviewSummary {
+  const reviews = Array.isArray(input?.reviews) ? input.reviews : [];
+  const fallbackBreakdown = computeReviewRatingBreakdown(reviews);
+  const fallbackCategories = computeReviewCategoryAverages(reviews);
+
+  let ratingBreakdown = fallbackBreakdown;
+  let usedServerBreakdown = false;
+  const rawBreakdown = input?.ratingBreakdown;
+  if (rawBreakdown && typeof rawBreakdown === 'object' && !Array.isArray(rawBreakdown)) {
+    const candidate: Record<number, number> = { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 };
+    let hasAnyValid = false;
+    for (const star of [5, 4, 3, 2, 1]) {
+      const raw = (rawBreakdown as Record<string, unknown>)[String(star)];
+      if (raw === undefined || raw === null || raw === '') continue;
+      const n = Number(raw);
+      if (Number.isFinite(n) && n >= 0) {
+        candidate[star] = Math.round(n);
+        hasAnyValid = true;
+      }
+    }
+    if (hasAnyValid) {
+      ratingBreakdown = candidate;
+      usedServerBreakdown = true;
+    }
+  }
+  const breakdownSum = [5, 4, 3, 2, 1].reduce((sum, star) => sum + (ratingBreakdown[star] || 0), 0);
+
+  const rawTotal = Number(input?.totalReviews);
+  let totalReviews =
+    Number.isFinite(rawTotal) && rawTotal >= 0 ? Math.round(rawTotal) : breakdownSum > 0 ? breakdownSum : reviews.length;
+  if (totalReviews === 0 && (breakdownSum > 0 || reviews.length > 0)) {
+    totalReviews = breakdownSum > 0 ? breakdownSum : reviews.length;
+  }
+
+  const rawAverage = Number(input?.averageRating);
+  let averageRating = Number.isFinite(rawAverage) && rawAverage > 0 ? rawAverage : 0;
+  if (averageRating <= 0) {
+    if (breakdownSum > 0) {
+      averageRating =
+        [5, 4, 3, 2, 1].reduce((sum, star) => sum + star * (ratingBreakdown[star] || 0), 0) / breakdownSum;
+    } else if (reviews.length > 0) {
+      averageRating =
+        reviews.reduce((sum, r) => {
+          const n = Number(r?.rating);
+          return sum + (Number.isFinite(n) && n >= 1 && n <= 5 ? n : 5);
+        }, 0) / reviews.length;
+    }
+  }
+  averageRating = Math.round(averageRating * 10) / 10;
+
+  const categoryAverages: ReviewCategoryAverages = { ...fallbackCategories };
+  let usedServerCategoryAverages = false;
+  const rawCategories = input?.categoryAverages;
+  if (rawCategories && typeof rawCategories === 'object' && !Array.isArray(rawCategories)) {
+    for (const key of ['teaching', 'patience', 'communication', 'punctuality'] as const) {
+      const raw = rawCategories[key];
+      if (raw === undefined || raw === null) continue;
+      const n = Number(raw);
+      if (Number.isFinite(n) && n >= 0 && n <= 5) {
+        categoryAverages[key] = Math.round(n * 10) / 10;
+        usedServerCategoryAverages = true;
+      }
+    }
+  }
+
+  return {
+    averageRating,
+    totalReviews,
+    ratingBreakdown,
+    categoryAverages,
+    usedServerBreakdown,
+    usedServerCategoryAverages,
   };
 }
 

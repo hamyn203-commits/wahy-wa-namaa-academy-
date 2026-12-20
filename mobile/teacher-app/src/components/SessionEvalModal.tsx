@@ -18,8 +18,9 @@ import { useAuth } from '../context/AuthContext';
 import { useI18n } from '../i18n/I18nProvider';
 import { useTheme } from '../context/ThemeContext';
 import { api } from '../lib/api';
-import { clearCircleQueueDraft, loadCircleQueueDraft } from '../lib/circleQueueBridge';
+import { clearCircleQueueDraft, loadCircleQueueDraftRawMap } from '../lib/circleQueueBridge';
 import {
+  buildCircleQueueRoster,
   buildEffectiveGroupEvalRows,
   buildGroupAttendanceRoster,
   buildGroupStudentReportPayloads,
@@ -34,6 +35,7 @@ import {
   normalizeTrialLevel,
   normalizeTrialTrack,
   prepareGroupAttendanceSubmission,
+  resolveCircleQueueDraftEntries,
   syncGroupAttendanceBeforeComplete,
   TRIAL_LEVEL_OPTIONS,
   TRIAL_TRACK_OPTIONS,
@@ -138,9 +140,18 @@ export function SessionEvalModal({ session, onClose, onCompleted }: SessionEvalM
       // 1. Pre-populate per-student rows for group circles (merging saved Circle Queue draft safely!)
       if (isGroup) {
         const circleId = session.circle?._id || '';
-        const draft = circleId ? await loadCircleQueueDraft(circleId) : null;
+        const rosterStudentIds = buildCircleQueueRoster(session, t.common.studentFallback).map(
+          (row) => row.studentId
+        );
+        const storedDraftsByKey = circleId
+          ? await loadCircleQueueDraftRawMap(session._id, rosterStudentIds)
+          : {};
         if (!active) return;
-        const draftEntries = draft?.entries || [];
+        const draftEntries = resolveCircleQueueDraftEntries({
+          session,
+          storedByKey: storedDraftsByKey,
+          fallbackName: t.common.studentFallback,
+        });
         const gradedDraftEntries = draftEntries.filter((e) => e.done && !e.skipped);
         const skippedIds = draftEntries.filter((e) => e.skipped).map((e) => e.studentId);
         setSkippedQueueStudentIds(skippedIds);
@@ -520,7 +531,10 @@ export function SessionEvalModal({ session, onClose, onCompleted }: SessionEvalM
       }
 
       if (isGroup && session.circle?._id) {
-        await clearCircleQueueDraft(session.circle._id);
+        await clearCircleQueueDraft(
+          session._id,
+          buildCircleQueueRoster(session, t.common.studentFallback).map((row) => row.studentId)
+        );
       }
 
       const completedTrial = session.type === 'trial';
@@ -586,7 +600,10 @@ export function SessionEvalModal({ session, onClose, onCompleted }: SessionEvalM
     setRetryingFollowUps(false);
     if (stillFailed.length === 0) {
       if (session?.type === 'group_circle' && session.circle?._id) {
-        await clearCircleQueueDraft(session.circle._id);
+        await clearCircleQueueDraft(
+          session._id,
+          buildCircleQueueRoster(session, t.common.studentFallback).map((row) => row.studentId)
+        );
       }
       onClose();
       await onCompleted();

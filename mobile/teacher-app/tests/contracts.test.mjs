@@ -1459,3 +1459,672 @@ test('Group completion retry: accepted attendance PATCH is skipped for the same 
   assert.equal(empty.skipped, true);
   assert.equal(empty.lockedConflict, false);
 });
+
+test('US-012 circle queue is bound to one accepted session: roster from session attendance, per-(session,student) draft keys, no cross-session mixing, legacy drafts rejected', () => {
+  const circle = {
+    _id: 'circle-1',
+    name: 'حلقة الفجر',
+    // Deliberately includes students that are not on a given session's roster.
+    students: [
+      { _id: 's1', name: 'أحمد' },
+      { _id: 's2', name: 'يوسف' },
+      { _id: 's3', name: 'عمر' },
+      { _id: 's4', name: 'خالد' },
+    ],
+  };
+  const sessionA = {
+    _id: 'session-A',
+    type: 'group_circle',
+    status: 'accepted',
+    circle,
+    scheduledAt: '2026-12-20T08:00:00.000Z',
+    attendance: [
+      { student: { _id: 's1', name: 'أحمد' }, status: 'pending' },
+      { student: { _id: 's2', name: 'يوسف' }, status: 'pending' },
+      { student: { _id: 's3', name: 'عمر' }, status: 'excused' },
+    ],
+  };
+  const sessionB = {
+    _id: 'session-B',
+    type: 'group_circle',
+    status: 'accepted',
+    circle,
+    scheduledAt: '2026-12-21T08:00:00.000Z',
+    attendance: [
+      { student: { _id: 's2', name: 'يوسف' }, status: 'pending' },
+      { student: { _id: 's4', name: 'خالد' }, status: 'pending' },
+    ],
+  };
+
+  assert.equal(contracts.isAcceptedGroupCircleSession(sessionA), true);
+  assert.equal(contracts.isAcceptedGroupCircleSession(sessionB), true);
+  assert.equal(contracts.isAcceptedGroupCircleSession({ ...sessionA, status: 'completed' }), false);
+  assert.equal(contracts.isAcceptedGroupCircleSession({ ...sessionA, type: 'regular' }), false);
+
+  // Roster strictly follows each session's attendance (excused excluded), never circle.students.
+  assert.deepEqual(contracts.buildCircleQueueRoster(sessionA, 'Student').map((r) => r.studentId), ['s1', 's2']);
+  assert.deepEqual(contracts.buildCircleQueueRoster(sessionB, 'Student').map((r) => r.studentId), ['s2', 's4']);
+
+  // Draft keys include both session and student; legacy circle-only keys are never produced.
+  const keyA1 = contracts.getCircleQueueDraftKey('session-A', 's1');
+  const keyA2 = contracts.getCircleQueueDraftKey('session-A', 's2');
+  const keyB2 = contracts.getCircleQueueDraftKey('session-B', 's2');
+  const keyB4 = contracts.getCircleQueueDraftKey('session-B', 's4');
+  assert.match(keyA1, /^circle_queue_draft_v2_[0-9a-z]+_[0-9a-z]+$/);
+  assert.equal(new Set([keyA1, keyA2, keyB2, keyB4]).size, 4);
+  assert.notEqual(keyA1, 'circle_queue_draft_circle-1');
+  assert.equal(contracts.getCircleQueueDraftKey('', 's1'), '');
+  assert.equal(contracts.getCircleQueueDraftKey('session-A', ''), '');
+
+  const stored = {};
+  // Session A: s1 graded, s2 skipped.
+  stored[keyA1] = {
+    version: 2,
+    sessionId: 'session-A',
+    circleId: 'circle-1',
+    studentId: 's1',
+    updatedAt: 1,
+    entry: {
+      studentId: 's1',
+      name: 'أحمد',
+      done: true,
+      skipped: false,
+      memorization: 3,
+      tajweed: 2,
+      surah: 'سورة الملك',
+      note: 'ملاحظة الحصة الأولى',
+    },
+  };
+  stored[keyA2] = {
+    version: 2,
+    sessionId: 'session-A',
+    circleId: 'circle-1',
+    studentId: 's2',
+    updatedAt: 2,
+    entry: {
+      studentId: 's2',
+      name: 'يوسف',
+      done: false,
+      skipped: true,
+      memorization: 5,
+      tajweed: 5,
+      surah: '',
+      note: '',
+    },
+  };
+  // Session B: s4 graded differently.
+  stored[keyB4] = {
+    version: 2,
+    sessionId: 'session-B',
+    circleId: 'circle-1',
+    studentId: 's4',
+    updatedAt: 3,
+    entry: {
+      studentId: 's4',
+      name: 'خالد',
+      done: true,
+      skipped: false,
+      memorization: 1,
+      tajweed: 1,
+      surah: 'سورة القلم',
+      note: 'ملاحظة الحصة الثانية',
+    },
+  };
+  // Legacy circle-only draft key and legacy unbound payload must never load.
+  stored['circle_queue_draft_circle-1'] = {
+    circleId: 'circle-1',
+    updatedAt: 4,
+    entries: [{ studentId: 's4', name: 'خالد', done: true, memorization: 1, tajweed: 1 }],
+  };
+  stored[keyB2] = {
+    circleId: 'circle-1',
+    updatedAt: 5,
+    entries: [{ studentId: 's2', name: 'يوسف', done: true, memorization: 1, tajweed: 1 }],
+  };
+  assert.equal(
+    contracts.normalizeCircleQueueBoundDraft(stored['circle_queue_draft_circle-1'], {
+      sessionId: 'session-A',
+      circleId: 'circle-1',
+      studentId: 's1',
+    }),
+    null
+  );
+  assert.equal(
+    contracts.normalizeCircleQueueBoundDraft(stored[keyB2], {
+      sessionId: 'session-B',
+      circleId: 'circle-1',
+      studentId: 's2',
+    }),
+    null
+  );
+  // A payload for session A is rejected even if it were copied onto session B's key.
+  assert.equal(
+    contracts.normalizeCircleQueueBoundDraft(stored[keyA1], {
+      sessionId: 'session-B',
+      circleId: 'circle-1',
+      studentId: 's1',
+    }),
+    null
+  );
+
+  const rowsA = contracts.resolveCircleQueueDraftEntries({
+    session: sessionA,
+    storedByKey: stored,
+    fallbackName: 'Student',
+  });
+  const rowsB = contracts.resolveCircleQueueDraftEntries({
+    session: sessionB,
+    storedByKey: stored,
+    fallbackName: 'Student',
+  });
+
+  // Session A sees only A's roster and A's grades; no session-B student/grade leaks in.
+  assert.deepEqual(rowsA.map((r) => r.studentId), ['s1', 's2']);
+  assert.deepEqual(rowsA[0], {
+    studentId: 's1',
+    name: 'أحمد',
+    done: true,
+    skipped: false,
+    memorization: 3,
+    tajweed: 2,
+    surah: 'سورة الملك',
+    note: 'ملاحظة الحصة الأولى',
+  });
+  assert.equal(rowsA[1].skipped, true);
+  assert.equal(rowsA[1].memorization, 5);
+  assert.equal(rowsA.some((r) => r.studentId === 's4'), false);
+
+  // Session B sees only B's roster; its poisoned/legacy s2 draft is ignored and B's s4 grade stays separate.
+  assert.deepEqual(rowsB.map((r) => r.studentId), ['s2', 's4']);
+  assert.equal(rowsB[0].done, false);
+  assert.equal(rowsB[0].skipped, false);
+  assert.equal(rowsB[0].memorization, 5);
+  assert.equal(rowsB[0].note, '');
+  assert.deepEqual(rowsB[1], {
+    studentId: 's4',
+    name: 'خالد',
+    done: true,
+    skipped: false,
+    memorization: 1,
+    tajweed: 1,
+    surah: 'سورة القلم',
+    note: 'ملاحظة الحصة الثانية',
+  });
+  assert.equal(rowsB.some((r) => r.studentId === 's1'), false);
+
+  // Existing queue -> attendance seeding (graded→attended, skipped→absent) applies only within its bound session.
+  const seedsA = contracts.buildInitialGroupAttendanceOverrides(sessionA.attendance, {
+    attendedStudentIds: rowsA.filter((r) => r.done && !r.skipped).map((r) => r.studentId),
+    skippedStudentIds: rowsA.filter((r) => r.skipped).map((r) => r.studentId),
+  });
+  assert.deepEqual(seedsA, { s1: 'attended', s2: 'absent' });
+  const seedsB = contracts.buildInitialGroupAttendanceOverrides(sessionB.attendance, {
+    attendedStudentIds: rowsB.filter((r) => r.done && !r.skipped).map((r) => r.studentId),
+    skippedStudentIds: rowsB.filter((r) => r.skipped).map((r) => r.studentId),
+  });
+  assert.deepEqual(seedsB, { s4: 'attended' });
+  assert.equal('s2' in seedsB, false);
+});
+
+test('US-012 draft keys are injective and filename-safe even for adversarial IDs', () => {
+  const pairs = [
+    ['a_b', 'c'],
+    ['a', 'b_c'],
+    ['a:b', 'c'],
+    ['a', 'b:c'],
+    ['a%5Fb', 'c'],
+    ['a', 'b%5Fc'],
+    ['a b', 'c'],
+    ['a', 'b c'],
+    ['a_ب', 'c'],
+    ['a', 'ب_c'],
+  ];
+  const keys = pairs.map(([sessionId, studentId]) =>
+    contracts.getCircleQueueDraftKey(sessionId, studentId)
+  );
+  assert.equal(new Set(keys).size, pairs.length);
+  for (const key of keys) {
+    assert.match(key, /^circle_queue_draft_v2_[0-9a-z]+_[0-9a-z]+$/);
+    // The cache filename sanitizer must be a no-op on our key (nothing to replace).
+    assert.equal(key.replace(/[^a-zA-Z0-9_-]/g, '_'), key);
+  }
+  // 24-char ObjectIds must still fit the filesystem's 255-char filename limit
+  // after the cache wrapper appends `.json`.
+  const objectIdKey = contracts.getCircleQueueDraftKey(
+    '507f1f77bcf86cd799439011',
+    '507f1f77bcf86cd799439012'
+  );
+  assert.ok(objectIdKey.length + '.json'.length <= 255);
+  // The adversarial underscore pair that the old encodeURIComponent key collided on.
+  assert.notEqual(keys[0], keys[1]);
+  assert.notEqual(keys[2], keys[3]);
+  assert.notEqual(keys[4], keys[5]);
+  assert.ok(keys.every((key) => !key.startsWith('circle_queue_draft_circle')));
+});
+
+test('US-012 session selection: no silent auto-bind without explicit sessionId; Students prefer current/next accepted session', () => {
+  const now = Date.parse('2026-12-20T10:30:00.000Z');
+  const make = (id, scheduledAt, patch = {}) => ({
+    _id: id,
+    type: 'group_circle',
+    status: 'accepted',
+    circle: { _id: 'c1', name: 'حلقة الفجر' },
+    scheduledAt,
+    duration: 60,
+    attendance: [{ student: { _id: 's1', name: 'أحمد' }, status: 'pending' }],
+    ...patch,
+  });
+  const pastOld = make('past-old', '2026-12-18T10:00:00.000Z');
+  const recentlyEnded = make('recently-ended', '2026-12-20T09:00:00.000Z');
+  const current = make('current', '2026-12-20T10:00:00.000Z');
+  const next = make('next', '2026-12-20T12:00:00.000Z');
+  const otherCircle = make('other-circle', '2026-12-20T10:05:00.000Z', {
+    circle: { _id: 'c2', name: 'حلقة أخرى' },
+  });
+  const pendingSession = make('pending', '2026-12-20T10:05:00.000Z', { status: 'pending' });
+  const regularSession = make('regular', '2026-12-20T10:05:00.000Z', { type: 'regular' });
+  const all = [pastOld, recentlyEnded, next, current, otherCircle, pendingSession, regularSession];
+
+  // Prefer a currently running session, then nearest upcoming, then most recently ended (never oldest).
+  const pick = (sessions, circleId = 'c1', nowMs = now) =>
+    contracts.pickPreferredCircleQueueSession(sessions, circleId, nowMs)?._id || null;
+  assert.equal(pick(all), 'current');
+  assert.equal(pick(all.filter((session) => session._id !== 'current')), 'next');
+  assert.equal(
+    pick([pastOld, recentlyEnded, otherCircle, pendingSession, regularSession]),
+    'recently-ended'
+  );
+  assert.equal(pick([otherCircle, pastOld]), 'past-old');
+  assert.equal(pick([otherCircle, pendingSession, regularSession]), null);
+  assert.equal(pick(all, 'c2'), 'other-circle');
+  assert.equal(pick(all, 'missing-circle'), null);
+
+  // Home/More (no sessionId) and circle-only links stay unbound; an explicit valid session binds.
+  const circles = [{ _id: 'c1' }, { _id: 'c2' }];
+  const unbound = contracts.resolveInitialCircleQueueBinding({
+    sessions: all,
+    circles,
+    requestedSessionId: '',
+    requestedCircleId: '',
+  });
+  assert.equal(unbound.circleId, 'c1');
+  assert.equal(unbound.sessionId, '');
+  assert.equal(unbound.activeSession, null);
+  const circleOnly = contracts.resolveInitialCircleQueueBinding({
+    sessions: all,
+    circles,
+    requestedCircleId: 'c1',
+  });
+  assert.equal(circleOnly.circleId, 'c1');
+  assert.equal(circleOnly.sessionId, '');
+  assert.equal(circleOnly.activeSession, null);
+  const explicit = contracts.resolveInitialCircleQueueBinding({
+    sessions: all,
+    circles,
+    requestedSessionId: 'next',
+    requestedCircleId: 'c1',
+  });
+  assert.equal(explicit.circleId, 'c1');
+  assert.equal(explicit.sessionId, 'next');
+  assert.equal(explicit.activeSession._id, 'next');
+  const explicitNoCircle = contracts.resolveInitialCircleQueueBinding({
+    sessions: all,
+    circles,
+    requestedSessionId: 'other-circle',
+  });
+  assert.equal(explicitNoCircle.circleId, 'c2');
+  assert.equal(explicitNoCircle.sessionId, 'other-circle');
+  const mismatched = contracts.resolveInitialCircleQueueBinding({
+    sessions: all,
+    circles,
+    requestedSessionId: 'other-circle',
+    requestedCircleId: 'c1',
+  });
+  assert.equal(mismatched.circleId, 'c1');
+  assert.equal(mismatched.sessionId, '');
+  assert.equal(mismatched.activeSession, null);
+  for (const badSessionId of ['gone', 'pending', 'regular']) {
+    const invalid = contracts.resolveInitialCircleQueueBinding({
+      sessions: all,
+      circles,
+      requestedSessionId: badSessionId,
+      requestedCircleId: '',
+    });
+    assert.equal(invalid.circleId, 'c1');
+    assert.equal(invalid.sessionId, '');
+    assert.equal(invalid.activeSession, null);
+  }
+  assert.deepEqual(contracts.resolveInitialCircleQueueBinding({ sessions: [], circles: [] }), {
+    circleId: '',
+    sessionId: '',
+    activeSession: null,
+  });
+});
+
+test('US-012 handoff snapshot marks last student done and store serializes writes, awaits pending handoff, isolates sessions, and clears safely', async () => {
+  const { createCircleQueueDraftStore } = require('../.tmp-test-build/lib/circleQueueDraftStore.js');
+  const circle = { _id: 'circle-1', name: 'حلقة الفجر' };
+  const session = {
+    _id: 'session-A',
+    type: 'group_circle',
+    status: 'accepted',
+    circle,
+    attendance: [
+      { student: { _id: 's1', name: 'أحمد' }, status: 'pending' },
+      { student: { _id: 's2', name: 'يوسف' }, status: 'pending' },
+    ],
+  };
+  const sessionB = {
+    _id: 'session-B',
+    type: 'group_circle',
+    status: 'accepted',
+    circle,
+    attendance: [{ student: { _id: 's2', name: 'يوسف' }, status: 'pending' }],
+  };
+  const initial = contracts.buildCircleQueueRoster(session, 'Student');
+
+  // Simulate: s1 already graded; last student s2 marked done in the same render.
+  const beforeLastDone = initial.map((row, idx) =>
+    idx === 0 ? { ...row, done: true, memorization: 4 } : row
+  );
+  const handoffSnapshot = contracts.buildCircleQueueHandoffSnapshot(beforeLastDone, 's2');
+  assert.equal(handoffSnapshot.find((row) => row.studentId === 's2').done, true);
+  assert.equal(handoffSnapshot.find((row) => row.studentId === 's2').skipped, false);
+  assert.equal(handoffSnapshot.find((row) => row.studentId === 's1').memorization, 4);
+  // The stale pre-completion snapshot would have lost s2's grade on handoff.
+  assert.equal(beforeLastDone.find((row) => row.studentId === 's2').done, false);
+
+  const data = new Map();
+  let delayPlanner = null;
+  let setCalls = 0;
+  const storage = {
+    async get(key) {
+      const raw = data.get(key);
+      return raw === undefined ? null : JSON.parse(raw);
+    },
+    async set(key, value) {
+      setCalls += 1;
+      const delay = delayPlanner ? delayPlanner(setCalls, key, value) : 0;
+      if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+      data.set(key, JSON.stringify(value));
+    },
+    async clear(key) {
+      data.delete(key);
+    },
+  };
+  const store = createCircleQueueDraftStore(storage);
+  const keyA1 = contracts.getCircleQueueDraftKey('session-A', 's1');
+  const keyA2 = contracts.getCircleQueueDraftKey('session-A', 's2');
+
+  // Handoff snapshot is persisted and reloads with the last student done:true.
+  await store.saveCircleQueueDraft('session-A', 'circle-1', handoffSnapshot);
+  const rawA = await store.loadCircleQueueDraftRawMap('session-A', ['s1', 's2']);
+  const resolvedA = contracts.resolveCircleQueueDraftEntries({
+    session,
+    storedByKey: rawA,
+    fallbackName: 'Student',
+  });
+  assert.equal(resolvedA.find((row) => row.studentId === 's1').memorization, 4);
+  assert.equal(resolvedA.find((row) => row.studentId === 's2').done, true);
+  assert.equal(resolvedA.find((row) => row.studentId === 's2').skipped, false);
+
+  // Per-session isolation through the bridge store: B can never overwrite/read A.
+  await store.saveCircleQueueDraft('session-B', 'circle-1', [
+    { ...initial[0], studentId: 's2', name: 'يوسف', memorization: 1, done: true },
+  ]);
+  const rawB = await store.loadCircleQueueDraftRawMap('session-B', ['s1', 's2']);
+  assert.deepEqual(Object.keys(rawB), [contracts.getCircleQueueDraftKey('session-B', 's2')]);
+  const resolvedB = contracts.resolveCircleQueueDraftEntries({
+    session: sessionB,
+    storedByKey: rawB,
+    fallbackName: 'Student',
+  });
+  assert.equal(resolvedB.length, 1);
+  assert.equal(resolvedB[0].studentId, 's2');
+  assert.equal(resolvedB[0].memorization, 1);
+  const rawAAgain = await store.loadCircleQueueDraftRawMap('session-A', ['s1', 's2']);
+  assert.equal(rawAAgain[keyA1].entry.memorization, 4);
+  assert.equal(rawAAgain[keyA2].entry.done, true);
+  // A legacy/unbound draft inserted under the old key stays unreadable.
+  data.set('circle_queue_draft_circle-1', JSON.stringify({ circleId: 'circle-1', entries: [] }));
+  const rawAfterLegacy = await store.loadCircleQueueDraftRawMap('session-A', ['s1', 's2']);
+  assert.deepEqual(Object.keys(rawAfterLegacy).sort(), [keyA1, keyA2].sort());
+
+  // Overlapping writes: the first storage write is slow, the second fast; serialization
+  // guarantees the newer payload lands last instead of being overwritten by the old one.
+  delayPlanner = (call) => (call === 1 ? 35 : 5);
+  setCalls = 0;
+  const slowOld = store.saveCircleQueueDraftEntry('session-A', 'circle-1', {
+    ...initial[0],
+    memorization: 1,
+    note: 'older-slow',
+  });
+  const fastNew = store.saveCircleQueueDraftEntry('session-A', 'circle-1', {
+    ...initial[0],
+    memorization: 5,
+    note: 'newer-fast',
+  });
+  await Promise.all([slowOld, fastNew]);
+  let read = await store.loadCircleQueueDraftRawMap('session-A', ['s1']);
+  assert.equal(read[keyA1].entry.memorization, 5);
+  assert.equal(read[keyA1].entry.note, 'newer-fast');
+
+  // Handoff saveAll is queued after an earlier slow edit and awaits it before resolving.
+  delayPlanner = (call) => (call === 1 ? 35 : 0);
+  setCalls = 0;
+  const pendingEdit = store.saveCircleQueueDraftEntry('session-A', 'circle-1', {
+    ...initial[0],
+    memorization: 2,
+    note: 'pending-before-handoff',
+  });
+  let handoffResolved = false;
+  const handoffPromise = store
+    .saveCircleQueueDraft(
+      'session-A',
+      'circle-1',
+      handoffSnapshot.map((row) =>
+        row.studentId === 's1' ? { ...row, memorization: 5, note: 'handoff-snapshot' } : row
+      )
+    )
+    .then(() => {
+      handoffResolved = true;
+    });
+  await pendingEdit;
+  await handoffPromise;
+  assert.equal(handoffResolved, true);
+  read = await store.loadCircleQueueDraftRawMap('session-A', ['s1', 's2']);
+  assert.equal(read[keyA1].entry.memorization, 5);
+  assert.equal(read[keyA1].entry.note, 'handoff-snapshot');
+  assert.equal(read[keyA2].entry.done, true);
+
+  // Fire-and-forget writes are drained by flush, and load waits for pending writes.
+  delayPlanner = (call) => (call === 1 ? 30 : 5);
+  setCalls = 0;
+  store.saveCircleQueueDraftEntry('session-A', 'circle-1', {
+    ...initial[0],
+    memorization: 1,
+    note: 'fire-older',
+  });
+  store.saveCircleQueueDraftEntry('session-A', 'circle-1', {
+    ...initial[0],
+    memorization: 4,
+    note: 'fire-newer',
+  });
+  await store.flushCircleQueueDraftWrites();
+  read = await store.loadCircleQueueDraftRawMap('session-A', ['s1']);
+  assert.equal(read[keyA1].entry.memorization, 4);
+  assert.equal(read[keyA1].entry.note, 'fire-newer');
+
+  delayPlanner = () => 25;
+  setCalls = 0;
+  const pendingRead = store.saveCircleQueueDraftEntry('session-A', 'circle-1', {
+    ...initial[0],
+    memorization: 3,
+    note: 'read-after-pending',
+  });
+  const readWhilePending = await store.loadCircleQueueDraftRawMap('session-A', ['s1']);
+  assert.equal(readWhilePending[keyA1].entry.memorization, 3);
+  assert.equal(readWhilePending[keyA1].entry.note, 'read-after-pending');
+  await pendingRead;
+
+  // Clearing A waits for its in-flight write and never touches session B.
+  delayPlanner = (call) => (call === 1 ? 30 : 0);
+  setCalls = 0;
+  const slowBeforeClear = store.saveCircleQueueDraftEntry('session-A', 'circle-1', {
+    ...initial[0],
+    memorization: 1,
+    note: 'must-not-resurrect',
+  });
+  const clearPromise = store.clearCircleQueueDraft('session-A', ['s1', 's2']);
+  await Promise.all([slowBeforeClear, clearPromise]);
+  assert.deepEqual(await store.loadCircleQueueDraftRawMap('session-A', ['s1', 's2']), {});
+  const rawBAfterClear = await store.loadCircleQueueDraftRawMap('session-B', ['s2']);
+  assert.deepEqual(Object.keys(rawBAfterClear), [contracts.getCircleQueueDraftKey('session-B', 's2')]);
+});
+
+test('US-014 wallet payout sign, styling tone, and label depend on type+status (pending/completed/rejected/cancelled)', () => {
+  const tx = (status) => ({ type: 'payout', status, amount: 250, currency: 'EGP' });
+
+  const completed = contracts.getFinanceTransactionDisplay(tx('completed'), 'en');
+  assert.equal(completed.flow, 'out');
+  assert.equal(completed.isDeducted, true);
+  assert.equal(completed.sign, '-');
+  assert.equal(completed.amountTone, 'negative');
+  assert.match(completed.label, /Completed payout/i);
+
+  const pending = contracts.getFinanceTransactionDisplay(tx('pending'), 'en');
+  assert.equal(pending.flow, 'pending');
+  assert.equal(pending.isDeducted, false);
+  assert.equal(pending.sign, '');
+  assert.equal(pending.amountTone, 'pending');
+  assert.notEqual(pending.amountTone, 'negative');
+  assert.match(pending.label, /pending review/i);
+
+  const rejected = contracts.getFinanceTransactionDisplay(tx('rejected'), 'en');
+  assert.equal(rejected.flow, 'neutral');
+  assert.equal(rejected.isDeducted, false);
+  assert.equal(rejected.sign, '');
+  assert.equal(rejected.amountTone, 'neutral');
+  assert.match(rejected.label, /rejected.*not deducted/i);
+
+  const cancelled = contracts.getFinanceTransactionDisplay(tx('cancelled'), 'en');
+  assert.equal(cancelled.flow, 'neutral');
+  assert.equal(cancelled.isDeducted, false);
+  assert.equal(cancelled.sign, '');
+  assert.equal(cancelled.amountTone, 'neutral');
+  assert.match(cancelled.label, /cancelled.*not deducted/i);
+
+  // Arabic labels clearly state not-deducted for rejected/cancelled payouts.
+  const rejectedAr = contracts.getFinanceTransactionDisplay(tx('rejected'), 'ar');
+  assert.equal(rejectedAr.sign, '');
+  assert.equal(rejectedAr.amountTone, 'neutral');
+  assert.match(rejectedAr.label, /لم يُخصم/);
+  const cancelledAr = contracts.getFinanceTransactionDisplay(tx('cancelled'), 'ar');
+  assert.equal(cancelledAr.sign, '');
+  assert.match(cancelledAr.label, /لم يُخصم/);
+
+  // Deductions follow the same type+status rules; earnings stay credits only when completed.
+  const deductionDone = contracts.getFinanceTransactionDisplay({ type: 'deduction', status: 'completed' }, 'en');
+  assert.equal(deductionDone.sign, '-');
+  assert.equal(deductionDone.isDeducted, true);
+  const deductionRejected = contracts.getFinanceTransactionDisplay({ type: 'deduction', status: 'rejected' }, 'en');
+  assert.equal(deductionRejected.sign, '');
+  assert.equal(deductionRejected.isDeducted, false);
+  assert.equal(deductionRejected.amountTone, 'neutral');
+  const earning = contracts.getFinanceTransactionDisplay({ type: 'session_earning', status: 'completed' }, 'en');
+  assert.equal(earning.flow, 'in');
+  assert.equal(earning.sign, '+');
+  assert.equal(earning.amountTone, 'positive');
+  const pendingEarning = contracts.getFinanceTransactionDisplay({ type: 'session_earning', status: 'pending' }, 'en');
+  assert.equal(pendingEarning.sign, '');
+  assert.equal(pendingEarning.amountTone, 'pending');
+});
+
+test('US-014 reviews: paged >50-review response uses all-time server aggregates instead of recomputing from the latest 50', () => {
+  const latestFifty = Array.from({ length: 50 }, (_, i) => ({
+    _id: `r${i}`,
+    rating: 5,
+    categories: { teaching: 5, patience: 5, communication: 5, punctuality: 5 },
+  }));
+  const serverSummary = contracts.resolveTeacherReviewSummary({
+    reviews: latestFifty,
+    averageRating: 4.3,
+    totalReviews: 60,
+    ratingBreakdown: { 5: 50, 4: 0, 3: 0, 2: 0, 1: 10 },
+    categoryAverages: { teaching: 4.2, patience: 4.8, communication: 4.6, punctuality: 4.9 },
+  });
+  assert.equal(serverSummary.usedServerBreakdown, true);
+  assert.equal(serverSummary.usedServerCategoryAverages, true);
+  assert.equal(serverSummary.totalReviews, 60);
+  assert.equal(serverSummary.averageRating, 4.3);
+  assert.deepEqual(serverSummary.ratingBreakdown, { 5: 50, 4: 0, 3: 0, 2: 0, 1: 10 });
+  assert.equal([5, 4, 3, 2, 1].reduce((sum, s) => sum + serverSummary.ratingBreakdown[s], 0), 60);
+  assert.deepEqual(serverSummary.categoryAverages, {
+    teaching: 4.2,
+    patience: 4.8,
+    communication: 4.6,
+    punctuality: 4.9,
+  });
+  // Recomputing from the 50-item page would wrongly show 5.0 and no 1★ reviews.
+  assert.notEqual(serverSummary.averageRating, 5);
+  assert.equal(serverSummary.ratingBreakdown[5], 50);
+  assert.equal(serverSummary.ratingBreakdown[1], 10);
+
+  // Legacy server without aggregate fields still falls back to the loaded page for backwards compatibility.
+  const legacy = contracts.resolveTeacherReviewSummary({
+    reviews: [
+      { rating: 5, categories: { teaching: 5, patience: 4, communication: 5, punctuality: 5 } },
+      { rating: 4, categories: { teaching: 4, patience: 5, communication: 3, punctuality: 5 } },
+    ],
+    averageRating: 4.5,
+    totalReviews: 2,
+  });
+  assert.equal(legacy.usedServerBreakdown, false);
+  assert.equal(legacy.usedServerCategoryAverages, false);
+  assert.deepEqual(legacy.ratingBreakdown, { 5: 1, 4: 1, 3: 0, 2: 0, 1: 0 });
+  assert.deepEqual(legacy.categoryAverages, { teaching: 4.5, patience: 4.5, communication: 4, punctuality: 5 });
+});
+
+test('US-014 backend aggregate covers ALL teacher reviews (>50), not just the latest 50-row page', () => {
+  const { aggregateTeacherReviewStats } = require('../../../backend/services/teacherReviewStats.js');
+  const reviews = [];
+  // 10 older reviews (outside the latest-50 page): 1★, low categories.
+  for (let i = 0; i < 10; i += 1) {
+    reviews.push({
+      rating: 1,
+      categories: { teaching: 2, patience: 3, communication: 1, punctuality: 2 },
+    });
+  }
+  // Latest 50 reviews: 5★, high categories.
+  for (let i = 0; i < 50; i += 1) {
+    reviews.push({
+      rating: 5,
+      categories: { teaching: 5, patience: 5, communication: 5, punctuality: 5 },
+    });
+  }
+  const stats = aggregateTeacherReviewStats(reviews);
+  assert.equal(stats.totalReviews, 60);
+  assert.deepEqual(stats.ratingBreakdown, { 5: 50, 4: 0, 3: 0, 2: 0, 1: 10 });
+  assert.equal(stats.averageRating, 4.3); // (50*5 + 10*1) / 60 = 4.333 -> 4.3
+  assert.deepEqual(stats.categoryAverages, {
+    teaching: 4.5, // (50*5 + 10*2) / 60
+    patience: 4.7, // (50*5 + 10*3) / 60 = 4.666 -> 4.7
+    communication: 4.3, // (50*5 + 10*1) / 60 = 4.333 -> 4.3
+    punctuality: 4.5,
+  });
+
+  // Prove this differs from aggregating only the latest-50 page.
+  const latestPageStats = aggregateTeacherReviewStats(reviews.slice(-50));
+  assert.equal(latestPageStats.totalReviews, 50);
+  assert.equal(latestPageStats.ratingBreakdown[1], 0);
+  assert.equal(latestPageStats.averageRating, 5);
+  assert.notDeepEqual(latestPageStats.categoryAverages, stats.categoryAverages);
+
+  // Empty teacher stays zeroed.
+  assert.deepEqual(aggregateTeacherReviewStats([]), {
+    ratingBreakdown: { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 },
+    categoryAverages: { teaching: 0, patience: 0, communication: 0, punctuality: 0 },
+    averageRating: 0,
+    totalReviews: 0,
+  });
+});

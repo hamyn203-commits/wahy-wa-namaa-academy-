@@ -16,13 +16,13 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
-import { ArrowDownLeft, ArrowUpRight, Share2, Target, TrendingUp, Wallet, X } from 'lucide-react-native';
+import { ArrowDownLeft, ArrowUpRight, Clock, Share2, Target, TrendingUp, Wallet, X } from 'lucide-react-native';
 import { useI18n } from '../src/i18n/I18nProvider';
 import { useTheme } from '../src/context/ThemeContext';
 import { api } from '../src/lib/api';
 import { secureStorage } from '../src/lib/secureStorage';
 import {
-  getFinanceStatusLabel,
+  getFinanceTransactionDisplay,
   normalizeDigits,
   validatePayoutSubmission,
 } from '../src/lib/contracts';
@@ -235,28 +235,33 @@ export default function TeacherWalletScreen() {
     return t.wallet.methodPaypal;
   };
 
-  const txTypeLabel = useCallback(
-    (type: FinanceTransaction['type']) => {
-      if (locale === 'ar') {
-        if (type === 'session_earning') return 'أرباح حصة';
-        if (type === 'payout') return 'سحب أرباح';
-        if (type === 'bonus') return 'مكافأة';
-        if (type === 'deduction') return 'خصم';
-        return 'تسوية مالية';
-      }
-      if (type === 'session_earning') return 'Session Earning';
-      if (type === 'payout') return 'Payout';
-      if (type === 'bonus') return 'Bonus';
-      if (type === 'deduction') return 'Deduction';
-      return 'Adjustment';
-    },
-    [locale]
-  );
-
   const renderTx = useCallback(
     ({ item }: { item: FinanceTransaction }) => {
-      const isOut = item.type === 'payout' || item.type === 'deduction';
-      const statusLabel = getFinanceStatusLabel(item.status, locale);
+      const display = getFinanceTransactionDisplay(item, locale);
+      const isOut = display.flow === 'out';
+      const isPending = display.flow === 'pending';
+      const isNeutral = display.flow === 'neutral';
+      const iconColor = isOut
+        ? colors.warning
+        : isPending
+          ? (isDark ? palette.gold : colors.goldDark)
+          : isNeutral
+            ? palette.textTertiary
+            : palette.emerald;
+      const iconBg = isOut
+        ? { backgroundColor: isDark ? '#3B2814' : colors.warningSoft }
+        : isPending
+          ? { backgroundColor: palette.goldSoft }
+          : isNeutral
+            ? { backgroundColor: palette.surfaceAlt }
+            : { backgroundColor: palette.emeraldSoft };
+      const amountColor = display.amountTone === 'negative'
+        ? colors.warning
+        : display.amountTone === 'positive'
+          ? palette.emerald
+          : display.amountTone === 'pending'
+            ? (isDark ? palette.gold : colors.goldDark)
+            : palette.textSecondary;
       return (
         <View
           style={[
@@ -265,34 +270,33 @@ export default function TeacherWalletScreen() {
           ]}
         >
           <View
-            style={[
-              styles.txIcon,
-              isOut
-                ? { backgroundColor: isDark ? '#3B2814' : colors.warningSoft }
-                : { backgroundColor: palette.emeraldSoft },
-            ]}
+            style={[styles.txIcon, iconBg]}
           >
             {isOut ? (
-              <ArrowUpRight size={18} color={colors.warning} />
+              <ArrowUpRight size={18} color={iconColor} />
+            ) : isPending ? (
+              <Clock size={18} color={iconColor} />
+            ) : isNeutral ? (
+              <X size={18} color={iconColor} />
             ) : (
-              <ArrowDownLeft size={18} color={palette.emerald} />
+              <ArrowDownLeft size={18} color={iconColor} />
             )}
           </View>
           <View style={styles.flex}>
             <Text style={[styles.txDesc, { textAlign: align, color: palette.text }]} numberOfLines={2}>
-              {item.description || txTypeLabel(item.type)}
+              {item.description || display.typeLabel}
             </Text>
             <Text style={[styles.txMeta, { textAlign: align, color: palette.textTertiary }]}>
-              {formatDateTime(item.createdAt, locale)} • {statusLabel}
+              {formatDateTime(item.createdAt, locale)} • {display.label}
             </Text>
           </View>
-          <Text style={[styles.txAmount, isOut ? styles.txAmountOut : { color: palette.emerald }]}>
-            {isOut ? '-' : '+'}{formatCurrency(Math.abs(item.amount), item.currency, locale)}
+          <Text style={[styles.txAmount, { color: amountColor }]}>
+            {display.sign}{formatCurrency(Math.abs(item.amount), item.currency, locale)}
           </Text>
         </View>
       );
     },
-    [align, isDark, locale, palette.border, palette.emerald, palette.emeraldSoft, palette.surface, palette.text, palette.textTertiary, rowDir, txTypeLabel]
+    [align, isDark, locale, palette, rowDir]
   );
 
   const saveGoal = () => {
@@ -330,8 +334,8 @@ export default function TeacherWalletScreen() {
       `${locale === 'ar' ? 'أرباح هذا الشهر' : 'This Month'}: ${formatCurrency(activeMonthlyEarned, currencyTab, locale)}`,
       '',
       ...visibleTransactions.slice(0, 10).map((tx) => {
-        const sign = tx.type === 'payout' || tx.type === 'deduction' ? '-' : '+';
-        return `• ${formatDateTime(tx.createdAt, locale)} | ${sign}${formatCurrency(Math.abs(tx.amount), tx.currency, locale)} — ${tx.description || txTypeLabel(tx.type)}`;
+        const display = getFinanceTransactionDisplay(tx, locale);
+        return `• ${formatDateTime(tx.createdAt, locale)} | ${display.sign}${formatCurrency(Math.abs(tx.amount), tx.currency, locale)} — ${display.label}${tx.description ? ` • ${tx.description}` : ''}`;
       }),
     ];
     void Share.share({ message: lines.join('\n') }).catch(() => {});
@@ -743,7 +747,6 @@ const styles = StyleSheet.create({
   txDesc: { fontSize: 13, fontFamily: fonts.bold },
   txMeta: { fontSize: 11, fontFamily: fonts.medium },
   txAmount: { fontSize: 14, fontFamily: fonts.extraBold },
-  txAmountOut: { color: colors.warning },
   modalBackdrop: { flex: 1, backgroundColor: 'rgba(5, 39, 29, 0.55)', justifyContent: 'flex-end' },
   modalCard: {
     borderTopLeftRadius: radius.xl,
