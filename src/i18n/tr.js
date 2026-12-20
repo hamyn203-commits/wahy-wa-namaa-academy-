@@ -1311,6 +1311,15 @@ export default {
       stayInRoomBtn: 'Odada kal',
       harvestSavedToast: 'Ders özeti kaydedildi ve rapor gönderildi',
     },
+    sharedDevice: {
+      childFallbackName: 'Çocuk',
+      switcherAriaLabel: 'Paylaşılan cihazda etkin çocuğu değiştir',
+      header: 'Paylaşılan aile cihazı · Şu an etkin öğrenci:',
+      groupAriaLabel: 'Etkin kardeşi seç',
+      interactAs: '{name} olarak etkileşime geç',
+      interactAsReciting: '{name} olarak etkileşime geç — şu an okuyor',
+      recitingNow: 'Şu an okuyor',
+    },
   },
   dashboard: {
     greeting: 'Hoş geldiniz',

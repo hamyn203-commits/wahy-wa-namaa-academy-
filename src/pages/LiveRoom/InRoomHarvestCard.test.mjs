@@ -4,7 +4,12 @@ import test from 'node:test';
 import vm from 'node:vm';
 import { transformWithOxc } from 'vite';
 import * as jsxRuntime from 'react/jsx-runtime';
-import { HARVEST_DRAFT_MAX_AGE_MS, buildHarvestDraftKey } from './harvestDraft.js';
+import {
+  HARVEST_DRAFT_MAX_AGE_MS,
+  buildHarvestDraftKey,
+  buildHarvestDraftTombstoneKey,
+  clearHarvestDraft,
+} from './harvestDraft.js';
 
 const source = await readFile(new URL('./InRoomHarvestCard.jsx', import.meta.url), 'utf8');
 const harvestDraftSource = await readFile(new URL('./harvestDraft.js', import.meta.url), 'utf8');
@@ -35,6 +40,64 @@ function createMemoryStorage(initial = {}) {
     setItem(key, value) { entries.set(key, String(value)); },
     removeItem(key) { entries.delete(key); },
     snapshot() { return Object.fromEntries(entries); },
+  };
+}
+
+// Simulated multi-tab localStorage bridge: each tab has its own store/window
+// facade over shared entries, and writes queue storage events for other tabs
+// (never for the writer, mirroring the browser StorageEvent contract).
+function createTabHub() {
+  const entries = new Map();
+  const tabs = new Set();
+  const emit = (writer, key, oldValue, newValue, cleared = false) => {
+    if (oldValue === newValue && !cleared) return;
+    for (const tab of tabs) {
+      if (tab === writer) continue;
+      tab.pendingEvents.push({
+        key: cleared ? null : key,
+        oldValue: cleared ? null : oldValue,
+        newValue: cleared ? null : newValue,
+        storageArea: tab.store,
+      });
+    }
+  };
+  const write = (writer, key, value, cleared = false) => {
+    const oldValue = entries.has(key) ? entries.get(key) : null;
+    if (value === null) entries.delete(key);
+    else entries.set(key, String(value));
+    const newValue = entries.has(key) ? entries.get(key) : null;
+    emit(writer, key, oldValue, newValue, cleared);
+  };
+  function createTab() {
+    const tab = { listeners: new Set(), pendingEvents: [] };
+    const store = {
+      getItem(key) { return entries.has(key) ? entries.get(key) : null; },
+      setItem(key, value) { write(tab, key, String(value)); },
+      removeItem(key) { write(tab, key, null); },
+    };
+    tab.store = store;
+    tab.window = {
+      localStorage: store,
+      addEventListener(type, listener) { if (type === 'storage') tab.listeners.add(listener); },
+      removeEventListener(type, listener) { if (type === 'storage') tab.listeners.delete(listener); },
+    };
+    tab.dispatch = () => {
+      const events = tab.pendingEvents.splice(0);
+      for (const event of events) {
+        for (const listener of [...tab.listeners]) listener(event);
+      }
+      return events.length;
+    };
+    tabs.add(tab);
+    return tab;
+  }
+  return {
+    entries,
+    createTab,
+    writeExternal(key, value) { write(null, key, value); },
+    clearExternal() {
+      for (const key of [...entries.keys()]) write(null, key, null, true);
+    },
   };
 }
 
@@ -119,6 +182,13 @@ async function mountHarvest(overrides = {}, failures = {}, localization = {}, op
       const index = cursor++;
       if (!slots[index] || changed(slots[index].dependencies, dependencies)) {
         slots[index] = { value: factory(), dependencies };
+      }
+      return slots[index].value;
+    },
+    useCallback(callback, dependencies) {
+      const index = cursor++;
+      if (!slots[index] || changed(slots[index].dependencies, dependencies)) {
+        slots[index] = { value: callback, dependencies };
       }
       return slots[index].value;
     },
@@ -904,4 +974,381 @@ test('reload after harvest API saves succeed but closure fails retries only clos
   assert.equal(reloaded.exits, 1);
   assert.equal(reloaded.successes.length, 1);
   assert.equal(storage.getItem(key), null, 'draft clears once closure is confirmed');
+});
+
+const fieldsetDisabled = (card) => card.find((node) => node.type === 'fieldset')[0].props.disabled;
+const hasStatusText = (card, expected) => card
+  .find((node) => node.props?.role === 'status')
+  .some((node) => text(node) === expected);
+
+test('storage events refresh a stale tab with the newer draft and ignore unrelated keys', async () => {
+  const hub = createTabHub();
+  const tabA = hub.createTab();
+  const tabB = hub.createTab();
+  const userId = 'teacher-1';
+  const key = buildHarvestDraftKey({ userId, sessionId: 'session-1' });
+  const cardA = await mountHarvest({}, {}, {}, { storage: tabA.store, window: tabA.window, userId });
+  const cardB = await mountHarvest({}, {}, {}, { storage: tabB.store, window: tabB.window, userId });
+  assert.equal(tabA.listeners.size, 1, 'card A subscribes to storage events');
+  assert.equal(tabB.listeners.size, 1, 'card B subscribes to storage events');
+
+  fillHarvestField(cardA, 'wn-harvest-group-notes', 'Draft from A');
+  const afterA = JSON.parse(hub.entries.get(key));
+  assert.equal(afterA.revision, 1);
+  assert.equal(afterA.draft.overallNotes, 'Draft from A');
+
+  // Tab B writes before processing A's storage event: its base revision is stale.
+  fillHarvestField(cardB, 'wn-harvest-group-notes', 'Stale overwrite from B');
+  assert.equal(harvestFieldValue(cardB, 'wn-harvest-group-notes'), 'Draft from A', 'stale tab refreshes to the newer draft');
+  const afterRejectedB = JSON.parse(hub.entries.get(key));
+  assert.equal(afterRejectedB.revision, 1, 'rejected stale save does not advance or overwrite storage');
+  assert.equal(afterRejectedB.draft.overallNotes, 'Draft from A');
+
+  // Processing the queued event for the already-known revision is a no-op.
+  assert.ok(tabB.dispatch() > 0);
+  cardB.render();
+  assert.equal(harvestFieldValue(cardB, 'wn-harvest-group-notes'), 'Draft from A');
+
+  // A newer edit in tab A reaches tab B through the storage listener.
+  fillHarvestField(cardA, 'wn-harvest-group-notes', 'Fresh draft from A');
+  assert.equal(JSON.parse(hub.entries.get(key)).revision, 2);
+  const revisionBeforeBRefresh = hub.entries.get(key);
+  assert.ok(tabB.dispatch() > 0);
+  cardB.render();
+  assert.equal(harvestFieldValue(cardB, 'wn-harvest-group-notes'), 'Fresh draft from A');
+  assert.equal(hub.entries.get(key), revisionBeforeBRefresh, 'refreshing from storage never writes back');
+
+  // Events for unrelated keys must not clobber or refresh the card.
+  fillHarvestField(cardB, 'wn-harvest-group-notes', 'B valid local follow-up');
+  assert.equal(JSON.parse(hub.entries.get(key)).revision, 3);
+  fillHarvestField(cardB, 'wn-harvest-group-notes', 'B keeps editing');
+  assert.equal(JSON.parse(hub.entries.get(key)).revision, 4);
+  hub.writeExternal('wn_unrelated_key', 'ignored');
+  assert.ok(tabB.dispatch() > 0);
+  cardB.render();
+  assert.equal(harvestFieldValue(cardB, 'wn-harvest-group-notes'), 'B keeps editing');
+  assert.equal(JSON.parse(hub.entries.get(key)).draft.overallNotes, 'B keeps editing');
+});
+
+test('a stale tab cannot resurrect a draft cleared by another tab and the storage event locks it', async () => {
+  const hub = createTabHub();
+  const tabA = hub.createTab();
+  const tabB = hub.createTab();
+  const tabC = hub.createTab();
+  const userId = 'teacher-1';
+  const key = buildHarvestDraftKey({ userId, sessionId: 'session-1' });
+  const tombstoneKey = buildHarvestDraftTombstoneKey({ userId, sessionId: 'session-1' });
+  const cardA = await mountHarvest({}, {}, {}, { storage: tabA.store, window: tabA.window, userId });
+  const cardB = await mountHarvest({}, {}, {}, { storage: tabB.store, window: tabB.window, userId });
+
+  fillHarvestField(cardA, 'wn-harvest-group-notes', 'Draft before completion');
+  assert.ok(tabB.dispatch() > 0);
+  cardB.render();
+  assert.equal(harvestFieldValue(cardB, 'wn-harvest-group-notes'), 'Draft before completion');
+  assert.equal(JSON.parse(hub.entries.get(key)).revision, 1);
+
+  // Tab A completes the harvest and the room end is confirmed -> tombstone.
+  await cardA.submit();
+  assert.equal(cardA.exits, 1);
+  assert.equal(cardA.successes.length, 1);
+  assert.equal(hub.entries.has(key), false, 'draft entry is removed after confirmed completion');
+  const tombstone = JSON.parse(hub.entries.get(tombstoneKey));
+  assert.equal(tombstone.revision, 3, 'serverSaved save advanced to revision 2, then clear wrote tombstone revision 3');
+  assert.equal(tombstone.kind, 'wn_harvest_draft_cleared');
+
+  // Tab B edits before its queued storage events are processed: guarded save
+  // must be rejected but never write the draft back.
+  fillHarvestField(cardB, 'wn-harvest-group-notes', 'Stale resurrection attempt');
+  assert.equal(hub.entries.has(key), false, 'stale autosave never recreates the cleared draft');
+  assert.equal(fieldsetDisabled(cardB), true, 'stale tab locks as saved once it observes the clear');
+  assert.equal(hasStatusText(cardB, 'Session harvest saved'), true);
+  cardB.render();
+  assert.ok(tabB.dispatch() > 0);
+  cardB.render();
+  assert.equal(hub.entries.has(key), false, 'late storage events keep the tab clear');
+  assert.equal(fieldsetDisabled(cardB), true);
+  fillHarvestField(cardB, 'wn-harvest-group-notes', 'Edit after lock');
+  assert.equal(hub.entries.has(key), false, 'a locked completed tab never autosaves');
+
+  // A fresh tab opened after the clear hydrates as completed/saved and cannot write.
+  const cardC = await mountHarvest({}, {}, {}, { storage: tabC.store, window: tabC.window, userId });
+  assert.equal(fieldsetDisabled(cardC), true);
+  assert.equal(hub.entries.has(key), false);
+  await cardC.submit();
+  assert.equal(hub.entries.has(key), false, 'a fresh post-clear tab cannot resurrect a draft through submit');
+  assert.equal(JSON.parse(hub.entries.get(tombstoneKey)).revision >= 2, true);
+});
+
+test('external storage wipe is not auto-written back and the next explicit edit starts fresh', async () => {
+  const hub = createTabHub();
+  const tabA = hub.createTab();
+  const userId = 'teacher-1';
+  const key = buildHarvestDraftKey({ userId, sessionId: 'session-1' });
+  const card = await mountHarvest({}, {}, {}, { storage: tabA.store, window: tabA.window, userId });
+
+  fillHarvestField(card, 'wn-harvest-group-notes', 'Before external wipe');
+  assert.equal(JSON.parse(hub.entries.get(key)).revision, 1);
+
+  hub.clearExternal();
+  assert.equal(hub.entries.has(key), false);
+  assert.ok(tabA.dispatch() > 0);
+  card.render();
+  assert.equal(hub.entries.has(key), false, 'observing an external wipe does not recreate the old draft');
+  assert.equal(harvestFieldValue(card, 'wn-harvest-group-notes'), 'Before external wipe');
+
+  fillHarvestField(card, 'wn-harvest-group-notes', 'Fresh edit after wipe');
+  const recreated = JSON.parse(hub.entries.get(key));
+  assert.equal(recreated.revision, 1, 'new edits start a fresh revision after an external wipe');
+  assert.equal(recreated.draft.overallNotes, 'Fresh edit after wipe');
+});
+
+test('a rev2 tab rebases to a lower stored revision 1 after wipe/fresh draft instead of overwriting or ignoring it', async () => {
+  const hub = createTabHub();
+  const tabA = hub.createTab();
+  const tabB = hub.createTab();
+  const userId = 'teacher-1';
+  const sessionId = 'session-1';
+  const key = buildHarvestDraftKey({ userId, sessionId });
+  const cardA = await mountHarvest({}, {}, {}, { storage: tabA.store, window: tabA.window, userId });
+  const cardB = await mountHarvest({}, {}, {}, { storage: tabB.store, window: tabB.window, userId });
+
+  fillHarvestField(cardA, 'wn-harvest-group-notes', 'Rev 1 from A');
+  assert.ok(tabB.dispatch() > 0);
+  cardB.render();
+  fillHarvestField(cardA, 'wn-harvest-group-notes', 'Rev 2 from A');
+  assert.ok(tabB.dispatch() > 0);
+  cardB.render();
+  assert.equal(harvestFieldValue(cardB, 'wn-harvest-group-notes'), 'Rev 2 from A');
+  assert.equal(JSON.parse(hub.entries.get(key)).revision, 2);
+
+  const freshPayload = (overallNotes, revision) => JSON.stringify({
+    kind: 'wn_harvest_draft',
+    schemaVersion: 1,
+    userId,
+    sessionId,
+    savedAt: Date.now(),
+    updatedAt: Date.now(),
+    revision,
+    draft: {
+      memorization: 4,
+      tajweed: 4,
+      surahRecited: '',
+      fromAyah: '',
+      toAyah: '',
+      nextHomework: '',
+      overallNotes,
+      recommendedLevel: 'beginner',
+      recommendedTrack: 'memorization',
+      studentRows: [],
+    },
+  });
+
+  // External wipe + fresh tab writes revision 1 before B processes its events.
+  hub.clearExternal();
+  hub.writeExternal(key, freshPayload('Fresh tab revision 1', 1));
+  assert.equal(JSON.parse(hub.entries.get(key)).revision, 1);
+
+  // B still has cached revision 2 and tries to autosave: exact-equality guard
+  // rejects the lower stored revision, and B refreshes/rebases to stored rev 1.
+  fillHarvestField(cardB, 'wn-harvest-group-notes', 'Stale rev 2 overwrite');
+  assert.equal(harvestFieldValue(cardB, 'wn-harvest-group-notes'), 'Fresh tab revision 1');
+  const afterStaleSave = JSON.parse(hub.entries.get(key));
+  assert.equal(afterStaleSave.revision, 1, 'stale rev 2 tab did not overwrite fresh rev 1');
+  assert.equal(afterStaleSave.draft.overallNotes, 'Fresh tab revision 1');
+
+  // Queued events from the wipe/fresh write do not regress or re-save anything.
+  assert.ok(tabB.dispatch() > 0);
+  cardB.render();
+  assert.equal(harvestFieldValue(cardB, 'wn-harvest-group-notes'), 'Fresh tab revision 1');
+
+  // The next edit commits against rebased revision 1 -> revision 2.
+  fillHarvestField(cardB, 'wn-harvest-group-notes', 'Rebased edit rev 2');
+  const rebased = JSON.parse(hub.entries.get(key));
+  assert.equal(rebased.revision, 2);
+  assert.equal(rebased.draft.overallNotes, 'Rebased edit rev 2');
+
+  // An unsolicited storage event carrying a LOWER revision resets the view too.
+  hub.writeExternal(key, freshPayload('Second fresh revision 1', 1));
+  assert.ok(tabB.dispatch() > 0);
+  cardB.render();
+  assert.equal(harvestFieldValue(cardB, 'wn-harvest-group-notes'), 'Second fresh revision 1');
+  fillHarvestField(cardB, 'wn-harvest-group-notes', 'After event rebase');
+  assert.equal(JSON.parse(hub.entries.get(key)).revision, 2);
+  assert.equal(JSON.parse(hub.entries.get(key)).draft.overallNotes, 'After event rebase');
+});
+
+test('a newer serverSaved draft locks the stale tab as saved and only retries closure', async () => {
+  const hub = createTabHub();
+  const tabA = hub.createTab();
+  const tabB = hub.createTab();
+  const userId = 'teacher-1';
+  const key = buildHarvestDraftKey({ userId, sessionId: 'session-1' });
+  const cardA = await mountHarvest({}, { roomEndFailures: 1 }, {}, { storage: tabA.store, window: tabA.window, userId });
+  const cardB = await mountHarvest({}, {}, {}, { storage: tabB.store, window: tabB.window, userId });
+
+  fillHarvestField(cardA, 'wn-harvest-group-notes', 'Saved before room close failure');
+  assert.ok(tabB.dispatch() > 0);
+  cardB.render();
+  assert.equal(harvestFieldValue(cardB, 'wn-harvest-group-notes'), 'Saved before room close failure');
+
+  await cardA.submit();
+  assert.equal(cardA.exits, 1);
+  assert.equal(cardA.successes.length, 0);
+  const savedByA = JSON.parse(hub.entries.get(key));
+  assert.equal(savedByA.draft.serverSaved, true);
+  assert.equal(savedByA.revision, 2);
+
+  assert.ok(tabB.dispatch() > 0);
+  cardB.render();
+  assert.equal(fieldsetDisabled(cardB), true, 'tab B locks as saved when adopting the serverSaved draft');
+  assert.equal(hasStatusText(cardB, 'Session harvest saved'), true);
+  assert.equal(text(cardB.find((node) => node.type === 'button' && node.props.type === 'submit')[0]), 'End session');
+
+  // A programmatic edit in the locked tab cannot autosave or drop the marker.
+  fillHarvestField(cardB, 'wn-harvest-group-notes', 'Attempted edit after remote save');
+  const afterEdit = JSON.parse(hub.entries.get(key));
+  assert.equal(afterEdit.revision, 2);
+  assert.equal(afterEdit.draft.serverSaved, true);
+  assert.equal(afterEdit.draft.overallNotes, 'Saved before room close failure');
+
+  // Closure-only retry: no attendance/completion/report APIs are replayed.
+  await cardB.submit();
+  assert.equal(cardB.calls.length, 0, 'no API calls on the closure-only retry');
+  assert.equal(cardB.exits, 1);
+  assert.equal(cardB.successes.length, 1);
+  assert.equal(hub.entries.has(key), false, 'draft clears after closure succeeds');
+});
+
+test('a failed tombstone write keeps the draft, surfaces an error instead of success, and retries only the clear', async () => {
+  const backing = createMemoryStorage();
+  const userId = 'teacher-1';
+  const key = buildHarvestDraftKey({ userId, sessionId: 'session-1' });
+  const tombstoneKey = buildHarvestDraftTombstoneKey({ userId, sessionId: 'session-1' });
+  let failTombstone = true;
+  const flakyStorage = {
+    getItem: (itemKey) => backing.getItem(itemKey),
+    setItem(itemKey, value) {
+      if (itemKey === tombstoneKey && failTombstone) throw new Error('tombstone quota exceeded');
+      backing.setItem(itemKey, value);
+    },
+    removeItem: (itemKey) => backing.removeItem(itemKey),
+  };
+  const card = await mountHarvest({}, {}, {}, { storage: flakyStorage, userId });
+  fillHarvestField(card, 'wn-harvest-group-notes', 'Keep draft when clear fails');
+  await card.submit();
+  assert.equal(card.exits, 1, 'room closure ran once');
+  assert.equal(card.successes.length, 0, 'no false success toast');
+  assert.equal(card.errors.length, 1);
+  assert.match(card.errors[0], /Could not save harvest/);
+  assert.equal(hasStatusText(card, 'Session harvest saved'), false, 'no saved status while clear is pending');
+  const alert = card.find((node) => node.props?.role === 'alert')[0];
+  assert.ok(alert, 'error is surfaced in the card');
+  assert.match(text(alert), /Could not save harvest/);
+  const retained = JSON.parse(backing.getItem(key));
+  assert.ok(retained, 'serverSaved draft is retained when the tombstone write fails');
+  assert.equal(retained.draft.serverSaved, true);
+  assert.equal(retained.revision, 2);
+  assert.equal(backing.getItem(tombstoneKey), null, 'no tombstone was persisted');
+  const callsAfterFailure = card.calls.length;
+
+  failTombstone = false;
+  await card.submit();
+  assert.equal(card.errors.length, 1, 'successful retry adds no further error toast');
+  assert.equal(card.successes.length, 1, 'success is announced only after the clear succeeds');
+  assert.equal(card.calls.length, callsAfterFailure, 'retry-clear does not replay harvest APIs');
+  assert.equal(card.exits, 1, 'retry-clear does not end the room again');
+  assert.equal(backing.getItem(key), null, 'draft is removed after the retry tombstone succeeds');
+  const tombstone = JSON.parse(backing.getItem(tombstoneKey));
+  assert.equal(tombstone.revision, 3);
+  assert.equal(tombstone.kind, 'wn_harvest_draft_cleared');
+  assert.equal(card.find((node) => node.props?.role === 'alert').length, 0, 'error cleared after success');
+  assert.equal(hasStatusText(card, 'Session harvest saved'), true, 'saved status appears only after the clear is durable');
+});
+
+test('a stale post-save commit during submit refreshes to newer content, preserves its marker, and does not mark saved', async () => {
+  const hub = createTabHub();
+  const tabA = hub.createTab();
+  const tabB = hub.createTab();
+  const userId = 'teacher-1';
+  const key = buildHarvestDraftKey({ userId, sessionId: 'session-1' });
+  let releaseCompletion;
+  const completionWait = new Promise((resolve) => { releaseCompletion = resolve; });
+  const cardA = await mountHarvest({}, { completionWait }, {}, { storage: tabA.store, window: tabA.window, userId });
+  const cardB = await mountHarvest({}, {}, {}, { storage: tabB.store, window: tabB.window, userId });
+
+  fillHarvestField(cardA, 'wn-harvest-group-notes', 'Initial submission note');
+  assert.ok(tabB.dispatch() > 0);
+  cardB.render();
+  assert.equal(JSON.parse(hub.entries.get(key)).revision, 1);
+
+  const pending = cardA.submit();
+  for (let attempt = 0; attempt < 100 && !cardA.calls.some((call) => call.method === 'PUT'); attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  assert.ok(cardA.calls.some((call) => call.method === 'PUT'), 'completion API is in flight');
+
+  // Tab B advances the draft while tab A's API calls are in flight.
+  fillHarvestField(cardB, 'wn-harvest-group-notes', 'Edited by B during A submit');
+  const advanced = JSON.parse(hub.entries.get(key));
+  assert.equal(advanced.revision, 2);
+  assert.equal(advanced.draft.serverSaved, undefined);
+  assert.equal(advanced.draft.overallNotes, 'Edited by B during A submit');
+
+  releaseCompletion();
+  await pending;
+  assert.equal(cardA.exits, 0, 'closure is not attempted after a stale post-save commit');
+  assert.equal(cardA.successes.length, 0, 'no success toast on conflict');
+  assert.equal(cardA.errors.length, 1);
+  assert.match(cardA.errors[0], /Could not save harvest/);
+  assert.equal(harvestFieldValue(cardA, 'wn-harvest-group-notes'), 'Edited by B during A submit');
+  assert.equal(fieldsetDisabled(cardA), false, 'conflict does not lock tab A as saved');
+  assert.equal(text(cardA.find((node) => node.type === 'button' && node.props.type === 'submit')[0]), 'Approve Harvest & End Session');
+  const afterConflict = JSON.parse(hub.entries.get(key));
+  assert.equal(afterConflict.revision, 2, 'newer draft revision is preserved');
+  assert.equal(afterConflict.draft.serverSaved, undefined, 'newer unsaved draft marker is preserved as-is');
+  assert.equal(afterConflict.draft.overallNotes, 'Edited by B during A submit');
+
+  // A retry replays the APIs with the refreshed newer content and then clears.
+  await cardA.submit();
+  const reports = cardA.calls.filter((call) => call.method === 'POST');
+  assert.equal(reports.length, 2);
+  assert.equal(reports.at(-1).body.studentReports[0].notes, 'Edited by B during A submit');
+  assert.equal(cardA.successes.length, 1);
+  assert.equal(cardA.exits, 1);
+  assert.equal(hub.entries.has(key), false, 'draft clears after the retried submit succeeds');
+});
+
+test('a cleared slot during submit locks the tab without success and never resurrects the draft', async () => {
+  const hub = createTabHub();
+  const tabA = hub.createTab();
+  const userId = 'teacher-1';
+  const sessionId = 'session-1';
+  const key = buildHarvestDraftKey({ userId, sessionId });
+  const tombstoneKey = buildHarvestDraftTombstoneKey({ userId, sessionId });
+  let releaseCompletion;
+  const completionWait = new Promise((resolve) => { releaseCompletion = resolve; });
+  const card = await mountHarvest({}, { completionWait }, {}, { storage: tabA.store, window: tabA.window, userId });
+
+  fillHarvestField(card, 'wn-harvest-group-notes', 'Will be cleared elsewhere');
+  assert.equal(JSON.parse(hub.entries.get(key)).revision, 1);
+  const pending = card.submit();
+  for (let attempt = 0; attempt < 100 && !card.calls.some((call) => call.method === 'PUT'); attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  assert.ok(card.calls.some((call) => call.method === 'PUT'), 'completion API is in flight');
+
+  // Another tab completes and clears the slot while this tab is in flight.
+  assert.equal(clearHarvestDraft({ userId, sessionId, storage: tabA.store }), true);
+  assert.equal(hub.entries.has(key), false);
+  assert.equal(JSON.parse(hub.entries.get(tombstoneKey)).revision, 2);
+
+  releaseCompletion();
+  await pending;
+  assert.equal(card.exits, 0, 'closure is not attempted after the slot was cleared elsewhere');
+  assert.equal(card.successes.length, 0, 'no success toast for the conflicting submit');
+  assert.equal(card.errors.length, 1);
+  assert.match(card.errors[0], /Could not save harvest/);
+  assert.equal(hub.entries.has(key), false, 'stale submit never recreates the cleared draft');
+  assert.equal(fieldsetDisabled(card), true, 'card locks from the authoritative cleared state');
+  assert.equal(hasStatusText(card, 'Session harvest saved'), true);
 });

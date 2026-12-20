@@ -205,6 +205,7 @@ const { I18nProvider } = await import(${JSON.stringify(i18nURL)});
 const { ToastProvider } = await import(${JSON.stringify(toastProviderURL)});
 const { default: Drawer } = await import('/src/pages/LiveRoom/ClassroomActionDrawer.jsx');
 const { default: Harvest } = await import('/src/pages/LiveRoom/InRoomHarvestCard.jsx');
+const { resolveActiveChildId, buildGuardianDashboardPath } = await import('/src/pages/LiveRoom/activeChildContext.js');
 const { ClassroomStageCore } = ${stage ? "await import('/src/pages/LiveRoom/LiveRoom.jsx')" : '{}'};
 await Promise.all([import('/src/index.css'), import('/src/App.css'), import('/src/pages/LiveRoom/LiveRoom.css')]);
 const roster = ${JSON.stringify(roster)};
@@ -216,11 +217,21 @@ const h = React.createElement;
 function StageFixture() {
   const [disconnects, setDisconnects] = React.useState(0);
   const [exits, setExits] = React.useState(0);
-  const [activeChildId, setActiveChildId] = React.useState(roster[0].userId);
+  const [selectedSharedChildId, setSelectedSharedChildId] = React.useState('');
+  const [exitRoute, setExitRoute] = React.useState('');
   const isTeacher = ${JSON.stringify(role)} === 'teacher';
   const isGuardian = ${JSON.stringify(role)} === 'guardian';
   const isSharedDevice = ${JSON.stringify(role)} === 'family';
   const sharedChildren = isSharedDevice ? roster.map((student) => ({ id: student.userId, name: student.name })) : [];
+  const asStudentParam = roster[0].userId;
+  const activeChildId = isSharedDevice
+    ? resolveActiveChildId({
+        selectedChildId: selectedSharedChildId,
+        permissions: { sharedChildren, activeStudentId: roster[0].userId },
+        sharedChildren,
+        asStudent: asStudentParam,
+      })
+    : roster[0].userId;
   const room = React.useMemo(() => ({
     name: 'classroom-local-room', state: 'connected', remoteParticipants: new Map(),
     on() { return this; }, off() { return this; },
@@ -234,16 +245,22 @@ function StageFixture() {
       h('output', { 'data-testid': 'stage-disconnects' }, String(disconnects)),
       h('output', { 'data-testid': 'stage-exits' }, String(exits)),
       h('output', { 'data-testid': 'stage-connection' }, room.state),
-      h('output', { 'data-testid': 'stage-active-child' }, activeChildId)),
+      h('output', { 'data-testid': 'stage-active-child' }, activeChildId),
+      h('output', { 'data-testid': 'stage-exit-route' }, exitRoute)),
     h(ClassroomStageCore, {
       room, isHost: isTeacher, isObserver: isGuardian, isChildParticipant: isSharedDevice,
       hasLiveKitMedia: false, currentUserId: isTeacher ? 'local-teacher' : isGuardian ? 'local-guardian' : isSharedDevice ? '' : roster[0].userId,
       asStudentId: isSharedDevice ? activeChildId : '', activeChildId: isSharedDevice ? activeChildId : '',
-      sharedChildren, onSelectActiveChild: setActiveChildId,
+      sharedChildren, onSelectActiveChild: setSelectedSharedChildId,
       participantName: isTeacher ? 'معلم الاختبار' : isGuardian ? 'ولي الأمر' : roster[0].name,
       roomId: 'classroom-local-room', sessionContext, initialServerState: initialState,
       authTokenOverride: 'local-stage-fixture', participants,
       onEndAndEvaluate: async () => setExits((count) => count + 1),
+      onBackToDashboard: isSharedDevice ? () => {
+        const path = buildGuardianDashboardPath({ activeChildId, asStudent: asStudentParam, locale: 'ar' });
+        window.history.pushState({}, '', path);
+        setExitRoute(path);
+      } : undefined,
     }));
 }
 function Fixture() {
@@ -441,6 +458,25 @@ test('shared family device switches the active child without disconnecting the r
   await expect(page.getByTestId('stage-connection')).toHaveText('connected');
   await expect(page.getByTestId('stage-disconnects')).toHaveText('0');
   await expect(page.locator('.wn-harvest-panel')).toHaveCount(0);
+  expect(fixture.errors).toEqual([]);
+  expect(fixture.unexpectedRequests).toEqual([]);
+});
+
+test('shared family device exits with the switched active child context', async ({ page }) => {
+  const fixture = await mountClassroomComponents(page, { stage: true, role: 'family' });
+  const firstChild = page.getByRole('button', { name: /التفاعل باسم طالب الاختبار الأول/ });
+  const secondChild = page.getByRole('button', { name: /التفاعل باسم طالب الاختبار الثاني/ });
+  await expect(firstChild).toHaveAttribute('aria-pressed', 'true');
+  await secondChild.click();
+  await expect(secondChild).toHaveAttribute('aria-pressed', 'true');
+  await expect(firstChild).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.getByTestId('stage-active-child')).toHaveText(roster[1].userId);
+  await page.locator('.wn-crescent-dock .is-leave:visible').click();
+  await expect(page.getByTestId('stage-exit-route')).toHaveText(`/ar/guardian/dashboard?child=${roster[1].userId}`);
+  await expect(page.getByTestId('stage-disconnects')).toHaveText('1');
+  await expect(page.getByTestId('stage-connection')).toHaveText('disconnected');
+  await expect.poll(() => page.evaluate(() => `${location.pathname}${location.search}`))
+    .toBe(`/ar/guardian/dashboard?child=${roster[1].userId}`);
   expect(fixture.errors).toEqual([]);
   expect(fixture.unexpectedRequests).toEqual([]);
 });

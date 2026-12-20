@@ -1311,6 +1311,15 @@ export default {
       stayInRoomBtn: 'مانەوە لە ژوور',
       harvestSavedToast: 'پوختەی وانەکە پاشەکەوت کرا و ڕاپۆرت نێردرا',
     },
+    sharedDevice: {
+      childFallbackName: 'منداڵ',
+      switcherAriaLabel: 'گۆڕینی منداڵی چالاک لە ئامێری هاوبەش',
+      header: 'ئامێری خێزانی هاوبەش · فێرخوازی چالاک:',
+      groupAriaLabel: 'هەڵبژاردنی خوشک و برای چالاک',
+      interactAs: 'کارکردن وەک {name}',
+      interactAsReciting: 'کارکردن وەک {name} — ئێستا دەخوێنێت',
+      recitingNow: 'ئێستا دەخوێنێت',
+    },
   },
   dashboard: {
     greeting: 'بەخێربێیت',

@@ -1311,6 +1311,15 @@ export default {
       stayInRoomBtn: 'Rester dans la salle',
       harvestSavedToast: 'Bilan enregistré et résumé envoyé avec succès',
     },
+    sharedDevice: {
+      childFallbackName: 'Enfant',
+      switcherAriaLabel: 'Changer d’enfant actif sur l’appareil partagé',
+      header: 'Appareil familial partagé · Apprenant actif :',
+      groupAriaLabel: 'Choisir l’enfant actif',
+      interactAs: 'Interagir en tant que {name}',
+      interactAsReciting: 'Interagir en tant que {name} — récite maintenant',
+      recitingNow: 'Récite maintenant',
+    },
   },
   dashboard: {
     greeting: 'Bienvenue',

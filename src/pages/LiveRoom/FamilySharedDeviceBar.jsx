@@ -1,5 +1,7 @@
 import { Mic, Users } from 'lucide-react';
 import { getAvatarEmoji } from '../../utils/childDisplay';
+import { fmtTpl } from '../../components/classroom/classroomQuranContent';
+import { useI18n } from '../../i18n';
 
 function shortChildName(fullName, fallback) {
   const clean = String(fullName || '').trim();
@@ -17,20 +19,31 @@ export default function FamilySharedDeviceBar({
   activeChildId = '',
   activeReciterId = '',
   onSelectChild,
-  isRTL = true,
 }) {
+  const { t } = useI18n();
   if (!Array.isArray(sharedChildren) || sharedChildren.length < 2) {
     return null;
   }
 
   const cleanActiveId = String(activeChildId || '').replace(/^student:/, '').trim();
   const cleanReciterId = String(activeReciterId || '').replace(/^student:/, '').trim();
-  const fallbackName = isRTL ? 'طفل' : 'Child';
+  const sd = t?.live?.sharedDevice || {};
+  const fallbackName = sd.childFallbackName || 'Child';
+  const switcherLabel = sd.switcherAriaLabel || 'Switch active child on shared device';
+  const headerLabel = sd.header || 'Shared family device · Active learner:';
+  const groupLabel = sd.groupAriaLabel || 'Choose active sibling';
+  const recitingLabel = sd.recitingNow || 'Reciting now';
+  const interactAsLabel = (childName, reciting) => fmtTpl(
+    reciting
+      ? (sd.interactAsReciting || 'Interact as {name} — reciting now')
+      : (sd.interactAs || 'Interact as {name}'),
+    { name: childName }
+  );
 
   return (
     <div
       role="region"
-      aria-label={isRTL ? 'التبديل بين الإخوة على الجهاز المشترك' : 'Switch active child on shared device'}
+      aria-label={switcherLabel}
       className="w-full border-b border-[var(--wn-border-mint)] bg-[var(--wn-surface)]/95 backdrop-blur px-3 py-2 flex flex-wrap items-center justify-between gap-2 z-30"
     >
       <div className="flex items-center gap-2 min-w-0 text-xs font-bold text-[var(--wn-heading)]">
@@ -41,13 +54,13 @@ export default function FamilySharedDeviceBar({
           <Users size={15} />
         </span>
         <span className="truncate">
-          {isRTL ? 'جهاز عائلي مشترك · المتفاعل الآن:' : 'Shared family device · Active learner:'}
+          {headerLabel}
         </span>
       </div>
 
       <div
         role="group"
-        aria-label={isRTL ? 'اختيار الطفل المتفاعل' : 'Choose active sibling'}
+        aria-label={groupLabel}
         className="flex flex-wrap items-center gap-2"
       >
         {sharedChildren.map((child) => {
@@ -63,11 +76,7 @@ export default function FamilySharedDeviceBar({
               type="button"
               onClick={() => onSelectChild?.(cid)}
               aria-pressed={isSelected}
-              aria-label={
-                isRTL
-                  ? `التفاعل باسم ${child?.name || label}${isReciting ? ' — عليه الدور الآن' : ''}`
-                  : `Interact as ${child?.name || label}${isReciting ? ' — reciting now' : ''}`
-              }
+              aria-label={interactAsLabel(child?.name || label, isReciting)}
               className={`min-h-[44px] px-3 py-1.5 rounded-xl border text-xs font-bold inline-flex items-center gap-2 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wn-focus)] ${
                 isSelected
                   ? 'bg-[var(--wn-emerald)] text-[var(--wn-text-inverse)] border-[var(--wn-emerald)] shadow-sm'
@@ -94,7 +103,7 @@ export default function FamilySharedDeviceBar({
                   }`}
                 >
                   <Mic size={11} aria-hidden="true" />
-                  <span>{isRTL ? 'عليه الدور الآن' : 'Reciting now'}</span>
+                  <span>{recitingLabel}</span>
                 </span>
               ) : null}
             </button>

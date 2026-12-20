@@ -1326,6 +1326,15 @@ export default {
       stayInRoomBtn: 'البقاء في الغرفة',
       harvestSavedToast: 'تم اعتماد حصاد الحصة وإرسال الملخص والواجب بنجاح',
     },
+    sharedDevice: {
+      childFallbackName: 'طفل',
+      switcherAriaLabel: 'التبديل بين الإخوة على الجهاز المشترك',
+      header: 'جهاز عائلي مشترك · المتفاعل الآن:',
+      groupAriaLabel: 'اختيار الطفل المتفاعل',
+      interactAs: 'التفاعل باسم {name}',
+      interactAsReciting: 'التفاعل باسم {name} — عليه الدور الآن',
+      recitingNow: 'عليه الدور الآن',
+    },
   },
   dashboard: {
     greeting: 'مرحبًا',

@@ -4,9 +4,12 @@ import {
   HARVEST_DRAFT_MAX_AGE_MS,
   HARVEST_DRAFT_SCHEMA_VERSION,
   buildHarvestDraftKey,
+  buildHarvestDraftTombstoneKey,
   clearHarvestDraft,
+  commitHarvestDraft,
   loadHarvestDraft,
   mergeHarvestRows,
+  readHarvestDraftState,
   sanitizeHarvestDraft,
   saveHarvestDraft,
 } from './harvestDraft.js';
@@ -71,6 +74,331 @@ test('draft round-trips by key and clears only its own user/session entry', () =
   assert.equal(clearHarvestDraft(scope), true);
   assert.equal(loadHarvestDraft(scope), null);
   assert.equal(loadHarvestDraft(otherScope).draft.overallNotes, 'Other teacher');
+});
+
+test('saves advance a monotonic revision and updatedAt while legacy entries load as revision 0', () => {
+  const storage = createStorage();
+  const scope = { userId: 'teacher-1', sessionId: 'session-1', storage };
+  const key = buildHarvestDraftKey(scope);
+
+  const legacy = {
+    kind: 'wn_harvest_draft',
+    schemaVersion: 1,
+    userId: 'teacher-1',
+    sessionId: 'session-1',
+    savedAt: Date.now(),
+    draft,
+  };
+  storage.setItem(key, JSON.stringify(legacy));
+  const loadedLegacy = loadHarvestDraft(scope);
+  assert.equal(loadedLegacy.revision, 0, 'legacy round-2 payloads stay readable without a revision');
+  assert.equal(loadedLegacy.updatedAt, legacy.savedAt);
+
+  const first = commitHarvestDraft({ ...scope, draft, expectedRevision: loadedLegacy.revision });
+  assert.equal(first.ok, true);
+  assert.equal(first.revision, 1);
+  const firstRecord = JSON.parse(storage.getItem(key));
+  assert.equal(firstRecord.revision, 1);
+  assert.equal(typeof firstRecord.updatedAt, 'number');
+  assert.ok(firstRecord.updatedAt >= firstRecord.savedAt);
+
+  const second = commitHarvestDraft({
+    ...scope,
+    draft: { ...draft, overallNotes: 'Second edit' },
+    expectedRevision: first.revision,
+  });
+  assert.equal(second.ok, true);
+  assert.equal(second.revision, 2);
+  const secondRecord = JSON.parse(storage.getItem(key));
+  assert.equal(secondRecord.revision, 2);
+  assert.ok(secondRecord.updatedAt >= firstRecord.updatedAt, 'updatedAt never goes backwards');
+  assert.equal(loadHarvestDraft(scope).revision, 2);
+});
+
+test('two store instances cannot overwrite a newer draft from a stale tab and newer-wins after refresh', () => {
+  const backing = createStorage();
+  const tabA = {
+    getItem: (key) => backing.getItem(key),
+    setItem: (key, value) => backing.setItem(key, value),
+    removeItem: (key) => backing.removeItem(key),
+  };
+  const tabB = {
+    getItem: (key) => backing.getItem(key),
+    setItem: (key, value) => backing.setItem(key, value),
+    removeItem: (key) => backing.removeItem(key),
+  };
+  const scopeA = { userId: 'teacher-1', sessionId: 'session-1', storage: tabA };
+  const scopeB = { userId: 'teacher-1', sessionId: 'session-1', storage: tabB };
+  const key = buildHarvestDraftKey(scopeA);
+
+  assert.equal(commitHarvestDraft({ ...scopeA, draft, expectedRevision: 0 }).ok, true);
+  const seenByA = loadHarvestDraft(scopeA);
+  const seenByB = loadHarvestDraft(scopeB);
+  assert.equal(seenByA.revision, 1);
+  assert.equal(seenByB.revision, 1);
+  assert.equal(seenByB.draft.overallNotes, draft.overallNotes);
+
+  const newerByA = commitHarvestDraft({
+    ...scopeA,
+    draft: { ...draft, overallNotes: 'Tab A newer draft' },
+    expectedRevision: seenByA.revision,
+  });
+  assert.equal(newerByA.ok, true);
+  assert.equal(newerByA.revision, 2);
+
+  const staleByB = commitHarvestDraft({
+    ...scopeB,
+    draft: { ...draft, overallNotes: 'Tab B stale overwrite' },
+    expectedRevision: seenByB.revision,
+  });
+  assert.deepEqual(
+    { ok: staleByB.ok, reason: staleByB.reason, status: staleByB.status, revision: staleByB.revision },
+    { ok: false, reason: 'stale', status: 'draft', revision: 2 }
+  );
+  assert.equal(
+    saveHarvestDraft({ ...scopeB, draft: { ...draft, overallNotes: 'Tab B stale overwrite' }, expectedRevision: seenByB.revision }),
+    false
+  );
+
+  const storedAfterStale = loadHarvestDraft(scopeA);
+  assert.equal(storedAfterStale.draft.overallNotes, 'Tab A newer draft', 'stale tab never overwrote the newer draft');
+  assert.equal(storedAfterStale.revision, 2);
+  assert.equal(JSON.parse(backing.getItem(key)).revision, 2);
+
+  const refreshedByB = loadHarvestDraft(scopeB);
+  assert.equal(refreshedByB.draft.overallNotes, 'Tab A newer draft', 'refresh reads the latest stored state');
+  const nextByB = commitHarvestDraft({
+    ...scopeB,
+    draft: { ...draft, overallNotes: 'Tab B after refresh' },
+    expectedRevision: refreshedByB.revision,
+  });
+  assert.equal(nextByB.ok, true);
+  assert.equal(nextByB.revision, 3);
+  assert.equal(loadHarvestDraft(scopeA).draft.overallNotes, 'Tab B after refresh', 'newer commit after refresh wins');
+});
+
+test('a cleared draft leaves a tombstone and cannot be resurrected by a stale or refreshed tab', () => {
+  const backing = createStorage();
+  const tabA = {
+    getItem: (key) => backing.getItem(key),
+    setItem: (key, value) => backing.setItem(key, value),
+    removeItem: (key) => backing.removeItem(key),
+  };
+  const tabB = {
+    getItem: (key) => backing.getItem(key),
+    setItem: (key, value) => backing.setItem(key, value),
+    removeItem: (key) => backing.removeItem(key),
+  };
+  const scopeA = { userId: 'teacher-1', sessionId: 'session-1', storage: tabA };
+  const scopeB = { userId: 'teacher-1', sessionId: 'session-1', storage: tabB };
+  const otherScope = { userId: 'teacher-2', sessionId: 'session-1', storage: tabA };
+  const key = buildHarvestDraftKey(scopeA);
+  const tombstoneKey = buildHarvestDraftTombstoneKey(scopeA);
+  assert.equal(tombstoneKey, `${key}:cleared`);
+  assert.equal(buildHarvestDraftTombstoneKey({ userId: '', sessionId: 'session-1' }), '');
+
+  assert.equal(commitHarvestDraft({ ...scopeA, draft, expectedRevision: 0 }).ok, true);
+  const staleSnapshot = loadHarvestDraft(scopeB);
+  assert.equal(staleSnapshot.revision, 1);
+  assert.equal(saveHarvestDraft({ ...otherScope, draft: { ...draft, overallNotes: 'Other teacher draft' } }), true);
+
+  assert.equal(clearHarvestDraft({ ...scopeA, expectedRevision: staleSnapshot.revision }), true);
+  assert.equal(backing.getItem(key), null, 'the draft entry is removed on clear');
+  const tombstone = JSON.parse(backing.getItem(tombstoneKey));
+  assert.equal(tombstone.revision, 2);
+  assert.equal(tombstone.kind, 'wn_harvest_draft_cleared');
+  assert.equal(loadHarvestDraft(scopeB), null);
+  assert.deepEqual(
+    { status: readHarvestDraftState(scopeB).status, revision: readHarvestDraftState(scopeB).revision },
+    { status: 'cleared', revision: 2 }
+  );
+
+  const staleResurrect = commitHarvestDraft({
+    ...scopeB,
+    draft: { ...draft, overallNotes: 'Late autosave' },
+    expectedRevision: staleSnapshot.revision,
+  });
+  assert.deepEqual(
+    { ok: staleResurrect.ok, reason: staleResurrect.reason, status: staleResurrect.status, revision: staleResurrect.revision },
+    { ok: false, reason: 'cleared', status: 'cleared', revision: 2 }
+  );
+  assert.equal(
+    saveHarvestDraft({ ...scopeB, draft: { ...draft, overallNotes: 'Late autosave' }, expectedRevision: staleSnapshot.revision }),
+    false
+  );
+  assert.equal(backing.getItem(key), null, 'stale tab did not recreate the cleared draft');
+
+  const refreshedResurrect = commitHarvestDraft({
+    ...scopeB,
+    draft: { ...draft, overallNotes: 'Fresh tab baseline' },
+    expectedRevision: readHarvestDraftState(scopeB).revision,
+  });
+  assert.equal(refreshedResurrect.ok, false);
+  assert.equal(refreshedResurrect.reason, 'cleared');
+  assert.equal(saveHarvestDraft({ ...scopeB, draft: { ...draft, overallNotes: 'Legacy unguarded call' } }), false);
+  assert.equal(backing.getItem(key), null, 'no caller can resurrect a tombstoned draft');
+
+  backing.setItem(key, JSON.stringify({
+    kind: 'wn_harvest_draft',
+    schemaVersion: 1,
+    userId: 'teacher-1',
+    sessionId: 'session-1',
+    savedAt: Date.now(),
+    updatedAt: Date.now(),
+    revision: 99,
+    draft,
+  }));
+  assert.equal(loadHarvestDraft(scopeB), null, 'a tampered leftover draft is rejected while a tombstone exists');
+  assert.equal(backing.getItem(key), null, 'leftover draft beside a tombstone is removed');
+
+  assert.equal(loadHarvestDraft(otherScope).draft.overallNotes, 'Other teacher draft', 'other scopes are untouched');
+  assert.equal(saveHarvestDraft({ ...otherScope, draft: { ...draft, overallNotes: 'Still writable' }, expectedRevision: 1 }), true);
+});
+
+test('clear outranks a concurrent newer draft and bumps the tombstone revision', () => {
+  const storage = createStorage();
+  const scope = { userId: 'teacher-1', sessionId: 'session-1', storage };
+  const key = buildHarvestDraftKey(scope);
+  const noTombstone = { userId: 'teacher-2', sessionId: 'session-1', storage };
+
+  assert.equal(commitHarvestDraft({ ...scope, draft, expectedRevision: 0 }).revision, 1);
+  assert.equal(commitHarvestDraft({ ...scope, draft: { ...draft, overallNotes: 'Concurrent newer' }, expectedRevision: 1 }).revision, 2);
+  assert.equal(clearHarvestDraft({ ...scope, expectedRevision: 1 }), true);
+  const cleared = readHarvestDraftState(scope);
+  assert.equal(cleared.status, 'cleared');
+  assert.equal(cleared.revision, 3, 'clear advances past the newest draft revision it observed');
+  assert.equal(loadHarvestDraft(scope), null);
+  assert.equal(storage.getItem(key), null);
+  assert.equal(clearHarvestDraft({ userId: '', sessionId: 'session-1', storage }), false);
+  assert.equal(readHarvestDraftState(noTombstone).status, 'empty');
+});
+
+test('malformed or foreign tombstones are discarded and never block another scope', () => {
+  const storage = createStorage();
+  const scope = { userId: 'teacher-1', sessionId: 'session-1', storage };
+  const tombstoneKey = buildHarvestDraftTombstoneKey(scope);
+  for (const raw of [
+    '{broken',
+    'null',
+    '[]',
+    JSON.stringify({ kind: 'wn_harvest_draft_cleared', schemaVersion: 2, userId: 'teacher-1', sessionId: 'session-1', revision: 1 }),
+    JSON.stringify({ kind: 'wn_harvest_draft_cleared', schemaVersion: 1, userId: 'teacher-2', sessionId: 'session-1', revision: 1 }),
+    JSON.stringify({ kind: 'wn_harvest_draft_cleared', schemaVersion: 1, userId: 'teacher-1', sessionId: 'session-2', revision: 1 }),
+    JSON.stringify({ kind: 'wn_harvest_draft_cleared', schemaVersion: 1, userId: 'teacher-1', sessionId: 'session-1', revision: 0 }),
+  ]) {
+    storage.setItem(tombstoneKey, raw);
+    assert.equal(readHarvestDraftState(scope).status, 'empty', raw);
+    assert.equal(storage.getItem(tombstoneKey), null, 'invalid tombstone removed: ' + raw);
+  }
+  assert.equal(saveHarvestDraft({ ...scope, draft, expectedRevision: 0 }), true);
+});
+
+test('guarded commit requires exact stored revision equality and rejects a lower stored revision after a wipe', () => {
+  const backing = createStorage();
+  const scope = { userId: 'teacher-1', sessionId: 'session-1', storage: backing };
+  const key = buildHarvestDraftKey(scope);
+
+  assert.equal(commitHarvestDraft({ ...scope, draft, expectedRevision: 0 }).revision, 1);
+  assert.equal(
+    commitHarvestDraft({ ...scope, draft: { ...draft, overallNotes: 'Revision 2 cached by stale tab' }, expectedRevision: 1 }).revision,
+    2
+  );
+
+  // Stored revision 2: expecting 0 or 3 must both be rejected (exact equality only).
+  for (const expectedRevision of [0, 1, 3, 99]) {
+    const mismatch = commitHarvestDraft({
+      ...scope,
+      draft: { ...draft, overallNotes: 'Mismatched expected ' + expectedRevision },
+      expectedRevision,
+    });
+    assert.equal(mismatch.ok, false, 'expected ' + expectedRevision);
+    assert.equal(mismatch.reason, 'stale');
+    assert.equal(mismatch.status, 'draft');
+    assert.equal(mismatch.revision, 2);
+    assert.equal(loadHarvestDraft(scope).draft.overallNotes, 'Revision 2 cached by stale tab');
+  }
+
+  // External wipe: a stale tab expecting revision 2 must not recreate the entry.
+  backing.removeItem(key);
+  const afterWipe = commitHarvestDraft({
+    ...scope,
+    draft: { ...draft, overallNotes: 'Stale tab after wipe' },
+    expectedRevision: 2,
+  });
+  assert.deepEqual(
+    { ok: afterWipe.ok, reason: afterWipe.reason, status: afterWipe.status, revision: afterWipe.revision },
+    { ok: false, reason: 'stale', status: 'empty', revision: 0 }
+  );
+  assert.equal(backing.getItem(key), null, 'stale tab does not recreate a wiped draft');
+
+  // Fresh tab legitimately starts a new revision 1.
+  const fresh = commitHarvestDraft({ ...scope, draft: { ...draft, overallNotes: 'Fresh tab revision 1' }, expectedRevision: 0 });
+  assert.equal(fresh.ok, true);
+  assert.equal(fresh.revision, 1);
+
+  // The stale tab cached revision 2, while storage now holds a LOWER revision 1.
+  // It must reject instead of overwriting with revision 3.
+  const lowerStored = commitHarvestDraft({
+    ...scope,
+    draft: { ...draft, overallNotes: 'Stale revision 2 overwrite' },
+    expectedRevision: 2,
+  });
+  assert.deepEqual(
+    { ok: lowerStored.ok, reason: lowerStored.reason, status: lowerStored.status, revision: lowerStored.revision },
+    { ok: false, reason: 'stale', status: 'draft', revision: 1 }
+  );
+  const stored = loadHarvestDraft(scope);
+  assert.equal(stored.revision, 1, 'fresh revision 1 was not replaced by the stale tab');
+  assert.equal(stored.draft.overallNotes, 'Fresh tab revision 1');
+  assert.equal(JSON.parse(backing.getItem(key)).revision, 1);
+
+  // After refreshing/rebase the same tab commits with expected 1 -> revision 2.
+  const rebased = commitHarvestDraft({
+    ...scope,
+    draft: { ...draft, overallNotes: 'Rebased tab revision 2' },
+    expectedRevision: stored.revision,
+  });
+  assert.equal(rebased.ok, true);
+  assert.equal(rebased.revision, 2);
+  assert.equal(loadHarvestDraft(scope).draft.overallNotes, 'Rebased tab revision 2');
+});
+
+test('clear does not remove the draft when writing the tombstone fails and retries cleanly', () => {
+  const backing = createStorage();
+  const scope = { userId: 'teacher-1', sessionId: 'session-1', storage: backing };
+  const key = buildHarvestDraftKey(scope);
+  const tombstoneKey = buildHarvestDraftTombstoneKey(scope);
+  let failTombstone = true;
+  const flakyStorage = {
+    getItem: (itemKey) => backing.getItem(itemKey),
+    setItem(itemKey, value) {
+      if (itemKey === tombstoneKey && failTombstone) throw new Error('tombstone quota exceeded');
+      backing.setItem(itemKey, value);
+    },
+    removeItem: (itemKey) => backing.removeItem(itemKey),
+  };
+
+  assert.equal(saveHarvestDraft({ ...scope, draft, expectedRevision: 0 }), true);
+  const failedClear = clearHarvestDraft({ ...scope, storage: flakyStorage });
+  assert.equal(failedClear, false, 'clear reports failure truthfully');
+  assert.ok(backing.getItem(key), 'draft entry stays when the tombstone write fails');
+  assert.equal(backing.getItem(tombstoneKey), null, 'no false tombstone exists');
+  const retained = readHarvestDraftState({ ...scope, storage: flakyStorage });
+  assert.equal(retained.status, 'draft');
+  assert.equal(retained.revision, 1);
+  assert.equal(retained.draft.overallNotes, draft.overallNotes);
+  assert.equal(
+    commitHarvestDraft({ ...scope, storage: flakyStorage, draft: { ...draft, overallNotes: 'Edited after failed clear' }, expectedRevision: 1 }).revision,
+    2,
+    'slot remains a live guarded draft after the failed clear'
+  );
+
+  failTombstone = false;
+  assert.equal(clearHarvestDraft({ ...scope, storage: flakyStorage, expectedRevision: 2 }), true);
+  assert.equal(backing.getItem(key), null, 'retry removes the draft once the tombstone is durable');
+  const cleared = readHarvestDraftState({ ...scope, storage: flakyStorage });
+  assert.equal(cleared.status, 'cleared');
+  assert.equal(cleared.revision, 3);
 });
 
 test('draft persistence refuses unscoped writes and missing storage', () => {

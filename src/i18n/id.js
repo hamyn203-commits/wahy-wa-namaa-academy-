@@ -1311,6 +1311,15 @@ export default {
       stayInRoomBtn: 'Tetap di kelas',
       harvestSavedToast: 'Ringkasan sesi disimpan dan laporan terkirim',
     },
+    sharedDevice: {
+      childFallbackName: 'Anak',
+      switcherAriaLabel: 'Ganti anak aktif di perangkat bersama',
+      header: 'Perangkat keluarga bersama · Pelajar aktif:',
+      groupAriaLabel: 'Pilih saudara aktif',
+      interactAs: 'Berinteraksi sebagai {name}',
+      interactAsReciting: 'Berinteraksi sebagai {name} — sedang membaca',
+      recitingNow: 'Sedang membaca',
+    },
   },
   dashboard: {
     greeting: 'Halo',

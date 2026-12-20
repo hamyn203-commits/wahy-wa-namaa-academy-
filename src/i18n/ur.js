@@ -1311,6 +1311,15 @@ export default {
       stayInRoomBtn: 'کمرے میں رہیں',
       harvestSavedToast: 'کلاس کا خلاصہ اور ہوم ورک کامیابی سے بھیج دیا گیا',
     },
+    sharedDevice: {
+      childFallbackName: 'بچہ',
+      switcherAriaLabel: 'مشترکہ ڈیوائس پر فعال بچہ تبدیل کریں',
+      header: 'مشترکہ عائلی ڈیوائس · اس وقت فعال طالب علم:',
+      groupAriaLabel: 'فعال بہن بھائی کا انتخاب کریں',
+      interactAs: '{name} کے طور پر تعامل کریں',
+      interactAsReciting: '{name} کے طور پر تعامل کریں — ابھی تلاوت کر رہے ہیں',
+      recitingNow: 'ابھی تلاوت کر رہے ہیں',
+    },
   },
   dashboard: {
     greeting: 'خوش آمدید',

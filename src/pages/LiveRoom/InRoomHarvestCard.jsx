@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useRef } from 'react';
+import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { Award, CheckCircle2, PhoneOff, Sparkles, Star, X } from 'lucide-react';
 import api from '../../lib/api';
 import { useI18n } from '../../i18n';
@@ -7,10 +7,11 @@ import { fmtTpl } from '../../components/classroom/classroomQuranContent';
 import useModalFocusTrap from '../../components/classroom/useModalFocusTrap';
 import {
   buildHarvestDraftKey,
+  buildHarvestDraftTombstoneKey,
   clearHarvestDraft,
-  loadHarvestDraft,
+  commitHarvestDraft,
   mergeHarvestRows,
-  saveHarvestDraft,
+  readHarvestDraftState,
 } from './harvestDraft.js';
 
 function suggestScoreFromMistakes(mistakesCount) {
@@ -61,6 +62,10 @@ export default function InRoomHarvestCard({
   const draftSessionRef = useRef(null);
   const saveProgressRef = useRef({});
   const draftBaselineRef = useRef(null);
+  const draftRevisionRef = useRef(0);
+  const studentRowsRef = useRef([]);
+  const harvestSavedRef = useRef(false);
+  const refreshFromStorageRef = useRef(null);
   const handleClose = () => {
     if (!saveProgressRef.current.busy) onClose?.();
   };
@@ -125,10 +130,15 @@ export default function InRoomHarvestCard({
   const [submitting, setSubmitting] = useState(false);
   const [completionConfirmed, setCompletionConfirmed] = useState(false);
   const [harvestSaved, setHarvestSaved] = useState(false);
+  const [clearPending, setClearPending] = useState(false);
   const [saveError, setSaveError] = useState('');
   const [hydratedDraftKey, setHydratedDraftKey] = useState('');
   const draftKey = useMemo(
     () => buildHarvestDraftKey({ userId, sessionId }),
+    [userId, sessionId]
+  );
+  const draftTombstoneKey = useMemo(
+    () => buildHarvestDraftTombstoneKey({ userId, sessionId }),
     [userId, sessionId]
   );
 
@@ -170,8 +180,11 @@ export default function InRoomHarvestCard({
     }
 
     if (isNewSession) {
-      const savedDraft = loadHarvestDraft({ userId, sessionId })?.draft || null;
-      const savedOnServer = savedDraft?.serverSaved === true;
+      const storedState = readHarvestDraftState({ userId, sessionId });
+      const savedDraft = storedState.status === 'draft' ? storedState.draft : null;
+      const clearedByAnotherTab = storedState.status === 'cleared';
+      const savedOnServer = savedDraft?.serverSaved === true || clearedByAnotherTab;
+      draftRevisionRef.current = storedState.revision || 0;
       draftSessionRef.current = scopeKey;
       saveProgressRef.current = {
         completed: savedOnServer,
@@ -182,6 +195,7 @@ export default function InRoomHarvestCard({
       draftBaselineRef.current = null;
       setCompletionConfirmed(false);
       setHarvestSaved(savedOnServer);
+      setClearPending(false);
       setSaveError('');
       setSubmitting(false);
 
@@ -261,17 +275,164 @@ export default function InRoomHarvestCard({
   );
 
   useEffect(() => {
-    if (!isOpen || !draftKey || hydratedDraftKey !== draftKey || harvestSaved) return;
+    studentRowsRef.current = studentRows;
+    harvestSavedRef.current = harvestSaved;
+  }, [studentRows, harvestSaved]);
+
+  const applyStoredDraft = useCallback((adoptedInput, revision, { savedOnServer = false } = {}) => {
+    const adopted = adoptedInput || {};
+    const currentRows = Array.isArray(studentRowsRef.current) ? studentRowsRef.current : [];
+    const mergedRows = Array.isArray(adopted.studentRows)
+      ? mergeHarvestRows(adopted.studentRows, currentRows)
+      : currentRows;
+    const nextPayload = {
+      memorization: adopted.memorization ?? suggestScoreFromMistakes(memMistakes),
+      tajweed: adopted.tajweed ?? suggestScoreFromMistakes(tajMistakes),
+      surahRecited: adopted.surahRecited ?? '',
+      fromAyah: adopted.fromAyah ?? '',
+      toAyah: adopted.toAyah ?? '',
+      nextHomework: adopted.nextHomework ?? '',
+      overallNotes: adopted.overallNotes ?? '',
+      recommendedLevel: adopted.recommendedLevel ?? 'beginner',
+      recommendedTrack: adopted.recommendedTrack ?? (roomProfile?.track || 'memorization'),
+      studentRows: mergedRows,
+    };
+    draftRevisionRef.current = revision;
+    draftBaselineRef.current = JSON.stringify(nextPayload);
+    setMemorization(nextPayload.memorization);
+    setTajweed(nextPayload.tajweed);
+    setSurahRecited(nextPayload.surahRecited);
+    setFromAyah(nextPayload.fromAyah);
+    setToAyah(nextPayload.toAyah);
+    setNextHomework(nextPayload.nextHomework);
+    setOverallNotes(nextPayload.overallNotes);
+    setRecommendedLevel(nextPayload.recommendedLevel);
+    setRecommendedTrack(nextPayload.recommendedTrack);
+    setStudentRows(mergedRows);
+
+    const progress = saveProgressRef.current;
+    if (savedOnServer) {
+      // Same closure-only state as a reload of a serverSaved draft: fields are
+      // locked and submit skips attendance/completion/report APIs.
+      harvestSavedRef.current = true;
+      if (progress) {
+        progress.completed = true;
+        progress.reportsSaved = true;
+        progress.harvestSaved = true;
+        progress.attendedStudentIds = undefined;
+        if (!progress.busy) setSubmitting(false);
+      }
+      setHarvestSaved(true);
+      setClearPending(false);
+      setSaveError('');
+    } else if (harvestSavedRef.current) {
+      // Rebasing from a reset/rewound storage slot back to an editable draft.
+      harvestSavedRef.current = false;
+      if (progress) {
+        progress.completed = false;
+        progress.reportsSaved = false;
+        progress.harvestSaved = false;
+        progress.attendedStudentIds = undefined;
+      }
+      setHarvestSaved(false);
+      setCompletionConfirmed(false);
+      setSaveError('');
+      if (progress && !progress.busy) setSubmitting(false);
+    }
+  }, [memMistakes, tajMistakes, roomProfile?.track]);
+
+  const refreshDraftFromStorage = useCallback(() => {
+    if (!draftKey) return;
+    const state = readHarvestDraftState({ userId, sessionId });
+    const knownRevision = draftRevisionRef.current || 0;
+
+    if (state.status === 'draft') {
+      const storedRevision = state.revision || 0;
+      const savedOnServer = state.draft?.serverSaved === true;
+      // A differing revision (higher OR lower, e.g. storage was wiped/reset and
+      // a fresh tab started rev 1) is authoritative for this slot. A newer
+      // serverSaved draft must lock as saved instead of becoming editable.
+      if (storedRevision !== knownRevision || (savedOnServer && !harvestSavedRef.current)) {
+        applyStoredDraft(state.draft || {}, storedRevision, { savedOnServer });
+      }
+      return;
+    }
+
+    if (state.status === 'cleared') {
+      const clearedRevision = state.revision || 0;
+      if (clearedRevision !== knownRevision || !harvestSavedRef.current) {
+        draftRevisionRef.current = clearedRevision;
+        harvestSavedRef.current = true;
+        const progress = saveProgressRef.current;
+        if (progress) {
+          progress.completed = true;
+          progress.reportsSaved = true;
+          progress.harvestSaved = true;
+          progress.clearPending = false;
+          if (!progress.busy) setSubmitting(false);
+        }
+        setHarvestSaved(true);
+        setClearPending(false);
+        setSaveError('');
+      }
+      return;
+    }
+
+    if (knownRevision !== 0) {
+      draftRevisionRef.current = 0;
+      draftBaselineRef.current = JSON.stringify(draftPayload);
+    }
+  }, [draftKey, userId, sessionId, draftPayload, applyStoredDraft]);
+
+  useEffect(() => {
+    refreshFromStorageRef.current = refreshDraftFromStorage;
+  }, [refreshDraftFromStorage]);
+
+  useEffect(() => {
+    if (!draftKey || typeof window === 'undefined' || typeof window.addEventListener !== 'function') {
+      return undefined;
+    }
+    const handleStorage = (event) => {
+      if (!event) return;
+      if (
+        event.key !== null &&
+        event.key !== undefined &&
+        event.key !== draftKey &&
+        event.key !== draftTombstoneKey
+      ) {
+        return;
+      }
+      refreshFromStorageRef.current?.();
+    };
+    window.addEventListener('storage', handleStorage);
+    return () => {
+      if (typeof window.removeEventListener === 'function') {
+        window.removeEventListener('storage', handleStorage);
+      }
+    };
+  }, [draftKey, draftTombstoneKey]);
+
+  useEffect(() => {
+    if (!isOpen || !draftKey || hydratedDraftKey !== draftKey || harvestSaved || clearPending) return;
     const serialized = JSON.stringify(draftPayload);
     if (draftBaselineRef.current === null) {
       draftBaselineRef.current = serialized;
       return;
     }
     if (serialized === draftBaselineRef.current) return;
-    if (saveHarvestDraft({ userId, sessionId, draft: draftPayload })) {
+    const result = commitHarvestDraft({
+      userId,
+      sessionId,
+      draft: draftPayload,
+      expectedRevision: draftRevisionRef.current || 0,
+    });
+    if (result.ok) {
+      draftRevisionRef.current = result.revision;
       draftBaselineRef.current = serialized;
+    } else if (result.reason === 'stale' || result.reason === 'cleared') {
+      refreshFromStorageRef.current?.();
     }
-  }, [isOpen, draftKey, hydratedDraftKey, harvestSaved, userId, sessionId, draftPayload]);
+  }, [isOpen, draftKey, hydratedDraftKey, harvestSaved, clearPending, userId, sessionId, draftPayload]);
 
   if (!isOpen) return null;
 
@@ -288,8 +449,33 @@ export default function InRoomHarvestCard({
     progress.busy = true;
     setSubmitting(true);
     setSaveError('');
+    const submitRevision = draftRevisionRef.current || 0;
     let whatsappDeliveryWarning = false;
     try {
+      // Room closure already succeeded but the tombstone could not be
+      // persisted earlier: retry only the clear, never the APIs or closure.
+      if (progress.clearPending) {
+        if (draftKey) {
+          if (!clearHarvestDraft({ userId, sessionId })) {
+            const message = wf.harvestSaveFailed || 'Could not save harvest right now. Please retry';
+            setSaveError(message);
+            toast.error(message);
+            return;
+          }
+          const clearedState = readHarvestDraftState({ userId, sessionId });
+          draftRevisionRef.current = clearedState.revision || draftRevisionRef.current;
+        }
+        progress.clearPending = false;
+        progress.harvestSaved = true;
+        if (saveProgressRef.current === progress) {
+          setHarvestSaved(true);
+          setClearPending(false);
+        }
+        setSaveError('');
+        toast.success(wf.harvestSavedOnlyToast || 'Session harvest saved');
+        return;
+      }
+
       if (isMultiStudentMode && !progress.harvestSaved) {
         let attendanceLocked = false;
         if ((isGroupSession || isFamilySession) && !studentRows.length) {
@@ -436,19 +622,40 @@ export default function InRoomHarvestCard({
       }
 
       if (draftKey) {
-        saveHarvestDraft({
+        const acknowledged = commitHarvestDraft({
           userId,
           sessionId,
           draft: { ...draftPayload, serverSaved: true },
+          expectedRevision: submitRevision,
         });
+        if (acknowledged.ok) {
+          draftRevisionRef.current = acknowledged.revision;
+        } else if (acknowledged.reason === 'stale' || acknowledged.reason === 'cleared') {
+          // Another tab advanced the draft (or cleared it) while our API calls
+          // were in flight. Never mark this tab saved or overwrite the newer
+          // content; refresh to the authoritative slot and surface the conflict.
+          if (acknowledged.reason === 'stale') {
+            progress.completed = false;
+            progress.reportsSaved = false;
+            progress.attendedStudentIds = undefined;
+            progress.harvestSaved = false;
+            harvestSavedRef.current = false;
+            setHarvestSaved(false);
+            setCompletionConfirmed(false);
+          }
+          if (saveProgressRef.current === progress) {
+            refreshFromStorageRef.current?.();
+            const message = wf.harvestSaveFailed || 'Could not save harvest right now. Please retry';
+            setSaveError(message);
+            toast.error(message);
+          }
+          return;
+        }
       }
       if (saveProgressRef.current !== progress) return;
       progress.harvestSaved = true;
       setHarvestSaved(true);
       const ended = await onCompletedInRoom?.();
-      if (ended !== false && draftKey) {
-        clearHarvestDraft({ userId, sessionId });
-      }
       if (saveProgressRef.current !== progress) return;
       if (ended === false) {
         const roomEndMessage = wf.harvestRoomEndFailed || 'Harvest saved, but the room could not be ended. Retry ending the room; you are still connected.';
@@ -459,6 +666,23 @@ export default function InRoomHarvestCard({
         toast.error(message);
         return;
       }
+      if (draftKey) {
+        if (!clearHarvestDraft({ userId, sessionId })) {
+          // Room closed but draft cleanup failed. Keep the serverSaved draft
+          // and dirty-clear state so the next submit retries only the clear.
+          progress.clearPending = true;
+          setClearPending(true);
+          const message = wf.harvestSaveFailed || 'Could not save harvest right now. Please retry';
+          setSaveError(message);
+          toast.error(message);
+          return;
+        }
+        progress.clearPending = false;
+        setClearPending(false);
+        const clearedState = readHarvestDraftState({ userId, sessionId });
+        draftRevisionRef.current = clearedState.revision || draftRevisionRef.current;
+      }
+      if (saveProgressRef.current !== progress) return;
       if (whatsappDeliveryWarning) {
         const message = wf.harvestWhatsAppDeliveryWarning || 'WhatsApp delivery could not be confirmed. Check its status before sending again.';
         setSaveError(message);
@@ -543,7 +767,7 @@ export default function InRoomHarvestCard({
         </div>
 
         <div className="wn-compass-body">
-          <fieldset className="contents" disabled={submitting || harvestSaved}>
+          <fieldset className="contents" disabled={submitting || harvestSaved || clearPending}>
           {/* A. TRIAL ASSESSMENT MODE */}
           {isTrialMode && (
             <>
@@ -785,7 +1009,7 @@ export default function InRoomHarvestCard({
 
           </fieldset>
 
-          {harvestSaved && (
+          {harvestSaved && !clearPending && (
             <p role="status" className="wn-compass-sub">
               {wf.harvestSavedOnlyToast || 'Session harvest saved'}
             </p>

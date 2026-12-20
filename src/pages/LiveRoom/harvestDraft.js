@@ -1,5 +1,6 @@
 export const HARVEST_DRAFT_SCHEMA_VERSION = 1;
 export const HARVEST_DRAFT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+export const HARVEST_DRAFT_TOMBSTONE_KIND = 'wn_harvest_draft_cleared';
 
 const HARVEST_DRAFT_KIND = 'wn_harvest_draft';
 const MAX_STUDENT_ROWS = 200;
@@ -127,20 +128,22 @@ export function buildHarvestDraftKey({ userId = '', sessionId = '', schemaVersio
   return `wn_harvest_draft:v${version}:${encodeURIComponent(cleanUser)}:${encodeURIComponent(cleanSession)}`;
 }
 
-export function loadHarvestDraft({ userId = '', sessionId = '', storage, now, maxAgeMs } = {}) {
-  const key = buildHarvestDraftKey({ userId, sessionId });
-  if (!key) return null;
-  const store = resolveStorage(storage);
-  if (!store) return null;
+export function buildHarvestDraftTombstoneKey({ userId = '', sessionId = '', schemaVersion = HARVEST_DRAFT_SCHEMA_VERSION } = {}) {
+  const draftKey = buildHarvestDraftKey({ userId, sessionId, schemaVersion });
+  return draftKey ? `${draftKey}:cleared` : '';
+}
 
-  let raw;
-  try {
-    raw = store.getItem(key);
-  } catch {
-    return null;
-  }
-  if (!raw) return null;
+function readRevision(value) {
+  const numeric = Number(value);
+  return Number.isInteger(numeric) && numeric > 0 ? numeric : 0;
+}
 
+function readUpdatedAt(value, fallback) {
+  const numeric = Number(value);
+  return Number.isFinite(numeric) && numeric > 0 ? numeric : fallback;
+}
+
+function parseDraftEntry(raw, { store, key, cleanUser, cleanSession, now, maxAgeMs }) {
   let parsed;
   try {
     parsed = JSON.parse(raw);
@@ -149,8 +152,6 @@ export function loadHarvestDraft({ userId = '', sessionId = '', storage, now, ma
     return null;
   }
 
-  const cleanUser = normalizeId(userId);
-  const cleanSession = normalizeId(sessionId);
   if (
     !parsed ||
     typeof parsed !== 'object' ||
@@ -185,45 +186,271 @@ export function loadHarvestDraft({ userId = '', sessionId = '', storage, now, ma
     return null;
   }
 
-  return { draft, savedAt };
+  return {
+    draft,
+    savedAt,
+    revision: readRevision(parsed.revision),
+    updatedAt: readUpdatedAt(parsed.updatedAt, savedAt),
+  };
 }
 
-export function saveHarvestDraft({ userId = '', sessionId = '', draft, storage } = {}) {
-  const key = buildHarvestDraftKey({ userId, sessionId });
-  if (!key) return false;
-  const cleanDraft = sanitizeHarvestDraft(draft);
-  if (!cleanDraft) return false;
-  const store = resolveStorage(storage);
-  if (!store) return false;
+function parseTombstoneEntry(raw, { store, key, cleanUser, cleanSession }) {
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    removeKey(store, key);
+    return null;
+  }
+  if (
+    !parsed ||
+    typeof parsed !== 'object' ||
+    Array.isArray(parsed) ||
+    parsed.kind !== HARVEST_DRAFT_TOMBSTONE_KIND ||
+    parsed.schemaVersion !== HARVEST_DRAFT_SCHEMA_VERSION ||
+    normalizeId(parsed.userId) !== cleanUser ||
+    normalizeId(parsed.sessionId) !== cleanSession
+  ) {
+    removeKey(store, key);
+    return null;
+  }
+  const revision = readRevision(parsed.revision);
+  if (!revision) {
+    removeKey(store, key);
+    return null;
+  }
+  const clearedAt = readUpdatedAt(parsed.clearedAt ?? parsed.updatedAt, Date.now());
+  return { revision, clearedAt, updatedAt: clearedAt };
+}
 
+/**
+ * Re-read storage before every read/write so tabs see each other's latest
+ * revision and tombstones. Legacy round-2 entries without a revision are
+ * treated as revision 0 and remain readable.
+ */
+function inspectDraftState({ userId = '', sessionId = '', storage, now, maxAgeMs } = {}) {
+  const key = buildHarvestDraftKey({ userId, sessionId });
+  const tombstoneKey = buildHarvestDraftTombstoneKey({ userId, sessionId });
+  const empty = {
+    key,
+    tombstoneKey,
+    store: null,
+    draft: null,
+    tombstone: null,
+    status: 'empty',
+    revision: 0,
+    updatedAt: 0,
+  };
+  if (!key || !tombstoneKey) return empty;
+  const store = resolveStorage(storage);
+  if (!store) return empty;
+  const cleanUser = normalizeId(userId);
+  const cleanSession = normalizeId(sessionId);
+
+  let rawTombstone = null;
+  try {
+    rawTombstone = store.getItem(tombstoneKey);
+  } catch {
+    // Treat unreadable storage as empty; callers fail closed on writes.
+  }
+  const tombstone = rawTombstone
+    ? parseTombstoneEntry(rawTombstone, { store, key: tombstoneKey, cleanUser, cleanSession })
+    : null;
+
+  let rawDraft = null;
+  try {
+    rawDraft = store.getItem(key);
+  } catch {
+    // Treat unreadable storage as empty; callers fail closed on writes.
+  }
+  let draft = rawDraft
+    ? parseDraftEntry(rawDraft, { store, key, cleanUser, cleanSession, now, maxAgeMs })
+    : null;
+
+  // A clear tombstone is permanent for this user/session scope: once a harvest
+  // is confirmed and cleared, no tab may resurrect it. Any draft left behind by
+  // a crash, an older tab, or manual storage tampering is discarded.
+  if (tombstone) {
+    if (draft || rawDraft) removeKey(store, key);
+    draft = null;
+  }
+
+  if (draft) {
+    return {
+      key,
+      tombstoneKey,
+      store,
+      draft,
+      tombstone,
+      status: 'draft',
+      revision: draft.revision,
+      updatedAt: draft.updatedAt,
+    };
+  }
+  if (tombstone) {
+    return {
+      key,
+      tombstoneKey,
+      store,
+      draft: null,
+      tombstone,
+      status: 'cleared',
+      revision: tombstone.revision,
+      updatedAt: tombstone.updatedAt,
+    };
+  }
+  return { ...empty, store };
+}
+
+export function loadHarvestDraft(options = {}) {
+  const state = inspectDraftState(options);
+  if (state.status !== 'draft') return null;
+  const { draft, savedAt, revision, updatedAt } = state.draft;
+  return { draft, savedAt, revision, updatedAt };
+}
+
+/**
+ * Snapshot of the shared draft slot for cross-tab sync. `status` is one of
+ * 'draft' (restorable edits), 'cleared' (confirmed completion tombstone), or
+ * 'empty'. `revision` is monotonic for the user/session scope.
+ */
+export function readHarvestDraftState(options = {}) {
+  const state = inspectDraftState(options);
+  if (state.status === 'draft') {
+    return {
+      status: 'draft',
+      draft: state.draft.draft,
+      savedAt: state.draft.savedAt,
+      revision: state.draft.revision,
+      updatedAt: state.draft.updatedAt,
+      clearedAt: null,
+    };
+  }
+  if (state.status === 'cleared') {
+    return {
+      status: 'cleared',
+      draft: null,
+      savedAt: null,
+      revision: state.tombstone.revision,
+      updatedAt: state.tombstone.updatedAt,
+      clearedAt: state.tombstone.clearedAt,
+    };
+  }
+  return { status: 'empty', draft: null, savedAt: null, revision: 0, updatedAt: 0, clearedAt: null };
+}
+
+/**
+ * Guarded write. When `expectedRevision` is provided, the write only succeeds
+ * if storage still holds that exact latest state: an older tab cannot overwrite
+ * a newer draft or resurrect a cleared one. Re-reading happens synchronously
+ * immediately before setItem. Omitting expectedRevision keeps the legacy
+ * round-2 write semantics for live drafts while still advancing the monotonic
+ * revision; a tombstoned (cleared) scope always rejects new drafts.
+ */
+export function commitHarvestDraft({
+  userId = '',
+  sessionId = '',
+  draft,
+  storage,
+  expectedRevision,
+  now,
+} = {}) {
+  const key = buildHarvestDraftKey({ userId, sessionId });
+  const tombstoneKey = buildHarvestDraftTombstoneKey({ userId, sessionId });
+  if (!key || !tombstoneKey) return { ok: false, reason: 'invalid-scope', status: 'empty', revision: 0 };
+  const cleanDraft = sanitizeHarvestDraft(draft);
+  if (!cleanDraft) return { ok: false, reason: 'empty-draft', status: 'empty', revision: 0 };
+  const store = resolveStorage(storage);
+  if (!store) return { ok: false, reason: 'no-storage', status: 'empty', revision: 0 };
+
+  const state = inspectDraftState({ userId, sessionId, storage: store, now });
+  const currentRevision = state.revision;
+  const guarded = expectedRevision !== undefined && expectedRevision !== null;
+  const expected = guarded ? readRevision(expectedRevision) : 0;
+  if (state.tombstone) {
+    return { ok: false, reason: 'cleared', status: 'cleared', revision: currentRevision, updatedAt: state.updatedAt };
+  }
+  if (guarded) {
+    const draftRevision = state.draft?.revision ?? 0;
+    // Guarded writes require exact equality with the currently stored
+    // revision (0 only when no draft exists). A lower stored revision means
+    // storage was wiped/reset and another tab started a fresh draft; the stale
+    // tab must rebase instead of overwriting that fresh draft.
+    if (draftRevision !== expected) {
+      if (state.draft) {
+        return { ok: false, reason: 'stale', status: 'draft', revision: draftRevision, updatedAt: state.updatedAt };
+      }
+      return { ok: false, reason: 'stale', status: 'empty', revision: 0, updatedAt: 0 };
+    }
+  }
+
+  const nowMs = Number.isFinite(Number(now)) ? Number(now) : Date.now();
+  const updatedAt = Math.max(nowMs, state.updatedAt || 0);
+  const revision = Math.max(currentRevision, expected) + 1;
   const payload = {
     kind: HARVEST_DRAFT_KIND,
     schemaVersion: HARVEST_DRAFT_SCHEMA_VERSION,
     userId: normalizeId(userId),
     sessionId: normalizeId(sessionId),
-    savedAt: Date.now(),
+    savedAt: nowMs,
+    updatedAt,
+    revision,
     draft: cleanDraft,
   };
   try {
     store.setItem(key, JSON.stringify(payload));
-    return true;
+    return { ok: true, reason: '', status: 'draft', revision, updatedAt, savedAt: nowMs };
   } catch {
     // Ignore quota and private-mode storage errors.
-    return false;
+    return { ok: false, reason: 'write-failed', status: state.status, revision: currentRevision, updatedAt: state.updatedAt };
   }
 }
 
-export function clearHarvestDraft({ userId = '', sessionId = '', storage } = {}) {
+export function saveHarvestDraft(options = {}) {
+  return commitHarvestDraft(options).ok;
+}
+
+export function clearHarvestDraft({
+  userId = '',
+  sessionId = '',
+  storage,
+  expectedRevision,
+  now,
+} = {}) {
   const key = buildHarvestDraftKey({ userId, sessionId });
-  if (!key) return false;
+  const tombstoneKey = buildHarvestDraftTombstoneKey({ userId, sessionId });
+  if (!key || !tombstoneKey) return false;
   const store = resolveStorage(storage);
   if (!store) return false;
+
+  const state = inspectDraftState({ userId, sessionId, storage: store, now });
+  const expected = readRevision(expectedRevision);
+  const revision = Math.max(state.revision, expected) + 1;
+  const nowMs = Number.isFinite(Number(now)) ? Number(now) : Date.now();
+  const clearedAt = Math.max(nowMs, state.updatedAt || 0);
+  const tombstone = {
+    kind: HARVEST_DRAFT_TOMBSTONE_KIND,
+    schemaVersion: HARVEST_DRAFT_SCHEMA_VERSION,
+    userId: normalizeId(userId),
+    sessionId: normalizeId(sessionId),
+    revision,
+    clearedAt,
+    updatedAt: clearedAt,
+  };
+
+  try {
+    store.setItem(tombstoneKey, JSON.stringify(tombstone));
+  } catch {
+    // Without a durable tombstone the draft must stay in place: removing it
+    // would let stale tabs resurrect it and would hide the failed clear.
+    return false;
+  }
   try {
     store.removeItem(key);
-    return true;
   } catch {
     return false;
   }
+  return true;
 }
 
 /**

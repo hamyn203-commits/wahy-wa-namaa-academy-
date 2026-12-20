@@ -1326,6 +1326,15 @@ export default {
       stayInRoomBtn: 'Stay in room',
       harvestSavedToast: 'Session harvest saved and summary sent successfully',
     },
+    sharedDevice: {
+      childFallbackName: 'Child',
+      switcherAriaLabel: 'Switch active child on shared device',
+      header: 'Shared family device · Active learner:',
+      groupAriaLabel: 'Choose active sibling',
+      interactAs: 'Interact as {name}',
+      interactAsReciting: 'Interact as {name} — reciting now',
+      recitingNow: 'Reciting now',
+    },
   },
   dashboard: {
     greeting: 'Welcome',

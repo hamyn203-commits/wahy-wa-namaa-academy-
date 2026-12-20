@@ -49,6 +49,11 @@ import {
   normalizeClassroomActionError,
 } from '../../components/classroom/classroomActionError';
 import FamilySharedDeviceBar from './FamilySharedDeviceBar';
+import {
+  buildGuardianDashboardPath,
+  resolveActiveChildId,
+  selectExitChildId,
+} from './activeChildContext.js';
 import ClassroomWorkflowBar from './ClassroomWorkflowBar';
 import ClassroomActionDrawer from './ClassroomActionDrawer';
 import {
@@ -308,7 +313,7 @@ export function ClassroomStageCore({
     runHostMutationRef.current = runHostMutation;
   }, [runHostMutation]);
 
-  const resolvedAsStudentId = String(asStudentId || activeChildId || asStudent || '').trim();
+  const resolvedAsStudentId = String(activeChildId || asStudentId || asStudent || '').trim();
   const cleanUserId = useMemo(
     () => String(currentUserId || resolvedAsStudentId || '').replace(/^student:/, ''),
     [currentUserId, resolvedAsStudentId]
@@ -1423,7 +1428,6 @@ export function ClassroomStageCore({
           activeChildId={activeChildId || cleanUserId}
           activeReciterId={activeReciterId}
           onSelectChild={onSelectActiveChild}
-          isRTL={isRTL}
         />
       )}
 
@@ -2246,15 +2250,15 @@ export default function LiveRoom() {
     return sharedIdsFromUrl;
   }, [sharedChildren, sharedIdsFromUrl]);
 
-  const activeChildId = useMemo(() => {
-    if (sharedChildren.length >= 2) {
-      if (selectedSharedChildId && sharedChildren.some((c) => String(c.id) === String(selectedSharedChildId))) {
-        return String(selectedSharedChildId);
-      }
-      return String(serverPermissions?.activeStudentId || sharedChildren[0]?.id || asStudent || '');
-    }
-    return String(serverPermissions?.studentId || asStudent || '');
-  }, [sharedChildren, selectedSharedChildId, serverPermissions, asStudent]);
+  const activeChildId = useMemo(
+    () => resolveActiveChildId({
+      selectedChildId: selectedSharedChildId,
+      permissions: serverPermissions,
+      sharedChildren,
+      asStudent,
+    }),
+    [sharedChildren, selectedSharedChildId, serverPermissions, asStudent]
+  );
 
   const activeSharedChild = useMemo(
     () => sharedChildren.find((c) => String(c.id) === String(activeChildId)) || null,
@@ -2295,7 +2299,7 @@ export default function LiveRoom() {
     (ctx) => {
       if (isChildParticipant) {
         navigate(
-          localizedPath(`/guardian/dashboard?child=${encodeURIComponent(asStudent)}`, locale),
+          buildGuardianDashboardPath({ activeChildId, asStudent, locale }),
           { replace: true }
         );
         return;
@@ -2321,7 +2325,7 @@ export default function LiveRoom() {
       }
       navigate(dashboardPathForRole(role, locale), { replace: true });
     },
-    [sessionContext, role, navigate, locale, isChildParticipant, isManagedKid, asStudent]
+    [sessionContext, role, navigate, locale, isChildParticipant, isManagedKid, activeChildId, asStudent]
   );
 
   const handleRemoteSessionEnded = useCallback(
@@ -2360,7 +2364,7 @@ export default function LiveRoom() {
       if (isChildParticipant) {
         toast.success(t.live.room.sessionEndedBanner);
         navigate(
-          localizedPath(`/guardian/dashboard?child=${encodeURIComponent(asStudent)}`, locale),
+          buildGuardianDashboardPath({ activeChildId, asStudent, locale }),
           { replace: true }
         );
         return;
@@ -2381,7 +2385,7 @@ export default function LiveRoom() {
       }
       setEndedForLearnerContext(mergedCtx);
     },
-    [sessionContext, isTrainingRoom, isObserver, toast, t, navigate, role, locale, isChildParticipant, isManagedKid, isRTL, asStudent]
+    [sessionContext, isTrainingRoom, isObserver, toast, t, navigate, role, locale, isChildParticipant, isManagedKid, isRTL, activeChildId, asStudent]
   );
 
   useEffect(() => {
@@ -2462,10 +2466,17 @@ export default function LiveRoom() {
           if (fallbackState.sessionContext) setSessionContext(fallbackState.sessionContext);
           if (fallbackState.classroomState) setInitialClassroomState(fallbackState.classroomState);
           if (fallbackState.sessionEnded || fallbackState.classroomState?.controls?.sessionEnded) {
-            if (fallbackState.permissions?.isChildParticipant && asStudent) {
+            const fallbackChildId = resolveActiveChildId({
+              permissions: fallbackState.permissions,
+              sharedChildren: Array.isArray(fallbackState.permissions?.sharedChildren)
+                ? fallbackState.permissions.sharedChildren
+                : [],
+              asStudent,
+            });
+            if (fallbackState.permissions?.isChildParticipant && fallbackChildId) {
               toast.success(t.live.room.sessionEndedBanner);
               navigate(
-                localizedPath(`/guardian/dashboard?child=${encodeURIComponent(asStudent)}`, locale),
+                buildGuardianDashboardPath({ activeChildId: fallbackChildId, asStudent, locale }),
                 { replace: true }
               );
               return;
@@ -2687,9 +2698,9 @@ export default function LiveRoom() {
             });
           } else if (trainingTicket && !isAuthenticated) {
             navigate(localizedPath('/', locale), { replace: true });
-          } else if (isChildParticipant && asStudent) {
+          } else if (isChildParticipant && selectExitChildId(activeChildId, asStudent)) {
             navigate(
-              localizedPath(`/guardian/dashboard?child=${encodeURIComponent(asStudent)}`, locale),
+              buildGuardianDashboardPath({ activeChildId, asStudent, locale }),
               { replace: true }
             );
           } else if (isManagedKid) {
@@ -2772,7 +2783,8 @@ export default function LiveRoom() {
     try {
       const activeRoom = resolvedRoomId || roomId;
       const stateParams = new URLSearchParams();
-      if (activeChildId || asStudent) stateParams.set('asStudent', activeChildId || asStudent);
+      const exitChildId = selectExitChildId(activeChildId, asStudent);
+      if (exitChildId) stateParams.set('asStudent', exitChildId);
       if (effectiveSharedIds.length >= 2) stateParams.set('asStudents', effectiveSharedIds.join(','));
       if (inviteParam) stateParams.set('invite', inviteParam);
       const querySuffix = stateParams.toString() ? `?${stateParams.toString()}` : '';
