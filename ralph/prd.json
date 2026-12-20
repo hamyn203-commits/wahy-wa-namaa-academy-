@@ -103,8 +103,8 @@
       "id": "US-008",
       "title": "No false success in classroom operations",
       "priority": 8,
-      "passes": false,
-      "notes": "",
+      "passes": true,
+      "notes": "Done round 3: updateClassroomState returns explicit {ok,error,classroomState}; pointers/notes/games/queue/whiteboard wait for server confirmation, keep drawer/context on failure with sending/error/retry; validation 409 non-retryable vs LIVE_SESSION_CHANGED conflicts never auto-replay relative closures; 408/502/504 outcomes marked unknown; truthful network copy in 9 locales. Classroom unit 142/142, browser 48/48. Residual: no server idempotency keys; an explicitly repeated note pin after an ambiguous network failure can duplicate a student-log annotation.",
       "description": "As a teacher or student, success toasts for pointers, notes, games and queue must appear only after server confirmation.",
       "acceptanceCriteria": [
         "updateClassroomState returns explicit success/failure",
@@ -157,8 +157,8 @@
       "id": "US-012",
       "title": "Bind circle queue to a specific session",
       "priority": 12,
-      "passes": false,
-      "notes": "",
+      "passes": true,
+      "notes": "Done round 3: queue bound to explicit accepted sessionId; roster from that session attendance; injective session+student draft keys; legacy/unbound drafts ignored; per-key serialized draft store + handoff waits save+flush; no silent auto-bind (picker required, Students prefers current/next/latest); 37/37 mobile tests; reviewer blocker fixed and re-verified. Residual: no native device UI run.",
       "description": "As a teacher, grades from the recitation queue must never be attributed to a different group session.",
       "acceptanceCriteria": [
         "Queue opened with sessionId and built from session roster",
@@ -184,8 +184,8 @@
       "id": "US-014",
       "title": "Wallet and review stats reflect server truth",
       "priority": 14,
-      "passes": false,
-      "notes": "",
+      "passes": true,
+      "notes": "Done round 3: payout sign/tone/label from type+status (completed negative; pending neutral; rejected/cancelled explicit not deducted); reviews use server all-time ratingBreakdown/categoryAverages/totalReviews/averageRating; backend route-level 60-review test (latest list 50, stats all 60, unapproved excluded); mobile 37/37. Residual: route loads all rating rows into Node; Mongo aggregate pipeline is a scale follow-up.",
       "description": "As a teacher, rejected payouts must not look deducted and rating summaries must use server aggregates.",
       "acceptanceCriteria": [
         "Wallet sign/label depends on type+status for pending/completed/rejected/cancelled",
@@ -235,8 +235,8 @@
       "id": "US-018",
       "title": "Whiteboard stamps and eraser respect student board target",
       "priority": 18,
-      "passes": false,
-      "notes": "",
+      "passes": true,
+      "notes": "Done round 3: server addStamp/removeStampId/strokes/undo/clear target the existing own student board; inherited prototype keys (__proto__/constructor/etc.) rejected 409 INVALID_WHITEBOARD_TARGET with no Object.prototype mutation; client eraser/stamps send targetStudentBoardId; backend 5 new tests + browser review test (48/48).",
       "description": "As a teacher reviewing a student board, stamps and removal must apply to that board, not the main board.",
       "acceptanceCriteria": [
         "Server addStamp/removeStampId honor targetStudentBoardId",
@@ -249,7 +249,7 @@
       "title": "Renewal refunds must not eject student from active circle",
       "priority": 19,
       "passes": true,
-      "notes": "Done with residual in round 2: live-seat ownership guard, renewal_queued detach to awaiting_placement, circle subscriptionUsageVersion serialization lock. Backend 527/527; real rs0 proof 3/3 scenarios pass. Residual: manual approval/admin lifecycle transitions do not participate in the lock (US-026).",
+      "notes": "Done with residual in round 2: live-seat ownership guard, renewal_queued detach to awaiting_placement, circle subscriptionUsageVersion serialization lock. Backend 527/527; real rs0 proof 3/3 scenarios pass. Residual: manual approval/admin lifecycle transitions do not participate in the lock (US-026). Round 3 implemented US-026 closing the manual approval/admin seat-lock residual.",
       "description": "As the academy, refunding a queued renewal must not remove the student from the original active circle.",
       "acceptanceCriteria": [
         "renewal_queued/awaiting_placement refunds never touch circle membership, attendance or User.circle",
@@ -313,7 +313,7 @@
       "title": "Diagnose cold-start E2E failure and complete real acceptance",
       "priority": 24,
       "passes": false,
-      "notes": "Cold start fixed; local full E2E 34/34 (round-2 classroom reload test included), teacher app 30/30; draft PR CI green for round 1. Round-2 CI pending push. Real device: Redmi Note 8 (Android 11) connected with teacher app v1.0.0 (code 2, preview channel); screen locked, user must unlock for real-device QA. Public launch still NO-GO.",
+      "notes": "Cold start fixed; local full E2E 34/34 (round 2); round-3 CI pending push. Classroom browser 48/48, teacher 37/37, backend 579/579. Real device: Redmi Note 8 Android 11 connected with teacher app v1.0.0 code 2 preview channel; keyguard/alarm still showing, user must unlock for preview OTA + device QA. Public launch remains NO-GO.",
       "description": "As release owner, I need stable full E2E plus real device/LiveKit verification before deploy.",
       "acceptanceCriteria": [
         "Root cause of pending register POST on first cold test identified and fixed or proven environmental",
@@ -344,8 +344,8 @@
         "Unrelated admin behavior unchanged"
       ],
       "priority": 26,
-      "passes": false,
-      "notes": ""
+      "passes": true,
+      "notes": "Done round 3: shared circleSeatLock with subscriptionUsageVersion lock; manual renewal approval locks before source/membership decision; admin set-status/change-teacher/restore/upgrade and lifecycle resume/extend/cancel use fresh-read+lock+membership; non-seated pause clears circle; post-approval auto-placement candidate preserved; reconnect/non-DB live paths fail closed. Backend 579/579; new rs0 4 scenarios pass (live/completed source races, audit rollback, admin routes); existing refund rs0 3/3. Residual: adminPeople audit logging remains post-commit best-effort; private 1:1 renewals unaffected."
     },
     {
       "id": "US-027",
