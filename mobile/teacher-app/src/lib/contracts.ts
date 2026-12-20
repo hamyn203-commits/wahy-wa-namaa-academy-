@@ -2571,3 +2571,268 @@ export async function syncGroupAttendanceBeforeComplete(input: {
     throw error;
   }
 }
+
+export type SessionJoinGateState =
+  | 'open'
+  | 'closed_before'
+  | 'closed_after'
+  | 'ended'
+  | 'unavailable'
+  | 'missing_lifecycle';
+
+export interface SessionJoinGate {
+  state: SessionJoinGateState;
+  canJoin: boolean;
+  opensAt: string | null;
+  closesAt: string | null;
+  label: string;
+  hint: string;
+}
+
+export interface SessionJoinGateInput {
+  status?: string | null;
+  lifecycle?: {
+    joinOpen?: unknown;
+    joinPhase?: unknown;
+    opensAt?: unknown;
+    closesAt?: unknown;
+  } | null;
+  scheduledAt?: string | null;
+  duration?: number | null;
+}
+
+function normalizeJoinInstant(value: unknown): string | null {
+  if (value instanceof Date) {
+    return Number.isFinite(value.getTime()) ? value.toISOString() : null;
+  }
+  if (typeof value !== 'string') return null;
+  const text = value.trim();
+  if (!text) return null;
+  const ms = Date.parse(text);
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+}
+
+function formatJoinClockTime(iso: string | null, locale: AppLocale): string {
+  if (!iso) return '';
+  const date = new Date(iso);
+  if (!Number.isFinite(date.getTime())) return '';
+  try {
+    return date.toLocaleTimeString(locale === 'ar' ? 'ar-EG' : 'en-US', {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return iso.slice(11, 16);
+  }
+}
+
+/**
+ * Resolves the teacher "enter room" gate strictly from the server-computed
+ * `lifecycle.joinOpen` flag. Scheduled time and status are never used to
+ * guess that a room is open: legacy/cached sessions without lifecycle data
+ * fail closed and ask the teacher to refresh.
+ */
+export function getSessionJoinGate(
+  session: SessionJoinGateInput | null | undefined,
+  locale: AppLocale = 'ar',
+  options: { nowMs?: number; openLabel?: string } = {}
+): SessionJoinGate {
+  const ar = locale === 'ar';
+  const nowMs = Number.isFinite(options.nowMs) ? Number(options.nowMs) : Date.now();
+  const missing: SessionJoinGate = {
+    state: 'missing_lifecycle',
+    canJoin: false,
+    opensAt: null,
+    closesAt: null,
+    label: ar ? 'نافذة الدخول غير متاحة' : 'Join window unavailable',
+    hint: ar ? 'حدّث الصفحة لمعرفة موعد فتح القاعة.' : 'Refresh the page to check when the room opens.',
+  };
+  if (!session || typeof session !== 'object') return missing;
+
+  const lifecycle = session.lifecycle && typeof session.lifecycle === 'object' ? session.lifecycle : null;
+  const opensAt = normalizeJoinInstant(lifecycle?.opensAt);
+  const closesAt = normalizeJoinInstant(lifecycle?.closesAt);
+  if (!lifecycle || typeof lifecycle.joinOpen !== 'boolean') {
+    return { ...missing, opensAt, closesAt };
+  }
+
+  const opensTime = formatJoinClockTime(opensAt, locale);
+  const beforeOpenHint = opensTime
+    ? (ar
+        ? `لم تُفتح القاعة بعد — يُفتح الدخول الساعة ${opensTime} (قبل الموعد بنصف ساعة).`
+        : `The room is not open yet — joining opens at ${opensTime} (30 minutes before the session).`)
+    : (ar
+        ? 'لم تُفتح القاعة بعد — يُفتح الدخول قبل الموعد بنصف ساعة.'
+        : 'The room is not open yet — joining opens 30 minutes before the session.');
+
+  // Server truth wins over any local clock/status heuristic.
+  if (lifecycle.joinOpen === true) {
+    return {
+      state: 'open',
+      canJoin: true,
+      opensAt,
+      closesAt,
+      label: options.openLabel || (ar ? 'دخول القاعة' : 'Join Room'),
+      hint: ar ? 'القاعة مفتوحة الآن — يمكنك الدخول.' : 'The room is open now — you can join.',
+    };
+  }
+
+  const status = String(session.status || '').trim().toLowerCase();
+  if (status !== 'accepted') {
+    if (status === 'completed') {
+      return {
+        state: 'ended',
+        canJoin: false,
+        opensAt,
+        closesAt,
+        label: ar ? 'انتهت الحصة' : 'Session ended',
+        hint: opensTime
+          ? (ar
+              ? `انتهت الحصة — كانت القاعة تُفتح الساعة ${opensTime}.`
+              : `This session has ended — the room opened at ${opensTime}.`)
+          : (ar ? 'انتهت الحصة ولم يعد الدخول إلى القاعة متاحاً.' : 'This session has ended and the room is no longer available.'),
+      };
+    }
+    if (status === 'pending') {
+      return {
+        state: 'unavailable',
+        canJoin: false,
+        opensAt,
+        closesAt,
+        label: ar ? 'بانتظار قبول الحصة' : 'Awaiting acceptance',
+        hint: ar ? 'يُفتح الدخول إلى القاعة بعد قبول الحصة.' : 'The room opens after the session is accepted.',
+      };
+    }
+    if (status === 'reschedule_proposed') {
+      return {
+        state: 'unavailable',
+        canJoin: false,
+        opensAt,
+        closesAt,
+        label: ar ? 'بانتظار تأكيد الموعد الجديد' : 'Awaiting new time confirmation',
+        hint: ar ? 'يُفتح الدخول بعد تأكيد الموعد الجديد.' : 'The room opens after the new time is confirmed.',
+      };
+    }
+    return {
+      state: 'ended',
+      canJoin: false,
+      opensAt,
+      closesAt,
+      label: ar ? 'الحصة غير متاحة للدخول' : 'Session not open for joining',
+      hint: ar ? 'لا يمكن الدخول إلى قاعة هذه الحصة.' : 'This session cannot be joined.',
+    };
+  }
+
+  // Accepted session with joinOpen=false: the join window is closed.
+  const phase = typeof lifecycle.joinPhase === 'string' ? lifecycle.joinPhase : '';
+  const opensAtMs = opensAt ? Date.parse(opensAt) : NaN;
+  const closesAtMs = closesAt ? Date.parse(closesAt) : NaN;
+  const isBeforeOpen =
+    phase === 'early'
+    || (phase !== 'expired' && Number.isFinite(opensAtMs) && nowMs < opensAtMs);
+  if (isBeforeOpen) {
+    return {
+      state: 'closed_before',
+      canJoin: false,
+      opensAt,
+      closesAt,
+      label: opensTime
+        ? (ar ? `يفتح الدخول ${opensTime}` : `Opens at ${opensTime}`)
+        : (ar ? 'لم تُفتح القاعة بعد' : 'Room not open yet'),
+      hint: beforeOpenHint,
+    };
+  }
+
+  const isAfterClose = phase === 'expired' || (Number.isFinite(closesAtMs) && nowMs > closesAtMs);
+  return {
+    state: 'closed_after',
+    canJoin: false,
+    opensAt,
+    closesAt,
+    label: ar ? 'انتهت نافذة الدخول' : 'Join window closed',
+    hint: isAfterClose
+      ? (opensTime
+          ? (ar
+              ? `انتهت نافذة الدخول — فُتحت القاعة الساعة ${opensTime}.`
+              : `The join window has ended — the room opened at ${opensTime}.`)
+          : (ar ? 'انتهت نافذة الدخول لهذه الحصة.' : 'The join window for this session has ended.'))
+      : (ar
+          ? 'نافذة الدخول مغلقة حالياً — لا يمكن دخول القاعة الآن.'
+          : 'The join window is currently closed — the room cannot be joined right now.'),
+  };
+}
+
+export interface SessionJoinErrorFeedback {
+  code: string;
+  isOutsideJoinWindow: boolean;
+  opensAt: string | null;
+  closesAt: string | null;
+  message: string;
+}
+
+/**
+ * Maps room-entry failures to a clear bilingual message. The backend emits
+ * `MEETING_OUTSIDE_JOIN_WINDOW` (403) from both `/api/live/sessions` and
+ * `/api/meetings/session/:id`, with `opensAt`/`closesAt` either on the error
+ * (raw response) or under `ApiError.data`. Any other failure keeps its own
+ * message and never gets mislabeled as a closed join window.
+ */
+export function resolveSessionJoinError(
+  err: unknown,
+  locale: AppLocale = 'ar',
+  nowMs: number = Date.now()
+): SessionJoinErrorFeedback {
+  const ar = locale === 'ar';
+  const record = err && typeof err === 'object' ? (err as Record<string, unknown>) : null;
+  const nested =
+    record?.data && typeof record.data === 'object' && !Array.isArray(record.data)
+      ? (record.data as Record<string, unknown>)
+      : null;
+  const code =
+    (typeof record?.code === 'string' && record.code.trim())
+    || (typeof nested?.code === 'string' && nested.code.trim())
+    || '';
+  const opensAt = normalizeJoinInstant(record?.opensAt ?? nested?.opensAt);
+  const closesAt = normalizeJoinInstant(record?.closesAt ?? nested?.closesAt);
+  const rawMessage = typeof record?.message === 'string' ? record.message.trim() : '';
+
+  if (code === 'MEETING_OUTSIDE_JOIN_WINDOW') {
+    const opensTime = formatJoinClockTime(opensAt, locale);
+    const opensAtMs = opensAt ? Date.parse(opensAt) : NaN;
+    const closesAtMs = closesAt ? Date.parse(closesAt) : NaN;
+    let message: string;
+    if (Number.isFinite(closesAtMs) && nowMs > closesAtMs) {
+      message = ar
+        ? 'انتهت نافذة الدخول لهذه الحصة — لم يعد الدخول إلى القاعة متاحاً.'
+        : 'The join window for this session has closed — the room is no longer available.';
+    } else if (Number.isFinite(opensAtMs) && nowMs < opensAtMs) {
+      message = opensTime
+        ? (ar
+            ? `لم تُفتح القاعة بعد — يُفتح الدخول الساعة ${opensTime} (قبل الموعد بنصف ساعة).`
+            : `The room is not open yet — joining opens at ${opensTime} (30 minutes before the session).`)
+        : (ar
+            ? 'لم تُفتح القاعة بعد — يُفتح الدخول قبل الموعد بنصف ساعة.'
+            : 'The room is not open yet — joining opens 30 minutes before the session.');
+    } else {
+      message = opensTime
+        ? (ar
+            ? `الدخول متاح فقط خلال نافذة الحصة — تُفتح القاعة الساعة ${opensTime}.`
+            : `Joining is only available during the session window — the room opens at ${opensTime}.`)
+        : (ar
+            ? 'الدخول متاح فقط خلال نافذة الحصة — من نصف ساعة قبل الموعد وحتى ساعة بعد انتهائها.'
+            : 'Joining is only available during the session window — from 30 minutes before it starts until one hour after it ends.');
+    }
+    return { code, isOutsideJoinWindow: true, opensAt, closesAt, message };
+  }
+
+  const fallback = ar
+    ? 'تعذر فتح القاعة — تحقق من اتصالك وحاول مجدداً.'
+    : 'Could not open the room — check your connection and try again.';
+  return {
+    code,
+    isOutsideJoinWindow: false,
+    opensAt,
+    closesAt,
+    message: rawMessage || fallback,
+  };
+}

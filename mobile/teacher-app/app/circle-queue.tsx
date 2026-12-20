@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   KeyboardAvoidingView,
@@ -68,6 +68,7 @@ export default function LiveCircleQueueScreen() {
   const rowDir = isRTL ? 'row-reverse' : 'row';
 
   const [loadingData, setLoadingData] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [circles, setCircles] = useState<TeacherCircle[]>([]);
   const [acceptedSessions, setAcceptedSessions] = useState<TeacherSession[]>([]);
   const [selectedCircleId, setSelectedCircleId] = useState(String(params.circleId || ''));
@@ -87,61 +88,69 @@ export default function LiveCircleQueueScreen() {
 
   // Fetch circles + accepted sessions ONCE on mount. The queue is bound to an
   // accepted group_circle session, never to the circle's generic student list.
+  const mountedRef = useRef(true);
+  const errorGenericRef = useRef(t.common.errorGeneric);
+  errorGenericRef.current = t.common.errorGeneric;
+
+  const loadInitialData = useCallback(async () => {
+    setLoadingData(true);
+    setLoadError('');
+    try {
+      // Both requests are required to distinguish "no circles/sessions" from a
+      // failed load; a failure here must never fall through to the empty state.
+      const [circlesRes, sessionsRes] = await Promise.all([
+        api.get<{ circles?: TeacherCircle[] }>('/api/teachers/dashboard/circles', { auth: true }),
+        api.get<{ sessions?: TeacherSession[] }>('/api/sessions/my-sessions?status=accepted&limit=50', {
+          auth: true,
+        }),
+      ]);
+      if (!mountedRef.current) return;
+      const list = circlesRes?.circles || [];
+      const accepted = sortAcceptedSessions(
+        (sessionsRes?.sessions || []).filter(isAcceptedGroupCircleSession)
+      );
+      setCircles(list);
+      setAcceptedSessions(accepted);
+
+      const options = list.length > 0
+        ? list
+        : Array.from(
+            new Map(
+              accepted
+                .filter((s) => s.circle?._id)
+                .map((s) => [
+                  s.circle!._id,
+                  { _id: s.circle!._id, name: s.circle!.name || '' } as TeacherCircle,
+                ])
+            ).values()
+          );
+
+      const binding = resolveInitialCircleQueueBinding({
+        sessions: accepted,
+        circles: options,
+        requestedSessionId: params.sessionId,
+        requestedCircleId: params.circleId,
+      });
+      setSelectedCircleId(binding.circleId);
+      // Never silently auto-bind an arbitrary session (Home/More shortcuts
+      // and circle-only deep links require an explicit picker selection).
+      setSelectedSessionId(binding.sessionId);
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setLoadError(err instanceof Error && err.message ? err.message : errorGenericRef.current);
+    } finally {
+      if (mountedRef.current) setLoadingData(false);
+    }
+  }, [params.circleId, params.sessionId]);
+
   useEffect(() => {
-    let mounted = true;
-    void (async () => {
-      try {
-        const [circlesRes, sessionsRes] = await Promise.all([
-          api
-            .get<{ circles?: TeacherCircle[] }>('/api/teachers/dashboard/circles', { auth: true })
-            .catch(() => null),
-          api.get<{ sessions?: TeacherSession[] }>('/api/sessions/my-sessions?status=accepted&limit=50', {
-            auth: true,
-          }).catch(() => null),
-        ]);
-        if (!mounted) return;
-        const list = circlesRes?.circles || [];
-        const accepted = sortAcceptedSessions(
-          (sessionsRes?.sessions || []).filter(isAcceptedGroupCircleSession)
-        );
-        setCircles(list);
-        setAcceptedSessions(accepted);
-
-        const options = list.length > 0
-          ? list
-          : Array.from(
-              new Map(
-                accepted
-                  .filter((s) => s.circle?._id)
-                  .map((s) => [
-                    s.circle!._id,
-                    { _id: s.circle!._id, name: s.circle!.name || '' } as TeacherCircle,
-                  ])
-              ).values()
-            );
-
-        const binding = resolveInitialCircleQueueBinding({
-          sessions: accepted,
-          circles: options,
-          requestedSessionId: params.sessionId,
-          requestedCircleId: params.circleId,
-        });
-        setSelectedCircleId(binding.circleId);
-        // Never silently auto-bind an arbitrary session (Home/More shortcuts
-        // and circle-only deep links require an explicit picker selection).
-        setSelectedSessionId(binding.sessionId);
-      } catch {
-        // Non-blocking — empty state handles the failed/absent data.
-      } finally {
-        if (mounted) setLoadingData(false);
-      }
-    })();
+    mountedRef.current = true;
+    void loadInitialData();
     return () => {
-      mounted = false;
+      mountedRef.current = false;
     };
     // Intentionally mount-only: route params seed the initial binding.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [loadInitialData]);
 
   const circleOptions = useMemo(() => {
     if (circles.length > 0) return circles;
@@ -386,6 +395,14 @@ export default function LiveCircleQueueScreen() {
               <SkeletonCard lines={2} />
               <SkeletonCard lines={3} />
             </>
+          ) : loadError ? (
+            <StateView
+              mode="error"
+              title={isRTL ? 'تعذر تحميل طابور الحلقة' : 'Could not load the circle queue'}
+              description={loadError}
+              actionLabel={t.common.retry}
+              onAction={() => void loadInitialData()}
+            />
           ) : circleOptions.length === 0 ? (
             <StateView
               mode="empty"

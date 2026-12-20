@@ -32,7 +32,12 @@ import {
 import { useI18n } from '../../src/i18n/I18nProvider';
 import { useTheme } from '../../src/context/ThemeContext';
 import { api } from '../../src/lib/api';
-import { getSessionEvaluation, resolveRescheduleTimezone } from '../../src/lib/contracts';
+import {
+  getSessionEvaluation,
+  getSessionJoinGate,
+  resolveRescheduleTimezone,
+  resolveSessionJoinError,
+} from '../../src/lib/contracts';
 import { formatDateTime, getSessionTitle, toLocalDateTimeInput } from '../../src/lib/formatters';
 import { AlternativeSlotItem, TeacherSession } from '../../src/types/teacher';
 import { DateTimePickerModal } from '../../src/components/DateTimePickerModal';
@@ -197,6 +202,27 @@ export default function TeacherSessionsScreen() {
     return completedList;
   }, [segment, pendingList, upcomingList, completedList]);
 
+  const nextJoinOpeningAt = useMemo(() => {
+    const nowMs = Date.now();
+    const upcomingOpenings = upcomingList
+      .map((item) => getSessionJoinGate(item, locale, { nowMs, openLabel: t.sessions.enterRoom }))
+      .filter((gate) => gate.state === 'closed_before' && gate.opensAt)
+      .map((gate) => Date.parse(gate.opensAt as string))
+      .filter((ms) => Number.isFinite(ms) && ms > nowMs);
+    return upcomingOpenings.length > 0 ? Math.min(...upcomingOpenings) : null;
+  }, [upcomingList, locale, t.sessions.enterRoom]);
+
+  // Ask the server to recompute lifecycle.joinOpen once the announced opening time arrives.
+  useEffect(() => {
+    if (!nextJoinOpeningAt) return undefined;
+    const delay = nextJoinOpeningAt - Date.now() + 1500;
+    if (!Number.isFinite(delay) || delay <= 0 || delay > 24 * 60 * 60 * 1000) return undefined;
+    const timer = setTimeout(() => {
+      void loadSessions(false);
+    }, delay);
+    return () => clearTimeout(timer);
+  }, [nextJoinOpeningAt, loadSessions]);
+
   const respondSession = async (
     session: TeacherSession,
     action: 'accept' | 'reject' | 'reschedule',
@@ -274,6 +300,11 @@ export default function TeacherSessionsScreen() {
 
   const handleEnterRoom = async (session: TeacherSession) => {
     if (busyId) return;
+    const joinGate = getSessionJoinGate(session, locale, { openLabel: t.sessions.enterRoom });
+    if (!joinGate.canJoin) {
+      Alert.alert(t.common.errorTitle, joinGate.hint || joinGate.label);
+      return;
+    }
     setBusyId(session._id);
     try {
       const isGroup = session.type === 'group_circle';
@@ -296,7 +327,10 @@ export default function TeacherSessionsScreen() {
         });
       }
     } catch (err) {
-      Alert.alert(t.common.errorTitle, err instanceof Error ? err.message : t.common.errorGeneric);
+      const feedback = resolveSessionJoinError(err, locale);
+      Alert.alert(t.common.errorTitle, feedback.message);
+      // Server rejected the join window: refresh lifecycle fields so the button matches server truth.
+      if (feedback.isOutsideJoinWindow) void loadSessions(false);
     } finally {
       setBusyId('');
     }
@@ -338,6 +372,7 @@ export default function TeacherSessionsScreen() {
       const evalData = getSessionEvaluation(item);
       const canComplete = item.lifecycle?.canComplete !== false;
       const rsvp = item.studentRsvp;
+      const joinGate = getSessionJoinGate(item, locale, { openLabel: t.sessions.enterRoom });
 
       return (
         <View style={[styles.card, { backgroundColor: palette.surface, borderColor: palette.border }]}>
@@ -489,9 +524,10 @@ export default function TeacherSessionsScreen() {
 
               <View style={[styles.actionRow, { flexDirection: rowDir }]}>
                 <PrimaryButton
-                  label={t.sessions.enterRoom}
+                  label={joinGate.label}
                   onPress={() => void handleEnterRoom(item)}
                   loading={isBusy}
+                  disabled={!joinGate.canJoin}
                   icon={<Video size={15} color={colors.textInverse} />}
                   style={styles.flex}
                 />
@@ -508,6 +544,19 @@ export default function TeacherSessionsScreen() {
                   icon={<MessageSquare size={15} color={isDark ? palette.emerald : colors.emeraldDark} />}
                 />
               </View>
+              {!joinGate.canJoin ? (
+                <View
+                  style={[
+                    styles.joinNotice,
+                    { flexDirection: rowDir, backgroundColor: palette.surfaceAlt, borderColor: palette.border },
+                  ]}
+                >
+                  <Clock size={13} color={colors.warning} />
+                  <Text style={[styles.joinNoticeText, { textAlign: align, color: palette.textSecondary }]}>
+                    {joinGate.hint}
+                  </Text>
+                </View>
+              ) : null}
               <PrimaryButton
                 label={
                   canComplete
@@ -885,6 +934,15 @@ const styles = StyleSheet.create({
   },
   rsvpText: { flex: 1, fontSize: 12, fontFamily: fonts.bold },
   actionRow: { gap: spacing.sm },
+  joinNotice: {
+    alignItems: 'center',
+    gap: spacing.xs,
+    borderWidth: 1,
+    borderRadius: radius.md,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.sm,
+  },
+  joinNoticeText: { flex: 1, fontSize: 12, fontFamily: fonts.medium, lineHeight: 18 },
   attendanceBox: {
     borderRadius: radius.md,
     borderWidth: 1,

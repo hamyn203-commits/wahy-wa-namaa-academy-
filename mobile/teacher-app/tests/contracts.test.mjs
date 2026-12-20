@@ -2128,3 +2128,249 @@ test('US-014 backend aggregate covers ALL teacher reviews (>50), not just the la
     totalReviews: 0,
   });
 });
+
+test('US-015 join gate: lifecycle.joinOpen is authoritative; closed-before labels the opening time; closed-after/ended and missing lifecycle stay disabled', () => {
+  const now = Date.parse('2026-12-20T10:00:00Z');
+  const opensAt = '2026-12-20T10:20:00Z';
+  const closesAt = '2026-12-20T12:00:00Z';
+  const pastOpensAt = '2026-12-20T07:30:00Z';
+  const pastClosesAt = '2026-12-20T09:30:00Z';
+  const iso = (value) => new Date(value).toISOString();
+  const clock = (iso, locale) =>
+    new Date(iso).toLocaleTimeString(locale === 'ar' ? 'ar-EG' : 'en-US', { hour: '2-digit', minute: '2-digit' });
+  const gate = (session, locale, extra = {}) =>
+    contracts.getSessionJoinGate(session, locale, { nowMs: now, ...extra });
+
+  // Open: server joinOpen=true wins even if the local scheduledAt looks far in the future.
+  const openSession = {
+    status: 'accepted',
+    scheduledAt: '2027-01-01T00:00:00Z',
+    lifecycle: { joinOpen: true, joinPhase: 'open', opensAt, closesAt },
+  };
+  const openEn = gate(openSession, 'en');
+  assert.equal(openEn.state, 'open');
+  assert.equal(openEn.canJoin, true);
+  assert.equal(openEn.label, 'Join Room');
+  assert.equal(openEn.opensAt, iso(opensAt));
+  assert.equal(openEn.closesAt, iso(closesAt));
+  assert.equal(gate(openSession, 'ar').label, 'دخول القاعة');
+  assert.equal(gate(openSession, 'ar', { openLabel: 'دخول قاعة الحلقة' }).label, 'دخول قاعة الحلقة');
+  assert.equal(gate(openSession, 'en', { openLabel: 'Enter Classroom' }).canJoin, true);
+
+  // joinOpen=false wins over any local startAt heuristic (even with joinPhase='open' and scheduledAt=now).
+  const explicitlyClosed = {
+    status: 'accepted',
+    scheduledAt: new Date(now).toISOString(),
+    lifecycle: { joinOpen: false, joinPhase: 'open', opensAt: pastOpensAt, closesAt },
+  };
+  assert.equal(gate(explicitlyClosed, 'en').state, 'closed_after');
+  assert.equal(gate(explicitlyClosed, 'en').canJoin, false);
+
+  // Closed before opening: disabled label carries the opening time in both languages.
+  const beforeOpen = {
+    status: 'accepted',
+    scheduledAt: '2026-12-20T10:50:00Z',
+    lifecycle: { joinOpen: false, joinPhase: 'early', opensAt, closesAt },
+  };
+  const beforeAr = gate(beforeOpen, 'ar');
+  const beforeEn = gate(beforeOpen, 'en');
+  assert.equal(beforeAr.state, 'closed_before');
+  assert.equal(beforeAr.canJoin, false);
+  assert.ok(beforeAr.label.includes(clock(opensAt, 'ar')));
+  assert.match(beforeAr.label, /^يفتح الدخول/);
+  assert.ok(beforeAr.hint.includes(clock(opensAt, 'ar')));
+  assert.equal(beforeEn.state, 'closed_before');
+  assert.equal(beforeEn.canJoin, false);
+  assert.equal(beforeEn.label, `Opens at ${clock(opensAt, 'en')}`);
+  assert.ok(beforeEn.hint.includes(clock(opensAt, 'en')));
+  assert.match(beforeEn.hint, /30 minutes before/);
+
+  // Without joinPhase, timestamps still explain why the server closed the gate (joinOpen stays false).
+  const beforeOpenNoPhase = {
+    status: 'accepted',
+    scheduledAt: '2026-12-20T10:50:00Z',
+    lifecycle: { joinOpen: false, opensAt, closesAt },
+  };
+  assert.equal(gate(beforeOpenNoPhase, 'en').state, 'closed_before');
+  assert.equal(gate(beforeOpenNoPhase, 'en').label, `Opens at ${clock(opensAt, 'en')}`);
+
+  // Closed after/expired: never offers a future "opens at" prompt.
+  const afterClose = {
+    status: 'accepted',
+    scheduledAt: '2026-12-20T08:00:00Z',
+    lifecycle: { joinOpen: false, joinPhase: 'expired', opensAt: pastOpensAt, closesAt: pastClosesAt },
+  };
+  const afterAr = gate(afterClose, 'ar');
+  const afterEn = gate(afterClose, 'en');
+  assert.equal(afterAr.state, 'closed_after');
+  assert.equal(afterAr.canJoin, false);
+  assert.equal(afterAr.label, 'انتهت نافذة الدخول');
+  assert.ok(afterAr.hint.includes(clock(pastOpensAt, 'ar')));
+  assert.match(afterAr.hint, /انتهت نافذة الدخول/);
+  assert.equal(afterEn.state, 'closed_after');
+  assert.equal(afterEn.canJoin, false);
+  assert.equal(afterEn.label, 'Join window closed');
+  assert.match(afterEn.hint, /ended/);
+  assert.ok(afterEn.hint.includes(clock(pastOpensAt, 'en')));
+
+  // Without joinPhase, closesAt in the past still resolves to closed_after.
+  const afterNoPhase = {
+    status: 'accepted',
+    lifecycle: { joinOpen: false, opensAt: pastOpensAt, closesAt: pastClosesAt },
+  };
+  assert.equal(gate(afterNoPhase, 'en').state, 'closed_after');
+  // Bare closed lifecycle (no timestamps) still disables the button with a closed label.
+  const bareClosed = gate({ status: 'accepted', lifecycle: { joinOpen: false } }, 'en');
+  assert.equal(bareClosed.state, 'closed_after');
+  assert.equal(bareClosed.canJoin, false);
+  assert.equal(bareClosed.label, 'Join window closed');
+  assert.equal(bareClosed.opensAt, null);
+
+  // Ended and non-accepted sessions are disabled for their own reasons (not "opens at").
+  const completed = gate(
+    { status: 'completed', lifecycle: { joinOpen: false, joinPhase: 'expired', opensAt: pastOpensAt, closesAt: pastClosesAt } },
+    'en'
+  );
+  assert.equal(completed.state, 'ended');
+  assert.equal(completed.canJoin, false);
+  assert.equal(completed.label, 'Session ended');
+  assert.ok(completed.hint.includes(clock(pastOpensAt, 'en')));
+  assert.equal(
+    gate({ status: 'completed', lifecycle: { joinOpen: false } }, 'ar').label,
+    'انتهت الحصة'
+  );
+  for (const status of ['rejected', 'cancelled', 'no-show']) {
+    const ended = gate({ status, lifecycle: { joinOpen: false, opensAt, closesAt } }, 'en');
+    assert.equal(ended.state, 'ended');
+    assert.equal(ended.canJoin, false);
+    assert.equal(ended.label, 'Session not open for joining');
+  }
+  const pending = gate({ status: 'pending', lifecycle: { joinOpen: false, joinPhase: 'early', opensAt, closesAt } }, 'en');
+  assert.equal(pending.state, 'unavailable');
+  assert.equal(pending.canJoin, false);
+  assert.equal(pending.label, 'Awaiting acceptance');
+  assert.doesNotMatch(pending.label, /Opens at/);
+
+  // Missing/legacy/malformed lifecycle fails closed even when scheduledAt is inside the join window.
+  const withinWindowStart = new Date(now + 5 * 60 * 1000).toISOString();
+  const missingCases = [
+    { status: 'accepted', scheduledAt: withinWindowStart },
+    { status: 'accepted', scheduledAt: withinWindowStart, lifecycle: null },
+    { status: 'accepted', scheduledAt: withinWindowStart, lifecycle: {} },
+    { status: 'accepted', scheduledAt: withinWindowStart, lifecycle: { joinOpen: 'true', opensAt } },
+    null,
+    undefined,
+  ];
+  for (const session of missingCases) {
+    const arGate = gate(session, 'ar');
+    const enGate = gate(session, 'en');
+    assert.equal(arGate.state, 'missing_lifecycle');
+    assert.equal(arGate.canJoin, false);
+    assert.equal(arGate.label, 'نافذة الدخول غير متاحة');
+    assert.match(arGate.hint, /حدّث الصفحة/);
+    assert.equal(enGate.state, 'missing_lifecycle');
+    assert.equal(enGate.canJoin, false);
+    assert.equal(enGate.label, 'Join window unavailable');
+    assert.match(enGate.hint, /Refresh/);
+  }
+});
+
+test('US-015 join error mapping: MEETING_OUTSIDE_JOIN_WINDOW becomes a clear bilingual message; other errors pass through', () => {
+  const now = Date.parse('2026-12-20T10:00:00Z');
+  const futureOpensAt = '2026-12-20T10:20:00Z';
+  const futureClosesAt = '2026-12-20T12:00:00Z';
+  const pastOpensAt = '2026-12-20T07:30:00Z';
+  const pastClosesAt = '2026-12-20T09:30:00Z';
+  const iso = (value) => new Date(value).toISOString();
+  const clock = (iso, locale) =>
+    new Date(iso).toLocaleTimeString(locale === 'ar' ? 'ar-EG' : 'en-US', { hour: '2-digit', minute: '2-digit' });
+
+  // Raw backend shape from backend/routes/meetings.js.
+  const rawBefore = {
+    error: 'Meeting access is available only near the scheduled session time',
+    code: 'MEETING_OUTSIDE_JOIN_WINDOW',
+    opensAt: futureOpensAt,
+    closesAt: futureClosesAt,
+  };
+  const beforeAr = contracts.resolveSessionJoinError(rawBefore, 'ar', now);
+  const beforeEn = contracts.resolveSessionJoinError(rawBefore, 'en', now);
+  assert.equal(beforeAr.isOutsideJoinWindow, true);
+  assert.equal(beforeAr.code, 'MEETING_OUTSIDE_JOIN_WINDOW');
+  assert.equal(beforeAr.opensAt, iso(futureOpensAt));
+  assert.equal(beforeAr.closesAt, iso(futureClosesAt));
+  assert.match(beforeAr.message, /لم تُفتح القاعة بعد/);
+  assert.ok(beforeAr.message.includes(clock(futureOpensAt, 'ar')));
+  assert.doesNotMatch(beforeAr.message, /Meeting access is available/);
+  assert.equal(beforeEn.isOutsideJoinWindow, true);
+  assert.match(beforeEn.message, /not open yet/);
+  assert.ok(beforeEn.message.includes(clock(futureOpensAt, 'en')));
+  assert.match(beforeEn.message, /30 minutes before/);
+
+  // ApiError shape thrown by src/lib/api.ts (backend/routes/live.js puts message+code on the body).
+  const apiError = Object.assign(new Error('The academy room opens 30 minutes before the lesson'), {
+    status: 403,
+    code: 'MEETING_OUTSIDE_JOIN_WINDOW',
+    data: { code: 'MEETING_OUTSIDE_JOIN_WINDOW', opensAt: futureOpensAt, closesAt: futureClosesAt },
+  });
+  const apiEn = contracts.resolveSessionJoinError(apiError, 'en', now);
+  assert.equal(apiEn.isOutsideJoinWindow, true);
+  assert.equal(apiEn.opensAt, iso(futureOpensAt));
+  assert.ok(apiEn.message.includes(clock(futureOpensAt, 'en')));
+  assert.doesNotMatch(apiEn.message, /academy room opens/);
+  const nestedRaw = { message: 'outside window', data: { code: 'MEETING_OUTSIDE_JOIN_WINDOW', opensAt: futureOpensAt, closesAt: futureClosesAt } };
+  assert.equal(contracts.resolveSessionJoinError(nestedRaw, 'ar', now).opensAt, iso(futureOpensAt));
+
+  // Expired window: closed message, not a future opening prompt.
+  const expired = {
+    error: 'Meeting access is available only near the scheduled session time',
+    code: 'MEETING_OUTSIDE_JOIN_WINDOW',
+    opensAt: pastOpensAt,
+    closesAt: pastClosesAt,
+  };
+  const expiredAr = contracts.resolveSessionJoinError(expired, 'ar', now);
+  const expiredEn = contracts.resolveSessionJoinError(expired, 'en', now);
+  assert.equal(expiredAr.isOutsideJoinWindow, true);
+  assert.match(expiredAr.message, /انتهت نافذة الدخول/);
+  assert.doesNotMatch(expiredAr.message, /لم تُفتح/);
+  assert.equal(expiredEn.isOutsideJoinWindow, true);
+  assert.match(expiredEn.message, /has closed/);
+  assert.doesNotMatch(expiredEn.message, /not open yet/);
+
+  // Window error without timestamps still explains the join window in both languages.
+  const bareWindowError = { code: 'MEETING_OUTSIDE_JOIN_WINDOW' };
+  const bareAr = contracts.resolveSessionJoinError(bareWindowError, 'ar', now);
+  const bareEn = contracts.resolveSessionJoinError(bareWindowError, 'en', now);
+  assert.equal(bareAr.isOutsideJoinWindow, true);
+  assert.match(bareAr.message, /نافذة الحصة/);
+  assert.equal(bareEn.isOutsideJoinWindow, true);
+  assert.match(bareEn.message, /session window/);
+  assert.match(bareEn.message, /30 minutes before/);
+
+  // Window error without closesAt but with a future opensAt uses the opening time.
+  const opensOnly = contracts.resolveSessionJoinError(
+    { code: 'MEETING_OUTSIDE_JOIN_WINDOW', data: { opensAt: futureOpensAt } },
+    'en',
+    now
+  );
+  assert.equal(opensOnly.isOutsideJoinWindow, true);
+  assert.ok(opensOnly.message.includes(clock(futureOpensAt, 'en')));
+
+  // Other backend errors pass through with their own message and are never mislabeled.
+  const suspended = contracts.resolveSessionJoinError(
+    { code: 'TEACHER_SUSPENDED', message: 'Your account is suspended' },
+    'ar',
+    now
+  );
+  assert.equal(suspended.isOutsideJoinWindow, false);
+  assert.equal(suspended.code, 'TEACHER_SUSPENDED');
+  assert.equal(suspended.message, 'Your account is suspended');
+  const network = contracts.resolveSessionJoinError(new Error('Network request failed'), 'en', now);
+  assert.equal(network.isOutsideJoinWindow, false);
+  assert.equal(network.code, '');
+  assert.equal(network.message, 'Network request failed');
+
+  // Missing/empty errors fall back to a localized generic room-entry message.
+  assert.match(contracts.resolveSessionJoinError(null, 'ar', now).message, /تعذر فتح القاعة/);
+  assert.match(contracts.resolveSessionJoinError({}, 'en', now).message, /Could not open the room/);
+  assert.match(contracts.resolveSessionJoinError(new Error(''), 'en', now).message, /Could not open the room/);
+});

@@ -163,6 +163,7 @@ export default function TeacherChatThreadScreen() {
 
   const [messages, setMessages] = useState<ChatMsg[]>([]);
   const [loading, setLoading] = useState(true);
+  const [initialError, setInitialError] = useState('');
   const [hasMoreOlder, setHasMoreOlder] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [olderError, setOlderError] = useState('');
@@ -279,6 +280,7 @@ export default function TeacherChatThreadScreen() {
       if (mode !== 'initial' && appStateRef.current !== 'active') return;
       if (mode === 'initial') {
         setLoading(true);
+        setInitialError('');
         // Fresh thread/window load: invalidate in-flight older-page requests and their cursor.
         lastSeqRef.current = 0;
         olderRequestRef.current += 1;
@@ -331,6 +333,8 @@ export default function TeacherChatThreadScreen() {
 
         if (res.chatPolicy) setChatPolicy(res.chatPolicy);
         setPinnedBanner(res.pinnedMessages?.[0]?.textSnippet || '');
+        // A successful load (including a background poll) proves the thread is reachable again.
+        setInitialError('');
 
         const incoming = res.messages || [];
         const prevMaxSeq = lastSeqRef.current;
@@ -373,13 +377,17 @@ export default function TeacherChatThreadScreen() {
             .put(`/api/chat/conversations/${encodeURIComponent(convId)}/read`, { seq: res.lastSeq }, { auth: true })
             .catch(() => {});
         }
-      } catch {
-        // Keep UI responsive
+      } catch (err) {
+        // Polling failures with already-loaded messages stay non-destructive; only the
+        // latest-page initial load owns the blocking error + Retry state.
+        if (mode === 'initial') {
+          setInitialError(err instanceof Error && err.message ? err.message : t.common.errorGeneric);
+        }
       } finally {
         if (mode === 'initial') setLoading(false);
       }
     },
-    [ar, convId, locale, scrollToLatest]
+    [ar, convId, locale, scrollToLatest, t.common.errorGeneric]
   );
 
   const loadOlder = useCallback(
@@ -1080,6 +1088,16 @@ export default function TeacherChatThreadScreen() {
       >
         {loading ? (
           <StateView mode="loading" title={t.common.loading} />
+        ) : initialError && messages.length === 0 ? (
+          <View style={styles.threadErrorWrap}>
+            <StateView
+              mode="error"
+              title={ar ? 'تعذر تحميل المحادثة' : 'Could not load conversation'}
+              description={initialError}
+              actionLabel={t.common.retry}
+              onAction={() => void loadThread('initial')}
+            />
+          </View>
         ) : (
           <FlatList
             ref={listRef}
@@ -1905,6 +1923,7 @@ const styles = StyleSheet.create({
   },
   pinText: { flex: 1, fontFamily: fonts.bold, fontSize: 12 },
   list: { padding: spacing.md, gap: spacing.sm, paddingBottom: spacing.lg },
+  threadErrorWrap: { padding: spacing.lg },
   olderWrap: { paddingBottom: spacing.xs, gap: spacing.sm },
   olderStatusRow: { alignItems: 'center', justifyContent: 'center', gap: spacing.sm, paddingVertical: spacing.sm },
   olderStatusText: { fontFamily: fonts.medium, fontSize: 12 },
