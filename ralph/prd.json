@@ -89,8 +89,8 @@
       "id": "US-007",
       "title": "Persist harvest draft across reload",
       "priority": 7,
-      "passes": false,
-      "notes": "",
+      "passes": true,
+      "notes": "Done round 2: harvestDraft.js keyed user/session/schema with validation, 24h TTL, current-roster pruning and serverSaved marker; InRoomHarvestCard hydrates/restores, LiveRoom passes userId. Classroom unit 132/132 and Playwright 42/42 incl. page-reload test. Residual cross-tab sync is US-027.",
       "description": "As a teacher, I must not lose attendance, scores and notes if the classroom tab reloads before saving.",
       "acceptanceCriteria": [
         "Local draft keyed by user+session+schema version",
@@ -117,8 +117,8 @@
       "id": "US-009",
       "title": "Reconnect classroom SSE after token expiry",
       "priority": 9,
-      "passes": false,
-      "notes": "",
+      "passes": true,
+      "notes": "Done round 2: SSE 401 refreshes once then reconnects with bounded budget; fixed authTokenOverride stays terminal; refresh budget resets only after stream open. Classroom unit 132/132; dedicated useClassroomSync tests pass.",
       "description": "As a returning student, sync should recover after a 401 by refreshing once and reconnecting.",
       "acceptanceCriteria": [
         "401 without fixed auth override triggers one refresh and reconnect",
@@ -130,8 +130,8 @@
       "id": "US-010",
       "title": "Notification preferences survive failed load",
       "priority": 10,
-      "passes": false,
-      "notes": "",
+      "passes": true,
+      "notes": "Done round 2: canonical email/push/telegram/sms contract, strict four-key normalization, wrapped PUT {preferences}, save generation/modal guards, loading/error/retry and disabled save until ready. Teacher app tests 30/30 and typecheck 0; device UI pending.",
       "description": "As a teacher, a failed preferences GET must not let defaults overwrite my real choices.",
       "acceptanceCriteria": [
         "Save blocked until GET succeeds",
@@ -144,8 +144,8 @@
       "id": "US-011",
       "title": "Resolve attendance inside group session completion",
       "priority": 11,
-      "passes": false,
-      "notes": "",
+      "passes": true,
+      "notes": "Done round 2: completion modal renders roster attendance, lets teacher mark attended/absent, blocks unresolved/zero-attendance; effective score/report rows derive from attendance overrides + queue bank; PATCH attendance then PUT complete with retry/409 lock guard. Teacher tests 30/30; simulated flow, no native device run.",
       "description": "As a teacher, I want to mark pending students attended/absent inside the evaluation modal before ending a group session.",
       "acceptanceCriteria": [
         "Modal shows group roster and attendance state",
@@ -170,8 +170,8 @@
       "id": "US-013",
       "title": "Load older messages in teacher chat",
       "priority": 13,
-      "passes": false,
-      "notes": "",
+      "passes": true,
+      "notes": "Done round 2: beforeSeq pagination, merge/dedupe, cursor/hasMore guards, scroll anchor correction and polling deferral while older-page anchor pending. Teacher tests 30/30; native scroll feel unverified.",
       "description": "As a teacher, I need access to messages older than the latest 50 in long conversations.",
       "acceptanceCriteria": [
         "Top scroll requests older page with beforeSeq and merges without duplicates",
@@ -248,8 +248,8 @@
       "id": "US-019",
       "title": "Renewal refunds must not eject student from active circle",
       "priority": 19,
-      "passes": false,
-      "notes": "",
+      "passes": true,
+      "notes": "Done with residual in round 2: live-seat ownership guard, renewal_queued detach to awaiting_placement, circle subscriptionUsageVersion serialization lock. Backend 527/527; real rs0 proof 3/3 scenarios pass. Residual: manual approval/admin lifecycle transitions do not participate in the lock (US-026).",
       "description": "As the academy, refunding a queued renewal must not remove the student from the original active circle.",
       "acceptanceCriteria": [
         "renewal_queued/awaiting_placement refunds never touch circle membership, attendance or User.circle",
@@ -261,8 +261,8 @@
       "id": "US-020",
       "title": "Public launch gate cannot be narrowed by env",
       "priority": 20,
-      "passes": false,
-      "notes": "",
+      "passes": true,
+      "notes": "Done round 2: public mode unions DEFAULT_PUBLIC_FEATURES with explicit extras; closed-beta narrowing preserved; tests pass (backend 527/527).",
       "description": "As launch owner, public mode must always require email, manual-payment, livekit and whatsapp.",
       "acceptanceCriteria": [
         "LAUNCH_REQUIRED_FEATURES only adds to public defaults",
@@ -313,7 +313,7 @@
       "title": "Diagnose cold-start E2E failure and complete real acceptance",
       "priority": 24,
       "passes": false,
-      "notes": "Cold-start root cause fixed (seed warms all model indexes); final full E2E 33/33 locally on Node 24; draft PR #212 CI (run 50556968842) passed Frontend, Backend and Playwright on Node 22. Remaining: real Android/LiveKit acceptance, then merge/deploy.",
+      "notes": "Cold start fixed; local full E2E 34/34 (round-2 classroom reload test included), teacher app 30/30; draft PR CI green for round 1. Round-2 CI pending push. Real device: Redmi Note 8 (Android 11) connected with teacher app v1.0.0 (code 2, preview channel); screen locked, user must unlock for real-device QA. Public launch still NO-GO.",
       "description": "As release owner, I need stable full E2E plus real device/LiveKit verification before deploy.",
       "acceptanceCriteria": [
         "Root cause of pending register POST on first cold test identified and fixed or proven environmental",
@@ -333,6 +333,32 @@
         "No automatic retry for unknown; manual confirm/retry audited",
         "Tests on isolated MongoDB and service level pass"
       ]
+    },
+    {
+      "id": "US-026",
+      "title": "Serialize manual renewal approval and admin transitions on circle seat locks",
+      "description": "As finance owner, renewal approval and admin lifecycle changes must share the circle lock used by refunds.",
+      "acceptanceCriteria": [
+        "Renewal approval locks circle revision in the same transaction before seat decisions",
+        "Real rs0 concurrent approval+refund test leaves no student seated without membership",
+        "Unrelated admin behavior unchanged"
+      ],
+      "priority": 26,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-027",
+      "title": "Synchronize harvest drafts across teacher tabs",
+      "description": "As a teacher with two tabs open, an old tab must not resurrect or overwrite a saved/newer harvest draft.",
+      "acceptanceCriteria": [
+        "Listen to storage/BroadcastChannel or re-read latest state before writes",
+        "Stale tab cannot overwrite newer draft or resurrect cleared draft",
+        "Multi-tab or simulated storage-event test passes"
+      ],
+      "priority": 27,
+      "passes": false,
+      "notes": ""
     }
   ]
 }

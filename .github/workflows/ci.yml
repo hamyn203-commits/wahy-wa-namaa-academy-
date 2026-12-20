@@ -48,6 +48,11 @@ jobs:
       - name: Teacher upload recovery tests
         run: node --test scripts/teacher-upload-queue.test.mjs
 
+      - name: Classroom unit tests
+        env:
+          NODE_OPTIONS: --experimental-vm-modules
+        run: node --test src/pages/LiveRoom/*.test.mjs src/components/classroom/*.test.mjs
+
       - name: Build
         run: npm run build --ignore-scripts
 
@@ -105,6 +110,11 @@ jobs:
 
       - name: Stage-2 transaction rollback and concurrency proof
         run: node backend/scripts/check-stage2-transactions.cjs
+
+      - name: Refund seat ownership concurrency proof
+        env:
+          RS0_TEST_MONGODB_URI: mongodb://127.0.0.1:27017/wahy_refund_seat_test_ci?replicaSet=rs0&directConnection=true
+        run: node backend/tests/paymentRefundSeatOwnership.rs0.cjs
 
       - name: Upload Playwright report
         if: ${{ !cancelled() }}
