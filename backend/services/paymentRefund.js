@@ -9,6 +9,12 @@ const Session = require('../models/Session');
 const Enrollment = require('../models/Enrollment');
 const { logAdminAction } = require('./adminAudit');
 const {
+  LIVE_CIRCLE_SEAT_STATUSES,
+  isLiveCircleSeatSubscription,
+  lockLiveTargetCircles,
+  assertCircleSeatDatabaseReady,
+} = require('./circleSeatLock');
+const {
   assertPaymentTransition,
   toMinorUnits,
   SUPPORTED_CURRENCIES,
@@ -39,6 +45,10 @@ function canStartMongoSession() {
 
 async function runInTransaction(work) {
   if (!canStartMongoSession()) {
+    // Only explicit unit-test doubles may run without a transaction; a real
+    // production reconnect must fail closed instead of executing an unlocked
+    // refund.
+    assertCircleSeatDatabaseReady();
     return work(null);
   }
   const session = await mongoose.startSession();
@@ -58,21 +68,6 @@ function attachSession(query, session) {
     return query.session(session);
   }
   return query;
-}
-
-// Subscriptions in these states actually occupy a seat in `subscription.circle`
-// (mirrors the lists used by placement, circle archival and admin lifecycle).
-// `renewal_queued` and `awaiting_placement` may carry a circle reference copied
-// from the source subscription but do not own a seat in that circle.
-const LIVE_CIRCLE_SEAT_STATUSES = Object.freeze(['placed', 'active', 'paused']);
-
-function isLiveCircleSeatSubscription(subscription) {
-  return Boolean(
-    subscription
-    && subscription.student
-    && subscription.circle
-    && LIVE_CIRCLE_SEAT_STATUSES.includes(String(subscription.status || ''))
-  );
 }
 
 function canReadSubscriptionQueries() {
@@ -104,38 +99,11 @@ async function canReleaseCircleSeat(subscription, targetIds, session) {
   return Array.isArray(otherSeatHolders) && otherSeatHolders.length === 0;
 }
 
-/**
- * Serialize seat-ownership decisions for every live refund target on its
- * GroupCircle document before reading co-tenants. Two concurrent refunds of
- * different live subscriptions for the same student+circle would otherwise both
- * see each other as a live holder and neither would release the seat (write
- * skew). Writing the circle's existing revision counter makes the concurrent
- * transaction hit a MongoDB WriteConflict and retry with a fresh snapshot.
- * Locks are taken in sorted circle-id order and only inside a live transaction.
- *
- * Scope note: this serializes refund transactions (and other paths that write
- * the same GroupCircle document). The manual payment approval path that moves a
- * renewal into `renewal_queued` writes only the payment/renewal documents; a
- * refund racing that approval is therefore not serialized by this circle lock
- * and remains a documented residual concurrency gap.
- */
-async function lockLiveTargetCircles(targetSubscriptions, session) {
-  if (!session || mongoose.connection.readyState !== 1) return;
-
-  const circlesById = new Map();
-  for (const subscription of targetSubscriptions) {
-    if (!isLiveCircleSeatSubscription(subscription)) continue;
-    circlesById.set(String(subscription.circle), subscription.circle);
-  }
-
-  for (const circleKey of [...circlesById.keys()].sort()) {
-    await GroupCircle.updateOne(
-      { _id: circlesById.get(circleKey) },
-      { $inc: { subscriptionUsageVersion: 1 } },
-      { session }
-    );
-  }
-}
+// Seat-ownership transactions (refunds, renewal approval, circle settlement and
+// admin lifecycle transitions) share `lockLiveTargetCircles` /
+// `lockCircleRevisions` from `./circleSeatLock`. Refunds still bump the live
+// target circles in sorted order inside the transaction before reading
+// co-tenants or writing the fail-closed audit row.
 
 /**
  * A paid queued renewal only has a claim on the circle seat held by its source

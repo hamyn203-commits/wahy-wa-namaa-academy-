@@ -26,6 +26,13 @@ const { getPlan: getSubscriptionPlan } = require('../config/subscriptionPlans');
 const { protect, authorize } = require('../middleware/auth');
 const { maskPhone } = require('../utils/phone');
 const { logAdminAction } = require('../services/adminAudit');
+const {
+  LIVE_CIRCLE_SEAT_STATUSES,
+  lockCircleRevisions,
+  isStudentSeatedInCircle,
+  releaseCircleSeatForSubscription,
+  isSeatLockTestDouble,
+} = require('../services/circleSeatLock');
 const { assertGenderAndAgeCompatibility } = require('../utils/safeguarding');
 const { isMockMode } = require('../config/runtime');
 const isDBConnected = () => mongoose.connection.readyState === 1;
@@ -1654,6 +1661,38 @@ router.get('/guardians/:id', async (req, res) => {
   }
 });
 
+/**
+ * US-026: a subscription may only become `active` on a circle it still truly
+ * belongs to. Must run inside the transaction AFTER `lockCircleRevisions()` and
+ * a fresh read of the subscription. A circle reference alone is not a seat —
+ * when the roster or `User.circle` no longer matches, the stale reference is
+ * cleared and the subscription is parked in `awaiting_placement` so no
+ * downstream auto-activation or refund co-tenancy check treats it as a holder.
+ */
+async function activateOnOwnedCircleSeatOrPark(subscription, session) {
+  const ownsSeat = Boolean(subscription.circle)
+    && await isStudentSeatedInCircle(subscription.circle, subscription.student, session);
+  if (ownsSeat) {
+    subscription.status = 'active';
+    return true;
+  }
+  subscription.status = 'awaiting_placement';
+  subscription.circle = null;
+  return false;
+}
+
+/**
+ * Pausing a non-seated subscription must not promote a stale circle reference
+ * into a live seat claim (`paused` counts as a seat holder in the refund
+ * co-tenancy checks). Keep the pause, drop the unowned circle reference.
+ */
+async function pauseOnOwnedCircleSeatOrPark(subscription, session) {
+  const ownsSeat = Boolean(subscription.circle)
+    && await isStudentSeatedInCircle(subscription.circle, subscription.student, session);
+  subscription.status = 'paused';
+  if (!ownsSeat) subscription.circle = null;
+}
+
 router.patch('/students/:id/subscriptions/:subId', async (req, res) => {
   try {
     const action = String(req.body?.action || '').trim();
@@ -1708,7 +1747,20 @@ router.patch('/students/:id/subscriptions/:subId', async (req, res) => {
       return res.status(400).json({ error: 'معرف الطالب أو الاشتراك غير صالح' });
     }
 
-    const [student, sub] = await Promise.all([
+    // US-026 review fix: in production/reconnect, fail closed BEFORE any query
+    // is issued. Only explicit model/session test doubles may use the legacy
+    // non-transactional path; a real DB request must go through the locked
+    // transaction branches below.
+    const dbReady = isDBConnected();
+    if (!dbReady && !isSeatLockTestDouble()) {
+      return res.status(503).json({
+        error: 'قاعدة البيانات غير جاهزة لتنفيذ عملية على الاشتراك؛ حاول مرة أخرى',
+        code: 'DATABASE_NOT_READY',
+      });
+    }
+    const useSeatGuardTransaction = dbReady && typeof mongoose.startSession === 'function';
+
+    let [student, sub] = await Promise.all([
       User.findOne({ _id: req.params.id, role: 'student' }),
       StudentSubscription.findOne({ _id: req.params.subId, student: req.params.id }),
     ]);
@@ -1722,16 +1774,12 @@ router.patch('/students/:id/subscriptions/:subId', async (req, res) => {
 
     if (action === 'change-teacher') {
       const rawTeacherId = String(req.body?.preferredTeacherId || '').trim();
-      if (!rawTeacherId) {
-        const previousTeacher = sub.preferredTeacher ? String(sub.preferredTeacher) : null;
-        sub.preferredTeacher = null;
-        auditAction = 'student.subscription.teacher-unlocked';
-        metadata.previousTeacher = previousTeacher;
-      } else {
+      let nextTeacher = null;
+      if (rawTeacherId) {
         if (!mongoose.Types.ObjectId.isValid(rawTeacherId)) {
           return res.status(400).json({ error: 'معرف المعلم غير صالح', code: 'INVALID_TEACHER_ID' });
         }
-        const nextTeacher = await Teacher.findOne({
+        nextTeacher = await Teacher.findOne({
           _id: rawTeacherId,
           status: 'approved',
           isVerified: true,
@@ -1751,45 +1799,134 @@ router.patch('/students/:id/subscriptions/:subId', async (req, res) => {
             code: safeguardErr.code || 'SAFEGUARDING_VIOLATION',
           });
         }
-
-        if (sub.circle) {
-          const currentCircle = await GroupCircle.findById(sub.circle).select('teacher students').lean();
-          if (currentCircle && String(currentCircle.teacher) !== String(nextTeacher._id)) {
-            await Promise.all([
-              GroupCircle.updateOne({ _id: sub.circle }, { $pull: { students: student._id } }),
-              User.updateOne({ _id: student._id, circle: sub.circle }, { $unset: { circle: 1 } }),
-              Session.updateMany(
-                {
-                  circle: sub.circle,
-                  status: { $in: ['pending', 'accepted'] },
-                  scheduledAt: { $gt: now },
-                },
-                { $pull: { attendance: { student: student._id } } }
-              ),
-            ]);
-            sub.circle = null;
-            if (['placed', 'active'].includes(sub.status)) {
-              sub.status = 'awaiting_placement';
-            }
-            metadata.detachedFromCircle = String(currentCircle._id);
-          }
-        }
-
-        await Session.updateMany(
-          {
-            student: student._id,
-            type: 'regular',
-            status: { $in: ['pending', 'accepted'] },
-            scheduledAt: { $gt: now },
-          },
-          { $set: { teacher: nextTeacher._id } }
-        );
-
-        sub.preferredTeacher = nextTeacher._id;
-        auditAction = 'student.subscription.teacher-changed';
-        metadata.nextTeacherId = String(nextTeacher._id);
       }
-      await sub.save();
+
+      if (useSeatGuardTransaction) {
+        // US-026: a teacher change can detach the subscription from its circle.
+        // Re-read inside a transaction, lock the circle revision BEFORE deciding,
+        // and only release the shared seat projections when this subscription was
+        // a live seat holder and no other live subscription (e.g. an active
+        // renewal) still holds the same student+circle seat.
+        const session = await mongoose.startSession();
+        let guarded = null;
+        try {
+          await session.withTransaction(async () => {
+            const freshSub = await StudentSubscription.findOne({
+              _id: req.params.subId,
+              student: req.params.id,
+            }).session(session);
+            if (!freshSub) {
+              guarded = { reject: { status: 404, body: { error: 'الاشتراك غير موجود' } } };
+              return;
+            }
+            if (!rawTeacherId) {
+              const previousTeacher = freshSub.preferredTeacher ? String(freshSub.preferredTeacher) : null;
+              freshSub.preferredTeacher = null;
+              await freshSub.save({ session });
+              guarded = {
+                subscription: freshSub,
+                auditAction: 'student.subscription.teacher-unlocked',
+                metadata: { previousTeacher },
+              };
+              return;
+            }
+            let detachedFromCircle = null;
+            if (freshSub.circle) {
+              await lockCircleRevisions([freshSub.circle], session);
+              let circleQuery = GroupCircle.findById(freshSub.circle).select('teacher students');
+              if (circleQuery && typeof circleQuery.session === 'function') circleQuery = circleQuery.session(session);
+              if (circleQuery && typeof circleQuery.lean === 'function') circleQuery = circleQuery.lean();
+              const currentCircle = await circleQuery;
+              if (currentCircle && String(currentCircle.teacher) !== String(nextTeacher._id)) {
+                const wasLiveSeatHolder = LIVE_CIRCLE_SEAT_STATUSES.includes(String(freshSub.status || ''));
+                await releaseCircleSeatForSubscription({
+                  circleId: freshSub.circle,
+                  studentId: freshSub.student,
+                  subscriptionId: freshSub._id,
+                  wasLiveSeatHolder,
+                  session,
+                });
+                freshSub.circle = null;
+                if (['placed', 'active'].includes(freshSub.status)) {
+                  freshSub.status = 'awaiting_placement';
+                }
+                detachedFromCircle = String(currentCircle._id);
+              }
+            }
+            await Session.updateMany(
+              {
+                student: freshSub.student,
+                type: 'regular',
+                status: { $in: ['pending', 'accepted'] },
+                scheduledAt: { $gt: now },
+              },
+              { $set: { teacher: nextTeacher._id } },
+              { session }
+            );
+            freshSub.preferredTeacher = nextTeacher._id;
+            await freshSub.save({ session });
+            guarded = {
+              subscription: freshSub,
+              auditAction: 'student.subscription.teacher-changed',
+              metadata: {
+                nextTeacherId: String(nextTeacher._id),
+                ...(detachedFromCircle ? { detachedFromCircle } : {}),
+              },
+            };
+          });
+        } finally {
+          await session.endSession();
+        }
+        if (guarded?.reject) return res.status(guarded.reject.status).json(guarded.reject.body);
+        sub = guarded.subscription;
+        auditAction = guarded.auditAction;
+        Object.assign(metadata, guarded.metadata);
+      } else {
+        if (!rawTeacherId) {
+          const previousTeacher = sub.preferredTeacher ? String(sub.preferredTeacher) : null;
+          sub.preferredTeacher = null;
+          auditAction = 'student.subscription.teacher-unlocked';
+          metadata.previousTeacher = previousTeacher;
+        } else {
+          if (sub.circle) {
+            const currentCircle = await GroupCircle.findById(sub.circle).select('teacher students').lean();
+            if (currentCircle && String(currentCircle.teacher) !== String(nextTeacher._id)) {
+              await Promise.all([
+                GroupCircle.updateOne({ _id: sub.circle }, { $pull: { students: student._id } }),
+                User.updateOne({ _id: student._id, circle: sub.circle }, { $unset: { circle: 1 } }),
+                Session.updateMany(
+                  {
+                    circle: sub.circle,
+                    status: { $in: ['pending', 'accepted'] },
+                    scheduledAt: { $gt: now },
+                  },
+                  { $pull: { attendance: { student: student._id } } }
+                ),
+              ]);
+              sub.circle = null;
+              if (['placed', 'active'].includes(sub.status)) {
+                sub.status = 'awaiting_placement';
+              }
+              metadata.detachedFromCircle = String(currentCircle._id);
+            }
+          }
+
+          await Session.updateMany(
+            {
+              student: student._id,
+              type: 'regular',
+              status: { $in: ['pending', 'accepted'] },
+              scheduledAt: { $gt: now },
+            },
+            { $set: { teacher: nextTeacher._id } }
+          );
+
+          sub.preferredTeacher = nextTeacher._id;
+          auditAction = 'student.subscription.teacher-changed';
+          metadata.nextTeacherId = String(nextTeacher._id);
+        }
+        await sub.save();
+      }
     } else if (action === 'restore-credit') {
       if (Number(sub.sessionsUsed || 0) <= 0) {
         return res.status(409).json({
@@ -1797,15 +1934,57 @@ router.patch('/students/:id/subscriptions/:subId', async (req, res) => {
           code: 'NO_CONSUMED_CREDITS',
         });
       }
-      sub.sessionsUsed = Math.max(0, Number(sub.sessionsUsed) - 1);
-      sub.sessionsRemaining = Math.min(sub.sessionCount, Number(sub.sessionsRemaining) + 1);
-      if (sub.status === 'completed' && sub.sessionsRemaining > 0) {
-        sub.status = sub.circle ? 'active' : 'awaiting_placement';
-        sub.completedAt = undefined;
+      if (sub.status === 'completed' && useSeatGuardTransaction) {
+        // US-026: restoring a credit on a completed subscription can reactivate
+        // it. Re-read inside a transaction, lock the old circle revision BEFORE
+        // deciding, and activate only while the student still owns that seat.
+        const session = await mongoose.startSession();
+        let guarded = null;
+        try {
+          await session.withTransaction(async () => {
+            const freshSub = await StudentSubscription.findOne({
+              _id: req.params.subId,
+              student: req.params.id,
+            }).session(session);
+            if (!freshSub) {
+              guarded = { reject: { status: 404, body: { error: 'الاشتراك غير موجود' } } };
+              return;
+            }
+            if (Number(freshSub.sessionsUsed || 0) <= 0) {
+              guarded = { reject: { status: 409, body: {
+                error: 'لا توجد حصص مستهلكة لاستعادتها كتعويض في هذه الباقة (الرصيد كامل بالفعل)',
+                code: 'NO_CONSUMED_CREDITS',
+              } } };
+              return;
+            }
+            freshSub.sessionsUsed = Math.max(0, Number(freshSub.sessionsUsed) - 1);
+            freshSub.sessionsRemaining = Math.min(freshSub.sessionCount, Number(freshSub.sessionsRemaining) + 1);
+            if (freshSub.status === 'completed' && freshSub.sessionsRemaining > 0) {
+              await lockCircleRevisions([freshSub.circle], session);
+              await activateOnOwnedCircleSeatOrPark(freshSub, session);
+              freshSub.completedAt = undefined;
+            }
+            await freshSub.save({ session });
+            guarded = { subscription: freshSub };
+          });
+        } finally {
+          await session.endSession();
+        }
+        if (guarded?.reject) return res.status(guarded.reject.status).json(guarded.reject.body);
+        sub = guarded.subscription;
+        auditAction = 'student.subscription.credit-restored';
+        metadata.sessionsRemaining = sub.sessionsRemaining;
+      } else {
+        sub.sessionsUsed = Math.max(0, Number(sub.sessionsUsed) - 1);
+        sub.sessionsRemaining = Math.min(sub.sessionCount, Number(sub.sessionsRemaining) + 1);
+        if (sub.status === 'completed' && sub.sessionsRemaining > 0) {
+          sub.status = sub.circle ? 'active' : 'awaiting_placement';
+          sub.completedAt = undefined;
+        }
+        await sub.save();
+        auditAction = 'student.subscription.credit-restored';
+        metadata.sessionsRemaining = sub.sessionsRemaining;
       }
-      await sub.save();
-      auditAction = 'student.subscription.credit-restored';
-      metadata.sessionsRemaining = sub.sessionsRemaining;
     } else if (action === 'deduct-credit') {
       if (Number(sub.sessionsRemaining || 0) <= 0) {
         return res.status(409).json({
@@ -1830,52 +2009,155 @@ router.patch('/students/:id/subscriptions/:subId', async (req, res) => {
           code: 'INVALID_PACKAGE_SIZE',
         });
       }
-      sub.sessionCount = nextCount;
-      sub.sessionsRemaining = nextCount - Number(sub.sessionsUsed || 0);
-      if (!sub.isScholarship) {
-        sub.totalAmountMinor = Number(sub.pricePerSessionMinor || 0) * nextCount;
+      if (sub.status === 'completed' && useSeatGuardTransaction) {
+        // US-026: resizing a completed package can reactivate it on its old
+        // circle reference; same locked, membership-checked seat decision.
+        const session = await mongoose.startSession();
+        let guarded = null;
+        try {
+          await session.withTransaction(async () => {
+            const freshSub = await StudentSubscription.findOne({
+              _id: req.params.subId,
+              student: req.params.id,
+            }).session(session);
+            if (!freshSub) {
+              guarded = { reject: { status: 404, body: { error: 'الاشتراك غير موجود' } } };
+              return;
+            }
+            if (![4, 8, 12, 24].includes(nextCount) || nextCount < Number(freshSub.sessionsUsed || 0)) {
+              guarded = { reject: { status: 400, body: {
+                error: 'حجم الباقة الجديد غير صالح أو أقل من عدد الحصص المستهلكة فعلياً',
+                code: 'INVALID_PACKAGE_SIZE',
+              } } };
+              return;
+            }
+            freshSub.sessionCount = nextCount;
+            freshSub.sessionsRemaining = nextCount - Number(freshSub.sessionsUsed || 0);
+            if (!freshSub.isScholarship) {
+              freshSub.totalAmountMinor = Number(freshSub.pricePerSessionMinor || 0) * nextCount;
+            }
+            if (freshSub.status === 'completed' && freshSub.sessionsRemaining > 0) {
+              await lockCircleRevisions([freshSub.circle], session);
+              await activateOnOwnedCircleSeatOrPark(freshSub, session);
+            }
+            await freshSub.save({ session });
+            guarded = { subscription: freshSub };
+          });
+        } finally {
+          await session.endSession();
+        }
+        if (guarded?.reject) return res.status(guarded.reject.status).json(guarded.reject.body);
+        sub = guarded.subscription;
+        auditAction = 'student.subscription.package-resized';
+        metadata.sessionCount = sub.sessionCount;
+        metadata.sessionsRemaining = sub.sessionsRemaining;
+      } else {
+        sub.sessionCount = nextCount;
+        sub.sessionsRemaining = nextCount - Number(sub.sessionsUsed || 0);
+        if (!sub.isScholarship) {
+          sub.totalAmountMinor = Number(sub.pricePerSessionMinor || 0) * nextCount;
+        }
+        if (sub.status === 'completed' && sub.sessionsRemaining > 0) {
+          sub.status = sub.circle ? 'active' : 'awaiting_placement';
+        }
+        await sub.save();
+        auditAction = 'student.subscription.package-resized';
+        metadata.sessionCount = sub.sessionCount;
+        metadata.sessionsRemaining = sub.sessionsRemaining;
       }
-      if (sub.status === 'completed' && sub.sessionsRemaining > 0) {
-        sub.status = sub.circle ? 'active' : 'awaiting_placement';
-      }
-      await sub.save();
-      auditAction = 'student.subscription.package-resized';
-      metadata.sessionCount = sub.sessionCount;
-      metadata.sessionsRemaining = sub.sessionsRemaining;
     } else if (action === 'set-status') {
       const requestedStatus = String(req.body?.status || '').trim();
       if (!['paused', 'active', 'cancelled'].includes(requestedStatus)) {
         return res.status(400).json({ error: 'حالة الاشتراك المطلوبة غير مدعومة' });
       }
+      const terminalStateBody = {
+        error: 'لا يمكن إعادة فتح اشتراك منتهٍ أو ملغى؛ أنشئ اشتراكاً أو منحة جديدة',
+        code: 'SUBSCRIPTION_TERMINAL_STATE',
+      };
       if (['completed', 'cancelled', 'expired'].includes(sub.status) && requestedStatus !== sub.status) {
-        return res.status(409).json({
-          error: 'لا يمكن إعادة فتح اشتراك منتهٍ أو ملغى؛ أنشئ اشتراكاً أو منحة جديدة',
-          code: 'SUBSCRIPTION_TERMINAL_STATE',
-        });
+        return res.status(409).json(terminalStateBody);
       }
-      if (requestedStatus === 'cancelled') {
-        const oldCircleId = sub.circle;
-        sub.status = 'cancelled';
-        sub.circle = null;
-        await sub.save();
-        if (oldCircleId) {
-          await Promise.all([
-            GroupCircle.updateOne({ _id: oldCircleId }, { $pull: { students: student._id } }),
-            User.updateOne({ _id: student._id, circle: oldCircleId }, { $unset: { circle: 1 } }),
-            Session.updateMany(
-              { circle: oldCircleId, status: { $in: ['pending', 'accepted'] }, scheduledAt: { $gt: now } },
-              { $pull: { attendance: { student: student._id } } }
-            ),
-          ]);
+      if (useSeatGuardTransaction) {
+        // US-026: set-status can activate, pause (a live seat status) or cancel
+        // a seat. Re-read the subscription inside a transaction, lock the circle
+        // revision BEFORE deciding, then verify real membership before granting
+        // or retaining a live seat status. A refund racing this transition
+        // collides on the same circle document and one side retries fresh.
+        const session = await mongoose.startSession();
+        let guarded = null;
+        try {
+          await session.withTransaction(async () => {
+            const freshSub = await StudentSubscription.findOne({
+              _id: req.params.subId,
+              student: req.params.id,
+            }).session(session);
+            if (!freshSub) {
+              guarded = { reject: { status: 404, body: { error: 'الاشتراك غير موجود' } } };
+              return;
+            }
+            if (['completed', 'cancelled', 'expired'].includes(freshSub.status) && requestedStatus !== freshSub.status) {
+              guarded = { reject: { status: 409, body: terminalStateBody } };
+              return;
+            }
+            await lockCircleRevisions([freshSub.circle], session);
+            if (requestedStatus === 'cancelled') {
+              const oldCircleId = freshSub.circle;
+              const wasLiveSeatHolder = LIVE_CIRCLE_SEAT_STATUSES.includes(String(freshSub.status || ''));
+              freshSub.status = 'cancelled';
+              freshSub.circle = null;
+              await freshSub.save({ session });
+              if (oldCircleId) {
+                // US-026: cancel follows the refund ownership rule — only a live
+                // last holder releases roster/User.circle/attendance, and only
+                // then are paid queued renewals for that circle detached.
+                await releaseCircleSeatForSubscription({
+                  circleId: oldCircleId,
+                  studentId: freshSub.student,
+                  subscriptionId: freshSub._id,
+                  wasLiveSeatHolder,
+                  session,
+                });
+              }
+            } else if (requestedStatus === 'paused') {
+              await pauseOnOwnedCircleSeatOrPark(freshSub, session);
+              await freshSub.save({ session });
+            } else {
+              await activateOnOwnedCircleSeatOrPark(freshSub, session);
+              await freshSub.save({ session });
+            }
+            guarded = { subscription: freshSub };
+          });
+        } finally {
+          await session.endSession();
         }
-      } else if (requestedStatus === 'paused') {
-        sub.status = 'paused';
-        await sub.save();
+        if (guarded?.reject) return res.status(guarded.reject.status).json(guarded.reject.body);
+        sub = guarded.subscription;
+        auditAction = `student.subscription.status-${sub.status}`;
       } else {
-        sub.status = sub.circle ? 'active' : 'awaiting_placement';
-        await sub.save();
+        if (requestedStatus === 'cancelled') {
+          const oldCircleId = sub.circle;
+          sub.status = 'cancelled';
+          sub.circle = null;
+          await sub.save();
+          if (oldCircleId) {
+            await Promise.all([
+              GroupCircle.updateOne({ _id: oldCircleId }, { $pull: { students: student._id } }),
+              User.updateOne({ _id: student._id, circle: oldCircleId }, { $unset: { circle: 1 } }),
+              Session.updateMany(
+                { circle: oldCircleId, status: { $in: ['pending', 'accepted'] }, scheduledAt: { $gt: now } },
+                { $pull: { attendance: { student: student._id } } }
+              ),
+            ]);
+          }
+        } else if (requestedStatus === 'paused') {
+          sub.status = 'paused';
+          await sub.save();
+        } else {
+          sub.status = sub.circle ? 'active' : 'awaiting_placement';
+          await sub.save();
+        }
+        auditAction = `student.subscription.status-${sub.status}`;
       }
-      auditAction = `student.subscription.status-${sub.status}`;
     } else {
       return res.status(400).json({ error: 'إجراء الاشتراك غير معروف' });
     }
