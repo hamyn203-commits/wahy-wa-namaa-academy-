@@ -78,6 +78,7 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 const express = require('express');
 const mongoose = require('mongoose');
+const { MongoClient } = require('mongodb');
 
 const User = require('../models/User');
 const Teacher = require('../models/Teacher');
@@ -1321,10 +1322,37 @@ async function runWorker() {
 /* Main                                                                       */
 /* -------------------------------------------------------------------------- */
 
+// Freshness must be checked before Mongoose connects: autoIndex immediately
+// creates collections/indexes which would trip a post-connect "non-empty"
+// guard on CI (and make the script refuse its own brand-new target database).
+async function assertFreshDatabaseBeforeMongooseConnect() {
+  const preflight = new MongoClient(uri, { serverSelectionTimeoutMS: 5000 });
+  await preflight.connect();
+  try {
+    const databases = await preflight.db('admin').command({ listDatabases: 1, nameOnly: true });
+    if ((databases.databases || []).some((entry) => entry.name === databaseName)) {
+      const error = new Error(`Refusing to run: target database already exists: ${databaseName}`);
+      error.code = 'DISPOSABLE_DB_EXISTS';
+      throw error;
+    }
+  } finally {
+    await preflight.close().catch(() => {});
+  }
+}
+
 async function main() {
   let exitCode = 0;
   let ownsDatabase = false;
   let server = null;
+  try {
+    await assertFreshDatabaseBeforeMongooseConnect();
+  } catch (error) {
+    console.error(error?.code === 'DISPOSABLE_DB_EXISTS'
+      ? error.message
+      : `Could not preflight MongoDB: ${error?.message || error}`);
+    process.exitCode = error?.code === 'DISPOSABLE_DB_EXISTS' ? 2 : 1;
+    return;
+  }
   const connected = await mongoose.connect(uri, { serverSelectionTimeoutMS: 5000 }).then(() => true).catch((error) => {
     console.error('Could not connect to MongoDB:', error.message);
     exitCode = 1;
@@ -1342,18 +1370,6 @@ async function main() {
     assert.equal(mongoose.connection.name, databaseName, 'connected database must match the guarded disposable name');
     console.log(`Connected to replica set ${hello.setName} (primary), disposable database ${databaseName}`);
 
-    // Refuse to reuse any existing/non-empty database, even if its name matches
-    // the unique run-scoped pattern (protects against stale/shared targets).
-    const existingDatabases = await mongoose.connection.db.admin().listDatabases({ nameOnly: true });
-    const existingCollections = await mongoose.connection.db.listCollections({}, { nameOnly: true }).toArray();
-    if (
-      (existingDatabases.databases || []).some((entry) => entry.name === databaseName)
-      || existingCollections.length > 0
-    ) {
-      console.error(`Refusing to run: target database already exists or is non-empty: ${databaseName}`);
-      exitCode = 2;
-      return;
-    }
     ownsDatabase = true;
 
     await Promise.all([
