@@ -1,8 +1,9 @@
 'use strict';
 
 /**
- * US-025 — protected admin routes for unknown/failed session report deliveries.
+ * US-025 — protected admin routes for unknown/failed/stale session report deliveries.
  * Mounted at /api/admin/report-deliveries before the generic /api/admin router.
+ * Action paths take an opaque AES-256-GCM delivery token from the listing.
  */
 
 const express = require('express');
@@ -11,10 +12,20 @@ const { protect, authorize } = require('../middleware/auth');
 const {
   confirmSessionReportDeliveryManually,
   listSessionReportDeliveries,
+  recoverStaleSessionReportDeliveryManually,
   retrySessionReportDeliveryManually,
 } = require('../services/sessionReportDeliveryAdmin');
 
 router.use(protect, authorize('admin'));
+
+const CONTROLLED_ERROR_CODES = new Set([
+  'AUDIT_LOG_REQUIRED',
+  'DELIVERY_RECOVERY_REQUIRED',
+  'DATABASE_UNAVAILABLE',
+  'DELIVERY_TRANSACTION_REQUIRED',
+  'DELIVERY_TOKEN_SECRET_UNAVAILABLE',
+  'DELIVERY_SOURCE_VERIFICATION_FAILED',
+]);
 
 function queryValue(value) {
   if (typeof value === 'string') return value;
@@ -36,6 +47,15 @@ function sendDeliveryAdminError(res, error) {
     return res.status(500).json({
       error: 'Could not record the required audit entry for this delivery action',
       code: 'AUDIT_LOG_REQUIRED',
+    });
+  }
+  if (code && CONTROLLED_ERROR_CODES.has(code)) {
+    const status = Number.isInteger(error?.status) && error.status >= 500 && error.status < 600
+      ? error.status
+      : 503;
+    return res.status(status).json({
+      error: error?.message || 'Delivery action could not be completed safely',
+      code,
     });
   }
   const status = Number.isInteger(error?.status) && error.status >= 400 && error.status < 500
@@ -66,11 +86,11 @@ router.get('/', async (req, res) => {
   }
 });
 
-router.post('/:id/confirm-delivered', async (req, res) => {
+router.post('/:token/confirm-delivered', async (req, res) => {
   try {
     const body = requestBody(req);
     const result = await confirmSessionReportDeliveryManually({
-      id: req.params.id,
+      token: req.params.token,
       reason: body.reason,
       actorId: req.user?.id,
       req,
@@ -81,11 +101,27 @@ router.post('/:id/confirm-delivered', async (req, res) => {
   }
 });
 
-router.post('/:id/retry', async (req, res) => {
+router.post('/:token/recover-stale', async (req, res) => {
+  try {
+    const body = requestBody(req);
+    const result = await recoverStaleSessionReportDeliveryManually({
+      token: req.params.token,
+      reason: body.reason,
+      confirmPossibleDuplicate: body.confirmPossibleDuplicate,
+      actorId: req.user?.id,
+      req,
+    });
+    return res.json({ success: true, ...result });
+  } catch (error) {
+    return sendDeliveryAdminError(res, error);
+  }
+});
+
+router.post('/:token/retry', async (req, res) => {
   try {
     const body = requestBody(req);
     const result = await retrySessionReportDeliveryManually({
-      id: req.params.id,
+      token: req.params.token,
       reason: body.reason,
       confirmPossibleDuplicate: body.confirmPossibleDuplicate,
       actorId: req.user?.id,

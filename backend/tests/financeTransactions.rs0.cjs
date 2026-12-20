@@ -6,7 +6,7 @@
  * Explicit run only (the filename does not end in `.test.cjs`, so plain
  * `npm test` does not discover it and no database is needed for unit tests):
  *
- *   node backend/tests/financeTransactions.rs0.cjs mongodb://127.0.0.1:27017/wahy_r4_finance_test_<unique>?replicaSet=rs0&directConnection=true
+ *   node backend/tests/financeTransactions.rs0.cjs "mongodb://127.0.0.1:27017/wahy_us021_finance_test_<unique>?replicaSet=rs0&directConnection=true"
  *   RS0_TEST_MONGODB_URI=... node backend/tests/financeTransactions.rs0.cjs
  *
  * Scenarios (all against real MongoDB transactions / unique indexes, real
@@ -30,10 +30,12 @@
  *      from two students plus a direct concurrent insert proof of the unique
  *      partial index.
  *
- * Safety: the target database name must contain test/e2e/playwright, the
- * shared `wahy_playwright` database is always refused, the server must be a
- * writable replica-set primary, and ONLY this script's own disposable database
- * is dropped at the end.
+ * Safety: the target database name must match the run-scoped allow-list pattern
+ * `wahy_us021_finance_(test|rs0)_<unique suffix >= 8 chars>`; generic/shared
+ * databases such as `team_test` or `wahy_playwright` are always refused, the
+ * server must be a writable replica-set primary, an existing/non-empty target
+ * database is refused, and ONLY this script's freshly created disposable
+ * database is dropped at the end.
  */
 
 const workerIndex = process.argv.indexOf('--worker');
@@ -44,8 +46,17 @@ const uri = isWorker
   ? (process.argv[workerIndex + 2] || '')
   : (process.argv[2] || process.env.RS0_TEST_MONGODB_URI || '');
 const databaseName = decodeURIComponent(String(uri).split('?')[0].split('/').pop() || '');
-if (!uri || !/(test|e2e|playwright)/i.test(databaseName) || /^wahy_playwright$/i.test(databaseName)) {
-  console.error('Refusing to run: pass a disposable test database URI whose name contains test/e2e/playwright (never wahy_playwright).');
+const FINANCE_TEST_DB_PATTERN = /^wahy_us021_finance_(?:test|rs0)_[a-z0-9][a-z0-9_-]{7,}$/;
+if (
+  !uri
+  || !/^mongodb(\+srv)?:\/\//i.test(uri)
+  || databaseName.length > 63
+  || !FINANCE_TEST_DB_PATTERN.test(databaseName)
+  || /^wahy_playwright$/i.test(databaseName)
+) {
+  console.error(
+    'Refusing to run: pass a unique disposable URI matching wahy_us021_finance_(test|rs0)_<unique-suffix>=8+ chars; shared/test generic and wahy_playwright databases are refused.'
+  );
   process.exit(2);
 }
 
@@ -1312,6 +1323,7 @@ async function runWorker() {
 
 async function main() {
   let exitCode = 0;
+  let ownsDatabase = false;
   let server = null;
   const connected = await mongoose.connect(uri, { serverSelectionTimeoutMS: 5000 }).then(() => true).catch((error) => {
     console.error('Could not connect to MongoDB:', error.message);
@@ -1329,6 +1341,20 @@ async function main() {
     assert.ok(hello.isWritablePrimary, 'This test needs the replica-set primary');
     assert.equal(mongoose.connection.name, databaseName, 'connected database must match the guarded disposable name');
     console.log(`Connected to replica set ${hello.setName} (primary), disposable database ${databaseName}`);
+
+    // Refuse to reuse any existing/non-empty database, even if its name matches
+    // the unique run-scoped pattern (protects against stale/shared targets).
+    const existingDatabases = await mongoose.connection.db.admin().listDatabases({ nameOnly: true });
+    const existingCollections = await mongoose.connection.db.listCollections({}, { nameOnly: true }).toArray();
+    if (
+      (existingDatabases.databases || []).some((entry) => entry.name === databaseName)
+      || existingCollections.length > 0
+    ) {
+      console.error(`Refusing to run: target database already exists or is non-empty: ${databaseName}`);
+      exitCode = 2;
+      return;
+    }
+    ownsDatabase = true;
 
     await Promise.all([
       User.init(),
@@ -1368,7 +1394,7 @@ async function main() {
       await new Promise((resolve) => server.close(resolve));
     }
     try {
-      if (mongoose.connection.readyState === 1 && mongoose.connection.name === databaseName) {
+      if (ownsDatabase && mongoose.connection.readyState === 1 && mongoose.connection.name === databaseName) {
         await mongoose.connection.dropDatabase();
         console.log(`Dropped only disposable database ${databaseName}`);
       }
