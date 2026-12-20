@@ -1271,7 +1271,7 @@ function recordStudentWhiteboardAction(existingRaw = {}, { studentId, studentNam
   return { ok: false, status: 403, message: 'الكتابة على السبورة متاحة للمعلم حالياً' };
 }
 
-function recordStudentGameAnswer(existingRaw = {}, { studentId, studentName, answer }) {
+function recordStudentGameAnswer(existingRaw = {}, { studentId, studentName, answer, roundId }) {
   const next = normalizeClassroomState(existingRaw);
   const cleanId = stripStudentPrefix(studentId);
   if (!cleanId) {
@@ -1282,6 +1282,20 @@ function recordStudentGameAnswer(existingRaw = {}, { studentId, studentName, ans
   }
   if (next.activeGame.status !== 'active' || !next.activeGame.roundId) {
     return { ok: false, status: 400, message: 'لا توجد جولة تحدي نشطة حالياً' };
+  }
+  // The client must say which round it answered. Without this check a request
+  // delayed across a teacher advancing the round would be recorded against the
+  // new round (possibly with the wrong answer/stars). Legacy clients that omit
+  // roundId keep their previous behavior until they update.
+  const submittedRoundId = String(roundId || '').trim();
+  const activeRoundId = String(next.activeGame.roundId || '');
+  if (submittedRoundId && submittedRoundId !== activeRoundId) {
+    return {
+      ok: false,
+      status: 409,
+      code: 'ROUND_CHANGED',
+      message: 'انتهت هذه الجولة — انتظر الجولة التالية ثم أعد الإجابة',
+    };
   }
   if (next.activeGame.submissions.some((s) => s.studentId === cleanId)) {
     return {

@@ -208,6 +208,7 @@ test('Live classroom state sync, Hifz veil, anti-cheat games, and active-listene
   assert.equal(hostPatch.data.classroomState.mushaf.hifzVeilMode, 'full');
   assert.equal(hostPatch.data.classroomState.activeGame.correctAnswer, 'عَمَلًا');
   assert.ok(hostPatch.data.classroomState.engagement.visitedPages.includes(562));
+  const activeRoundId = hostPatch.data.classroomState.activeGame.roundId;
 
   // 3. Student reads state -> gets synced Mushaf & game prompt, but correctAnswer is REDACTED while active!
   const studentState = await req('GET', `/api/live/sessions/${liveDoc.roomId}/state`, users.student1);
@@ -224,9 +225,20 @@ test('Live classroom state sync, Hifz veil, anti-cheat games, and active-listene
   });
   assert.equal(guardianAttempt.status, 403);
 
-  // 5. Student 1 submits correct answer -> gets +3 stars (first correct!) & duplicate answer is blocked (409)
+  // 5. A delayed answer for an older round is rejected without touching submissions/stars.
+  const staleRound = await req('POST', `/api/live/sessions/${liveDoc.roomId}/game-answer`, users.student1, {
+    answer: 'عَمَلًا',
+    roundId: 'round_before_teacher_advanced',
+  });
+  assert.equal(staleRound.status, 409);
+  assert.equal(staleRound.data.code, 'ROUND_CHANGED');
+  const afterStaleRound = await req('GET', `/api/live/sessions/${liveDoc.roomId}/state`, users.teacher);
+  assert.equal(afterStaleRound.data.classroomState.activeGame.submissions.length, 0);
+
+  // Student 1 submits correct answer for the active round -> gets +3 stars (first correct!) & duplicate is blocked (409)
   const s1Answer = await req('POST', `/api/live/sessions/${liveDoc.roomId}/game-answer`, users.student1, {
     answer: 'عَمَلًا',
+    roundId: activeRoundId,
   });
   assert.equal(s1Answer.status, 201);
   assert.equal(s1Answer.data.submission.isCorrect, true);
@@ -234,8 +246,10 @@ test('Live classroom state sync, Hifz veil, anti-cheat games, and active-listene
 
   const s1Dup = await req('POST', `/api/live/sessions/${liveDoc.roomId}/game-answer`, users.student1, {
     answer: 'عَمَلًا',
+    roundId: activeRoundId,
   });
   assert.equal(s1Dup.status, 409);
+  assert.equal(s1Dup.data.code, 'ALREADY_SUBMITTED');
 
   // 6. Student 2 rings Active Listener Bell -> only Host sees all listener alerts; teacher rewards listener!
   const s2Bell = await req('POST', `/api/live/sessions/${liveDoc.roomId}/listener-bell`, users.student2, {

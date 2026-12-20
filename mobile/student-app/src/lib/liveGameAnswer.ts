@@ -7,6 +7,9 @@
  *   - accepted: HTTP 201 `{ submission: { isCorrect, starsAwarded, ... }, classroomState }`
  *   - duplicate for the same round: HTTP 409 `{ ok: false, status: 409,
  *     code: 'ALREADY_SUBMITTED', message }`
+ *   - posted roundId no longer matches activeGame.roundId: HTTP 409
+ *     `{ ok: false, status: 409, code: 'ROUND_CHANGED', message }` (rejected;
+ *     the delayed answer is not applied to the new round)
  *   - expired round: HTTP 410 `{ code: 'GAME_ROUND_EXPIRED', message }`
  *   - other validation errors: 4xx `{ code?, message }`; server failures: 5xx
  *
@@ -99,12 +102,13 @@ export interface LiveGameAnswerView {
   result: LiveGameAnswerResult | null;
 }
 
-const ALREADY_SUBMITTED_CODES = new Set([
-  'ALREADY_SUBMITTED',
-  'ALREADY_ANSWERED',
-  'ANSWER_ALREADY_SUBMITTED',
-  'DUPLICATE_SUBMISSION',
-]);
+export interface GameAnswerRequestBody {
+  answer: string;
+  roundId: string;
+  asStudent?: string;
+}
+
+const ALREADY_SUBMITTED_CODE = 'ALREADY_SUBMITTED';
 
 function asRecord(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -132,29 +136,41 @@ function parseSubmission(value: unknown): GameAnswerSubmission | undefined {
   return { isCorrect: record.isCorrect, starsAwarded: stars };
 }
 
-function looksLikeAlreadySubmittedMessage(message: string | undefined): boolean {
-  if (!message) return false;
-  return (
-    /\balready\s+(?:been\s+)?(?:submitted|answered)\b/i.test(message)
-    || /\bduplicate\s+(?:answer|submission)\b/i.test(message)
-    || /(?:تم\s+إرسال\s+إجابتك|تمت?\s+الإجابة)[\s\S]*(?:بالفعل|مسبقاً|مسبقا|سابقاً|سابقا)/.test(message)
-  );
+/**
+ * Build the POST body with the round captured when the tap started, so a
+ * delayed request can never be applied to a newer round by the server.
+ */
+export function buildGameAnswerRequestBody(params: {
+  roundId: string;
+  answer: string;
+  asStudent?: string | null;
+}): GameAnswerRequestBody {
+  const roundId = normalizeRoundId(params.roundId);
+  if (!roundId) {
+    throw new Error('roundId is required to submit a game answer');
+  }
+  const payload: GameAnswerRequestBody = { answer: params.answer, roundId };
+  const asStudent = typeof params.asStudent === 'string' ? params.asStudent.trim() : '';
+  if (asStudent) {
+    payload.asStudent = asStudent;
+  }
+  return payload;
 }
 
 /**
- * A 409 only counts as an accepted answer when the response explicitly says the
- * answer was already submitted. A generic 409 (invalid target, expired game,
- * etc.) must stay a rejection.
+ * Only the backend's explicit duplicate contract counts as already submitted:
+ * HTTP 409 with code 'ALREADY_SUBMITTED' (or a strict `alreadySubmitted === true`
+ * flag). Generic 409 codes (ROUND_CHANGED, INVALID_TARGET, GAME_ROUND_EXPIRED,
+ * ...) and free-text messages are never treated as success.
  */
 export function isAlreadySubmittedConflict(
   status: number,
   code?: string,
-  message?: string
+  alreadySubmittedFlag?: boolean
 ): boolean {
   if (status !== 409) return false;
-  const normalizedCode = typeof code === 'string' ? code.trim().toUpperCase() : '';
-  if (normalizedCode && ALREADY_SUBMITTED_CODES.has(normalizedCode)) return true;
-  return looksLikeAlreadySubmittedMessage(message);
+  if (alreadySubmittedFlag === true) return true;
+  return typeof code === 'string' && code.trim().toUpperCase() === ALREADY_SUBMITTED_CODE;
 }
 
 /** Network failures, timeouts, rate limits and 5xx are transient and safe to retry. */
@@ -180,19 +196,16 @@ export function classifyGameAnswerResponse(response: GameAnswerResponseInput): G
     };
   }
 
-  const code =
-    readNonEmptyString(body, 'code')
-    ?? readNonEmptyString(body, 'errorCode')
-    ?? readNonEmptyString(body, 'reason');
+  const code = readNonEmptyString(body, 'code');
   const message =
     readNonEmptyString(body, 'message')
     ?? readNonEmptyString(body, 'error')
     ?? readNonEmptyString(body, 'detail');
-  const explicitAlreadySubmitted = body.alreadySubmitted === true || body.duplicate === true;
+  const explicitAlreadySubmitted = body.alreadySubmitted === true;
 
   if (
     status === 409
-    && (explicitAlreadySubmitted || isAlreadySubmittedConflict(status, code, message))
+    && isAlreadySubmittedConflict(status, code, explicitAlreadySubmitted)
   ) {
     return {
       kind: 'accepted',
@@ -295,7 +308,8 @@ export function liveGameAnswerReducer(
       }
 
       if (!isCurrentRound) {
-        // Late failure for an old round must not surface as an error on the new round.
+        // Late failure for an old round (including ROUND_CHANGED for the delayed
+        // request) must not mark or surface an error on the newly active round.
         return { ...state, pendingRoundIds };
       }
 
@@ -351,6 +365,11 @@ export function getGameAnswerErrorMessage(
     return isAr
       ? 'انتهى وقت هذه الجولة — انتظر كشف النتيجة أو الجولة التالية'
       : 'This round has ended — wait for the result or the next round';
+  }
+  if (outcome.code === 'ROUND_CHANGED') {
+    return isAr
+      ? 'تغيّرت الجولة قبل وصول إجابتك — لم تُحتسب الإجابة، يمكنك الإجابة عن الجولة الجديدة'
+      : 'The round changed before your answer arrived — it was not counted; you can answer the new round';
   }
   if (outcome.code === 'STUDENT_REMOVED_FROM_ROOM') {
     return isAr

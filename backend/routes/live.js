@@ -4200,6 +4200,7 @@ router.post('/sessions/:roomId/game-answer', verifyLiveRoomAuth, allowGuardianAs
         studentId: req.user.id,
         studentName,
         answer: req.body?.answer,
+        roundId: req.body?.roundId,
       });
 
       if (!outcome.ok) {

@@ -8,6 +8,7 @@ const gameAnswer = require('../.tmp-test-build/lib/liveGameAnswer.js');
 const {
   GAME_ANSWER_SUCCESS_STATUS,
   INITIAL_LIVE_GAME_ANSWER_STATE,
+  buildGameAnswerRequestBody,
   classifyGameAnswerError,
   classifyGameAnswerResponse,
   getGameAnswerErrorMessage,
@@ -108,26 +109,28 @@ test('explicit ALREADY_SUBMITTED 409 from the ApiError shape counts as accepted'
   assert.equal(bodyOnly.alreadySubmitted, true);
 });
 
-test('duplicate 409 equivalents via code or body message are accepted, only on 409', () => {
+test('duplicate 409 only accepts the explicit contract: code ALREADY_SUBMITTED or strict alreadySubmitted flag', () => {
   for (const data of [
     { code: 'ALREADY_SUBMITTED' },
-    { code: 'already_answered' },
-    { code: 'DUPLICATE_SUBMISSION' },
-    { message: 'Your answer was already submitted' },
-    { message: 'This round has already been answered' },
-    { message: 'Duplicate submission detected' },
-    { message: 'تم إرسال إجابتك لهذه الجولة بالفعل' },
+    { code: 'already_submitted' },
+    { code: 'ALREADY_SUBMITTED', message: 'Anything' },
+    { ok: false, status: 409, code: 'ALREADY_SUBMITTED' },
     { ok: false, alreadySubmitted: true },
+    { alreadySubmitted: true },
   ]) {
     const outcome = classifyGameAnswerResponse({ status: 409, data });
     assert.equal(outcome.kind, 'accepted', JSON.stringify(data));
     assert.equal(outcome.alreadySubmitted, true, JSON.stringify(data));
   }
 
-  assert.equal(isAlreadySubmittedConflict(409, 'already_submitted'), true);
+  assert.equal(isAlreadySubmittedConflict(409, 'ALREADY_SUBMITTED'), true);
+  assert.equal(isAlreadySubmittedConflict(409, ' already_submitted '), true);
+  assert.equal(isAlreadySubmittedConflict(409, undefined, true), true);
   assert.equal(isAlreadySubmittedConflict(400, 'ALREADY_SUBMITTED'), false);
-  assert.equal(isAlreadySubmittedConflict(409, 'INVALID_TARGET', 'Invalid target'), false);
-  assert.equal(isAlreadySubmittedConflict(409, '', ''), false);
+  assert.equal(isAlreadySubmittedConflict(409, 'INVALID_TARGET'), false);
+  assert.equal(isAlreadySubmittedConflict(409, 'ROUND_CHANGED'), false);
+  assert.equal(isAlreadySubmittedConflict(409, undefined, false), false);
+  assert.equal(isAlreadySubmittedConflict(409, ''), false);
 
   const non409 = classifyGameAnswerResponse({
     status: 400,
@@ -135,6 +138,40 @@ test('duplicate 409 equivalents via code or body message are accepted, only on 4
   });
   assert.equal(non409.kind, 'rejected');
   assert.equal(non409.alreadySubmitted, undefined);
+});
+
+test('free-text prose, alias codes and loose duplicate flags on 409 are rejected', () => {
+  for (const data of [
+    { message: 'Your answer was already submitted' },
+    { message: 'This round has already been answered' },
+    { message: 'Duplicate submission detected' },
+    { message: 'تم إرسال إجابتك لهذه الجولة بالفعل' },
+    { ok: false, status: 409, message: 'Already submitted' },
+    { code: 'ALREADY_ANSWERED' },
+    { code: 'ANSWER_ALREADY_SUBMITTED' },
+    { code: 'DUPLICATE_SUBMISSION' },
+    { code: 'ALREADY_SUBMITTED_PREVIOUSLY' },
+    { code: 'INVALID_TARGET', message: 'Your answer was already submitted' },
+    { code: 'ROUND_CHANGED', message: 'Your answer was already submitted to a previous round' },
+    { alreadySubmitted: 'true' },
+    { alreadySubmitted: 1 },
+    { duplicate: true },
+  ]) {
+    const outcome = classifyGameAnswerResponse({ status: 409, data });
+    assert.equal(outcome.kind, 'rejected', JSON.stringify(data));
+    assert.equal(outcome.status, 409, JSON.stringify(data));
+    assert.equal(outcome.retryable, false, JSON.stringify(data));
+    assert.equal(outcome.alreadySubmitted, undefined, JSON.stringify(data));
+  }
+
+  const apiError = Object.assign(new Error('Your answer was already submitted'), {
+    name: 'ApiError',
+    status: 409,
+    data: { ok: false, status: 409, message: 'Your answer was already submitted' },
+  });
+  const fromError = classifyGameAnswerError(apiError);
+  assert.equal(fromError.kind, 'rejected');
+  assert.equal(fromError.alreadySubmitted, undefined);
 });
 
 test('generic 409 is rejected, never accepted (invalid target, expired game, empty body)', () => {
@@ -163,6 +200,53 @@ test('generic 409 is rejected, never accepted (invalid target, expired game, emp
   assert.equal(fromError.kind, 'rejected');
   assert.equal(fromError.code, 'INVALID_TARGET');
   assert.equal(fromError.retryable, false);
+});
+
+test('ROUND_CHANGED 409 is a non-retryable rejection with clear bilingual copy, never accepted', () => {
+  const serverMessage = 'تغيّرت الجولة قبل احتساب الإجابة';
+  const apiError = Object.assign(new Error(serverMessage), {
+    name: 'ApiError',
+    status: 409,
+    code: 'ROUND_CHANGED',
+    data: { ok: false, status: 409, code: 'ROUND_CHANGED', message: serverMessage },
+  });
+  const outcomes = [
+    classifyGameAnswerError(apiError),
+    classifyGameAnswerResponse({
+      status: 409,
+      data: { ok: false, status: 409, code: 'ROUND_CHANGED', message: serverMessage },
+    }),
+  ];
+  for (const outcome of outcomes) {
+    assert.equal(outcome.kind, 'rejected');
+    assert.equal(outcome.status, 409);
+    assert.equal(outcome.code, 'ROUND_CHANGED');
+    assert.equal(outcome.retryable, false);
+    assert.equal(outcome.alreadySubmitted, undefined);
+  }
+
+  const fromError = classifyGameAnswerError(apiError);
+  assert.match(getGameAnswerErrorMessage(fromError, 'en'), /round changed/i);
+  assert.match(getGameAnswerErrorMessage(fromError, 'en'), /not counted/i);
+  assert.match(getGameAnswerErrorMessage(fromError, 'ar'), /تغيّرت الجولة/);
+  assert.match(getGameAnswerErrorMessage(fromError, 'ar'), /لم تُحتسب الإجابة/);
+  assert.notEqual(getGameAnswerErrorMessage(fromError, 'ar'), getGameAnswerErrorMessage(fromError, 'en'));
+});
+
+test('game-answer POST body always carries the roundId captured at submit start', () => {
+  assert.deepEqual(
+    buildGameAnswerRequestBody({ roundId: ' round-A ', answer: 'خيار ١', asStudent: ' child-1 ' }),
+    { answer: 'خيار ١', roundId: 'round-A', asStudent: 'child-1' }
+  );
+
+  const direct = buildGameAnswerRequestBody({ roundId: 'round-A', answer: 'خيار ٢', asStudent: '' });
+  assert.deepEqual(direct, { answer: 'خيار ٢', roundId: 'round-A' });
+  assert.equal('asStudent' in direct, false);
+  assert.equal(
+    'asStudent' in buildGameAnswerRequestBody({ roundId: 'r', answer: 'a', asStudent: null }),
+    false
+  );
+  assert.throws(() => buildGameAnswerRequestBody({ roundId: '   ', answer: 'a' }), /roundId/);
 });
 
 test('network errors, timeouts, 429 and 5xx are rejected as retryable', () => {
@@ -393,6 +477,85 @@ test('late rejection for an old round does not show an error on the new round', 
   const view = selectLiveGameAnswerView(state, 'r2');
   assert.deepEqual(view, { answered: false, submitting: false, error: null, result: null });
   assert.deepEqual(state.pendingRoundIds, []);
+});
+
+test('delayed old-round request answered with ROUND_CHANGED never marks round B and leaves it answerable', () => {
+  const roundChanged = classifyGameAnswerError({
+    status: 409,
+    code: 'ROUND_CHANGED',
+    data: {
+      ok: false,
+      status: 409,
+      code: 'ROUND_CHANGED',
+      message: 'تغيّرت الجولة قبل احتساب الإجابة',
+    },
+  });
+  let state = liveGameAnswerReducer(INITIAL_LIVE_GAME_ANSWER_STATE, {
+    type: 'start',
+    roundId: 'r1',
+  });
+
+  // Polling already moved the active round to r2 when the delayed r1 response settles.
+  state = liveGameAnswerReducer(
+    state,
+    resolveAction('r1', 'r2', roundChanged, getGameAnswerErrorMessage(roundChanged, 'en'))
+  );
+  assert.equal(state.answeredRoundId, '');
+  assert.deepEqual(state.pendingRoundIds, []);
+  assert.deepEqual(selectLiveGameAnswerView(state, 'r2'), {
+    answered: false,
+    submitting: false,
+    error: null,
+    result: null,
+  });
+  assert.deepEqual(selectLiveGameAnswerView(state, 'r1'), {
+    answered: false,
+    submitting: false,
+    error: null,
+    result: null,
+  });
+
+  // r2 is immediately answerable and can be confirmed.
+  state = liveGameAnswerReducer(state, { type: 'start', roundId: 'r2' });
+  assert.equal(selectLiveGameAnswerView(state, 'r2').submitting, true);
+  state = liveGameAnswerReducer(state, resolveAction('r2', 'r2', acceptedResponse(true, 2)));
+  const view = selectLiveGameAnswerView(state, 'r2');
+  assert.equal(state.answeredRoundId, 'r2');
+  assert.equal(view.answered, true);
+  assert.equal(view.submitting, false);
+  assert.equal(view.error, null);
+  assert.equal(view.result.roundId, 'r2');
+  assert.deepEqual(state.pendingRoundIds, []);
+});
+
+test('ROUND_CHANGED received before polling switches rounds leaves the old round un-answered and the new round clean', () => {
+  const roundChanged = classifyGameAnswerResponse({
+    status: 409,
+    data: { ok: false, status: 409, code: 'ROUND_CHANGED', message: 'Round changed' },
+  });
+  let state = run([
+    { type: 'start', roundId: 'r1' },
+    resolveAction('r1', 'r1', roundChanged, getGameAnswerErrorMessage(roundChanged, 'ar')),
+  ]);
+  let view = selectLiveGameAnswerView(state, 'r1');
+  assert.equal(state.answeredRoundId, '');
+  assert.equal(view.answered, false);
+  assert.equal(view.submitting, false);
+  assert.equal(view.result, null);
+  assert.equal(view.error?.roundId, 'r1');
+  assert.equal(view.error?.retryable, false);
+  assert.match(view.error.message, /تغيّرت الجولة/);
+
+  // Next poll delivers r2: no stale error, un-answered, answerable.
+  view = selectLiveGameAnswerView(state, 'r2');
+  assert.deepEqual(view, { answered: false, submitting: false, error: null, result: null });
+  state = liveGameAnswerReducer(state, { type: 'start', roundId: 'r2' });
+  assert.equal(selectLiveGameAnswerView(state, 'r2').submitting, true);
+  state = liveGameAnswerReducer(state, resolveAction('r2', 'r2', acceptedResponse(false, 0)));
+  const finalView = selectLiveGameAnswerView(state, 'r2');
+  assert.equal(finalView.answered, true);
+  assert.equal(finalView.result.roundId, 'r2');
+  assert.equal(state.answeredRoundId, 'r2');
 });
 
 test('new round can be submitted while an old round request is still in flight; late old success cannot clobber it', () => {

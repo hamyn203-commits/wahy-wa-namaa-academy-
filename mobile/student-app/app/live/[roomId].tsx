@@ -28,6 +28,7 @@ import { SITE_URL } from '../../src/lib/config';
 import {
   GAME_ANSWER_SUCCESS_STATUS,
   INITIAL_LIVE_GAME_ANSWER_STATE,
+  buildGameAnswerRequestBody,
   classifyGameAnswerError,
   classifyGameAnswerResponse,
   getGameAnswerErrorMessage,
@@ -358,10 +359,13 @@ export default function LiveClassroomScreen() {
     try {
       const res = await api.post<GameAnswerSuccessPayload>(
         `/api/live/sessions/${cleanRoom}/game-answer${actionChildQuery}`,
-        {
+        // Bind the submission to the round captured at tap time so a delayed
+        // request cannot be applied to a newer round by the server.
+        buildGameAnswerRequestBody({
+          roundId,
           answer: opt,
-          ...(effectiveActiveChildId ? { asStudent: effectiveActiveChildId } : {}),
-        },
+          asStudent: effectiveActiveChildId,
+        }),
         { auth: true }
       );
       // api.post resolves only for a 2xx response; the live route answers accepted
