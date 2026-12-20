@@ -101,7 +101,10 @@ async function claimSessionReportDelivery({ sessionId, studentId, report, recipi
   }
 }
 
-async function settleSessionReportDelivery({ id, claimToken, status, provider = '', providerMessageId = '', lastError = '', sentAt }) {
+async function settleSessionReportDelivery(
+  { id, claimToken, status, provider = '', providerMessageId = '', lastError = '', sentAt },
+  options = {}
+) {
   if (!['sent', 'unknown', 'failed'].includes(status)) {
     throw new TypeError('Invalid session report delivery status');
   }
@@ -110,7 +113,8 @@ async function settleSessionReportDelivery({ id, claimToken, status, provider = 
 
   const result = await SessionReportDelivery.updateOne(
     { _id: id, status: { $in: ['sending', 'unknown'] }, claimToken },
-    { $set: fields, $unset: { claimToken: 1 } }
+    { $set: fields, $unset: { claimToken: 1 } },
+    options?.session ? { session: options.session } : undefined
   );
   return Number(result?.modifiedCount ?? result?.nModified ?? 0) === 1;
 }

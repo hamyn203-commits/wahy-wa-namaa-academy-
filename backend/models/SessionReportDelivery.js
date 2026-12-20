@@ -22,5 +22,8 @@ const SessionReportDeliverySchema = new mongoose.Schema({
   sentAt: Date,
 }, { timestamps: true, versionKey: false });
 
+SessionReportDeliverySchema.index({ status: 1, lastAttemptAt: -1 });
+SessionReportDeliverySchema.index({ session: 1, student: 1, status: 1 });
+
 module.exports = mongoose.models.SessionReportDelivery
   || mongoose.model('SessionReportDelivery', SessionReportDeliverySchema);
