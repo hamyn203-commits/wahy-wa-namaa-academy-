@@ -8,20 +8,49 @@ const roster = [
   { userId: 'local-student-2', name: 'طالب الاختبار الثاني' },
 ];
 
-async function mountClassroomComponents(page, { reportFailures = 0, stage = false, endFailures = 0, trial = false, role = 'teacher' } = {}) {
+async function mountClassroomComponents(page, { reportFailures = 0, stage = false, endFailures = 0, trial = false, role = 'teacher', patchFailures = 0, reviewBoard = false } = {}) {
   const requests = [];
   const unexpectedRequests = [];
   const errors = [];
   const quranRequests = [];
   let remainingReportFailures = reportFailures;
+  let remainingPatchFailures = patchFailures;
   let attendance = roster.map((student) => ({ student: student.userId, status: 'attended' }));
   let remainingEndFailures = endFailures;
   let canonicalState = {
     updatedAtMs: Date.now(),
     mushaf: { page: 1, surahNumber: 1, displayMode: 'stream', pinnedMistakes: [] },
     workflow: { profileKey: 'group_focused', activeStepId: 'opening', completedStepIds: [] },
-    controls: { activeStageTab: 'mushaf', sessionEnded: false },
+    controls: { activeStageTab: reviewBoard ? 'whiteboard' : 'mushaf', sessionEnded: false },
     circleQueue: { activeReciterId: roster[0].userId, activeReciterName: roster[0].name, completedStudentIds: [] },
+    ...(reviewBoard ? {
+      whiteboard: {
+        mode: 'miniboards',
+        permission: 'all_miniboards',
+        boardsFrozen: false,
+        delegatedStudentId: '',
+        delegatedStudentName: '',
+        featuredStudentId: '',
+        ayahText: '',
+        compareText: '',
+        stripTashkeel: false,
+        syllableMode: false,
+        tracingLetter: 'ب',
+        strokes: [],
+        stamps: [{ id: 'main-keep', glyph: 'َ', x: 500, y: 300, colorKey: 'madd' }],
+        studentBoards: {
+          [roster[0].userId]: {
+            studentId: roster[0].userId,
+            studentName: roster[0].name,
+            strokes: [],
+            stamps: [{ id: 'student-damma', glyph: 'ُ', x: 320, y: 220, colorKey: 'madd' }],
+            badge: '',
+            updatedAt: Date.now(),
+          },
+        },
+        teleportNonce: 0,
+      },
+    } : {}),
   };
   const baseURL = test.info().project.use.baseURL || process.env.CLASSROOM_TEST_BASE_URL || 'http://127.0.0.1:3500';
   const origin = new URL(baseURL).origin;
@@ -67,10 +96,41 @@ async function mountClassroomComponents(page, { reportFailures = 0, stage = fals
       if (stageEndpoint === 'state') {
         if (method === 'PATCH') {
           const patch = entry.body || {};
+          if (remainingPatchFailures > 0) {
+            remainingPatchFailures -= 1;
+            await route.fulfill({ status: 503, headers: fixtureHeaders, json: { message: 'LOCAL_STATE_RETRY_REQUIRED', code: 'LOCAL_STATE_RETRY_REQUIRED' } });
+            return;
+          }
           for (const [key, value] of Object.entries(patch)) {
-            canonicalState[key] = value && typeof value === 'object' && !Array.isArray(value)
-              ? { ...canonicalState[key], ...value }
-              : value;
+            if (key === 'whiteboard' && value && typeof value === 'object') {
+              const { addStamp, removeStampId, targetStudentBoardId, targetStudentName: _targetStudentName, ...rest } = value;
+              canonicalState.whiteboard = { ...canonicalState.whiteboard, ...rest };
+              const targetId = String(targetStudentBoardId || '').replace(/^student:/, '');
+              if (addStamp || removeStampId) {
+                if (targetId) {
+                  const board = canonicalState.whiteboard.studentBoards && canonicalState.whiteboard.studentBoards[targetId];
+                  if (!board) {
+                    await route.fulfill({ status: 409, headers: fixtureHeaders, json: { message: 'INVALID_WHITEBOARD_TARGET', code: 'INVALID_WHITEBOARD_TARGET' } });
+                    return;
+                  }
+                  const stamps = addStamp
+                    ? [...(board.stamps || []), { id: addStamp.id || ('sp_' + Date.now()), ...addStamp }]
+                    : (board.stamps || []).filter((stamp) => stamp.id !== removeStampId);
+                  canonicalState.whiteboard.studentBoards = {
+                    ...canonicalState.whiteboard.studentBoards,
+                    [targetId]: { ...board, stamps, updatedAt: Date.now() },
+                  };
+                } else if (addStamp) {
+                  canonicalState.whiteboard.stamps = [...(canonicalState.whiteboard.stamps || []), { id: addStamp.id || ('sp_' + Date.now()), ...addStamp }];
+                } else {
+                  canonicalState.whiteboard.stamps = (canonicalState.whiteboard.stamps || []).filter((stamp) => stamp.id !== removeStampId);
+                }
+              }
+            } else {
+              canonicalState[key] = value && typeof value === 'object' && !Array.isArray(value)
+                ? { ...canonicalState[key], ...value }
+                : value;
+            }
           }
           if (patch.workflow?.setStepId) canonicalState.workflow.activeStepId = patch.workflow.setStepId;
           canonicalState.updatedAtMs += 1;
@@ -592,6 +652,92 @@ test('all-absent attendance is preserved and cannot fabricate a completion', asy
   const savedAttendance = fixture.requests.find((request) => request.path.endsWith('/attendance'));
   expect(savedAttendance.body.records.map((record) => record.status)).toEqual(['absent', 'absent']);
   expect(fixture.requests.filter((request) => /\/(complete|report)$/.test(request.path))).toEqual([]);
+  expect(fixture.errors).toEqual([]);
+  expect(fixture.unexpectedRequests).toEqual([]);
+});
+
+test('US-008 state PATCH 503 keeps the action drawer open with a truthful error and retry succeeds', async ({ page }, testInfo) => {
+  const fixture = await mountClassroomComponents(page, { stage: true, patchFailures: 1 });
+  const menus = page.locator('.wn-menu-trigger[aria-expanded]');
+  await menus.nth(1).click();
+  const drawer = page.locator('.wn-adaptive-drawer');
+  await expect(drawer).toHaveAttribute('data-menu', 'tools');
+  await drawer.locator('.wn-compass-card').first().click();
+  const drawerError = drawer.getByTestId('drawer-action-error');
+  await expect(drawerError).toBeVisible();
+  await expect(drawerError).toContainText(ar.live.room.actionUnavailable);
+  await expect(drawer).toBeVisible();
+  await expect(page.locator('.wn-substage-shell')).toHaveCount(0);
+  const statePatches = () => fixture.requests.filter((request) => request.method === 'PATCH' && request.path.endsWith('/state'));
+  await expect.poll(() => statePatches().length).toBe(1);
+  expect(statePatches()[0].body.controls.activeStageTab).toBe('whiteboard');
+  await attachScreenshot(page, testInfo, 'state-503-drawer-open');
+  await drawerError.getByRole('button', { name: ar.common.retry, exact: true }).click();
+  await expect.poll(() => statePatches().length).toBe(2);
+  await expect(page.locator('.wn-adaptive-drawer')).toHaveCount(0);
+  await expect(page.locator('.wn-substage-shell')).toBeVisible();
+  await expect(page.getByTestId('drawer-action-error')).toHaveCount(0);
+  expect(fixture.errors).toEqual([]);
+  expect(fixture.unexpectedRequests).toEqual([]);
+});
+
+test('US-018 reviewing a student board sends stamp and eraser mutations to that board', async ({ page }, testInfo) => {
+  const fixture = await mountClassroomComponents(page, { stage: true, reviewBoard: true });
+  await page.locator('.wn-menu-trigger[aria-expanded]').nth(1).click();
+  await page.locator('.wn-adaptive-drawer .wn-compass-card').first().click();
+  await expect(page.locator('.wn-substage-shell')).toBeVisible();
+  await expect(page.locator('.wn-adaptive-drawer')).toHaveCount(0);
+  const showcase = page.getByRole('button', { name: ar.live.whiteboard.showcaseBoardBtn, exact: true }).first();
+  await expect(showcase).toBeVisible();
+  await showcase.click();
+  const whiteboardPatches = () => fixture.requests.filter(
+    (request) => request.method === 'PATCH' && request.path.endsWith('/state') && request.body?.whiteboard
+  );
+  await expect.poll(() => whiteboardPatches().some(
+    (request) => request.body.whiteboard.featuredStudentId === roster[0].userId
+  )).toBe(true);
+  await expect(page.getByText(
+    ar.live.whiteboard.reviewingStudentBanner.replace('{name}', roster[0].name),
+    { exact: true }
+  )).toBeVisible();
+
+  const toolsToggle = page.locator('.wn-substage-body button[aria-expanded]');
+  if (await toolsToggle.isVisible().catch(() => false)) {
+    await toolsToggle.click();
+  }
+  const surface = page.locator('.wn-substage-body svg[viewBox="0 0 1000 600"]').first();
+  await expect(surface).toBeVisible();
+  await surface.scrollIntoViewIfNeeded();
+
+  await page.getByRole('button', { name: ar.live.whiteboard.stamps.fatha, exact: true }).click();
+  const box = await surface.boundingBox();
+  expect(box).toBeTruthy();
+  await page.mouse.click(box.x + box.width * 0.55, box.y + box.height * 0.45);
+  await expect.poll(() => whiteboardPatches().some(
+    (request) => request.body.whiteboard.addStamp
+      && request.body.whiteboard.targetStudentBoardId === roster[0].userId
+  )).toBe(true);
+  const addPatch = whiteboardPatches().find((request) => request.body.whiteboard.addStamp);
+  expect(addPatch.body.whiteboard.targetStudentBoardId).toBe(roster[0].userId);
+  expect(addPatch.body.whiteboard.targetStudentName).toBe(roster[0].name);
+
+  await expect(page.getByTestId('whiteboard-action-error')).toHaveCount(0);
+  await page.getByRole('button', { name: ar.live.whiteboard.eraserTitle, exact: true }).click();
+  const studentStamp = surface.locator('g').filter({ hasText: 'ُ' }).first();
+  await expect(studentStamp).toBeVisible();
+  await studentStamp.click();
+  await expect.poll(() => whiteboardPatches().some(
+    (request) => request.body.whiteboard.removeStampId === 'student-damma'
+      && request.body.whiteboard.targetStudentBoardId === roster[0].userId
+  )).toBe(true);
+  const removePatch = whiteboardPatches().find((request) => request.body.whiteboard.removeStampId);
+  expect(removePatch.body.whiteboard.targetStudentBoardId).toBe(roster[0].userId);
+  for (const request of whiteboardPatches()) {
+    if (request.body.whiteboard.addStamp || request.body.whiteboard.removeStampId) {
+      expect(request.body.whiteboard.targetStudentBoardId).toBe(roster[0].userId);
+    }
+  }
+  await attachScreenshot(page, testInfo, 'review-board-targeted-stamp-eraser');
   expect(fixture.errors).toEqual([]);
   expect(fixture.unexpectedRequests).toEqual([]);
 });

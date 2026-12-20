@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
   Award,
   BookOpen,
@@ -23,6 +23,10 @@ import { useI18n } from '../../i18n';
 import { SPIRITUAL_BADGES, QARI_OPTIONS } from '../../components/classroom/classroomGamesData';
 import { fmtTpl } from '../../components/classroom/classroomQuranContent';
 import useModalFocusTrap from '../../components/classroom/useModalFocusTrap';
+import {
+  classroomActionErrorMessage,
+  normalizeClassroomActionError,
+} from '../../components/classroom/classroomActionError';
 
 export default function ClassroomActionDrawer({
   activeMenu = '',
@@ -80,8 +84,24 @@ export default function ClassroomActionDrawer({
   const resolvedDir = dir || (isRTL ? 'rtl' : 'ltr');
   const wf = useMemo(() => t?.live?.workflow || {}, [t]);
   const c = useMemo(() => t?.live?.compass || {}, [t]);
+  const roomLabels = useMemo(() => t?.live?.room || {}, [t]);
   const isOpen = Boolean(activeMenu);
   const dialogRef = useModalFocusTrap(isOpen, onClose);
+  const [actionPending, setActionPending] = useState(false);
+  const [actionFailure, setActionFailure] = useState(null);
+  const actionPendingRef = useRef(false);
+  const runAndCloseRef = useRef(null);
+  const failureState = (error) => {
+    const info = normalizeClassroomActionError(error, 'Could not complete the action.');
+    // Relative/queue actions must never be replayed automatically after a 409
+    // conflict or a lost response; the drawer stays open so the tutor can
+    // explicitly reapply against the refreshed state.
+    const canRetry = info.autoRetryable !== false && !info.statusUnknown;
+    return {
+      message: classroomActionErrorMessage(info, roomLabels, roomLabels.actionFailed),
+      retry: canRetry ? () => runAndCloseRef.current?.() : null,
+    };
+  };
 
   const features = roomProfile?.features || {};
   const canSwitchDisplayStyle = isHost || allowIndependent;
@@ -111,7 +131,55 @@ export default function ClassroomActionDrawer({
         : (wf.menuMushaf || 'Mushaf & Reading Comfort');
 
   const runAndClose = (fn) => {
-    fn?.();
+    if (typeof fn !== 'function') {
+      onClose?.();
+      return;
+    }
+    if (actionPendingRef.current) return;
+    runAndCloseRef.current = () => runAndClose(fn);
+    setActionFailure(null);
+    let output;
+    try {
+      output = fn();
+    } catch (error) {
+      setActionFailure(failureState(error));
+      return;
+    }
+    if (output && typeof output.then === 'function') {
+      actionPendingRef.current = true;
+      setActionPending(true);
+      output
+        .then((result) => {
+          if (result && result.ok === false) {
+            const info = normalizeClassroomActionError(result.error || {}, 'Could not complete the action.');
+            const canRetry = info.autoRetryable !== false && !info.statusUnknown;
+            setActionFailure({
+              message: classroomActionErrorMessage(info, roomLabels, roomLabels.actionFailed),
+              retry: canRetry ? () => runAndCloseRef.current?.() : null,
+            });
+          } else {
+            setActionFailure(null);
+            onClose?.();
+          }
+        })
+        .catch((error) => {
+          setActionFailure(failureState(error));
+        })
+        .finally(() => {
+          actionPendingRef.current = false;
+          setActionPending(false);
+        });
+      return;
+    }
+    if (output && output.ok === false) {
+      const info = normalizeClassroomActionError(output.error || {}, 'Could not complete the action.');
+      const canRetry = info.autoRetryable !== false && !info.statusUnknown;
+      setActionFailure({
+        message: classroomActionErrorMessage(info, roomLabels, roomLabels.actionFailed),
+        retry: canRetry ? () => runAndCloseRef.current?.() : null,
+      });
+      return;
+    }
     onClose?.();
   };
 
@@ -144,6 +212,40 @@ export default function ClassroomActionDrawer({
             <X size={17} aria-hidden="true" />
           </button>
         </header>
+
+        {(actionPending || actionFailure) && (
+          <div className="px-3 pt-2 space-y-1.5">
+            {actionPending && (
+              <div
+                role="status"
+                aria-live="polite"
+                data-testid="drawer-action-pending"
+                className="rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] px-3 py-1.5 text-xs font-bold text-[var(--wn-text-secondary)]"
+              >
+                {roomLabels.actionSending || t?.common?.submitting || 'Saving…'}
+              </div>
+            )}
+            {actionFailure && (
+              <div
+                role="alert"
+                data-testid="drawer-action-error"
+                className="rounded-xl border border-[var(--wn-status-danger-border)] bg-[var(--wn-status-danger-bg)] px-3 py-2 text-xs font-bold text-[var(--wn-status-danger-text)] flex flex-wrap items-center gap-2"
+              >
+                <span>{actionFailure.message}</span>
+                {actionFailure.retry && (
+                  <button
+                    type="button"
+                    onClick={() => actionFailure.retry?.()}
+                    disabled={actionPending}
+                    className="min-h-[36px] px-2.5 rounded-lg border border-[var(--wn-border)] bg-[var(--wn-surface)] text-[var(--wn-text-primary)] cursor-pointer disabled:opacity-50"
+                  >
+                    {t?.common?.retry || 'Retry'}
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
 
         <div className="wn-adaptive-drawer__body">
           {/* ─── MENU 1: MUSHAF & READING COMFORT ─── */}

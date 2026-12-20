@@ -559,6 +559,12 @@ export default {
       circleCompassBtn: 'Kompass',
       backToSanctuaryBtn: 'Zurück zum Mushaf',
       openingWhiteboard: 'Smart-Whiteboard wird geöffnet…',
+      actionSending: 'Änderung wird gespeichert…',
+      actionFailed: 'Es konnte nicht bestätigt werden, dass die Aktion gespeichert wurde — der Raumstatus hat sich möglicherweise geändert. Prüfen und erneut versuchen.',
+      actionUnavailable: 'Der Server konnte das Speichern Ihrer Änderung gerade nicht bestätigen — bitte gleich erneut versuchen.',
+      actionConflict: 'Der Raumstatus hat sich vor dieser Aktion geändert — Status aktualisiert; bitte prüfen und erneut anwenden.',
+      actionNetwork: 'Der Server ist nicht erreichbar — ob Ihre Änderung gespeichert wurde, ist unklar. Verbindung und aktuellen Status prüfen und erneut versuchen.',
+      actionForbidden: 'Sie haben keine Berechtigung für diese Aktion.',
     },
     sessions: {
       deleteTitle: 'Live-Raum löschen',

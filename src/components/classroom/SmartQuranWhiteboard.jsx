@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import {
   PenTool,
   Eraser,
@@ -30,6 +30,10 @@ import {
   createClientStrokeId,
   exportSvgBoardAsPng,
 } from './whiteboardUtils';
+import {
+  classroomActionErrorMessage,
+  normalizeClassroomActionError,
+} from './classroomActionError';
 
 const PEN_FALLBACK_EN = {
   emerald: 'Teaching Pen',
@@ -290,6 +294,7 @@ export default function SmartQuranWhiteboard({
 }) {
   const { t, isRTL } = useI18n();
   const wb = t.live?.whiteboard || {};
+  const roomLabels = useMemo(() => t.live?.room || {}, [t]);
   const resolvedDir = dir || (isRTL ? 'rtl' : 'ltr');
   const studentFallback = wb.studentFallback || t.live?.circle?.studentFallback || 'Student';
 
@@ -302,6 +307,8 @@ export default function SmartQuranWhiteboard({
   const [mobileToolsOpen, setMobileToolsOpen] = useState(false);
   const [draftPath, setDraftPath] = useState('');
   const [nowCutoff, setNowCutoff] = useState(0);
+  const [pendingCount, setPendingCount] = useState(0);
+  const [actionFailure, setActionFailure] = useState(null);
 
   const svgRef = useRef(null);
   const drawingPointsRef = useRef([]);
@@ -380,21 +387,71 @@ export default function SmartQuranWhiteboard({
     };
   };
 
-  const emitAction = (payload) => {
-    if (isTeacher) {
-      onHostUpdateWhiteboard?.({
-        ...payload,
-        ...(featuredStudentId
-          ? {
-              targetStudentBoardId: featuredStudentId,
-              targetStudentName: featuredBoard?.studentName || studentFallback,
-            }
-          : {}),
-      });
-    } else {
-      onStudentWhiteboardAction?.(payload);
-    }
-  };
+  const emitAction = useCallback(
+    async (payload) => {
+      const invoke = isTeacher ? onHostUpdateWhiteboard : onStudentWhiteboardAction;
+      if (typeof invoke !== 'function') return { ok: false, error: null };
+      const targetsFeaturedBoard =
+        isTeacher &&
+        Boolean(featuredStudentId) &&
+        !('featuredStudentId' in payload) &&
+        !('clearStudentBoards' in payload);
+      const requestPayload = targetsFeaturedBoard
+        ? {
+            ...payload,
+            targetStudentBoardId: featuredStudentId,
+            targetStudentName: featuredBoard?.studentName || studentFallback,
+          }
+        : payload;
+      setPendingCount((count) => count + 1);
+      try {
+        const result = await invoke(requestPayload);
+        if (result && result.ok === false) {
+          const info = normalizeClassroomActionError(
+            result.error || {},
+            'Could not save the whiteboard change.'
+          );
+          const message = classroomActionErrorMessage(
+            info,
+            roomLabels,
+            roomLabels.actionFailed || 'Could not save the whiteboard change.'
+          );
+          // Appends/undo are not idempotent: after a 409 conflict or an ambiguous
+          // network failure the tutor must reapply explicitly on the fresh board.
+          const canRetry = info.autoRetryable !== false && !info.statusUnknown;
+          setActionFailure({ message, payload: requestPayload, error: info, canRetry });
+          return result;
+        }
+        setActionFailure((previous) =>
+          previous && JSON.stringify(previous.payload) === JSON.stringify(requestPayload)
+            ? null
+            : previous
+        );
+        return result || { ok: true };
+      } catch (error) {
+        const info = normalizeClassroomActionError(error, 'Could not save the whiteboard change.');
+        const message = classroomActionErrorMessage(
+          info,
+          roomLabels,
+          roomLabels.actionFailed || 'Could not save the whiteboard change.'
+        );
+        const canRetry = info.autoRetryable !== false && !info.statusUnknown;
+        setActionFailure({ message, payload: requestPayload, error: info, canRetry });
+        return { ok: false, error: info };
+      } finally {
+        setPendingCount((count) => Math.max(0, count - 1));
+      }
+    },
+    [
+      isTeacher,
+      onHostUpdateWhiteboard,
+      onStudentWhiteboardAction,
+      featuredStudentId,
+      featuredBoard?.studentName,
+      studentFallback,
+      roomLabels,
+    ]
+  );
 
   const handlePointerDown = (e) => {
     if (!canDrawOnActiveSurface) return;
@@ -475,7 +532,7 @@ export default function SmartQuranWhiteboard({
                   type="button"
                   disabled={!isTeacher}
                   onClick={() =>
-                    onHostUpdateWhiteboard?.({
+                    emitAction({
                       mode: m.id,
                       ...(m.id === 'miniboards' ? { permission: 'all_miniboards', featuredStudentId: '' } : {}),
                     })
@@ -514,7 +571,7 @@ export default function SmartQuranWhiteboard({
             <>
               <button
                 type="button"
-                onClick={() => onHostUpdateWhiteboard?.({ permission: 'teacher_only', featuredStudentId: '' })}
+                onClick={() => emitAction({ permission: 'teacher_only', featuredStudentId: '' })}
                 className={`min-h-[38px] px-2.5 py-1 rounded-lg text-xs font-bold inline-flex items-center gap-1 border cursor-pointer ${
                   permission === 'teacher_only'
                     ? 'bg-[var(--wn-gold-soft)] border-[var(--wn-gold)] text-[var(--wn-badge-gold-text)]'
@@ -532,7 +589,7 @@ export default function SmartQuranWhiteboard({
                   onChange={(e) => {
                     const val = e.target.value;
                     if (!val) {
-                      onHostUpdateWhiteboard?.({
+                      emitAction({
                         permission: 'teacher_only',
                         delegatedStudentId: '',
                         delegatedStudentName: '',
@@ -541,7 +598,7 @@ export default function SmartQuranWhiteboard({
                       const st = rosterStudents.find(
                         (r) => String(r.userId || String(r.id || '').replace('student:', '')) === val
                       );
-                      onHostUpdateWhiteboard?.({
+                      emitAction({
                         permission: 'delegated',
                         delegatedStudentId: val,
                         delegatedStudentName: st?.name || studentFallback,
@@ -566,7 +623,7 @@ export default function SmartQuranWhiteboard({
               <button
                 type="button"
                 onClick={() =>
-                  onHostUpdateWhiteboard?.({ mode: 'miniboards', permission: 'all_miniboards', featuredStudentId: '' })
+                  emitAction({ mode: 'miniboards', permission: 'all_miniboards', featuredStudentId: '' })
                 }
                 className={`min-h-[38px] px-2.5 py-1 rounded-lg text-xs font-bold inline-flex items-center gap-1 border cursor-pointer ${
                   permission === 'all_miniboards'
@@ -581,7 +638,7 @@ export default function SmartQuranWhiteboard({
               {permission !== 'teacher_only' && (
                 <button
                   type="button"
-                  onClick={() => onHostUpdateWhiteboard?.({ boardsFrozen: !boardsFrozen })}
+                  onClick={() => emitAction({ boardsFrozen: !boardsFrozen })}
                   className={`min-h-[38px] px-2.5 py-1 rounded-lg text-xs font-bold border cursor-pointer ${
                     boardsFrozen
                       ? 'bg-[var(--wn-danger-soft)] border-[var(--wn-danger)] text-[var(--wn-text-danger)]'
@@ -618,7 +675,7 @@ export default function SmartQuranWhiteboard({
                 onSubmit={(e) => {
                   e.preventDefault();
                   if (customInput.trim()) {
-                    onHostUpdateWhiteboard?.({ ayahText: customInput.trim(), clearMainBoard: false });
+                    emitAction({ ayahText: customInput.trim(), clearMainBoard: false });
                     setCustomInput('');
                   }
                 }}
@@ -640,7 +697,7 @@ export default function SmartQuranWhiteboard({
 
               <button
                 type="button"
-                onClick={() => onHostUpdateWhiteboard?.({ stripTashkeel: !stripTashkeel })}
+                onClick={() => emitAction({ stripTashkeel: !stripTashkeel })}
                 className={`min-h-[38px] px-3 rounded-xl text-xs font-bold border cursor-pointer ${
                   stripTashkeel
                     ? 'bg-[var(--wn-gold-soft)] border-[var(--wn-gold)] text-[var(--wn-badge-gold-text)]'
@@ -654,7 +711,7 @@ export default function SmartQuranWhiteboard({
 
               <button
                 type="button"
-                onClick={() => onHostUpdateWhiteboard?.({ syllableMode: !syllableMode })}
+                onClick={() => emitAction({ syllableMode: !syllableMode })}
                 className={`min-h-[38px] px-3 rounded-xl text-xs font-bold border cursor-pointer ${
                   syllableMode
                     ? 'bg-[var(--wn-emerald)] border-[var(--wn-emerald)] text-[var(--wn-white)]'
@@ -670,7 +727,7 @@ export default function SmartQuranWhiteboard({
                 type="button"
                 onClick={() => {
                   if (compareText) {
-                    onHostUpdateWhiteboard?.({ compareText: '' });
+                    emitAction({ compareText: '' });
                     setShowCompareEditor(false);
                   } else {
                     setShowCompareEditor((v) => !v);
@@ -695,7 +752,7 @@ export default function SmartQuranWhiteboard({
                 <button
                   key={ch}
                   type="button"
-                  onClick={() => onHostUpdateWhiteboard?.({ tracingLetter: ch, syllableMode: false, clearMainBoard: true })}
+                  onClick={() => emitAction({ tracingLetter: ch, syllableMode: false, clearMainBoard: true })}
                   className={`min-w-[36px] min-h-[36px] rounded-lg font-serif text-base font-bold border cursor-pointer ${
                     tracingLetter === ch
                       ? 'bg-[var(--wn-emerald)] text-[var(--wn-white)] border-[var(--wn-emerald)]'
@@ -707,7 +764,7 @@ export default function SmartQuranWhiteboard({
               ))}
               <button
                 type="button"
-                onClick={() => onHostUpdateWhiteboard?.({ syllableMode: !syllableMode })}
+                onClick={() => emitAction({ syllableMode: !syllableMode })}
                 className="min-h-[36px] px-2.5 rounded-lg bg-[var(--wn-gold-soft)] border border-[var(--wn-gold)] text-[var(--wn-badge-gold-text)] text-xs font-bold cursor-pointer ms-auto"
               >
                 {syllableMode
@@ -723,7 +780,7 @@ export default function SmartQuranWhiteboard({
               onSubmit={(e) => {
                 e.preventDefault();
                 if (compareInput.trim()) {
-                  onHostUpdateWhiteboard?.({ compareText: compareInput.trim() });
+                  emitAction({ compareText: compareInput.trim() });
                   setShowCompareEditor(false);
                 }
               }}
@@ -817,12 +874,12 @@ export default function SmartQuranWhiteboard({
               type="button"
               onClick={() => {
                 if (isTeacher) {
-                  onHostUpdateWhiteboard?.({
+                  emitAction({
                     undoLastStroke: true,
                     ...(featuredStudentId ? { targetStudentBoardId: featuredStudentId } : {}),
                   });
                 } else {
-                  onStudentWhiteboardAction?.({ clearMine: true });
+                  emitAction({ clearMine: true });
                 }
               }}
               className="min-h-[36px] px-2.5 rounded-lg border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] font-bold inline-flex items-center gap-1 cursor-pointer"
@@ -835,7 +892,7 @@ export default function SmartQuranWhiteboard({
               <button
                 type="button"
                 onClick={() =>
-                  onHostUpdateWhiteboard?.({
+                  emitAction({
                     clearMainBoard: true,
                     ...(featuredStudentId ? { targetStudentBoardId: featuredStudentId } : {}),
                   })
@@ -851,6 +908,40 @@ export default function SmartQuranWhiteboard({
         </div>
       )}
 
+      {/* US-008: truthful sending / failure feedback with in-place retry for every board mutation */}
+      {(pendingCount > 0 || actionFailure) && (
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {pendingCount > 0 && (
+            <span
+              role="status"
+              aria-live="polite"
+              data-testid="whiteboard-action-pending"
+              className="px-3 py-1.5 rounded-xl bg-[var(--wn-surface)] border border-[var(--wn-border)] text-xs font-bold text-[var(--wn-text-secondary)]"
+            >
+              {roomLabels.actionSending || t.common?.submitting || 'Saving…'}
+            </span>
+          )}
+          {actionFailure && (
+            <div
+              role="alert"
+              data-testid="whiteboard-action-error"
+              className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--wn-status-danger-border)] bg-[var(--wn-status-danger-bg)] px-3 py-1.5 text-xs font-bold text-[var(--wn-status-danger-text)]"
+            >
+              <span>{actionFailure.message}</span>
+              {actionFailure.canRetry && (
+                <button
+                  type="button"
+                  onClick={() => emitAction(actionFailure.payload)}
+                  className="min-h-[36px] px-2.5 rounded-lg border border-[var(--wn-border)] bg-[var(--wn-surface)] text-[var(--wn-text-primary)] cursor-pointer"
+                >
+                  {roomLabels.retry || t.common?.retry || 'Retry'}
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Featured student board banner for host */}
       {isTeacher && featuredBoard && (
         <div className="px-3 py-1.5 rounded-xl bg-[var(--wn-gold-soft)] border border-[var(--wn-gold)] flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-[var(--wn-badge-gold-text)]">
@@ -861,7 +952,7 @@ export default function SmartQuranWhiteboard({
           </span>
           <button
             type="button"
-            onClick={() => onHostUpdateWhiteboard?.({ featuredStudentId: '' })}
+            onClick={() => emitAction({ featuredStudentId: '' })}
             className="min-h-[36px] px-2.5 py-1 rounded-lg bg-[var(--wn-surface)] border border-[var(--wn-border)] text-[var(--wn-text-primary)] cursor-pointer"
           >
             {wb.closeStudentBoardBtn || 'Close student board'}
@@ -917,7 +1008,7 @@ export default function SmartQuranWhiteboard({
             {studentBoardsList.length > 0 && (
               <button
                 type="button"
-                onClick={() => onHostUpdateWhiteboard?.({ clearStudentBoards: true })}
+                onClick={() => emitAction({ clearStudentBoards: true })}
                 className="min-h-[38px] px-3 rounded-xl border border-[var(--wn-border)] text-xs font-bold cursor-pointer"
               >
                 {wb.clearAllStudentBoardsBtn || 'Clear all student boards for next round'}
@@ -966,7 +1057,7 @@ export default function SmartQuranWhiteboard({
                     <button
                       type="button"
                       onClick={() =>
-                        onHostUpdateWhiteboard?.({
+                        emitAction({
                           reviewStudentBoard: { studentId: sb.studentId, badge: 'star' },
                         })
                       }
@@ -978,7 +1069,7 @@ export default function SmartQuranWhiteboard({
                     <button
                       type="button"
                       onClick={() =>
-                        onHostUpdateWhiteboard?.({
+                        emitAction({
                           reviewStudentBoard: { studentId: sb.studentId, badge: 'retry' },
                         })
                       }
@@ -988,7 +1079,7 @@ export default function SmartQuranWhiteboard({
                     </button>
                     <button
                       type="button"
-                      onClick={() => onHostUpdateWhiteboard?.({ featuredStudentId: sb.studentId })}
+                      onClick={() => emitAction({ featuredStudentId: sb.studentId })}
                       className="min-h-[36px] px-2.5 rounded-lg bg-[var(--wn-gold-soft)] text-[var(--wn-badge-gold-text)] text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
                       title={wb.showcaseBoardTitle || 'Showcase this student’s board to the class'}
                     >
@@ -1006,7 +1097,7 @@ export default function SmartQuranWhiteboard({
           {isTeacher && featuredBoard && (
             <button
               type="button"
-              onClick={() => onHostUpdateWhiteboard?.({ featuredStudentId: '' })}
+              onClick={() => emitAction({ featuredStudentId: '' })}
               className="absolute top-3 start-3 z-20 min-h-[38px] px-3 rounded-xl bg-[var(--wn-emerald)] text-[var(--wn-white)] text-xs font-bold shadow-md cursor-pointer"
             >
               {wb.backToBoardsGridBtn || 'Back to student boards'}
@@ -1030,7 +1121,7 @@ export default function SmartQuranWhiteboard({
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
-            onRemoveStamp={(stampId) => onHostUpdateWhiteboard?.({ removeStampId: stampId })}
+            onRemoveStamp={(stampId) => emitAction({ removeStampId: stampId })}
           />
         </div>
       )}

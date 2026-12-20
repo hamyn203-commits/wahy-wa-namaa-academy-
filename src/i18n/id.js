@@ -559,6 +559,12 @@ export default {
       circleCompassBtn: 'Kompas Halaqah',
       backToSanctuaryBtn: 'Kembali ke Mihrab Mushaf',
       openingWhiteboard: 'Membuka Papan Tulis Cerdas…',
+      actionSending: 'Menyimpan perubahan Anda…',
+      actionFailed: 'Tidak dapat memastikan tindakan tersimpan — status ruang mungkin sudah berubah. Periksa lalu coba lagi.',
+      actionUnavailable: 'Server tidak dapat memastikan perubahan Anda tersimpan saat ini — coba lagi sebentar lagi.',
+      actionConflict: 'Status ruang berubah sebelum tindakan ini dijalankan — status diperbarui; periksa lalu terapkan ulang.',
+      actionNetwork: 'Tidak dapat menjangkau server — kami tidak tahu apakah perubahan Anda tersimpan. Periksa koneksi dan status saat ini, lalu coba lagi.',
+      actionForbidden: 'Anda tidak memiliki izin untuk melakukan tindakan ini.',
     },
     sessions: {
       deleteTitle: 'Hapus Ruang Langsung',

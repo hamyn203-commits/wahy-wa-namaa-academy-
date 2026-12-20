@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Trophy, Play, Eye, RotateCcw, Clock, CheckCircle2, Sparkles, Zap } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import {
@@ -7,6 +7,10 @@ import {
   createPageRoundPayload,
 } from './classroomGamesData';
 import { fmtTpl } from './classroomQuranContent';
+import {
+  classroomActionErrorMessage,
+  normalizeClassroomActionError,
+} from './classroomActionError';
 
 /**
  * Live Quran Challenge Arena (6 game modes + open-page instant challenge).
@@ -27,6 +31,7 @@ export default function LiveQuranGameArena({
 }) {
   const { t, isRTL } = useI18n();
   const g = t.live?.gameArena || {};
+  const roomLabels = useMemo(() => t.live?.room || {}, [t]);
   const resolvedDir = dir || (isRTL ? 'rtl' : 'ltr');
 
   const [selectedMode, setSelectedMode] = useState('ayah_puzzle');
@@ -36,7 +41,10 @@ export default function LiveQuranGameArena({
   const [submitting, setSubmitting] = useState(false);
   const [localResult, setLocalResult] = useState(null);
   const [submitError, setSubmitError] = useState('');
+  const [failedOption, setFailedOption] = useState(null);
+  const [hostAction, setHostAction] = useState(null);
   const [secondsLeft, setSecondsLeft] = useState(0);
+  const runHostActionRef = useRef(null);
 
   const roundId = activeGame?.roundId || '';
   const status = activeGame?.status || 'idle';
@@ -45,7 +53,64 @@ export default function LiveQuranGameArena({
     setPickedWords([]);
     setLocalResult(null);
     setSubmitError('');
+    setFailedOption(null);
+    setHostAction(null);
   }, [roundId]);
+
+  const runHostAction = useCallback(
+    async (kind, run) => {
+      if (!isTeacher) return { ok: false, error: null };
+      setHostAction({ pending: true, kind, message: '', error: null, retry: null });
+      try {
+        const result = await run();
+        if (result && result.ok === false) {
+          const info = normalizeClassroomActionError(
+            result.error || {},
+            'Could not save the game action.'
+          );
+          const message = classroomActionErrorMessage(
+            info,
+            roomLabels,
+            roomLabels.actionFailed || 'Could not save the game action.'
+          );
+          // Launch/reset/reveal are relative operations: never auto-replay after
+          // a conflict reconciliation or an ambiguous network failure.
+          const canRetry = info.autoRetryable !== false && !info.statusUnknown;
+          setHostAction({
+            pending: false,
+            kind,
+            message,
+            error: info,
+            retry: canRetry ? () => runHostActionRef.current?.(kind, run) : null,
+          });
+          return result;
+        }
+        setHostAction(null);
+        return result || { ok: true };
+      } catch (error) {
+        const info = normalizeClassroomActionError(error, 'Could not save the game action.');
+        const message = classroomActionErrorMessage(
+          info,
+          roomLabels,
+          roomLabels.actionFailed || 'Could not save the game action.'
+        );
+        const canRetry = info.autoRetryable !== false && !info.statusUnknown;
+        setHostAction({
+          pending: false,
+          kind,
+          message,
+          error: info,
+          retry: canRetry ? () => runHostActionRef.current?.(kind, run) : null,
+        });
+        return { ok: false, error: info };
+      }
+    },
+    [isTeacher, roomLabels]
+  );
+
+  useEffect(() => {
+    runHostActionRef.current = runHostAction;
+  }, [runHostAction]);
 
   useEffect(() => {
     if (status !== 'active' || !activeGame?.startedAt) {
@@ -69,29 +134,44 @@ export default function LiveQuranGameArena({
   const launchFromBank = useCallback(
     (modeId) => {
       if (!isTeacher || !onLaunchGame) return;
-      onLaunchGame(createBankRoundPayload(modeId, selectedTier, durationSec));
+      return runHostAction('launch', () => onLaunchGame(createBankRoundPayload(modeId, selectedTier, durationSec)));
     },
-    [isTeacher, onLaunchGame, selectedTier, durationSec]
+    [isTeacher, onLaunchGame, selectedTier, durationSec, runHostAction]
   );
 
   const launchFromCurrentPage = useCallback(
     (modeId = 'ayah_puzzle') => {
       if (!isTeacher || !onLaunchGame) return;
       const payload = createPageRoundPayload({ currentPageData, modeId, durationSec });
-      if (payload) onLaunchGame(payload);
+      if (payload) return runHostAction('launch', () => onLaunchGame(payload));
     },
-    [isTeacher, onLaunchGame, currentPageData, durationSec]
+    [isTeacher, onLaunchGame, currentPageData, durationSec, runHostAction]
   );
 
   const handleOptionSelect = async (optionValue) => {
     if (isTeacher || isObserver || submitting || mySubmission || status !== 'active' || isTimeExpired) return;
     setSubmitting(true);
     setSubmitError('');
+    setFailedOption(null);
     try {
       const result = await onSubmitAnswer?.(optionValue);
-      if (result) setLocalResult(result);
+      if (!result) {
+        throw Object.assign(new Error(g.submitExpiredError || 'Could not submit answer.'), {
+          status: 502,
+          code: 'UNCONFIRMED_GAME_SUBMISSION',
+        });
+      }
+      setLocalResult(result);
     } catch (err) {
-      setSubmitError(err?.message || g.submitExpiredError || 'Could not submit answer — round time may have expired.');
+      const info = normalizeClassroomActionError(err, g.submitExpiredError || 'Could not submit answer.');
+      setSubmitError(
+        classroomActionErrorMessage(
+          info,
+          roomLabels,
+          g.submitExpiredError || 'Could not submit answer — round time may have expired.'
+        )
+      );
+      setFailedOption(info.autoRetryable === false ? null : optionValue);
     } finally {
       setSubmitting(false);
     }
@@ -109,6 +189,7 @@ export default function LiveQuranGameArena({
   };
 
   const totalStars = engagement?.totalStars || 0;
+  const hostBusy = Boolean(hostAction?.pending);
   const activeModeMeta = CLASSROOM_GAME_MODES.find((m) => m.id === activeGame?.mode);
   const activeModeLabel =
     g.modes?.[activeGame?.mode]?.label || activeModeMeta?.labelEn || g.challengeBadgeFallback || 'Quran Challenge';
@@ -139,8 +220,9 @@ export default function LiveQuranGameArena({
           {isTeacher && status !== 'idle' && (
             <button
               type="button"
-              onClick={onResetGame}
-              className="min-h-[44px] px-3 py-2 rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+              disabled={hostBusy}
+              onClick={() => runHostAction('reset', onResetGame)}
+              className="min-h-[44px] px-3 py-2 rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
               <RotateCcw size={14} aria-hidden="true" />
               <span>{g.newChallengeBtn || 'New challenge'}</span>
@@ -148,6 +230,38 @@ export default function LiveQuranGameArena({
           )}
         </div>
       </div>
+
+      {/* US-008 host actions: sending state, truthful error, and in-place retry */}
+      {isTeacher && hostAction && (
+        <div
+          role={hostAction.pending ? 'status' : 'alert'}
+          aria-live={hostAction.pending ? 'polite' : 'assertive'}
+          data-testid="game-host-feedback"
+          className={`rounded-xl border px-3 py-2 text-xs font-bold flex flex-wrap items-center gap-2 ${
+            hostAction.pending
+              ? 'border-[var(--wn-border)] bg-[var(--wn-surface)] text-[var(--wn-text-secondary)]'
+              : 'border-[var(--wn-status-danger-border)] bg-[var(--wn-status-danger-bg)] text-[var(--wn-status-danger-text)]'
+          }`}
+        >
+          {hostAction.pending ? (
+            <span>{roomLabels.actionSending || 'Saving…'}</span>
+          ) : (
+            <>
+              <span>{hostAction.message}</span>
+              {hostAction.retry && (
+                <button
+                  type="button"
+                  onClick={() => hostAction.retry?.()}
+                  disabled={hostBusy}
+                  className="min-h-[36px] px-2.5 rounded-lg border border-[var(--wn-border)] bg-[var(--wn-surface)] text-[var(--wn-text-primary)] cursor-pointer disabled:opacity-50"
+                >
+                  {t.common?.retry || 'Retry'}
+                </button>
+              )}
+            </>
+          )}
+        </div>
+      )}
 
       {/* Host launcher when idle */}
       {status === 'idle' && isTeacher && (
@@ -171,23 +285,26 @@ export default function LiveQuranGameArena({
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
+                  disabled={hostBusy}
                   onClick={() => launchFromCurrentPage('ayah_puzzle')}
-                  className="min-h-[44px] px-3.5 py-2 rounded-xl bg-[var(--wn-emerald)] hover:bg-[var(--wn-emerald-hover)] text-[var(--wn-white)] text-xs font-bold cursor-pointer"
+                  className="min-h-[44px] px-3.5 py-2 rounded-xl bg-[var(--wn-emerald)] hover:bg-[var(--wn-emerald-hover)] text-[var(--wn-white)] text-xs font-bold cursor-pointer disabled:opacity-50"
                 >
                   {g.pageOrderBtn || '🧩 Order verse from this page'}
                 </button>
                 <button
                   type="button"
+                  disabled={hostBusy}
                   onClick={() => launchFromCurrentPage('missing_word')}
-                  className="min-h-[44px] px-3.5 py-2 rounded-xl bg-[var(--wn-surface)] border border-[var(--wn-emerald)] text-[var(--wn-heading)] text-xs font-bold cursor-pointer"
+                  className="min-h-[44px] px-3.5 py-2 rounded-xl bg-[var(--wn-surface)] border border-[var(--wn-emerald)] text-[var(--wn-heading)] text-xs font-bold cursor-pointer disabled:opacity-50"
                 >
                   {g.pageMissingWordBtn || '🎯 Complete word from this page'}
                 </button>
                 {currentPageData.verses.length >= 2 && (
                   <button
                     type="button"
+                    disabled={hostBusy}
                     onClick={() => launchFromCurrentPage('next_ayah')}
-                    className="min-h-[44px] px-3.5 py-2 rounded-xl bg-[var(--wn-surface)] border border-[var(--wn-emerald)] text-[var(--wn-heading)] text-xs font-bold cursor-pointer"
+                    className="min-h-[44px] px-3.5 py-2 rounded-xl bg-[var(--wn-surface)] border border-[var(--wn-emerald)] text-[var(--wn-heading)] text-xs font-bold cursor-pointer disabled:opacity-50"
                   >
                     {g.pageNextAyahBtn || '🔗 What is the next verse?'}
                   </button>
@@ -266,11 +383,12 @@ export default function LiveQuranGameArena({
                   </div>
                   <button
                     type="button"
+                    disabled={hostBusy}
                     onClick={() => {
                       setSelectedMode(m.id);
                       launchFromBank(m.id);
                     }}
-                    className="min-h-[40px] sm:min-h-[44px] w-full rounded-xl bg-[var(--wn-emerald)] hover:bg-[var(--wn-emerald-hover)] text-[var(--wn-white)] text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                    className="min-h-[40px] sm:min-h-[44px] w-full rounded-xl bg-[var(--wn-emerald)] hover:bg-[var(--wn-emerald-hover)] text-[var(--wn-white)] text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
                   >
                     <Play size={14} aria-hidden="true" />
                     <span>{g.launchRoundBtn || 'Launch round now'}</span>
@@ -330,8 +448,9 @@ export default function LiveQuranGameArena({
               {isTeacher && status === 'active' && (
                 <button
                   type="button"
-                  onClick={onRevealGame}
-                  className="min-h-[44px] px-4 py-2 rounded-xl bg-[var(--wn-emerald)] hover:bg-[var(--wn-emerald-hover)] text-[var(--wn-white)] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                  disabled={hostBusy}
+                  onClick={() => runHostAction('reveal', onRevealGame)}
+                  className="min-h-[44px] px-4 py-2 rounded-xl bg-[var(--wn-emerald)] hover:bg-[var(--wn-emerald-hover)] text-[var(--wn-white)] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                 >
                   <Eye size={15} aria-hidden="true" />
                   <span>{g.revealAnswerBtn || 'Reveal answer & results'}</span>
@@ -460,12 +579,33 @@ export default function LiveQuranGameArena({
             </div>
           )}
 
+          {submitting && !isTeacher && !isObserver && (
+            <div
+              role="status"
+              aria-live="polite"
+              data-testid="game-answer-pending"
+              className="p-3 rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] text-[var(--wn-text-secondary)] text-center text-xs font-bold"
+            >
+              {roomLabels.actionSending || 'Sending…'}
+            </div>
+          )}
+
           {submitError && (
             <div
               role="alert"
-              className="p-3 rounded-xl border border-[var(--wn-status-danger-border)] bg-[var(--wn-status-danger-bg)] text-[var(--wn-status-danger-text)] text-center text-xs font-bold"
+              className="p-3 rounded-xl border border-[var(--wn-status-danger-border)] bg-[var(--wn-status-danger-bg)] text-[var(--wn-status-danger-text)] text-center text-xs font-bold flex flex-wrap items-center justify-center gap-2"
             >
-              {submitError}
+              <span>{submitError}</span>
+              {failedOption !== null && (
+                <button
+                  type="button"
+                  onClick={() => handleOptionSelect(failedOption)}
+                  disabled={submitting}
+                  className="min-h-[36px] px-2.5 rounded-lg border border-[var(--wn-border)] bg-[var(--wn-surface)] text-[var(--wn-text-primary)] cursor-pointer disabled:opacity-50"
+                >
+                  {t.common?.retry || 'Retry'}
+                </button>
+              )}
             </div>
           )}
 

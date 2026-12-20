@@ -44,6 +44,10 @@ import { resolveClientRoomProfile } from '../../components/classroom/roomProfile
 import { collectOnlineUserIds } from '../../components/classroom/classroomPresence';
 import { inspectMessage } from '../../components/classroom/ChatSafetyFilter';
 import { resolveTajweedVisibility, nextTajweedDismissed } from '../../components/classroom/tajweedDismiss.js';
+import {
+  classroomActionErrorMessage,
+  normalizeClassroomActionError,
+} from '../../components/classroom/classroomActionError';
 import FamilySharedDeviceBar from './FamilySharedDeviceBar';
 import ClassroomWorkflowBar from './ClassroomWorkflowBar';
 import ClassroomActionDrawer from './ClassroomActionDrawer';
@@ -251,6 +255,58 @@ export function ClassroomStageCore({
   const lastAutoReciterChildRef = useRef('');
   const lastTeleportNonceRef = useRef(initialServerState?.whiteboard?.teleportNonce || 0);
   const lastBoardPermRef = useRef(initialServerState?.whiteboard?.permission || 'teacher_only');
+  const roomLabels = useMemo(() => t.live?.room || {}, [t]);
+  const [hostActionNotice, setHostActionNotice] = useState(null);
+  const hostActionSeqRef = useRef(0);
+  const runHostMutationRef = useRef(null);
+
+  const runHostMutation = useCallback(
+    async (mutate, options = {}) => {
+      const seq = ++hostActionSeqRef.current;
+      setHostActionNotice({
+        seq,
+        pending: true,
+        message: options.pendingMessage || roomLabels.actionSending || 'Saving…',
+      });
+      const reportFailure = (error) => {
+        const info = normalizeClassroomActionError(error, 'Could not save the change.');
+        const message = classroomActionErrorMessage(
+          info,
+          roomLabels,
+          roomLabels.actionFailed || 'Could not save the change.'
+        );
+        // Conflicts and ambiguous network failures must not auto-replay relative
+        // operations (next turn, launch round, append, ...) against unknown state.
+        const canAutoRetry = info.autoRetryable !== false && !info.statusUnknown;
+        const retry = canAutoRetry ? () => runHostMutationRef.current?.(mutate, options) : null;
+        setHostActionNotice({ seq, pending: false, message, error: info, retry });
+        toast.error(
+          message,
+          retry
+            ? {
+                action: { label: t.common?.retry || roomLabels.retry || 'Retry', onClick: retry },
+                duration: 12000,
+              }
+            : undefined
+        );
+        return { ok: false, error: info, retry };
+      };
+      try {
+        const raw = await mutate();
+        const result = raw && typeof raw === 'object' && 'ok' in raw ? raw : { ok: true };
+        if (!result.ok) return reportFailure(result.error || {});
+        setHostActionNotice((current) => (current && current.seq === seq ? null : current));
+        return result;
+      } catch (error) {
+        return reportFailure(error);
+      }
+    },
+    [roomLabels, toast, t]
+  );
+
+  useEffect(() => {
+    runHostMutationRef.current = runHostMutation;
+  }, [runHostMutation]);
 
   const resolvedAsStudentId = String(asStudentId || activeChildId || asStudent || '').trim();
   const cleanUserId = useMemo(
@@ -508,17 +564,25 @@ export function ClassroomStageCore({
   }, [serverDisplayMode]);
 
   const handleChangeDisplayMode = useCallback(
-    (nextMode) => {
+    async (nextMode) => {
+      const previousMode = localDisplayMode;
+      const previousTab = activeTab;
       setLocalDisplayMode(nextMode);
-      if (uiIsHost) {
+      setActiveTab('mushaf');
+      if (!uiIsHost) return { ok: true };
+      const result = await runHostMutation(() =>
         updateClassroomState({
           mushaf: { displayMode: nextMode },
           controls: { activeStageTab: 'mushaf' },
-        });
+        })
+      );
+      if (!result.ok) {
+        setLocalDisplayMode(previousMode);
+        setActiveTab(previousTab);
       }
-      setActiveTab('mushaf');
+      return result;
     },
-    [uiIsHost, updateClassroomState]
+    [uiIsHost, updateClassroomState, runHostMutation, localDisplayMode, activeTab]
   );
 
   // اختصار لوحة المفاتيح العالمي لبوصلة الحلقة (Ctrl+K / Cmd+K)
@@ -724,25 +788,31 @@ export function ClassroomStageCore({
   }, [canManageRoom, canUseCamera, localParticipant]);
 
   const selectStageTab = useCallback(
-    (nextTab, optionalStyle) => {
-      if (optionalStyle) {
-        setLocalDisplayMode(optionalStyle);
-      }
+    async (nextTab, optionalStyle) => {
+      const previousTab = activeTab;
+      const previousStyle = localDisplayMode;
+      if (optionalStyle) setLocalDisplayMode(optionalStyle);
       if (!uiIsHost && followTeacherTab) {
         if (nextTab === 'mushaf') {
           setActiveTab('mushaf');
         }
-        return;
+        return { ok: true };
       }
       setActiveTab(nextTab);
-      if (uiIsHost) {
+      if (!uiIsHost) return { ok: true };
+      const result = await runHostMutation(() =>
         updateClassroomState({
           controls: { activeStageTab: nextTab },
           ...(optionalStyle ? { mushaf: { displayMode: optionalStyle } } : {}),
-        });
+        })
+      );
+      if (!result.ok) {
+        setActiveTab(previousTab);
+        if (optionalStyle) setLocalDisplayMode(previousStyle);
       }
+      return result;
     },
-    [uiIsHost, followTeacherTab, updateClassroomState]
+    [uiIsHost, followTeacherTab, updateClassroomState, runHostMutation, activeTab, localDisplayMode]
   );
 
   // Auto-focus learners onto Live Challenges when teacher launches a round
@@ -910,26 +980,30 @@ export function ClassroomStageCore({
   const handleHostQueueAction = useCallback(
     (queuePatch) => {
       if (!canManageRoom) return;
-      updateClassroomState({ circleQueue: queuePatch });
+      return runHostMutation(() => updateClassroomState({ circleQueue: queuePatch }));
     },
-    [canManageRoom, updateClassroomState]
+    [canManageRoom, updateClassroomState, runHostMutation]
   );
 
   const handleToggleRoomLock = useCallback(
     async (nextLocked) => {
-      if (!canManageRoom) return;
-      const updated = await updateClassroomState({ moderation: { roomLocked: Boolean(nextLocked) } });
-      if (updated) {
+      if (!canManageRoom) return { ok: false, error: null };
+      const result = await runHostMutation(() =>
+        updateClassroomState({ moderation: { roomLocked: Boolean(nextLocked) } })
+      );
+      if (result.ok) {
         toast.info(
           nextLocked
             ? (t.live.room.roomLockedToast || 'Room locked against late entry 🔒')
             : (t.live.room.roomUnlockedToast || 'Room unlocked for joining 🔓')
         );
       }
+      return result;
     },
-    [canManageRoom, updateClassroomState, toast, t]
+    [canManageRoom, updateClassroomState, runHostMutation, toast, t]
   );
 
+  const handleMuteStudentRef = useRef(null);
   const handleMuteStudent = useCallback(
     async (studentId, nextMuted = true) => {
       if (!canManageRoom || !studentId) return;
@@ -940,13 +1014,32 @@ export function ClassroomStageCore({
             ? (t.live.room.studentMutedToast || 'Student microphone muted on server 🔇')
             : (t.live.room.studentUnmutedToast || 'Student microphone unmuted 🎙️')
         );
+        return { ok: true };
       } catch (err) {
-        toast.error(err?.message || t.live.room.studentAudioUpdateError || 'Could not update student audio state');
+        const info = normalizeClassroomActionError(err, t.live.room.studentAudioUpdateError);
+        toast.error(
+          classroomActionErrorMessage(info, roomLabels, t.live.room.studentAudioUpdateError || 'Could not update student audio state'),
+          info.autoRetryable !== false
+            ? {
+                action: {
+                  label: t.common?.retry || roomLabels.retry || 'Retry',
+                  onClick: () => { handleMuteStudentRef.current?.(studentId, nextMuted); },
+                },
+                duration: 12000,
+              }
+            : undefined
+        );
+        return { ok: false, error: info };
       }
     },
-    [canManageRoom, muteClassroomStudent, toast, t]
+    [canManageRoom, muteClassroomStudent, toast, t, roomLabels]
   );
 
+  useEffect(() => {
+    handleMuteStudentRef.current = handleMuteStudent;
+  }, [handleMuteStudent]);
+
+  const handleRemoveStudentRef = useRef(null);
   const handleRemoveStudent = useCallback(
     async (studentId, restore = false) => {
       if (!canEndRoom || !studentId) return;
@@ -957,13 +1050,32 @@ export function ClassroomStageCore({
             ? (t.live.room.studentRestoredToast || 'Student readmitted to circle ✅')
             : (t.live.room.studentRemovedToast || 'Student removed from circle 🚫')
         );
+        return { ok: true };
       } catch (err) {
-        toast.error(err?.message || t.live.room.studentMembershipUpdateError || 'Could not update circle membership');
+        const info = normalizeClassroomActionError(err, t.live.room.studentMembershipUpdateError);
+        toast.error(
+          classroomActionErrorMessage(info, roomLabels, t.live.room.studentMembershipUpdateError || 'Could not update circle membership'),
+          info.autoRetryable !== false
+            ? {
+                action: {
+                  label: t.common?.retry || roomLabels.retry || 'Retry',
+                  onClick: () => { handleRemoveStudentRef.current?.(studentId, restore); },
+                },
+                duration: 12000,
+              }
+            : undefined
+        );
+        return { ok: false, error: info };
       }
     },
-    [canEndRoom, removeClassroomStudent, toast, t]
+    [canEndRoom, removeClassroomStudent, toast, t, roomLabels]
   );
 
+  useEffect(() => {
+    handleRemoveStudentRef.current = handleRemoveStudent;
+  }, [handleRemoveStudent]);
+
+  const handleStudentHandToggleRef = useRef(null);
   const handleStudentHandToggle = useCallback(
     async (nextRaised) => {
       if (isObserver || uiIsHost) return;
@@ -974,26 +1086,64 @@ export function ClassroomStageCore({
             ? (t.live.room.handRaisedToast || 'Turn request registered ✋')
             : (t.live.room.handLoweredToast || 'Turn request cancelled')
         );
+        return { ok: true };
       } catch (err) {
-        toast.error(err?.message || t.live.room.handUpdateError || 'Could not update turn request');
+        const info = normalizeClassroomActionError(err, t.live.room.handUpdateError);
+        toast.error(
+          classroomActionErrorMessage(info, roomLabels, t.live.room.handUpdateError || 'Could not update turn request'),
+          info.autoRetryable !== false
+            ? {
+                action: {
+                  label: t.common?.retry || roomLabels.retry || 'Retry',
+                  onClick: () => { handleStudentHandToggleRef.current?.(nextRaised); },
+                },
+                duration: 12000,
+              }
+            : undefined
+        );
+        return { ok: false, error: info };
       }
     },
-    [isObserver, uiIsHost, toggleStudentHandRaise, toast, t]
+    [isObserver, uiIsHost, toggleStudentHandRaise, toast, t, roomLabels]
   );
+
+  useEffect(() => {
+    handleStudentHandToggleRef.current = handleStudentHandToggle;
+  }, [handleStudentHandToggle]);
 
   const mushafPageForBell = classroomState?.mushaf?.page || 1;
   const mushafAyahForBell = classroomState?.mushaf?.ayahKey || '';
 
+  const handleRingBellRef = useRef(null);
   const handleRingBell = useCallback(async () => {
     try {
       await ringListenerBell(mushafPageForBell, mushafAyahForBell);
       setBellSentNotice(true);
       setTimeout(() => setBellSentNotice(false), 4000);
       toast.success(t.live.room.bellNotifiedToast || 'Tutor silently notified ✅');
-    } catch {
-      // cooldown
+      return { ok: true };
+    } catch (err) {
+      const info = normalizeClassroomActionError(err, 'Could not notify the tutor.');
+      const canRetry = info.autoRetryable !== false && !info.statusUnknown;
+      toast.error(
+        classroomActionErrorMessage(info, roomLabels, roomLabels.actionFailed || 'Could not notify the tutor.'),
+        canRetry
+          ? {
+              action: {
+                label: t.common?.retry || roomLabels.retry || 'Retry',
+                onClick: () => { handleRingBellRef.current?.(); },
+              },
+              duration: 12000,
+            }
+          : undefined
+      );
+      return { ok: false, error: info };
     }
-  }, [ringListenerBell, mushafPageForBell, mushafAyahForBell, toast, t]);
+  }, [ringListenerBell, mushafPageForBell, mushafAyahForBell, toast, t, roomLabels]);
+
+  useEffect(() => {
+    handleRingBellRef.current = handleRingBell;
+  }, [handleRingBell]);
 
   const toggleLowDataMode = () => {
     const next = !lowDataMode;
@@ -1054,7 +1204,7 @@ export function ClassroomStageCore({
         pageData: currentPageData,
         page: currentPageNum,
       });
-      updateClassroomState({
+      return runHostMutation(() => updateClassroomState({
         mushaf: {
           qariAudio: {
             reciter: selectedReciter,
@@ -1065,34 +1215,32 @@ export function ClassroomStageCore({
             playing: true,
           },
         },
-      });
+      }));
     },
-    [canManageRoom, mushafAyahForBell, currentPageData, currentPageNum, updateClassroomState, selectedReciter, pauseForStudentRepeat]
+    [canManageRoom, mushafAyahForBell, currentPageData, currentPageNum, updateClassroomState, selectedReciter, pauseForStudentRepeat, runHostMutation]
   );
 
   const handleSelectWorkflowStep = useCallback(
-    (stepId) => {
-      if (!canManageRoom || !stepId) return;
+    async (stepId) => {
+      if (!canManageRoom || !stepId) return { ok: false, error: null };
       postMobileHaptic('selection');
-      setActiveMenu('');
-      updateClassroomState({ workflow: { setStepId: stepId } });
+      const result = await runHostMutation(() => updateClassroomState({ workflow: { setStepId: stepId } }));
+      if (result.ok) setActiveMenu('');
+      return result;
     },
-    [canManageRoom, updateClassroomState]
+    [canManageRoom, updateClassroomState, runHostMutation]
   );
 
   const handleSwitchSibling = useCallback(
-    (sibling) => {
-      if (!canManageRoom || !sibling) return;
+    async (sibling) => {
+      if (!canManageRoom || !sibling) return { ok: false, error: null };
       const sibId = String(sibling?.userId || sibling?.id || '').replace(/^student:/, '');
-      if (!sibId) return;
+      if (!sibId) return { ok: false, error: null };
       postMobileHaptic('medium');
       const resumePage = Number(sibling?.resume?.page) || 0;
       const validPage =
         resumePage >= 1 && resumePage <= 604 ? resumePage : 0;
-      if (validPage) {
-        setExternalJumpNonce((n) => n + 1);
-      }
-      updateClassroomState({
+      const result = await runHostMutation(() => updateClassroomState({
         circleQueue: {
           startReciter: { studentId: sibId, studentName: sibling?.name || '' },
         },
@@ -1108,19 +1256,21 @@ export function ClassroomStageCore({
               },
             }
           : {}),
-      });
+      }));
+      if (result.ok && validPage) {
+        setExternalJumpNonce((n) => n + 1);
+      }
+      return result;
     },
-    [canManageRoom, updateClassroomState]
+    [canManageRoom, updateClassroomState, runHostMutation]
   );
 
   const handleJumpToResume = useCallback(
-    (resumeObj) => {
-      if (!canManageRoom || !resumeObj) return;
+    async (resumeObj) => {
+      if (!canManageRoom || !resumeObj) return { ok: false, error: null };
       const targetPage = Math.max(1, Math.min(604, Number(resumeObj.page) || 1));
       postMobileHaptic('light');
-      setExternalJumpNonce((n) => n + 1);
-      setResumeDismissed(true);
-      updateClassroomState({
+      const result = await runHostMutation(() => updateClassroomState({
         mushaf: {
           page: targetPage,
           surahNumber: getSurahForPage(targetPage).id,
@@ -1129,14 +1279,19 @@ export function ClassroomStageCore({
           wordText: '',
           spotlightWord: '',
         },
-      });
+      }));
+      if (result.ok) {
+        setExternalJumpNonce((n) => n + 1);
+        setResumeDismissed(true);
+      }
+      return result;
     },
-    [canManageRoom, updateClassroomState]
+    [canManageRoom, updateClassroomState, runHostMutation]
   );
 
   const handleStopQariFromCompass = useCallback(() => {
     if (!canManageRoom) return;
-    updateClassroomState({
+    return runHostMutation(() => updateClassroomState({
       mushaf: {
         qariAudio: {
           reciter: selectedReciter,
@@ -1146,8 +1301,106 @@ export function ClassroomStageCore({
           playing: false,
         },
       },
-    });
-  }, [canManageRoom, updateClassroomState, selectedReciter, currentSurahObj.id]);
+    }));
+  }, [canManageRoom, updateClassroomState, selectedReciter, currentSurahObj.id, runHostMutation]);
+
+  const handleToggleIndependent = useCallback(() => {
+    if (!canManageRoom) return;
+    return runHostMutation(() => updateClassroomState({
+      mushaf: {
+        allowIndependent: !classroomState?.mushaf?.allowIndependent,
+        page: currentPageNum,
+      },
+    }));
+  }, [canManageRoom, runHostMutation, updateClassroomState, classroomState?.mushaf?.allowIndependent, currentPageNum]);
+
+  const handleTogglePointerAllowed = useCallback(() => {
+    if (!canManageRoom) return;
+    return runHostMutation(() => updateClassroomState({
+      controls: { studentPointerAllowed: !studentPointerAllowed },
+    }));
+  }, [canManageRoom, runHostMutation, updateClassroomState, studentPointerAllowed]);
+
+  const handleChangeVeilMode = useCallback((mode) => {
+    if (!canManageRoom) return;
+    return runHostMutation(() => updateClassroomState({
+      mushaf: { hifzVeilMode: mode, peekWordKey: '' },
+    }));
+  }, [canManageRoom, runHostMutation, updateClassroomState]);
+
+  const handleOpenTajweedModal = useCallback((modalName) => {
+    if (!canManageRoom) return;
+    return runHostMutation(() => updateClassroomState({
+      tajweedLab: { activeModal: modalName || 'makharij' },
+    }));
+  }, [canManageRoom, runHostMutation, updateClassroomState]);
+
+  const handleSendReaction = useCallback((reaction) => {
+    if (!canManageRoom) return;
+    return runHostMutation(() => updateClassroomState({
+      reaction: { ...reaction, targetStudentId: targetMistakeStudentId },
+    }));
+  }, [canManageRoom, runHostMutation, updateClassroomState, targetMistakeStudentId]);
+
+  const handleRewardListener = useCallback((alertId) => {
+    if (!canManageRoom) return;
+    return runHostMutation(() => updateClassroomState({ rewardListenerAlertId: alertId }));
+  }, [canManageRoom, runHostMutation, updateClassroomState]);
+
+  const handleClearListeners = useCallback(() => {
+    if (!canManageRoom) return;
+    return runHostMutation(() => updateClassroomState({ clearListenerAlerts: true }));
+  }, [canManageRoom, runHostMutation, updateClassroomState]);
+
+  const handleTriggerRitual = useCallback((nextRitual) => {
+    if (!canManageRoom) return;
+    return runHostMutation(() => updateClassroomState({ tajweedLab: { ritualType: nextRitual } }));
+  }, [canManageRoom, runHostMutation, updateClassroomState]);
+
+  const handleToggleMicPolicy = useCallback(() => {
+    if (!canManageRoom) return;
+    return runHostMutation(() => updateClassroomState({ controls: nextMicPolicyControls(micPolicy) }));
+  }, [canManageRoom, runHostMutation, updateClassroomState, micPolicy]);
+
+  const handleUpdateControls = useCallback((ctrlPatch) => {
+    if (!canManageRoom) return;
+    return runHostMutation(() => updateClassroomState({ controls: ctrlPatch }));
+  }, [canManageRoom, runHostMutation, updateClassroomState]);
+
+  const handleUpdateLab = useCallback((labPatch) => {
+    if (!canManageRoom) return;
+    return runHostMutation(() => updateClassroomState({ tajweedLab: labPatch }));
+  }, [canManageRoom, runHostMutation, updateClassroomState]);
+
+  const handleCloseTajweedModal = useCallback(() => {
+    if (uiIsHost) {
+      return runHostMutation(() => updateClassroomState({ tajweedLab: { activeModal: 'none' } }));
+    }
+    setLearnerTajweedDismissed(true);
+    return Promise.resolve({ ok: true });
+  }, [uiIsHost, runHostMutation, updateClassroomState]);
+
+  const handleUpdatePinnedNotice = useCallback((txt) => {
+    if (!canManageRoom) return;
+    return runHostMutation(() => updateClassroomState({ chat: { pinnedNotice: txt } }));
+  }, [canManageRoom, runHostMutation, updateClassroomState]);
+
+  const handleTeleportToWhiteboard = useCallback(async (textToBoard) => {
+    if (!canManageRoom) return { ok: false, error: null };
+    const result = await runHostMutation(() => updateClassroomState({
+      whiteboard: {
+        mode: 'ayah',
+        ayahText: textToBoard,
+        stripTashkeel: false,
+        syllableMode: true,
+        clearMainBoard: true,
+        teleport: true,
+      },
+      controls: { activeStageTab: 'whiteboard' },
+    }));
+    if (result.ok) setActiveTab('whiteboard');
+    return result;
+  }, [canManageRoom, runHostMutation, updateClassroomState]);
 
   const whiteboardOpenForLearners = Boolean(
     classroomState?.whiteboard?.permission && classroomState.whiteboard.permission !== 'teacher_only'
@@ -1224,6 +1477,30 @@ export function ClassroomStageCore({
         </div>
       )}
 
+      {hostActionNotice && (
+        <div
+          role={hostActionNotice.pending ? 'status' : 'alert'}
+          aria-live={hostActionNotice.pending ? 'polite' : 'assertive'}
+          data-testid="classroom-host-action-notice"
+          className={`fixed top-14 left-1/2 -translate-x-1/2 z-40 max-w-[calc(100vw-24px)] px-3.5 py-1.5 rounded-2xl border text-xs font-bold shadow-md flex flex-wrap items-center gap-2 ${
+            hostActionNotice.pending
+              ? 'bg-[var(--wn-surface)] border-[var(--wn-border)] text-[var(--wn-text-secondary)]'
+              : 'bg-[var(--wn-status-danger-bg)] border-[var(--wn-status-danger-border)] text-[var(--wn-status-danger-text)]'
+          }`}
+        >
+          <span>{hostActionNotice.message}</span>
+          {!hostActionNotice.pending && hostActionNotice.retry && (
+            <button
+              type="button"
+              onClick={() => hostActionNotice.retry?.()}
+              className="min-h-[36px] px-2.5 rounded-lg border border-[var(--wn-border)] bg-[var(--wn-surface)] text-[var(--wn-text-primary)] cursor-pointer"
+            >
+              {t.common?.retry || roomLabels.retry || 'Retry'}
+            </button>
+          )}
+        </div>
+      )}
+
       {/* طبقة الشارات الروحانية العائمة + نافذة الأدعية + تنبيهات المستمع اليقظ (بدون شريط علوي دائم!) */}
       <LiveEncouragementOverlay
         isTeacher={uiIsHost}
@@ -1231,14 +1508,10 @@ export function ClassroomStageCore({
         engagement={classroomState?.engagement}
         tajweedLabState={classroomState?.tajweedLab}
         pinnedMistakes={classroomState?.mushaf?.pinnedMistakes || []}
-        onSendReaction={(reaction) =>
-          updateClassroomState({
-            reaction: { ...reaction, targetStudentId: targetMistakeStudentId },
-          })
-        }
-        onRewardListener={(alertId) => updateClassroomState({ rewardListenerAlertId: alertId })}
-        onClearListeners={() => updateClassroomState({ clearListenerAlerts: true })}
-        onTriggerRitual={(nextRitual) => updateClassroomState({ tajweedLab: { ritualType: nextRitual } })}
+        onSendReaction={handleSendReaction}
+        onRewardListener={handleRewardListener}
+        onClearListeners={handleClearListeners}
+        onTriggerRitual={handleTriggerRitual}
         dir={dir}
       />
 
@@ -1347,21 +1620,8 @@ export function ClassroomStageCore({
               onPinMistake={pinStudentMistake}
               onUndoOrResolveMistake={undoOrResolveMistake}
               onRingListenerBell={ringListenerBell}
-              onOpenTajweedLab={() => updateClassroomState({ tajweedLab: { activeModal: 'makharij' } })}
-              onTeleportToWhiteboard={(textToBoard) => {
-                updateClassroomState({
-                  whiteboard: {
-                    mode: 'ayah',
-                    ayahText: textToBoard,
-                    stripTashkeel: false,
-                    syllableMode: true,
-                    clearMainBoard: true,
-                    teleport: true,
-                  },
-                  controls: { activeStageTab: 'whiteboard' },
-                });
-                setActiveTab('whiteboard');
-              }}
+              onOpenTajweedLab={() => handleOpenTajweedModal('makharij')}
+              onTeleportToWhiteboard={handleTeleportToWhiteboard}
               onStudentPointWord={submitStudentPointer}
               allowHandRaise={allowHandRaise}
               studentPointerAllowed={studentPointerAllowed}
@@ -1444,21 +1704,8 @@ export function ClassroomStageCore({
             onPinMistake={pinStudentMistake}
             onUndoOrResolveMistake={undoOrResolveMistake}
             onRingListenerBell={ringListenerBell}
-            onOpenTajweedLab={() => updateClassroomState({ tajweedLab: { activeModal: 'makharij' } })}
-            onTeleportToWhiteboard={(textToBoard) => {
-              updateClassroomState({
-                whiteboard: {
-                  mode: 'ayah',
-                  ayahText: textToBoard,
-                  stripTashkeel: false,
-                  syllableMode: true,
-                  clearMainBoard: true,
-                  teleport: true,
-                },
-                controls: { activeStageTab: 'whiteboard' },
-              });
-              setActiveTab('whiteboard');
-            }}
+            onOpenTajweedLab={() => handleOpenTajweedModal('makharij')}
+            onTeleportToWhiteboard={handleTeleportToWhiteboard}
             onStudentPointWord={submitStudentPointer}
             allowHandRaise={allowHandRaise}
             studentPointerAllowed={studentPointerAllowed}
@@ -1646,9 +1893,7 @@ export function ClassroomStageCore({
                     onToggleRoomLock={handleToggleRoomLock}
                     onMuteStudent={handleMuteStudent}
                     onRemoveStudent={handleRemoveStudent}
-                    onLockMicsToReciter={() =>
-                      updateClassroomState({ controls: nextMicPolicyControls(micPolicy) })
-                    }
+                    onLockMicsToReciter={handleToggleMicPolicy}
                   />
                 </Suspense>
               </div>
@@ -1681,7 +1926,7 @@ export function ClassroomStageCore({
         pinnedNotice={classroomState?.chat?.pinnedNotice || ''}
         messages={mergedMessages}
         onSendMessage={handleSendChat}
-        onUpdatePinnedNotice={(txt) => updateClassroomState({ chat: { pinnedNotice: txt } })}
+        onUpdatePinnedNotice={handleUpdatePinnedNotice}
         locale={locale}
         dir={dir}
         t={t}
@@ -1719,39 +1964,18 @@ export function ClassroomStageCore({
         qariVolume={qariVolume}
         onSelectStageAndStyle={(nextTab, nextStyle) => selectStageTab(nextTab, nextStyle)}
         onOpenSurahIndex={() => setOpenIndexNonce((n) => n + 1)}
-        onToggleIndependent={() =>
-          updateClassroomState({
-            mushaf: {
-              allowIndependent: !classroomState?.mushaf?.allowIndependent,
-              page: currentPageNum,
-            },
-          })
-        }
-        onTogglePointerAllowed={() =>
-          updateClassroomState({
-            controls: { studentPointerAllowed: !studentPointerAllowed },
-          })
-        }
-        onChangeVeilMode={(mode) =>
-          updateClassroomState({ mushaf: { hifzVeilMode: mode, peekWordKey: '' } })
-        }
+        onToggleIndependent={handleToggleIndependent}
+        onTogglePointerAllowed={handleTogglePointerAllowed}
+        onChangeVeilMode={handleChangeVeilMode}
         onChangeReciter={setSelectedReciter}
         onPlayQari={handlePlayQariFromCompass}
         onStopQari={handleStopQariFromCompass}
         onToggleRepeatPause={() => setPauseForStudentRepeat((v) => !v)}
-        onOpenTajweedModal={(modalName) =>
-          updateClassroomState({ tajweedLab: { activeModal: modalName || 'makharij' } })
-        }
-        onSendReaction={(reaction) =>
-          updateClassroomState({
-            reaction: { ...reaction, targetStudentId: targetMistakeStudentId },
-          })
-        }
+        onOpenTajweedModal={handleOpenTajweedModal}
+        onSendReaction={handleSendReaction}
         onSwitchSibling={handleSwitchSibling}
         onHostQueueAction={handleHostQueueAction}
-        onToggleMicPolicy={() =>
-          updateClassroomState({ controls: nextMicPolicyControls(micPolicy) })
-        }
+        onToggleMicPolicy={handleToggleMicPolicy}
         onOpenPermissions={() => setShowPermissionsModal(true)}
         onOpenChat={() => setShowChatSheet(true)}
         onOpenHarvest={openHarvestCard}
@@ -1786,28 +2010,17 @@ export function ClassroomStageCore({
         waitingCount={waitingQueue.length}
         isGameActive={isGameActive}
         onSelectStageAndStyle={(nextTab, nextStyle) => selectStageTab(nextTab, nextStyle)}
-        onChangeVeilMode={(mode) => updateClassroomState({ mushaf: { hifzVeilMode: mode, peekWordKey: '' } })}
-        onToggleIndependent={() =>
-          updateClassroomState({
-            mushaf: {
-              allowIndependent: !classroomState?.mushaf?.allowIndependent,
-              page: currentPageNum,
-            },
-          })
-        }
+        onChangeVeilMode={handleChangeVeilMode}
+        onToggleIndependent={handleToggleIndependent}
         onChangeReciter={setSelectedReciter}
         onPlayQari={handlePlayQariFromCompass}
         onStopQari={handleStopQariFromCompass}
         onToggleRepeatPause={() => setPauseForStudentRepeat((v) => !v)}
         onOpenSurahIndex={() => setOpenIndexNonce((n) => n + 1)}
-        onOpenTajweedLab={() => updateClassroomState({ tajweedLab: { activeModal: 'makharij' } })}
+        onOpenTajweedLab={() => handleOpenTajweedModal('makharij')}
         onOpenPermissions={() => setShowPermissionsModal(true)}
-        onSendReaction={(reaction) =>
-          updateClassroomState({
-            reaction: { ...reaction, targetStudentId: targetMistakeStudentId },
-          })
-        }
-        onTriggerRitual={(nextRitual) => updateClassroomState({ tajweedLab: { ritualType: nextRitual } })}
+        onSendReaction={handleSendReaction}
+        onTriggerRitual={handleTriggerRitual}
         onToggleLowData={toggleLowDataMode}
         mushafFontScale={mushafFontScale}
         learnerSurfaceTone={learnerSurfaceTone}
@@ -1828,16 +2041,10 @@ export function ClassroomStageCore({
         <Suspense fallback={null}>
           <TajweedMakharijModal
             isOpen
-            onClose={() => {
-              if (uiIsHost) {
-                updateClassroomState({ tajweedLab: { activeModal: 'none' } });
-              } else {
-                setLearnerTajweedDismissed(true);
-              }
-            }}
+            onClose={handleCloseTajweedModal}
             isTeacher={uiIsHost}
             tajweedLabState={classroomState?.tajweedLab}
-            onUpdateLab={(labPatch) => updateClassroomState({ tajweedLab: labPatch })}
+            onUpdateLab={handleUpdateLab}
             dir={dir}
           />
         </Suspense>
@@ -1852,7 +2059,7 @@ export function ClassroomStageCore({
             moderation={moderation}
             rosterStudents={effectiveSessionContext?.roster || []}
             participants={participants}
-            onUpdateControls={(ctrlPatch) => updateClassroomState({ controls: ctrlPatch })}
+            onUpdateControls={handleUpdateControls}
             onToggleRoomLock={handleToggleRoomLock}
             onMuteStudent={handleMuteStudent}
             onRemoveStudent={handleRemoveStudent}

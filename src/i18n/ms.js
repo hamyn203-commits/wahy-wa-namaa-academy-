@@ -559,6 +559,12 @@ export default {
       circleCompassBtn: 'Kompas Halaqah',
       backToSanctuaryBtn: 'Kembali ke Mihrab Mushaf',
       openingWhiteboard: 'Membuka Papan Putih Pintar…',
+      actionSending: 'Menyimpan perubahan anda…',
+      actionFailed: 'Tidak dapat mengesahkan tindakan disimpan — keadaan bilik mungkin telah berubah. Semak dan cuba lagi.',
+      actionUnavailable: 'Pelayan tidak dapat mengesahkan perubahan anda disimpan buat masa ini — cuba lagi sebentar lagi.',
+      actionConflict: 'Keadaan bilik berubah sebelum tindakan ini dijalankan — keadaan dikemas kini; semak dan laksanakan semula.',
+      actionNetwork: 'Tidak dapat menghubungi pelayan — kami tidak tahu sama ada perubahan anda disimpan. Semak sambungan dan keadaan semasa, kemudian cuba lagi.',
+      actionForbidden: 'Anda tidak mempunyai kebenaran untuk melakukan tindakan ini.',
     },
     sessions: {
       deleteTitle: 'Padam Bilik Langsung',

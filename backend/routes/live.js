@@ -3824,6 +3824,12 @@ router.patch('/sessions/:roomId/state', verifyLiveRoomAuth, requireRole('teacher
       if (error?.code === 'LIVE_SESSION_CHANGED') {
         return res.status(409).json({ message: 'تغيرت حالة الغرفة، حدّث الصفحة ثم أعد المحاولة.', code: error.code });
       }
+      if (error?.code === 'INVALID_WHITEBOARD_TARGET') {
+        return res.status(error.status || 409).json({
+          message: error.message || 'لوح الطالب المطلوب غير موجود في هذه الجلسة.',
+          code: error.code,
+        });
+      }
       return res.status(500).json({ message: 'Failed to update classroom state' });
     }
   });

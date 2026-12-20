@@ -2,6 +2,16 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { API_BASE_URL } from '../../config';
 import { getAccessToken, refreshAccessToken } from '../../lib/authSession';
 import api from '../../lib/api';
+import { normalizeClassroomActionError } from './classroomActionError';
+
+function toClassroomActionError(error, fallbackMessage) {
+  const info = normalizeClassroomActionError(error, fallbackMessage);
+  return Object.assign(new Error(info.message), info);
+}
+
+function unconfirmedUpdateError(message) {
+  return Object.assign(new Error(message), { status: 502, code: 'UNCONFIRMED_STATE_UPDATE' });
+}
 
 const INITIAL_CLASSROOM_STATE = {
   mushaf: {
@@ -524,7 +534,19 @@ export default function useClassroomSync({
   }, [room, localParticipant]);
 
   const updateClassroomState = useCallback(async (patch) => {
-    if (!effectiveCanHostMutate || !roomId) return null;
+    if (!effectiveCanHostMutate || !roomId) {
+      return {
+        ok: false,
+        error: {
+          status: 403,
+          code: 'CLASSROOM_MUTATION_NOT_ALLOWED',
+          retryable: false,
+          isNetwork: false,
+          message: 'Not allowed to update classroom state.',
+        },
+        classroomState: confirmedStateRef.current,
+      };
+    }
     const fastSync = extractOptimisticBroadcast(patch);
     const packetTs = fastSync ? Math.max(Date.now(), lastFastSyncTsRef.current + 1) : 0;
     if (fastSync) {
@@ -555,21 +577,26 @@ export default function useClassroomSync({
         patch,
         buildReqOpts()
       );
-      if (res?.classroomState) {
-        applyIncomingState(res.classroomState);
-        // Never broadcast raw host state over WebRTC DataChannel (protects game answers, private chat & student boards)
-        publishRealtimePacket({ type: 'CLASSROOM_SYNC', nudge: 'REFRESH_STATE' });
+      if (!res?.classroomState) {
+        throw unconfirmedUpdateError('Server did not confirm the classroom state update.');
       }
-      return res?.classroomState || null;
-    } catch {
+      applyIncomingState(res.classroomState);
+      // Never broadcast raw host state over WebRTC DataChannel (protects game answers, private chat & student boards)
+      publishRealtimePacket({ type: 'CLASSROOM_SYNC', nudge: 'REFRESH_STATE' });
+      return { ok: true, classroomState: res.classroomState, updatedAtMs: res.classroomState.updatedAtMs };
+    } catch (error) {
+      const failure = normalizeClassroomActionError(error, 'Could not update classroom state.');
       if (fastSync) {
         if (lastFastSyncTsRef.current === packetTs) {
           setClassroomState(confirmedStateRef.current);
         }
         publishRealtimePacket({ type: 'CLASSROOM_SYNC', nudge: 'REFRESH_STATE' });
         await fetchServerState(false);
+      } else if (failure.status === 409) {
+        // Room state moved underneath us: reconcile before offering a retry.
+        await fetchServerState(false);
       }
-      return null;
+      return { ok: false, error: failure, classroomState: confirmedStateRef.current };
     }
   }, [effectiveCanHostMutate, roomId, stateQuery, buildReqOpts, applyIncomingState, publishRealtimePacket, fetchServerState]);
 
@@ -578,17 +605,27 @@ export default function useClassroomSync({
     const actionHeaders = {};
     if (effectiveAsStudent) actionHeaders['X-Child-Participant'] = effectiveAsStudent;
     if (sharedIdsParam) actionHeaders['X-Shared-Children'] = sharedIdsParam;
-    const res = await api.post(
-      `/api/live/sessions/${encodeURIComponent(roomId)}/game-answer${stateQuery}`,
-      { answer },
-      buildReqOpts(actionHeaders)
-    );
-    if (res?.classroomState) {
-      applyIncomingState(res.classroomState, true);
+    let res;
+    try {
+      res = await api.post(
+        `/api/live/sessions/${encodeURIComponent(roomId)}/game-answer${stateQuery}`,
+        { answer },
+        buildReqOpts(actionHeaders)
+      );
+    } catch (error) {
+      if (Number(error?.status) === 409 && error?.code !== 'SESSION_ENDED') {
+        // Already answered (or another canonical conflict): refresh the round so the UI mirrors the server.
+        await fetchServerState(true);
+      }
+      throw error;
     }
+    if (!res?.classroomState || !res?.submission) {
+      throw unconfirmedUpdateError('Server did not confirm the game answer.');
+    }
+    applyIncomingState(res.classroomState, true);
     publishRealtimePacket({ type: 'CLASSROOM_SYNC', nudge: 'REFRESH_STATE' });
-    return res?.submission || null;
-  }, [effectiveCanActAsLearner, roomId, applyIncomingState, publishRealtimePacket, stateQuery, effectiveAsStudent, sharedIdsParam, buildReqOpts]);
+    return res.submission;
+  }, [effectiveCanActAsLearner, roomId, applyIncomingState, publishRealtimePacket, stateQuery, effectiveAsStudent, sharedIdsParam, buildReqOpts, fetchServerState]);
 
   const ringListenerBell = useCallback(async (page, ayahKey) => {
     if (!effectiveCanActAsLearner || !roomId) return null;
@@ -600,11 +637,12 @@ export default function useClassroomSync({
       { page, ayahKey },
       buildReqOpts(actionHeaders)
     );
-    if (res?.classroomState) {
-      applyIncomingState(res.classroomState, true);
+    if (!res?.classroomState || !res?.alert) {
+      throw unconfirmedUpdateError('Server did not confirm the listener alert.');
     }
+    applyIncomingState(res.classroomState, true);
     publishRealtimePacket({ type: 'CLASSROOM_SYNC', nudge: 'REFRESH_STATE' });
-    return res?.alert || null;
+    return res.alert;
   }, [effectiveCanActAsLearner, roomId, applyIncomingState, publishRealtimePacket, stateQuery, effectiveAsStudent, sharedIdsParam, buildReqOpts]);
 
   const submitWhiteboardStudentAction = useCallback(async (actionPayload) => {
@@ -617,11 +655,12 @@ export default function useClassroomSync({
       actionPayload,
       buildReqOpts(actionHeaders)
     );
-    if (res?.classroomState) {
-      applyIncomingState(res.classroomState, true);
+    if (!res?.classroomState) {
+      throw unconfirmedUpdateError('Server did not confirm the whiteboard action.');
     }
+    applyIncomingState(res.classroomState, true);
     publishRealtimePacket({ type: 'CLASSROOM_SYNC', nudge: 'REFRESH_STATE' });
-    return res?.classroomState || null;
+    return res.classroomState;
   }, [effectiveCanActAsLearner, roomId, applyIncomingState, publishRealtimePacket, stateQuery, effectiveAsStudent, sharedIdsParam, buildReqOpts]);
 
   const submitStudentPointer = useCallback(async (pointerPayload) => {
@@ -634,11 +673,12 @@ export default function useClassroomSync({
       pointerPayload,
       buildReqOpts(actionHeaders)
     );
-    if (res?.classroomState) {
-      applyIncomingState(res.classroomState, true);
+    if (!res?.classroomState) {
+      throw unconfirmedUpdateError('Server did not confirm the student pointer.');
     }
+    applyIncomingState(res.classroomState, true);
     publishRealtimePacket({ type: 'CLASSROOM_SYNC', nudge: 'REFRESH_STATE' });
-    return res?.classroomState || null;
+    return res.classroomState;
   }, [effectiveCanActAsLearner, roomId, applyIncomingState, publishRealtimePacket, stateQuery, effectiveAsStudent, sharedIdsParam, buildReqOpts]);
 
   const toggleStudentHandRaise = useCallback(async (raised) => {
@@ -651,11 +691,12 @@ export default function useClassroomSync({
       { raised: Boolean(raised) },
       buildReqOpts(actionHeaders)
     );
-    if (res?.classroomState) {
-      applyIncomingState(res.classroomState, true);
+    if (!res?.classroomState) {
+      throw unconfirmedUpdateError('Server did not confirm the hand-raise update.');
     }
+    applyIncomingState(res.classroomState, true);
     publishRealtimePacket({ type: 'CLASSROOM_SYNC', nudge: 'REFRESH_STATE' });
-    return res || null;
+    return res;
   }, [effectiveCanActAsLearner, roomId, applyIncomingState, publishRealtimePacket, stateQuery, effectiveAsStudent, sharedIdsParam, buildReqOpts]);
 
   const sendClassroomChatMessage = useCallback(async ({ text, replyToStudentId = '' }) => {
@@ -668,18 +709,32 @@ export default function useClassroomSync({
       { text, replyToStudentId },
       buildReqOpts(actionHeaders)
     );
-    if (res?.classroomState) {
-      applyIncomingState(res.classroomState, true);
+    if (!res?.classroomState || !res?.messageItem) {
+      throw unconfirmedUpdateError('Server did not confirm the chat message.');
     }
+    applyIncomingState(res.classroomState, true);
     publishRealtimePacket({ type: 'CLASSROOM_SYNC', nudge: 'REFRESH_STATE' });
-    return res?.messageItem || null;
+    return res.messageItem;
   }, [isObserver, roomId, applyIncomingState, publishRealtimePacket, stateQuery, effectiveAsStudent, sharedIdsParam, buildReqOpts]);
 
-  const pinStudentMistake = useCallback(async ({ surahNumber, surahName, ayahNumber, wordText, type, note = '', studentId = '', studentName = '' }) => {
-    if (!effectiveCanHostMutate) return null;
+  const pinStudentMistake = useCallback(async ({ surahNumber, surahName, ayahNumber, wordText, type, note = '', studentId = '', studentName = '', annotationId: existingAnnotationId = '' }) => {
+    if (!effectiveCanHostMutate) {
+      return {
+        ok: false,
+        error: {
+          status: 403,
+          code: 'CLASSROOM_MUTATION_NOT_ALLOWED',
+          retryable: false,
+          isNetwork: false,
+          message: 'Not allowed to pin notes.',
+        },
+        annotationId: '',
+      };
+    }
     const targetSid = studentId || effectiveStudentUserId;
-    let annotationId = '';
-    if (!isTrainingRoom && targetSid) {
+    let annotationId = String(existingAnnotationId || '');
+    let annotationError = null;
+    if (!isTrainingRoom && targetSid && !annotationId) {
       try {
         const saved = await api.post(
           `/api/mushaf-progress/student/${encodeURIComponent(targetSid)}/annotations`,
@@ -688,11 +743,12 @@ export default function useClassroomSync({
         );
         annotationId = String(saved?.annotation?._id || '');
         refreshStudentMemory();
-      } catch {
-        // Still pin inside live room even if student scope save fails
+      } catch (error) {
+        // Keep the in-room pin resilient, but report the failed student-log save truthfully.
+        annotationError = normalizeClassroomActionError(error, 'Could not save the note in the student log.');
       }
     }
-    await updateClassroomState({
+    const result = await updateClassroomState({
       pinnedMistake: {
         surahNumber,
         surahName,
@@ -705,11 +761,30 @@ export default function useClassroomSync({
         annotationId,
       },
     });
-    return annotationId;
+    if (!result?.ok) {
+      const error = toClassroomActionError(result?.error || {}, 'Could not save the note.');
+      error.annotationId = annotationId;
+      throw error;
+    }
+    if (annotationError) {
+      return { ok: false, error: annotationError, annotationId, partial: true };
+    }
+    return { ok: true, annotationId };
   }, [effectiveCanHostMutate, isTrainingRoom, effectiveStudentUserId, updateClassroomState, refreshStudentMemory]);
 
   const undoOrResolveMistake = useCallback(async ({ mistakeId = '', annotationId = '', studentId = '' }) => {
-    if (!effectiveCanHostMutate) return;
+    if (!effectiveCanHostMutate) {
+      return {
+        ok: false,
+        error: {
+          status: 403,
+          code: 'CLASSROOM_MUTATION_NOT_ALLOWED',
+          retryable: false,
+          isNetwork: false,
+          message: 'Not allowed to resolve notes.',
+        },
+      };
+    }
     const targetSid = studentId || effectiveStudentUserId;
     if (!isTrainingRoom && targetSid && annotationId) {
       try {
@@ -719,16 +794,20 @@ export default function useClassroomSync({
           { auth: true }
         );
         refreshStudentMemory();
-      } catch {
-        // ignore
+      } catch (error) {
+        throw toClassroomActionError(error, 'Could not update the student log note.');
       }
     }
     if (mistakeId || annotationId) {
-      await updateClassroomState({
+      const result = await updateClassroomState({
         removeMistakeId: mistakeId || annotationId,
         resolvedAnnotation: Boolean(annotationId),
       });
+      if (!result?.ok) {
+        throw toClassroomActionError(result?.error || {}, 'Could not resolve the note.');
+      }
     }
+    return { ok: true };
   }, [effectiveCanHostMutate, isTrainingRoom, effectiveStudentUserId, updateClassroomState, refreshStudentMemory]);
 
   const endClassroomForAll = useCallback(async () => {
@@ -751,33 +830,45 @@ export default function useClassroomSync({
   }, [effectiveCanHostMutate, roomId, stateQuery, buildReqOpts, publishRealtimePacket]);
 
   const muteClassroomStudent = useCallback(async (studentId, muted = true) => {
-    if (!effectiveCanHostMutate || !roomId || !studentId) return null;
+    if (!effectiveCanHostMutate || !roomId || !studentId) {
+      throw toClassroomActionError(
+        { status: 403, code: 'CLASSROOM_MUTATION_NOT_ALLOWED' },
+        'Not allowed to update student audio state.'
+      );
+    }
     const cleanId = String(studentId).replace(/^student:/, '').trim();
     const res = await api.post(
       `/api/live/sessions/${encodeURIComponent(roomId)}/participants/${encodeURIComponent(cleanId)}/mute${stateQuery}`,
       { muted: Boolean(muted) },
       buildReqOpts()
     );
-    if (res?.classroomState) {
-      applyIncomingState(res.classroomState, true);
-      publishRealtimePacket({ type: 'CLASSROOM_SYNC', nudge: 'REFRESH_STATE' });
+    if (!res?.classroomState) {
+      throw unconfirmedUpdateError('Server did not confirm the student audio update.');
     }
-    return res || null;
+    applyIncomingState(res.classroomState, true);
+    publishRealtimePacket({ type: 'CLASSROOM_SYNC', nudge: 'REFRESH_STATE' });
+    return res;
   }, [effectiveCanHostMutate, roomId, stateQuery, buildReqOpts, applyIncomingState, publishRealtimePacket]);
 
   const removeClassroomStudent = useCallback(async (studentId, restore = false) => {
-    if (!effectiveCanHostMutate || !roomId || !studentId) return null;
+    if (!effectiveCanHostMutate || !roomId || !studentId) {
+      throw toClassroomActionError(
+        { status: 403, code: 'CLASSROOM_MUTATION_NOT_ALLOWED' },
+        'Not allowed to update circle membership.'
+      );
+    }
     const cleanId = String(studentId).replace(/^student:/, '').trim();
     const res = await api.post(
       `/api/live/sessions/${encodeURIComponent(roomId)}/participants/${encodeURIComponent(cleanId)}/remove${stateQuery}`,
       { restore: Boolean(restore) },
       buildReqOpts()
     );
-    if (res?.classroomState) {
-      applyIncomingState(res.classroomState, true);
-      publishRealtimePacket({ type: 'CLASSROOM_SYNC', nudge: 'REFRESH_STATE' });
+    if (!res?.classroomState) {
+      throw unconfirmedUpdateError('Server did not confirm the membership update.');
     }
-    return res || null;
+    applyIncomingState(res.classroomState, true);
+    publishRealtimePacket({ type: 'CLASSROOM_SYNC', nudge: 'REFRESH_STATE' });
+    return res;
   }, [effectiveCanHostMutate, roomId, stateQuery, buildReqOpts, applyIncomingState, publishRealtimePacket]);
 
   const applyExternalSnapshot = useCallback((snapshot) => {

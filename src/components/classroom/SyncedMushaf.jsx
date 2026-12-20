@@ -39,6 +39,10 @@ import {
   getCachedMushafPage,
   prefetchAdjacentMushafPages,
 } from './mushafCache';
+import {
+  classroomActionErrorMessage,
+  normalizeClassroomActionError,
+} from './classroomActionError';
 import './classroom.css';
 
 export {
@@ -170,6 +174,7 @@ export default function SyncedMushaf({
 }) {
   const { isRTL, dir, t } = useI18n();
   const m = useMemo(() => t?.live?.mushaf || {}, [t]);
+  const roomLabels = useMemo(() => t?.live?.room || {}, [t]);
   const resolvedTeacherName = teacherName || t.live?.room?.roleTeacher || 'Tutor';
   const studentFallback = t.live?.circle?.studentFallback || 'Student';
 
@@ -211,6 +216,10 @@ export default function SyncedMushaf({
   const lastLocalTurnTsRef = useRef(0);
   const lastSeenPropPageRef = useRef(mushafState?.page || 1);
   const lastExternalJumpNonceRef = useRef(externalJumpNonce);
+  const commitMushafPatchRef = useRef(null);
+  const sendStudentPointerRef = useRef(null);
+  const handlePinWordMistakeRef = useRef(null);
+  const handleResolveMistakeRef = useRef(null);
 
   useEffect(() => {
     qariVolumeRef.current = qariVolume;
@@ -230,14 +239,89 @@ export default function SyncedMushaf({
     }
   }, [openIndexNonce]);
 
-  const showSyncToast = useCallback((message) => {
-    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-    setSyncToast(message);
-    toastTimerRef.current = setTimeout(() => {
-      setSyncToast(null);
+  const dismissSyncToast = useCallback(() => {
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
       toastTimerRef.current = null;
-    }, 2800);
+    }
+    setSyncToast(null);
   }, []);
+
+  const showSyncToast = useCallback((message, options = {}) => {
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    const retry = typeof options.retry === 'function' ? options.retry : null;
+    const persistent = options.persistent === true || Boolean(retry);
+    setSyncToast({
+      id: `${Date.now()}_${Math.random()}`,
+      message,
+      tone: options.tone || 'success',
+      retry,
+      persistent,
+    });
+    if (!persistent) {
+      toastTimerRef.current = setTimeout(() => {
+        setSyncToast(null);
+        toastTimerRef.current = null;
+      }, options.durationMs || 2800);
+    }
+  }, []);
+
+  const reportMushafFailure = useCallback(
+    (error, retry, fallbackMessage, options = {}) => {
+      const info = normalizeClassroomActionError(error, fallbackMessage || 'Could not save the change.');
+      const canRetry =
+        info.autoRetryable !== false &&
+        (info.status !== 0 || options.allowNetworkRetry === true) &&
+        typeof retry === 'function';
+      showSyncToast(
+        classroomActionErrorMessage(info, roomLabels, fallbackMessage || roomLabels.actionFailed),
+        {
+          tone: 'error',
+          persistent: true,
+          retry: canRetry ? retry : null,
+        }
+      );
+      return info;
+    },
+    [roomLabels, showSyncToast]
+  );
+
+  const commitMushafPatch = useCallback(
+    async (patch, options = {}) => {
+      if (typeof onSyncMushaf !== 'function') return { ok: false, error: null };
+      const retry = options.retry || (() => commitMushafPatchRef.current?.(patch, options));
+      try {
+        const result = await onSyncMushaf(patch);
+        if (result && result.ok === false) {
+          reportMushafFailure(result.error, retry, options.failureMessage, { allowNetworkRetry: true });
+          return result;
+        }
+        if (options.successMessage) showSyncToast(options.successMessage);
+        return result || { ok: true };
+      } catch (error) {
+        reportMushafFailure(error, retry, options.failureMessage, { allowNetworkRetry: true });
+        return { ok: false, error: normalizeClassroomActionError(error) };
+      }
+    },
+    [onSyncMushaf, reportMushafFailure, showSyncToast]
+  );
+
+  useEffect(() => {
+    commitMushafPatchRef.current = commitMushafPatch;
+  }, [commitMushafPatch]);
+
+  const restoreConfirmedMushafView = useCallback(() => {
+    const confirmedPage = Number(mushafState?.page) || 1;
+    lastSeenPropPageRef.current = confirmedPage;
+    lastLocalTurnTsRef.current = 0;
+    setCurrentPage(confirmedPage);
+    setHighlightedAyah(mushafState?.ayahKey || null);
+    setHighlightedWordIdx(mushafState?.wordIndex ?? -1);
+    setSelectedWordInfo(null);
+  }, [mushafState?.page, mushafState?.ayahKey, mushafState?.wordIndex]);
 
   useEffect(
     () => () => {
@@ -490,7 +574,7 @@ export default function SyncedMushaf({
   }, [room, isTeacher, isIndependentMode]);
 
   const syncTeacherPageChange = useCallback(
-    (nextPage) => {
+    async (nextPage) => {
       const surahObj = getSurahForPage(nextPage);
       if (!isTeacher && allowIndependentReading) {
         setIsIndependentMode(true);
@@ -506,7 +590,7 @@ export default function SyncedMushaf({
 
       if (isTeacher) {
         broadcastMushafAction('PAGE_CHANGE', { page: nextPage, ayahId: null, wordIndex: -1 });
-        onSyncMushaf?.({
+        const result = await commitMushafPatch({
           page: nextPage,
           surahNumber: surahObj.id,
           ayahKey: '',
@@ -514,9 +598,14 @@ export default function SyncedMushaf({
           wordText: '',
           spotlightWord: '',
         });
+        if (!result?.ok) {
+          restoreConfirmedMushafView();
+        }
+        return result;
       }
+      return { ok: true };
     },
-    [isTeacher, allowIndependentReading, broadcastMushafAction, onSyncMushaf]
+    [isTeacher, allowIndependentReading, broadcastMushafAction, commitMushafPatch, restoreConfirmedMushafView]
   );
 
   const teacherSyncedPage = mushafState?.page;
@@ -653,8 +742,49 @@ export default function SyncedMushaf({
   const canLearnerNavigate = isTeacher || (!isObserver && allowIndependentReading && hifzVeilMode === 'none');
   const effectiveViewMode = 'interactive';
 
+  const sendStudentPointer = useCallback(
+    async (pointerPayload, { matchedMistake = null } = {}) => {
+      if (typeof onStudentPointWord !== 'function') return { ok: true };
+      showSyncToast(roomLabels.actionSending || 'Sending…', { tone: 'info', persistent: true });
+      try {
+        await onStudentPointWord(pointerPayload);
+        if (matchedMistake) {
+          dismissSyncToast();
+        } else {
+          showSyncToast(
+            fmtTpl(m.pointerSentToast || 'Sent your pointer on «{word}» to your tutor ✅', {
+              word: pointerPayload.wordText || '',
+            })
+          );
+        }
+        return { ok: true };
+      } catch (error) {
+        reportMushafFailure(
+          error,
+          () => sendStudentPointerRef.current?.(pointerPayload, { matchedMistake }),
+          roomLabels.actionFailed,
+          { allowNetworkRetry: true }
+        );
+        return { ok: false, error: normalizeClassroomActionError(error) };
+      }
+    },
+    [
+      onStudentPointWord,
+      showSyncToast,
+      dismissSyncToast,
+      reportMushafFailure,
+      m.pointerSentToast,
+      roomLabels.actionSending,
+      roomLabels.actionFailed,
+    ]
+  );
+
+  useEffect(() => {
+    sendStudentPointerRef.current = sendStudentPointer;
+  }, [sendStudentPointer]);
+
   const handleWordOrAyahSelect = useCallback(
-    (ayah, wordIdx, wordStr) => {
+    async (ayah, wordIdx, wordStr) => {
       if (isObserver) return;
       const ayahIdentifier = String(ayah.key || `${currentSurah.id}:${ayah.num}`);
       const surahNumForAyah = ayah.surahNum || currentSurah.id;
@@ -700,19 +830,15 @@ export default function SyncedMushaf({
           // Never reveal blurred Hifz Veil words via student pointer toast or pill
           return;
         }
-        onStudentPointWord?.({
-          page: currentPage,
-          ayahKey: ayahIdentifier,
-          wordIndex: wordIdx,
-          wordText: wordStr,
-        });
-        if (!matchedMistake) {
-          showSyncToast(
-            fmtTpl(m.pointerSentToast || 'Sent your pointer on «{word}» to your tutor ✅', {
-              word: wordStr,
-            })
-          );
-        }
+        sendStudentPointer(
+          {
+            page: currentPage,
+            ayahKey: ayahIdentifier,
+            wordIndex: wordIdx,
+            wordText: wordStr,
+          },
+          { matchedMistake }
+        );
         return;
       }
 
@@ -740,7 +866,7 @@ export default function SyncedMushaf({
 
       broadcastMushafAction('AYAH_HIGHLIGHT', { ayahId: nextAyah, wordIndex: nextWordIdx, page: currentPage });
       const wordCompositeKey = `${ayahIdentifier}:${wordIdx}`;
-      onSyncMushaf?.({
+      const result = await commitMushafPatch({
         page: currentPage,
         surahNumber: surahNumForAyah,
         ayahKey: nextAyah || '',
@@ -750,6 +876,10 @@ export default function SyncedMushaf({
           ? { peekWordKey: wordCompositeKey, peekDurationMs: 4000 }
           : {}),
       });
+      if (!result?.ok) {
+        restoreConfirmedMushafView();
+      }
+      return result;
     },
     [
       isObserver,
@@ -759,9 +889,8 @@ export default function SyncedMushaf({
       getMistakeLabel,
       getMistakeDesc,
       m.mistakeAlertToast,
-      m.pointerSentToast,
       studentPointerAllowed,
-      onStudentPointWord,
+      sendStudentPointer,
       currentPage,
       showSyncToast,
       highlightedAyah,
@@ -771,7 +900,8 @@ export default function SyncedMushaf({
       hifzVeilMode,
       isIndependentMode,
       activePeekKey,
-      onSyncMushaf,
+      commitMushafPatch,
+      restoreConfirmedMushafView,
     ]
   );
 
@@ -798,7 +928,7 @@ export default function SyncedMushaf({
   }, [currentStreamAyah, currentPage, onVisibleAyahChange]);
 
   const stepStreamVerse = useCallback(
-    (delta) => {
+    async (delta) => {
       if (!canLearnerNavigate) return;
       if (!isTeacher && allowIndependentReading) {
         setIsIndependentMode(true);
@@ -817,7 +947,7 @@ export default function SyncedMushaf({
         setSelectedWordInfo(null);
         if (isTeacher) {
           broadcastMushafAction('AYAH_HIGHLIGHT', { ayahId: targetKey, wordIndex: -1, page: currentPage });
-          onSyncMushaf?.({
+          const result = await commitMushafPatch({
             page: currentPage,
             surahNumber: target.surahNum || currentSurah.id,
             ayahKey: targetKey,
@@ -825,12 +955,18 @@ export default function SyncedMushaf({
             wordText: '',
             spotlightWord: '',
           });
+          if (!result?.ok) {
+            restoreConfirmedMushafView();
+          }
+          return result;
         }
+        return { ok: true };
       } else if (delta > 0) {
-        goToNextPage();
+        return goToNextPage();
       } else if (delta < 0) {
-        goToPrevPage();
+        return goToPrevPage();
       }
+      return { ok: true };
     },
     [
       canLearnerNavigate,
@@ -841,7 +977,8 @@ export default function SyncedMushaf({
       currentSurah.id,
       broadcastMushafAction,
       currentPage,
-      onSyncMushaf,
+      commitMushafPatch,
+      restoreConfirmedMushafView,
       goToNextPage,
       goToPrevPage,
     ]
@@ -876,15 +1013,15 @@ export default function SyncedMushaf({
   }, [isRTL, canLearnerNavigate, displayMode, stepStreamVerse, goToNextPage, goToPrevPage]);
 
   const handlePlayQari = useCallback(
-    (repeatCount = 1) => {
-      if (!isTeacher) return;
+    async (repeatCount = 1) => {
+      if (!isTeacher) return { ok: true };
       const target = resolveQariTarget({
         ayahKey: derivedSelectedWordInfo?.ayahKey || '',
         visibleAyah: currentStreamAyah,
         pageData: pageVerseData,
         page: currentPage,
       });
-      onSyncMushaf?.({
+      return commitMushafPatch({
         qariAudio: {
           reciter: selectedReciter,
           surah: target.surah,
@@ -895,10 +1032,10 @@ export default function SyncedMushaf({
         },
       });
     },
-    [isTeacher, derivedSelectedWordInfo?.ayahKey, currentStreamAyah, pageVerseData, currentPage, onSyncMushaf, selectedReciter, pauseForStudentRepeat]
+    [isTeacher, derivedSelectedWordInfo?.ayahKey, currentStreamAyah, pageVerseData, currentPage, commitMushafPatch, selectedReciter, pauseForStudentRepeat]
   );
 
-  const handleStopQari = useCallback(() => {
+  const handleStopQari = useCallback(async () => {
     if (repeatPauseTimerRef.current) {
       clearTimeout(repeatPauseTimerRef.current);
       repeatPauseTimerRef.current = null;
@@ -906,7 +1043,7 @@ export default function SyncedMushaf({
     if (audioRef.current) audioRef.current.pause();
     setIsAudioPlaying(false);
     if (isTeacher) {
-      onSyncMushaf?.({
+      return commitMushafPatch({
         qariAudio: {
           reciter: selectedReciter,
           surah: currentSurah.id,
@@ -917,27 +1054,58 @@ export default function SyncedMushaf({
         },
       });
     }
-  }, [isTeacher, onSyncMushaf, selectedReciter, currentSurah.id]);
+    return { ok: true };
+  }, [isTeacher, commitMushafPatch, selectedReciter, currentSurah.id]);
+
+  const notePendingRef = useRef(false);
+  const resolvingRef = useRef(false);
+  const [resolvingKey, setResolvingKey] = useState('');
 
   const handlePinWordMistake = useCallback(
-    async (type, customNote = '') => {
-      const info = derivedSelectedWordInfo;
-      if (!isTeacher || !info || !onPinMistake) return;
-      await onPinMistake({
-        surahNumber: info.surahNumber || currentSurah.id,
-        surahName: currentSurah.name,
-        ayahNumber: info.ayahNum || 1,
-        wordText: info.wordText || '',
-        type,
-        note: customNote,
-        studentId: activeReciterId || '',
-        studentName: activeReciterName || '',
-      });
-      showSyncToast(
-        customNote
-          ? fmtTpl(m.stampedCustomNoteToast || 'Stamped «{note}» in student log ✅', { note: customNote })
-          : (m.stampedNoteToast || 'Stamped note in student log & Mushaf ✅')
-      );
+    async (type, customNote = '', options = {}) => {
+      const info = options.info || derivedSelectedWordInfo;
+      if (!isTeacher || !info || !onPinMistake) return { ok: false, error: null };
+      if (notePendingRef.current) return { ok: false, error: null };
+      notePendingRef.current = true;
+      showSyncToast(roomLabels.actionSending || 'Saving…', { tone: 'info', persistent: true });
+      try {
+        const result = await onPinMistake({
+          surahNumber: info.surahNumber || currentSurah.id,
+          surahName: info.surahName || currentSurah.name,
+          ayahNumber: info.ayahNum || 1,
+          wordText: info.wordText || '',
+          type,
+          note: customNote,
+          studentId: activeReciterId || '',
+          studentName: activeReciterName || '',
+          ...(options.annotationId ? { annotationId: options.annotationId } : {}),
+        });
+        if (result && result.ok === false) {
+          const annotationId = result.annotationId || options.annotationId || '';
+          reportMushafFailure(
+            result.error,
+            () => handlePinWordMistakeRef.current?.(type, customNote, { info, annotationId }),
+            roomLabels.actionFailed
+          );
+          return result;
+        }
+        showSyncToast(
+          customNote
+            ? fmtTpl(m.stampedCustomNoteToast || 'Stamped «{note}» in student log ✅', { note: customNote })
+            : (m.stampedNoteToast || 'Stamped note in student log & Mushaf ✅')
+        );
+        return result || { ok: true };
+      } catch (error) {
+        const annotationId = error?.annotationId || options.annotationId || '';
+        reportMushafFailure(
+          error,
+          () => handlePinWordMistakeRef.current?.(type, customNote, { info, annotationId }),
+          roomLabels.actionFailed
+        );
+        return { ok: false, error: normalizeClassroomActionError(error) };
+      } finally {
+        notePendingRef.current = false;
+      }
     },
     [
       derivedSelectedWordInfo,
@@ -948,28 +1116,69 @@ export default function SyncedMushaf({
       activeReciterId,
       activeReciterName,
       showSyncToast,
+      reportMushafFailure,
+      roomLabels.actionSending,
+      roomLabels.actionFailed,
       m.stampedCustomNoteToast,
       m.stampedNoteToast,
     ]
   );
 
+  useEffect(() => {
+    handlePinWordMistakeRef.current = handlePinWordMistake;
+  }, [handlePinWordMistake]);
+
+  const handleResolveMistake = useCallback(
+    async (payload) => {
+      if (!isTeacher || !onUndoOrResolveMistake) return { ok: false, error: null };
+      if (resolvingRef.current) return { ok: false, error: null };
+      resolvingRef.current = true;
+      setResolvingKey(String(payload?.mistakeId || payload?.annotationId || ''));
+      showSyncToast(roomLabels.actionSending || 'Saving…', { tone: 'info', persistent: true });
+      try {
+        const result = await onUndoOrResolveMistake(payload);
+        if (result && result.ok === false) {
+          reportMushafFailure(result.error, () => handleResolveMistakeRef.current?.(payload), roomLabels.actionFailed);
+          return result;
+        }
+        dismissSyncToast();
+        return result || { ok: true };
+      } catch (error) {
+        reportMushafFailure(error, () => handleResolveMistakeRef.current?.(payload), roomLabels.actionFailed);
+        return { ok: false, error: normalizeClassroomActionError(error) };
+      } finally {
+        resolvingRef.current = false;
+        setResolvingKey('');
+      }
+    },
+    [isTeacher, onUndoOrResolveMistake, roomLabels.actionSending, roomLabels.actionFailed, showSyncToast, dismissSyncToast, reportMushafFailure]
+  );
+
+  useEffect(() => {
+    handleResolveMistakeRef.current = handleResolveMistake;
+  }, [handleResolveMistake]);
+
   const handleStudentBell = async () => {
-    if (!onRingListenerBell) return;
+    if (!onRingListenerBell) return { ok: false, error: null };
+    showSyncToast(roomLabels.actionSending || 'Sending…', { tone: 'info', persistent: true });
     try {
       await onRingListenerBell(currentPage, highlightedAyah || '');
       setBellSentNotice(true);
       setTimeout(() => setBellSentNotice(false), 4000);
-    } catch {
-      // ignore cooldown
+      dismissSyncToast();
+      return { ok: true };
+    } catch (error) {
+      reportMushafFailure(error, () => handleStudentBell(), roomLabels.actionFailed);
+      return { ok: false, error: normalizeClassroomActionError(error) };
     }
   };
 
   const cycleVeilMode = useCallback(() => {
-    if (!isTeacher) return;
+    if (!isTeacher) return { ok: true };
     const order = ['none', 'heads', 'alternating', 'full'];
     const next = order[(order.indexOf(hifzVeilMode) + 1) % order.length];
-    onSyncMushaf?.({ hifzVeilMode: next, peekWordKey: '' });
-  }, [isTeacher, hifzVeilMode, onSyncMushaf]);
+    return commitMushafPatch({ hifzVeilMode: next, peekWordKey: '' });
+  }, [isTeacher, hifzVeilMode, commitMushafPatch]);
 
   useEffect(() => {
     if (!isTeacher) return undefined;
@@ -1237,6 +1446,62 @@ export default function SyncedMushaf({
     </Modal>
   );
 
+  const renderSyncToast = (extraClass = '') => {
+    if (!syncToast) return null;
+    const isError = syncToast.tone === 'error';
+    const isInfo = syncToast.tone === 'info';
+    return (
+      <motion.div
+        key={syncToast.id}
+        role={isError ? 'alert' : 'status'}
+        aria-live={isError ? 'assertive' : 'polite'}
+        data-testid={isError ? 'mushaf-action-error' : 'mushaf-action-status'}
+        data-tone={syncToast.tone}
+        initial={{ opacity: 0, y: -12 }}
+        animate={{ opacity: 1, y: 0 }}
+        exit={{ opacity: 0, y: -12 }}
+        className={extraClass}
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          flexWrap: 'wrap',
+          gap: '8px',
+          padding: '8px 12px',
+          borderRadius: '12px',
+          pointerEvents: 'auto',
+          ...(isError
+            ? {
+                border: '1px solid var(--wn-status-danger-border)',
+                background: 'var(--wn-status-danger-bg)',
+                color: 'var(--wn-status-danger-text)',
+              }
+            : isInfo
+              ? {
+                  border: '1px solid var(--wn-border)',
+                  background: 'var(--wn-surface)',
+                  color: 'var(--wn-text-secondary)',
+                }
+              : {}),
+        }}
+      >
+        <span>{syncToast.message}</span>
+        {syncToast.retry && (
+          <button
+            type="button"
+            onClick={() => {
+              const retry = syncToast.retry;
+              dismissSyncToast();
+              retry();
+            }}
+            className="min-h-[36px] px-2.5 rounded-lg border border-[var(--wn-border)] bg-[var(--wn-surface)] text-[var(--wn-text-primary)] text-xs font-bold cursor-pointer"
+          >
+            {t.common?.retry || 'Retry'}
+          </button>
+        )}
+      </motion.div>
+    );
+  };
+
   // ═══════════════════════════════════════════════════════════════════════
   // World 1: Living Ayah Stream
   // ═══════════════════════════════════════════════════════════════════════
@@ -1257,18 +1522,7 @@ export default function SyncedMushaf({
         dir={dir}
       >
         <AnimatePresence>
-          {syncToast && (
-            <motion.div
-              role="status"
-              aria-live="polite"
-              initial={{ opacity: 0, y: -12 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -12 }}
-              className="wn-ambient-toast"
-            >
-              {syncToast}
-            </motion.div>
-          )}
+          {renderSyncToast('wn-ambient-toast')}
         </AnimatePresence>
 
         {!isTeacher && isIndependentMode && (
@@ -1298,7 +1552,7 @@ export default function SyncedMushaf({
             {isTeacher && (
               <button
                 type="button"
-                onClick={() => onSyncMushaf?.({ spotlightWord: '' })}
+                onClick={() => commitMushafPatch({ spotlightWord: '' })}
                 className="wn-stream-DismissBtn"
               >
                 {m.closeSpotlightBtn || 'Close magnifier'}
@@ -1694,7 +1948,7 @@ export default function SyncedMushaf({
               <button
                 type="button"
                 onClick={() =>
-                  onSyncMushaf?.({
+                  commitMushafPatch({
                     spotlightWord: spotlightWord === glossInfo.wordText ? '' : glossInfo.wordText,
                   })
                 }
@@ -1747,12 +2001,13 @@ export default function SyncedMushaf({
                     <button
                       type="button"
                       onClick={() =>
-                        onUndoOrResolveMistake?.({
+                        handleResolveMistake({
                           mistakeId: item.id,
                           annotationId: item.annotationId,
                           studentId: item.studentId,
                         })
                       }
+                      disabled={resolvingKey === String(item.id || item.annotationId || '')}
                       className="min-h-[36px] px-1.5 text-[var(--wn-emerald)] hover:underline shrink-0 cursor-pointer"
                     >
                       {m.markMasteredBtn || '[Mastered ✓]'}
@@ -1775,7 +2030,8 @@ export default function SyncedMushaf({
                   </button>
                   <button
                     type="button"
-                    onClick={() => onUndoOrResolveMistake?.({ annotationId: String(oldM._id) })}
+                    onClick={() => handleResolveMistake({ annotationId: String(oldM._id) })}
+                    disabled={resolvingKey === String(oldM._id)}
                     className="min-h-[36px] px-1.5 text-[var(--wn-emerald)] hover:underline shrink-0 inline-flex items-center gap-0.5 cursor-pointer"
                   >
                     <CheckCircle2 size={12} aria-hidden="true" />
@@ -1948,18 +2204,7 @@ export default function SyncedMushaf({
       )}
 
       <AnimatePresence>
-        {syncToast && (
-          <motion.div
-            role="status"
-            aria-live="polite"
-            initial={{ opacity: 0, y: -12 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -12 }}
-            className="wn-ambient-toast is-light"
-          >
-            {syncToast}
-          </motion.div>
-        )}
+        {renderSyncToast('wn-ambient-toast is-light')}
       </AnimatePresence>
 
       {/* Main Quranic Matn Sheet */}
@@ -2240,7 +2485,7 @@ export default function SyncedMushaf({
             <button
               type="button"
               onClick={() =>
-                onSyncMushaf?.({
+                commitMushafPatch({
                   spotlightWord: spotlightWord === glossInfo.wordText ? '' : glossInfo.wordText,
                 })
               }

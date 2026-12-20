@@ -559,6 +559,12 @@ export default {
       circleCompassBtn: 'Boussole',
       backToSanctuaryBtn: 'Retour au Mushaf',
       openingWhiteboard: 'Ouverture du tableau intelligent…',
+      actionSending: 'Enregistrement de votre modification…',
+      actionFailed: 'Impossible de confirmer l’enregistrement de l’action — l’état de la salle a peut-être changé. Vérifiez-le puis réessayez.',
+      actionUnavailable: 'Le serveur n’a pas pu confirmer l’enregistrement de votre modification pour le moment — réessayez dans un instant.',
+      actionConflict: 'L’état de la salle a changé avant cette action — état actualisé ; vérifiez-le puis recommencez.',
+      actionNetwork: 'Impossible de joindre le serveur — impossible de savoir si votre modification a été enregistrée. Vérifiez votre connexion et l’état actuel, puis réessayez.',
+      actionForbidden: 'Vous n’avez pas l’autorisation d’effectuer cette action.',
     },
     sessions: {
       deleteTitle: 'Supprimer la salle en direct',

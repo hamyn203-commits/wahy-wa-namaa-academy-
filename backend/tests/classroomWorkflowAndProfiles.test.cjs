@@ -350,6 +350,21 @@ test('HTTP /api/live/sessions/:roomId/state hydrates plan profile, auto-resume m
   assert.equal(hostAdvance.data.classroomState.workflow.activeStepId, 'sibling_turns');
   assert.deepEqual(hostAdvance.data.classroomState.workflow.completedStepIds, ['opening']);
 
+  // 2b. US-018: a targeted whiteboard stamp for an unknown/stale board returns 409 and never leaks to the main board
+  const invalidBoardStamp = await req('PATCH', `/api/live/sessions/${roomName}/state`, users.teacher, {
+    whiteboard: {
+      featuredStudentId: 'unknown-student',
+      targetStudentBoardId: 'unknown-student',
+      addStamp: { id: 'sp_bad_target', glyph: 'َ', x: 120, y: 140, colorKey: 'madd' },
+    },
+  });
+  assert.equal(invalidBoardStamp.status, 409);
+  assert.equal(invalidBoardStamp.data.code, 'INVALID_WHITEBOARD_TARGET');
+  const afterInvalidBoardStamp = await req('GET', `/api/live/sessions/${roomName}/state`, users.teacher);
+  assert.equal(afterInvalidBoardStamp.status, 200);
+  assert.deepEqual(afterInvalidBoardStamp.data.classroomState.whiteboard.stamps, []);
+  assert.equal(afterInvalidBoardStamp.data.classroomState.whiteboard.featuredStudentId, '');
+
   // 3. Student & Guardian observer cannot mutate workflow (HTTP 403 RBAC)
   const studentPatch = await req('PATCH', `/api/live/sessions/${roomName}/state`, users.child1, {
     workflow: { setStepId: 'harvest' },

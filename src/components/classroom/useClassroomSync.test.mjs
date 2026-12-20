@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
+import { normalizeClassroomActionError } from './classroomActionError.js';
 
 const source = (await readFile(new URL('./useClassroomSync.js', import.meta.url), 'utf8'))
   .replace(/^import .*;\r?\n/gm, '')
@@ -49,6 +50,7 @@ function mount({
   const sameDeps = (left, right) => left && right && left.length === right.length && left.every((value, index) => Object.is(value, right[index]));
   const context = vm.createContext({
     TextEncoder, TextDecoder, URLSearchParams, AbortController,
+    normalizeClassroomActionError,
     Date: class extends Date { static now() { clock += clockStep; return clock; } },
     window: {}, API_BASE_URL: '',
     api: {
@@ -410,9 +412,12 @@ test('rejected optimistic PATCH and failed GET restore the confirmed host snapsh
   });
   testContext.after(() => client.close()); await settle();
   const hook = client.read(); await settle();
-  assert.equal(await hook.updateClassroomState({
+  const failedUpdate = await hook.updateClassroomState({
     mushaf: { page: 8 }, workflow: { setStepId: 'practice' }, controls: { activeStageTab: 'whiteboard' },
-  }), null);
+  });
+  assert.equal(failedUpdate.ok, false);
+  assert.equal(failedUpdate.error.message, 'update rejected');
+  assert.equal(failedUpdate.error.retryable, true);
   const restored = client.read().classroomState;
   assert.equal(restored.updatedAtMs, 100);
   assert.equal(restored.mushaf.page, 1);
@@ -501,6 +506,137 @@ for (const reconciliationOutcome of ['failure', 'stale success']) {
     assert.equal(client.read().classroomState.mushaf.page, 9);
   });
 }
+
+test('updateClassroomState returns an explicit 503 failure, rolls back optimistic state, and confirms retry', async (testContext) => {
+  let attempts = 0;
+  const client = mount({
+    isHost: true,
+    patch: async () => {
+      attempts += 1;
+      if (attempts === 1) {
+        throw Object.assign(new Error('Service unavailable'), { status: 503, code: 'SERVICE_UNAVAILABLE' });
+      }
+      return { classroomState: snapshot(200, 2) };
+    },
+  });
+  testContext.after(() => client.close());
+  await settle();
+  const first = await client.read().updateClassroomState({ mushaf: { page: 2 } });
+  assert.equal(first.ok, false);
+  assert.equal(first.error.status, 503);
+  assert.equal(first.error.code, 'SERVICE_UNAVAILABLE');
+  assert.equal(first.error.retryable, true);
+  assert.equal(client.read().classroomState.mushaf.page, 1);
+
+  const retried = await client.read().updateClassroomState({ mushaf: { page: 2 } });
+  assert.equal(retried.ok, true);
+  assert.equal(retried.classroomState.updatedAtMs, 200);
+  assert.equal(client.read().classroomState.mushaf.page, 2);
+});
+
+test('updateClassroomState reports 409 conflict after reconciling canonical state instead of false success', async (testContext) => {
+  let gets = 0;
+  let patchCalls = 0;
+  const client = mount({
+    isHost: true,
+    get: async () => ({ classroomState: ++gets === 1 ? snapshot(100, 1) : snapshot(250, 4) }),
+    patch: async () => {
+      patchCalls += 1;
+      throw Object.assign(new Error('Room state moved'), { status: 409, code: 'LIVE_SESSION_CHANGED' });
+    },
+  });
+  testContext.after(() => client.close());
+  await settle();
+  const result = await client.read().updateClassroomState({ mushaf: { page: 9 } });
+  assert.equal(result.ok, false);
+  assert.equal(result.error.status, 409);
+  assert.equal(result.error.code, 'LIVE_SESSION_CHANGED');
+  assert.equal(result.error.retryable, true);
+  assert.equal(result.error.conflict, true);
+  assert.equal(result.error.autoRetryable, false);
+  assert.equal(patchCalls, 1, 'relative operations must not be replayed automatically after a 409');
+  assert.equal(client.read().classroomState.mushaf.page, 4);
+  assert.equal(client.read().classroomState.updatedAtMs, 250);
+  assert.ok(client.packets.some((packet) => packet.nudge === 'REFRESH_STATE'));
+});
+
+test('updateClassroomState rejects a response without canonical confirmation', async (testContext) => {
+  const client = mount({ isHost: true, patch: async () => ({}) });
+  testContext.after(() => client.close());
+  await settle();
+  const result = await client.read().updateClassroomState({ mushaf: { page: 5 } });
+  assert.equal(result.ok, false);
+  assert.equal(result.error.status, 502);
+  assert.equal(result.error.code, 'UNCONFIRMED_STATE_UPDATE');
+  assert.equal(result.error.retryable, true);
+  assert.equal(client.read().classroomState.mushaf.page, 1);
+});
+
+test('learner action APIs reject unconfirmed success payloads instead of returning silent null', async (testContext) => {
+  const client = mount({ post: async () => ({}) });
+  testContext.after(() => client.close());
+  await settle();
+  const hook = client.read();
+  const calls = [
+    () => hook.submitGameAnswer('answer'),
+    () => hook.ringListenerBell(1, '1:1'),
+    () => hook.submitWhiteboardStudentAction({ addStamp: { glyph: 'َ', x: 10, y: 10, colorKey: 'madd' } }),
+    () => hook.submitStudentPointer({ page: 1, ayahKey: '1:1', wordIndex: 0, wordText: 'بِسْمِ' }),
+    () => hook.toggleStudentHandRaise(true),
+    () => hook.sendClassroomChatMessage({ text: 'hello' }),
+  ];
+  for (const call of calls) {
+    await assert.rejects(call(), (error) => error.status === 502 && error.code === 'UNCONFIRMED_STATE_UPDATE');
+  }
+});
+
+test('pinStudentMistake rejects with annotation context on 503 and retry does not duplicate the student-log POST', async (testContext) => {
+  let posts = 0;
+  let patches = 0;
+  const payload = {
+    surahNumber: 1,
+    surahName: 'الفاتحة',
+    ayahNumber: 1,
+    wordText: 'بِسْمِ',
+    type: 'tajweed',
+    studentId: 'student-1',
+    studentName: 'طالب',
+  };
+  const client = mount({
+    isHost: true,
+    get: async (url) => (
+      String(url).includes('/mushaf-progress/')
+        ? { annotations: [] }
+        : { classroomState: snapshot(100, 1) }
+    ),
+    post: async () => {
+      posts += 1;
+      return { annotation: { _id: 'ann-503' } };
+    },
+    patch: async (_url, patch) => {
+      patches += 1;
+      if (patches === 1) {
+        throw Object.assign(new Error('Service unavailable'), { status: 503, code: 'SERVICE_UNAVAILABLE' });
+      }
+      return {
+        classroomState: {
+          ...snapshot(200, 2),
+          mushaf: { page: 2, pinnedMistakes: [patch.pinnedMistake] },
+        },
+      };
+    },
+  });
+  testContext.after(() => client.close());
+  await settle();
+  await assert.rejects(
+    client.read().pinStudentMistake(payload),
+    (error) => error.status === 503 && error.annotationId === 'ann-503'
+  );
+  const retried = await client.read().pinStudentMistake({ ...payload, annotationId: 'ann-503' });
+  assert.equal(retried.ok, true);
+  assert.equal(posts, 1);
+  assert.equal(client.read().classroomState.mushaf.pinnedMistakes[0].annotationId, 'ann-503');
+});
 
 test('a partial canonical update cannot confirm fields from a rejected optimistic projection', async (testContext) => {
   const pending = deferred();

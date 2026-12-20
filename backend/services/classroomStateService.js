@@ -132,6 +132,23 @@ function cleanStr(val, maxLen = 120, fallback = '') {
   return String(val).trim().slice(0, maxLen);
 }
 
+function isSafeMapKey(key) {
+  return (
+    Boolean(key) &&
+    key !== '__proto__' &&
+    key !== 'prototype' &&
+    key !== 'constructor' &&
+    !Object.prototype.hasOwnProperty.call(Object.prototype, key)
+  );
+}
+
+function targetBoardError() {
+  const targetError = new Error('لوح الطالب المطلوب غير موجود في هذه الجلسة.');
+  targetError.code = 'INVALID_WHITEBOARD_TARGET';
+  targetError.status = 409;
+  return targetError;
+}
+
 function normalizeAnswerText(val) {
   if (Array.isArray(val)) {
     return val.map((w) => cleanStr(w, 80)).filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
@@ -219,7 +236,7 @@ function normalizeClassroomState(raw = {}, options = {}) {
   const studentBoards = {};
   for (const [sid, bVal] of Object.entries(rawBoards).slice(0, 15)) {
     const cleanSid = cleanStr(sid, 64, '');
-    if (!cleanSid || cleanSid.startsWith('$') || cleanSid.includes('.') || !bVal || typeof bVal !== 'object') continue;
+    if (!isSafeMapKey(cleanSid) || cleanSid.startsWith('$') || cleanSid.includes('.') || !bVal || typeof bVal !== 'object') continue;
     studentBoards[cleanSid] = {
       studentId: cleanSid,
       studentName: cleanStr(bVal.studentName, 80, 'طالب'),
@@ -246,7 +263,7 @@ function normalizeClassroomState(raw = {}, options = {}) {
   const studentStars = {};
   for (const [k, v] of Object.entries(rawStars).slice(0, 40)) {
     const cleanKey = cleanStr(k, 80);
-    if (cleanKey && !cleanKey.startsWith('$') && !cleanKey.includes('.')) {
+    if (isSafeMapKey(cleanKey) && !cleanKey.startsWith('$') && !cleanKey.includes('.')) {
       studentStars[cleanKey] = clampInt(v, 0, 9999, 0);
     }
   }
@@ -774,33 +791,35 @@ function applyHostStatePatch(existingRaw = {}, patch = {}, options = {}) {
     if (pw.syllableMode !== undefined) next.whiteboard.syllableMode = Boolean(pw.syllableMode);
     if (pw.tracingLetter !== undefined) next.whiteboard.tracingLetter = cleanStr(pw.tracingLetter, 8, 'ب');
 
-    const targetBoardSid = stripStudentPrefix(pw.targetStudentBoardId || '');
+    const rawTargetBoardId =
+      pw.targetStudentBoardId === undefined || pw.targetStudentBoardId === null
+        ? ''
+        : String(pw.targetStudentBoardId).trim();
+    const targetBoardSid = stripStudentPrefix(rawTargetBoardId);
     const validTargetBoardSid =
       targetBoardSid && !targetBoardSid.startsWith('$') && !targetBoardSid.includes('.')
         ? targetBoardSid
         : '';
 
-    const ensureTargetStudentBoard = () => {
-      if (!validTargetBoardSid) return null;
-      if (!next.whiteboard.studentBoards[validTargetBoardSid]) {
-        next.whiteboard.studentBoards[validTargetBoardSid] = {
-          studentId: validTargetBoardSid,
-          studentName: cleanStr(pw.targetStudentName, 80, 'طالب'),
-          strokes: [],
-          updatedAt: now,
-          badge: '',
-        };
-      }
-      return next.whiteboard.studentBoards[validTargetBoardSid];
+    // US-018: target-board actions must never leak onto the main board. The target
+    // must be a real student board already present in this session; invalid or
+    // stale targets fail the whole PATCH (HTTP 409 via INVALID_WHITEBOARD_TARGET).
+    const resolveTargetStudentBoard = () => {
+      const board =
+        validTargetBoardSid &&
+        isSafeMapKey(validTargetBoardSid) &&
+        Object.prototype.hasOwnProperty.call(next.whiteboard.studentBoards, validTargetBoardSid)
+          ? next.whiteboard.studentBoards[validTargetBoardSid]
+          : null;
+      if (!board) throw targetBoardError();
+      return board;
     };
 
     if (pw.clearMainBoard) {
-      if (validTargetBoardSid) {
-        const tb = ensureTargetStudentBoard();
-        if (tb) {
-          tb.strokes = [];
-          tb.updatedAt = now;
-        }
+      if (rawTargetBoardId) {
+        const targetBoard = resolveTargetStudentBoard();
+        targetBoard.strokes = [];
+        targetBoard.updatedAt = now;
       } else {
         next.whiteboard.strokes = [];
         next.whiteboard.stamps = [];
@@ -812,6 +831,7 @@ function applyHostStatePatch(existingRaw = {}, patch = {}, options = {}) {
       next.whiteboard.boardsFrozen = false;
     }
     if (pw.addStroke && typeof pw.addStroke === 'object') {
+      const targetBoard = rawTargetBoardId ? resolveTargetStudentBoard() : null;
       const normalized = normalizeStrokes(
         [
           {
@@ -823,41 +843,55 @@ function applyHostStatePatch(existingRaw = {}, patch = {}, options = {}) {
         now
       );
       if (normalized.length > 0) {
-        if (validTargetBoardSid) {
-          const tb = ensureTargetStudentBoard();
-          if (tb) {
-            tb.strokes = [...(tb.strokes || []), normalized[0]].slice(-50);
-            tb.updatedAt = now;
-          }
+        if (targetBoard) {
+          targetBoard.strokes = [...(targetBoard.strokes || []), normalized[0]].slice(-50);
+          targetBoard.updatedAt = now;
         } else {
           next.whiteboard.strokes = [...next.whiteboard.strokes, normalized[0]].slice(-60);
         }
       }
     }
     if (pw.undoLastStroke) {
-      if (validTargetBoardSid && next.whiteboard.studentBoards[validTargetBoardSid]) {
-        next.whiteboard.studentBoards[validTargetBoardSid].strokes = (
-          next.whiteboard.studentBoards[validTargetBoardSid].strokes || []
-        ).slice(0, -1);
-        next.whiteboard.studentBoards[validTargetBoardSid].updatedAt = now;
+      if (rawTargetBoardId) {
+        const targetBoard = resolveTargetStudentBoard();
+        targetBoard.strokes = (targetBoard.strokes || []).slice(0, -1);
+        targetBoard.updatedAt = now;
       } else {
         next.whiteboard.strokes = next.whiteboard.strokes.slice(0, -1);
       }
     }
     if (pw.addStamp && typeof pw.addStamp === 'object') {
-      const normalized = normalizeStamps([pw.addStamp], 1);
-      if (normalized.length > 0) {
-        next.whiteboard.stamps = [...next.whiteboard.stamps, normalized[0]].slice(-30);
+      if (rawTargetBoardId) {
+        const targetBoard = resolveTargetStudentBoard();
+        const normalized = normalizeStamps([pw.addStamp], 1);
+        if (normalized.length > 0) {
+          targetBoard.stamps = [...(targetBoard.stamps || []), normalized[0]].slice(-15);
+          targetBoard.updatedAt = now;
+        }
+      } else {
+        const normalized = normalizeStamps([pw.addStamp], 1);
+        if (normalized.length > 0) {
+          next.whiteboard.stamps = [...next.whiteboard.stamps, normalized[0]].slice(-30);
+        }
       }
     }
     if (pw.removeStampId) {
       const sid = cleanStr(pw.removeStampId, 48, '');
-      next.whiteboard.stamps = next.whiteboard.stamps.filter((s) => s.id !== sid);
+      if (rawTargetBoardId) {
+        const targetBoard = resolveTargetStudentBoard();
+        targetBoard.stamps = (targetBoard.stamps || []).filter((s) => s.id !== sid);
+        targetBoard.updatedAt = now;
+      } else {
+        next.whiteboard.stamps = next.whiteboard.stamps.filter((s) => s.id !== sid);
+      }
     }
     if (pw.reviewStudentBoard && typeof pw.reviewStudentBoard === 'object') {
       const targetSid = cleanStr(pw.reviewStudentBoard.studentId, 64, '');
       const badge = ALLOWED_BOARD_BADGES.has(pw.reviewStudentBoard.badge) ? pw.reviewStudentBoard.badge : '';
-      if (targetSid && next.whiteboard.studentBoards[targetSid]) {
+      if (targetSid) {
+        if (!isSafeMapKey(targetSid) || !Object.prototype.hasOwnProperty.call(next.whiteboard.studentBoards, targetSid)) {
+          throw targetBoardError();
+        }
         const prevBadge = next.whiteboard.studentBoards[targetSid].badge;
         next.whiteboard.studentBoards[targetSid].badge = badge;
         if (badge === 'star' && prevBadge !== 'star') {
@@ -1250,7 +1284,12 @@ function recordStudentGameAnswer(existingRaw = {}, { studentId, studentName, ans
     return { ok: false, status: 400, message: 'لا توجد جولة تحدي نشطة حالياً' };
   }
   if (next.activeGame.submissions.some((s) => s.studentId === cleanId)) {
-    return { ok: false, status: 409, message: 'تم إرسال إجابتك لهذه الجولة بالفعل' };
+    return {
+      ok: false,
+      status: 409,
+      code: 'ALREADY_SUBMITTED',
+      message: 'تم إرسال إجابتك لهذه الجولة بالفعل',
+    };
   }
 
   const normalizedSubmitted = normalizeAnswerText(answer);

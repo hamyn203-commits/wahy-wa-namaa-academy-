@@ -574,6 +574,12 @@ export default {
       circleCompassBtn: 'Circle Compass',
       backToSanctuaryBtn: 'Return to Mushaf Sanctuary',
       openingWhiteboard: 'Opening Smart Whiteboard…',
+      actionSending: 'Saving your change…',
+      actionFailed: 'Could not confirm the action was saved — the room state may have changed. Review it and try again.',
+      actionUnavailable: 'The server could not confirm saving your change right now — please retry in a moment.',
+      actionConflict: 'The room state changed before this action ran — state refreshed; review it and reapply.',
+      actionNetwork: 'Could not reach the server — we cannot tell whether your change was saved. Check your connection and the current state, then try again.',
+      actionForbidden: 'You do not have permission to perform this action.',
     },
     sessions: {
       deleteTitle: 'Delete Live Room',

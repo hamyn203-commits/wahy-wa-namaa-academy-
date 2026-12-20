@@ -559,6 +559,12 @@ export default {
       circleCompassBtn: 'Halka Pusulası',
       backToSanctuaryBtn: 'Mushaf Mihrabına Dön',
       openingWhiteboard: 'Akıllı Tahta açılıyor…',
+      actionSending: 'Değişikliğiniz kaydediliyor…',
+      actionFailed: 'İşlemin kaydedildiği doğrulanamadı — oda durumu değişmiş olabilir. Durumu kontrol edip yeniden deneyin.',
+      actionUnavailable: 'Sunucu değişikliğinizin kaydedildiğini şu anda doğrulayamadı — lütfen birazdan yeniden deneyin.',
+      actionConflict: 'Bu işlemden önce oda durumu değişti — durum yenilendi; kontrol edip işlemi yeniden uygulayın.',
+      actionNetwork: 'Sunucuya ulaşılamadı — değişikliğin kaydedilip kaydedilmediği bilinmiyor. Bağlantıyı ve güncel durumu kontrol edip yeniden deneyin.',
+      actionForbidden: 'Bu işlemi yapma yetkiniz yok.',
     },
     sessions: {
       deleteTitle: 'Canlı Odayı Sil',
