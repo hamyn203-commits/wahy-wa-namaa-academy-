@@ -4,8 +4,10 @@ import test from 'node:test';
 import vm from 'node:vm';
 import { transformWithOxc } from 'vite';
 import * as jsxRuntime from 'react/jsx-runtime';
+import { HARVEST_DRAFT_MAX_AGE_MS, buildHarvestDraftKey } from './harvestDraft.js';
 
 const source = await readFile(new URL('./InRoomHarvestCard.jsx', import.meta.url), 'utf8');
+const harvestDraftSource = await readFile(new URL('./harvestDraft.js', import.meta.url), 'utf8');
 const { code } = await transformWithOxc(source, 'InRoomHarvestCard.jsx', {
   jsx: { runtime: 'automatic' },
 });
@@ -26,10 +28,25 @@ function text(tree) {
   return text(tree.props?.children);
 }
 
-async function mountHarvest(overrides = {}, failures = {}, localization = {}) {
+function createMemoryStorage(initial = {}) {
+  const entries = new Map(Object.entries(initial));
+  return {
+    getItem(key) { return entries.has(key) ? entries.get(key) : null; },
+    setItem(key, value) { entries.set(key, String(value)); },
+    removeItem(key) { entries.delete(key); },
+    snapshot() { return Object.fromEntries(entries); },
+  };
+}
+
+async function mountHarvest(overrides = {}, failures = {}, localization = {}, options = {}) {
+  const { storage, userId = '', window: windowOverride } = options;
+  const windowObject = windowOverride !== undefined
+    ? windowOverride
+    : (storage ? { localStorage: storage } : undefined);
   let props = {
     isOpen: true,
     sessionId: 'session-1',
+    userId,
     sessionType: 'group_circle',
     rosterStudents: [{ userId: 'alice', name: 'Alice' }, { userId: 'bob', name: 'Bob' }],
     onlineUserIds: new Set(['alice', 'bob']),
@@ -114,7 +131,18 @@ async function mountHarvest(overrides = {}, failures = {}, localization = {}) {
     },
   };
   const dictionary = localization.dictionary || { live: { workflow: {} } };
-  const context = vm.createContext({ console });
+  const context = vm.createContext({
+    console,
+    ...(windowObject !== undefined ? { window: windowObject } : {}),
+  });
+  const harvestDraftModule = new vm.SourceTextModule(harvestDraftSource, {
+    context,
+    identifier: 'harvestDraft.js',
+  });
+  await harvestDraftModule.link(() => {
+    throw new Error('Unexpected harvest draft helper dependency');
+  });
+  await harvestDraftModule.evaluate();
   const module = new vm.SourceTextModule(code, { context });
   const mocks = {
     react: hooks,
@@ -127,6 +155,7 @@ async function mountHarvest(overrides = {}, failures = {}, localization = {}) {
       fmtTpl: (template, values) => template.replace(/\{(\w+)\}/g, (_, key) => values[key] || ''),
     },
     '../../components/classroom/useModalFocusTrap': { default: () => null },
+    './harvestDraft.js': harvestDraftModule.namespace,
   };
   await module.link((specifier) => {
     assert.ok(mocks[specifier], 'Unexpected component dependency: ' + specifier);
@@ -519,3 +548,360 @@ for (const locale of ['ar', 'en', 'de', 'fr', 'tr', 'ur', 'id', 'ms', 'ku']) {
   });
 }
 
+const groupNotes = (card) => card.find((node) => node.props?.id === 'wn-harvest-group-notes')[0];
+const fillHarvestField = (card, id, value) => {
+  const field = card.find((node) => node.props?.id === id)[0];
+  assert.ok(field, 'Missing harvest field ' + id);
+  field.props.onChange({ target: { value } });
+  card.render();
+};
+const harvestFieldValue = (card, id) => card.find((node) => node.props?.id === id)[0].props.value;
+
+test('harvest draft round-trips through storage and a fresh mount after reload', async () => {
+  const storage = createMemoryStorage();
+  const userId = 'teacher-1';
+  const key = buildHarvestDraftKey({ userId, sessionId: 'session-1' });
+  assert.equal(key, 'wn_harvest_draft:v1:teacher-1:session-1');
+
+  const card = await mountHarvest({}, {}, {}, { storage, userId });
+  assert.equal(storage.getItem(key), null, 'untouched defaults do not create a draft');
+  card.setAttendance(1, false);
+  card.find((node) => node.props?.['aria-label'] === 'Hifz — Alice 3/5')[0].props.onClick();
+  card.render();
+  card.find((node) => node.type === 'input' && node.props?.['aria-label'] === 'Next homework — Alice')[0]
+    .props.onChange({ target: { value: 'Review Al-Fatiha 1-7' } });
+  card.render();
+  fillHarvestField(card, 'wn-harvest-group-notes', 'Draft survives reload');
+
+  const saved = JSON.parse(storage.getItem(key));
+  assert.equal(saved.schemaVersion, 1);
+  assert.equal(saved.userId, userId);
+  assert.equal(saved.sessionId, 'session-1');
+  assert.equal(saved.draft.overallNotes, 'Draft survives reload');
+
+  card.render({ isOpen: false });
+  card.render({ isOpen: true });
+  assert.equal(harvestFieldValue(card, 'wn-harvest-group-notes'), 'Draft survives reload');
+  assert.ok(storage.getItem(key), 'closing the modal keeps the draft');
+
+  const reloaded = await mountHarvest({}, {}, {}, { storage, userId });
+  assert.deepEqual(reloaded.attendanceButtons().map(text), ['Attended ✓', 'Absent']);
+  assert.equal(reloaded.find((node) => node.props?.['aria-label'] === 'Hifz — Alice 3/5')[0].props['aria-pressed'], true);
+  assert.equal(
+    reloaded.find((node) => node.type === 'input' && node.props?.['aria-label'] === 'Next homework — Alice')[0].props.value,
+    'Review Al-Fatiha 1-7'
+  );
+  assert.equal(harvestFieldValue(reloaded, 'wn-harvest-group-notes'), 'Draft survives reload');
+});
+
+test('harvest draft is scoped by user and session and never falls back to a shared key', async () => {
+  const storage = createMemoryStorage();
+  const first = await mountHarvest({}, {}, {}, { storage, userId: 'teacher-1' });
+  fillHarvestField(first, 'wn-harvest-group-notes', 'Teacher one note');
+  const key = buildHarvestDraftKey({ userId: 'teacher-1', sessionId: 'session-1' });
+  assert.ok(storage.getItem(key));
+
+  const unscoped = await mountHarvest({}, {}, {}, { storage });
+  assert.equal(harvestFieldValue(unscoped, 'wn-harvest-group-notes'), '');
+  fillHarvestField(unscoped, 'wn-harvest-group-notes', 'No user scope');
+  assert.deepEqual(Object.keys(storage.snapshot()), [key], 'missing user id never persists or reads a draft');
+
+  const otherUser = await mountHarvest({}, {}, {}, { storage, userId: 'teacher-2' });
+  assert.equal(harvestFieldValue(otherUser, 'wn-harvest-group-notes'), '');
+  const otherSession = await mountHarvest({ sessionId: 'session-2' }, {}, {}, { storage, userId: 'teacher-1' });
+  assert.equal(harvestFieldValue(otherSession, 'wn-harvest-group-notes'), '');
+
+  const restored = await mountHarvest({}, {}, {}, { storage, userId: 'teacher-1' });
+  assert.equal(harvestFieldValue(restored, 'wn-harvest-group-notes'), 'Teacher one note');
+});
+
+test('restored draft merges with newer server roster rows without clobbering them', async () => {
+  const storage = createMemoryStorage();
+  const userId = 'teacher-1';
+  const key = buildHarvestDraftKey({ userId, sessionId: 'session-1' });
+  const first = await mountHarvest({}, {}, {}, { storage, userId });
+  first.setAttendance(1, false);
+  fillHarvestField(first, 'wn-harvest-group-notes', 'Draft note kept');
+
+  const newerRoster = [
+    { userId: 'alice', name: 'Alice Updated' },
+    { userId: 'bob', name: 'Bob' },
+    { userId: 'carol', name: 'Carol' },
+  ];
+  const reloaded = await mountHarvest({
+    rosterStudents: newerRoster,
+    onlineUserIds: new Set(['alice', 'bob', 'carol']),
+  }, {}, {}, { storage, userId });
+  assert.deepEqual(reloaded.attendanceButtons().map(text), ['Attended ✓', 'Absent', 'Attended ✓']);
+  assert.equal(reloaded.attendanceButtons()[0].props['aria-label'], 'Alice Updated: Attended');
+  assert.equal(
+    reloaded.find((node) => node.type === 'input' && node.props['aria-label'] === 'Next homework — Carol').length,
+    1
+  );
+  assert.equal(harvestFieldValue(reloaded, 'wn-harvest-group-notes'), 'Draft note kept');
+
+  const lateRoster = await mountHarvest({ rosterStudents: [], onlineUserIds: new Set() }, {}, {}, { storage, userId });
+  assert.deepEqual(lateRoster.attendanceButtons().map(text), ['Attended ✓', 'Absent']);
+  lateRoster.render({ rosterStudents: newerRoster, onlineUserIds: new Set(['alice', 'carol']) });
+  assert.deepEqual(lateRoster.attendanceButtons().map(text), ['Attended ✓', 'Absent', 'Attended ✓']);
+  assert.equal(harvestFieldValue(lateRoster, 'wn-harvest-group-notes'), 'Draft note kept');
+  assert.ok(
+    JSON.parse(storage.getItem(key)).draft.studentRows.some((row) => row.studentId === 'carol'),
+    'server row joined after mount is persisted alongside draft rows'
+  );
+});
+
+test('malformed draft JSON and unavailable storage never break the harvest card', async () => {
+  const key = buildHarvestDraftKey({ userId: 'teacher-1', sessionId: 'session-1' });
+  const storage = createMemoryStorage({ [key]: '{broken json' });
+  const card = await mountHarvest({}, {}, {}, { storage, userId: 'teacher-1' });
+  assert.equal(harvestFieldValue(card, 'wn-harvest-group-notes'), '');
+  assert.equal(storage.getItem(key), null, 'corrupt draft entry is discarded');
+  fillHarvestField(card, 'wn-harvest-group-notes', 'Recovered draft');
+  const restored = await mountHarvest({}, {}, {}, { storage, userId: 'teacher-1' });
+  assert.equal(harvestFieldValue(restored, 'wn-harvest-group-notes'), 'Recovered draft');
+
+  const throwingStorage = {
+    getItem() { throw new Error('storage denied'); },
+    setItem() { throw new Error('quota exceeded'); },
+    removeItem() { throw new Error('storage denied'); },
+  };
+  const resilient = await mountHarvest({}, {}, {}, { storage: throwingStorage, userId: 'teacher-1' });
+  fillHarvestField(resilient, 'wn-harvest-group-notes', 'Works without storage');
+  assert.equal(harvestFieldValue(resilient, 'wn-harvest-group-notes'), 'Works without storage');
+  await resilient.submit();
+  assert.equal(resilient.exits, 1);
+  assert.equal(resilient.calls.at(-1).body.studentReports[0].notes, 'Works without storage');
+
+  const blockedWindow = {};
+  Object.defineProperty(blockedWindow, 'localStorage', { get() { throw new Error('blocked'); } });
+  const blocked = await mountHarvest({}, {}, {}, { window: blockedWindow, userId: 'teacher-1' });
+  fillHarvestField(blocked, 'wn-harvest-group-notes', 'No storage getter');
+  assert.equal(harvestFieldValue(blocked, 'wn-harvest-group-notes'), 'No storage getter');
+});
+
+test('failed save keeps the draft, reload restores it, and confirmed save clears it', async () => {
+  const storage = createMemoryStorage();
+  const userId = 'teacher-1';
+  const key = buildHarvestDraftKey({ userId, sessionId: 'session-1' });
+  const first = await mountHarvest({}, { reportFailures: 1 }, {}, { storage, userId });
+  first.setAttendance(1, false);
+  fillHarvestField(first, 'wn-harvest-group-notes', 'Keep until confirmed');
+  await first.submit();
+  assert.equal(first.exits, 0);
+  assert.ok(storage.getItem(key), 'failed report save keeps the draft');
+  assert.equal(JSON.parse(storage.getItem(key)).draft.overallNotes, 'Keep until confirmed');
+
+  const reloaded = await mountHarvest({}, {}, {}, { storage, userId });
+  assert.deepEqual(reloaded.attendanceButtons().map(text), ['Attended ✓', 'Absent']);
+  assert.equal(harvestFieldValue(reloaded, 'wn-harvest-group-notes'), 'Keep until confirmed');
+  await reloaded.submit();
+  assert.equal(reloaded.exits, 1);
+  assert.deepEqual(Array.from(reloaded.calls.at(-1).body.studentReports, (report) => report.student), ['alice']);
+  assert.equal(reloaded.calls.at(-1).body.studentReports[0].notes, 'Keep until confirmed');
+  assert.equal(storage.getItem(key), null, 'draft clears after the final save is confirmed');
+
+  reloaded.render({ isOpen: false });
+  reloaded.render({ isOpen: true });
+  assert.equal(storage.getItem(key), null, 'saved harvest is not re-persisted as a draft');
+});
+
+test('draft survives failed room closure after harvest save and clears on confirmed closure', async () => {
+  const storage = createMemoryStorage();
+  const userId = 'teacher-1';
+  const key = buildHarvestDraftKey({ userId, sessionId: 'session-1' });
+  const card = await mountHarvest({}, { roomEndFailures: 1 }, {}, { storage, userId });
+  fillHarvestField(card, 'wn-harvest-group-notes', 'Keep through closure retry');
+  await card.submit();
+  assert.equal(card.exits, 1);
+  assert.equal(card.successes.length, 0);
+  assert.ok(storage.getItem(key), 'draft stays until final closure is confirmed');
+
+  await card.submit();
+  assert.equal(card.exits, 2);
+  assert.equal(card.successes.length, 1);
+  assert.equal(storage.getItem(key), null, 'draft clears once closure succeeds');
+});
+
+test('server canonical attendance from a completed session wins over a stale draft', async () => {
+  const storage = createMemoryStorage();
+  const userId = 'teacher-1';
+  const first = await mountHarvest({}, {}, {}, { storage, userId });
+  fillHarvestField(first, 'wn-harvest-group-notes', 'Teacher draft note');
+
+  const reloaded = await mountHarvest({}, {
+    status: 'completed',
+    attendance: [
+      { student: { _id: 'alice' }, status: 'attended' },
+      { student: 'bob', status: 'absent' },
+    ],
+  }, {}, { storage, userId });
+  assert.deepEqual(reloaded.attendanceButtons().map(text), ['Attended ✓', 'Attended ✓']);
+  await reloaded.submit();
+  assert.equal(reloaded.exits, 0);
+  assert.equal(reloaded.calls.filter((call) => call.method === 'POST').length, 0);
+  assert.deepEqual(reloaded.attendanceButtons().map(text), ['Attended ✓', 'Absent']);
+  assert.match(reloaded.errors.at(-1), /already completed/i);
+  assert.equal(harvestFieldValue(reloaded, 'wn-harvest-group-notes'), 'Teacher draft note');
+});
+
+test('skip and evaluate later never clears the harvest draft', async () => {
+  const storage = createMemoryStorage();
+  const userId = 'teacher-1';
+  const key = buildHarvestDraftKey({ userId, sessionId: 'session-1' });
+  let skipped = 0;
+  const card = await mountHarvest({
+    onSkipAndEnd: () => {
+      skipped += 1;
+      card.render({ isOpen: false });
+    },
+  }, {}, {}, { storage, userId });
+  fillHarvestField(card, 'wn-harvest-group-notes', 'Keep after skip');
+  card.find((node) => node.type === 'button' && text(node) === 'End & evaluate later')[0].props.onClick();
+  card.render();
+  assert.equal(skipped, 1);
+  assert.equal(JSON.parse(storage.getItem(key)).draft.overallNotes, 'Keep after skip');
+});
+
+test('single learner draft restores surah, ayah range, homework, and notes', async () => {
+  const storage = createMemoryStorage();
+  const userId = 'teacher-1';
+  const overrides = { sessionType: 'regular', rosterStudents: [] };
+  const first = await mountHarvest(overrides, {}, {}, { storage, userId });
+  fillHarvestField(first, 'wn-harvest-surah', 'Al-Baqarah');
+  fillHarvestField(first, 'wn-harvest-from', '1');
+  fillHarvestField(first, 'wn-harvest-to', '5');
+  fillHarvestField(first, 'wn-harvest-hw', 'Memorize 1-5');
+  fillHarvestField(first, 'wn-harvest-1on1-notes', 'Good recitation');
+
+  const reloaded = await mountHarvest(overrides, {}, {}, { storage, userId });
+  assert.equal(harvestFieldValue(reloaded, 'wn-harvest-surah'), 'Al-Baqarah');
+  assert.equal(harvestFieldValue(reloaded, 'wn-harvest-from'), '1');
+  assert.equal(harvestFieldValue(reloaded, 'wn-harvest-to'), '5');
+  assert.equal(harvestFieldValue(reloaded, 'wn-harvest-hw'), 'Memorize 1-5');
+  assert.equal(harvestFieldValue(reloaded, 'wn-harvest-1on1-notes'), 'Good recitation');
+});
+
+test('trial placement draft restores scores, recommended level, track, and notes', async () => {
+  const storage = createMemoryStorage();
+  const userId = 'teacher-1';
+  const overrides = { sessionType: 'trial', rosterStudents: [] };
+  const first = await mountHarvest(overrides, {}, {}, { storage, userId });
+  first.find((node) => node.props?.['aria-label'] === 'Memorization 4/5')[0].props.onClick();
+  first.find((node) => node.type === 'button' && text(node) === 'intermediate')[0].props.onClick();
+  first.render();
+  first.find((node) => node.type === 'button' && text(node) === 'tajweed_ijazah')[0].props.onClick();
+  first.render();
+  fillHarvestField(first, 'wn-harvest-notes', 'Placement trial notes');
+
+  const reloaded = await mountHarvest(overrides, {}, {}, { storage, userId });
+  assert.equal(reloaded.find((node) => node.props?.['aria-label'] === 'Memorization 4/5')[0].props['aria-pressed'], true);
+  assert.equal(reloaded.find((node) => node.type === 'button' && text(node) === 'intermediate')[0].props['aria-pressed'], true);
+  assert.equal(reloaded.find((node) => node.type === 'button' && text(node) === 'tajweed_ijazah')[0].props['aria-pressed'], true);
+  assert.equal(harvestFieldValue(reloaded, 'wn-harvest-notes'), 'Placement trial notes');
+});
+
+test('expired or malformed harvest drafts are ignored and cleared on reload', async () => {
+  const storage = createMemoryStorage();
+  const userId = 'teacher-1';
+  const key = buildHarvestDraftKey({ userId, sessionId: 'session-1' });
+  const first = await mountHarvest({}, {}, {}, { storage, userId });
+  fillHarvestField(first, 'wn-harvest-group-notes', 'Fresh draft note');
+  const saved = JSON.parse(storage.getItem(key));
+
+  storage.setItem(key, JSON.stringify({ ...saved, savedAt: Date.now() - HARVEST_DRAFT_MAX_AGE_MS - 1 }));
+  const expired = await mountHarvest({}, {}, {}, { storage, userId });
+  assert.equal(harvestFieldValue(expired, 'wn-harvest-group-notes'), '');
+  assert.equal(storage.getItem(key), null, 'expired draft is cleared on load');
+
+  storage.setItem(key, JSON.stringify({ ...saved, savedAt: 'not-a-timestamp' }));
+  const malformed = await mountHarvest({}, {}, {}, { storage, userId });
+  assert.equal(harvestFieldValue(malformed, 'wn-harvest-group-notes'), '');
+  assert.equal(storage.getItem(key), null, 'malformed savedAt is cleared on load');
+
+  storage.setItem(key, JSON.stringify(saved));
+  const fresh = await mountHarvest({}, {}, {}, { storage, userId });
+  assert.equal(harvestFieldValue(fresh, 'wn-harvest-group-notes'), 'Fresh draft note');
+});
+
+test('draft rows for pupils removed from a non-empty current roster are not resurrected', async () => {
+  const storage = createMemoryStorage();
+  const userId = 'teacher-1';
+  const key = buildHarvestDraftKey({ userId, sessionId: 'session-1' });
+  const first = await mountHarvest({}, {}, {}, { storage, userId });
+  first.find((node) => node.props?.['aria-label'] === 'Hifz — Bob 3/5')[0].props.onClick();
+  first.render();
+  fillHarvestField(first, 'wn-harvest-group-notes', 'Roster change note');
+  assert.ok(JSON.parse(storage.getItem(key)).draft.studentRows.some((row) => row.studentId === 'bob'));
+
+  const reloaded = await mountHarvest({
+    rosterStudents: [
+      { userId: 'alice', name: 'Alice' },
+      { userId: 'carol', name: 'Carol' },
+    ],
+    onlineUserIds: new Set(['alice', 'carol']),
+  }, {}, {}, { storage, userId });
+  assert.deepEqual(reloaded.attendanceButtons().map(text), ['Attended ✓', 'Attended ✓']);
+  assert.ok(reloaded.attendanceButtons().every((button) => !button.props['aria-label'].startsWith('Bob')));
+  assert.equal(reloaded.find((node) => node.props?.['aria-label'] === 'Hifz — Bob 3/5').length, 0);
+  assert.equal(reloaded.find((node) => node.type === 'input' && node.props['aria-label'] === 'Next homework — Bob').length, 0);
+  assert.equal(harvestFieldValue(reloaded, 'wn-harvest-group-notes'), 'Roster change note');
+
+  await reloaded.submit();
+  assert.equal(reloaded.exits, 1);
+  assert.equal(reloaded.calls[0].body.records.some((row) => row.studentId === 'bob'), false);
+  assert.deepEqual(Array.from(reloaded.calls.at(-1).body.studentReports, (row) => row.student), ['alice', 'carol']);
+});
+
+test('a late non-empty roster prunes removed draft pupils after empty-roster hydration', async () => {
+  const storage = createMemoryStorage();
+  const userId = 'teacher-1';
+  const first = await mountHarvest({}, {}, {}, { storage, userId });
+  first.find((node) => node.props?.['aria-label'] === 'Hifz — Bob 3/5')[0].props.onClick();
+  first.render();
+  fillHarvestField(first, 'wn-harvest-group-notes', 'Late roster note');
+
+  const late = await mountHarvest({ rosterStudents: [], onlineUserIds: new Set() }, {}, {}, { storage, userId });
+  assert.deepEqual(late.attendanceButtons().map(text), ['Attended ✓', 'Attended ✓']);
+  assert.equal(harvestFieldValue(late, 'wn-harvest-group-notes'), 'Late roster note');
+  late.render({
+    rosterStudents: [
+      { userId: 'alice', name: 'Alice' },
+      { userId: 'carol', name: 'Carol' },
+    ],
+    onlineUserIds: new Set(['alice', 'carol']),
+  });
+  assert.deepEqual(late.attendanceButtons().map(text), ['Attended ✓', 'Attended ✓']);
+  assert.ok(late.attendanceButtons().every((button) => !button.props['aria-label'].startsWith('Bob')));
+  assert.equal(harvestFieldValue(late, 'wn-harvest-group-notes'), 'Late roster note');
+
+  await late.submit();
+  assert.equal(late.exits, 1);
+  assert.equal(late.calls[0].body.records.some((row) => row.studentId === 'bob'), false);
+  assert.deepEqual(Array.from(late.calls.at(-1).body.studentReports, (row) => row.student), ['alice', 'carol']);
+});
+
+test('reload after harvest API saves succeed but closure fails retries only closure', async () => {
+  const storage = createMemoryStorage();
+  const userId = 'teacher-1';
+  const key = buildHarvestDraftKey({ userId, sessionId: 'session-1' });
+  const first = await mountHarvest({}, { roomEndFailures: 1 }, {}, { storage, userId });
+  fillHarvestField(first, 'wn-harvest-group-notes', 'Saved before closure failure');
+  await first.submit();
+  assert.equal(first.exits, 1);
+  assert.equal(first.successes.length, 0);
+  assert.deepEqual(first.calls.map((call) => call.method), ['PATCH', 'PUT', 'POST']);
+  const saved = JSON.parse(storage.getItem(key));
+  assert.equal(saved.draft.serverSaved, true);
+  assert.equal(saved.draft.overallNotes, 'Saved before closure failure');
+
+  const reloaded = await mountHarvest({}, {}, {}, { storage, userId });
+  assert.equal(reloaded.find((node) => node.type === 'fieldset')[0].props.disabled, true, 'restored harvest is locked as saved');
+  assert.equal(harvestFieldValue(reloaded, 'wn-harvest-group-notes'), 'Saved before closure failure');
+  assert.equal(text(reloaded.find((node) => node.type === 'button' && node.props.type === 'submit')[0]), 'End session');
+  await reloaded.submit();
+  assert.equal(reloaded.calls.length, 0, 'attendance, completion, and reports are not replayed after reload');
+  assert.equal(reloaded.exits, 1);
+  assert.equal(reloaded.successes.length, 1);
+  assert.equal(storage.getItem(key), null, 'draft clears once closure is confirmed');
+});

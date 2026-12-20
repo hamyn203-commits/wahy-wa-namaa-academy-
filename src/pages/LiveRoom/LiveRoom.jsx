@@ -1873,6 +1873,7 @@ export function ClassroomStageCore({
             isOpen={showHarvestCard}
             onClose={() => setShowHarvestCard(false)}
             sessionId={realSessionId}
+            userId={String(currentUserId || '')}
             sessionType={effectiveSessionContext?.sessionType || 'regular'}
             roomProfile={roomProfile}
             currentSurahName={currentSurahObj.name}

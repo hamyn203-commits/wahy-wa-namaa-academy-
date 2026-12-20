@@ -19,12 +19,16 @@ const deferred = () => {
 };
 const settle = async () => { for (let turn = 0; turn < 15; turn += 1) await Promise.resolve(); };
 
-function mount({ isHost = false, get, post, patch, fetch, publish, initial = snapshot(100, 1), override = '', clockStep = 1 } = {}) {
+function mount({
+  isHost = false, get, post, patch, fetch, publish, initial = snapshot(100, 1),
+  override = '', clockStep = 1, refresh, token = 'token',
+} = {}) {
   const slots = [];
   const effects = [];
   const timers = new Map();
   const listeners = new Map();
   const packets = [];
+  const requests = [];
   let cursor = 0;
   let timerId = 0;
   let clock = 1000;
@@ -52,10 +56,14 @@ function mount({ isHost = false, get, post, patch, fetch, publish, initial = sna
       post: post || (async () => ({})),
       patch: patch || (async () => ({ classroomState: initial })),
     },
-    getAccessToken: () => 'token',
-    refreshAccessToken: async () => { refreshCalls += 1; return 'refreshed'; },
+    getAccessToken: () => token,
+    refreshAccessToken: async () => {
+      refreshCalls += 1;
+      return refresh ? refresh() : 'refreshed';
+    },
     fetch: async (...args) => {
       fetchCalls += 1;
+      requests.push({ url: args[0], options: args[1] });
       return fetch ? fetch(...args) : { ok: true, body: { getReader: () => ({ read: () => new Promise(() => {}) }) } };
     },
     setTimeout(callback) { timerId += 1; timers.set(timerId, callback); return timerId; },
@@ -95,7 +103,7 @@ function mount({ isHost = false, get, post, patch, fetch, publish, initial = sna
   }
   render();
   return {
-    read: render, packets, timers,
+    read: render, packets, timers, requests,
     get fetchCalls() { return fetchCalls; },
     get refreshCalls() { return refreshCalls; },
     receive(packet, identity = 'teacher:host') {
@@ -148,12 +156,13 @@ test('rejected optimistic PATCH corrects host and recipients without broadcastin
   assert.equal(JSON.stringify(host.packets).includes('private'), false);
 });
 
-for (const status of [401, 403, 404]) {
+for (const status of [403, 404]) {
   test(`terminal SSE ${status} stops without a reconnect timer`, async (testContext) => {
     const client = mount({ fetch: async () => ({ ok: false, status }) });
     testContext.after(() => client.close()); await settle();
     assert.equal(client.timers.size, 0);
     assert.equal(client.fetchCalls, 1);
+    assert.equal(client.refreshCalls, 0);
   });
 }
 
@@ -298,6 +307,82 @@ test('terminal 401 with a fixed auth override does not refresh an unrelated toke
   testContext.after(() => client.close()); await settle();
   assert.equal(client.refreshCalls, 0);
   assert.equal(client.timers.size, 0);
+  assert.equal(client.fetchCalls, 1);
+  assert.equal(client.requests[0].options.headers.Authorization, 'Bearer fixed-room-token');
+});
+
+test('401 without a fixed token refreshes once and reopens SSE with the new token', async (testContext) => {
+  const frame = deferred();
+  let streamCalls = 0;
+  let reads = 0;
+  const client = mount({
+    token: 'expired-token',
+    refresh: async () => 'fresh-token',
+    fetch: async () => {
+      streamCalls += 1;
+      if (streamCalls === 1) return { ok: false, status: 401 };
+      return {
+        ok: true,
+        body: { getReader: () => ({ read: () => (++reads === 1 ? frame.promise : new Promise(() => {})) }) },
+      };
+    },
+  });
+  testContext.after(() => client.close());
+  await settle();
+  assert.equal(client.refreshCalls, 1);
+  assert.equal(client.fetchCalls, 2);
+  assert.equal(client.requests[0].options.headers.Authorization, 'Bearer expired-token');
+  assert.equal(client.requests[1].options.headers.Authorization, 'Bearer fresh-token');
+  assert.equal(client.timers.size, 0);
+  assert.equal(client.read().sseConnected, true);
+  assert.equal(client.read().syncConnected, true);
+
+  frame.resolve({ done: false, value: new TextEncoder().encode(`data: ${JSON.stringify({ classroomState: snapshot(600, 6) })}\n\n`) });
+  await settle();
+  assert.equal(client.read().classroomState.mushaf.page, 6);
+});
+
+test('401 stops when token refresh fails', async (testContext) => {
+  const client = mount({
+    token: 'expired-token',
+    fetch: async () => ({ ok: false, status: 401 }),
+    refresh: async () => { throw new Error('refresh failed'); },
+  });
+  testContext.after(() => client.close());
+  await settle();
+  assert.equal(client.refreshCalls, 1);
+  assert.equal(client.fetchCalls, 1);
+  assert.equal(client.timers.size, 0);
+  assert.equal(client.read().sseConnected, false);
+});
+
+test('401 stops when token refresh returns no token', async (testContext) => {
+  const client = mount({
+    token: 'expired-token',
+    fetch: async () => ({ ok: false, status: 401 }),
+    refresh: async () => '',
+  });
+  testContext.after(() => client.close());
+  await settle();
+  assert.equal(client.refreshCalls, 1);
+  assert.equal(client.fetchCalls, 1);
+  assert.equal(client.timers.size, 0);
+});
+
+test('401 after a refresh retry remains bounded with no timer or second refresh', async (testContext) => {
+  const client = mount({
+    token: 'expired-token',
+    fetch: async () => ({ ok: false, status: 401 }),
+    refresh: async () => 'still-rejected-token',
+  });
+  testContext.after(() => client.close());
+  await settle();
+  assert.equal(client.refreshCalls, 1);
+  assert.equal(client.fetchCalls, 2);
+  assert.equal(client.requests[0].options.headers.Authorization, 'Bearer expired-token');
+  assert.equal(client.requests[1].options.headers.Authorization, 'Bearer still-rejected-token');
+  assert.equal(client.timers.size, 0);
+  assert.equal(client.read().sseConnected, false);
 });
 
 test('network failure retries once per cycle and cleanup prevents another cycle', async () => {

@@ -297,85 +297,108 @@ export default function useClassroomSync({
     let cancelled = false;
     let currentAbort = null;
     let reconnectTimer = null;
+    let authRefreshAttempts = 0;
+    let refreshedToken = '';
 
     const connectStream = async () => {
       if (cancelled) return;
-      const controller = new AbortController();
-      currentAbort = controller;
       let shouldReconnect = true;
 
       try {
-        let token = cleanAuthOverride || getAccessToken();
-        if (!token) {
-          try {
-            token = await refreshAccessToken();
-          } catch {
-            token = null;
-          }
-        }
-        if (cancelled) return;
-
-        const baseUrl = String(API_BASE_URL || '').replace(/\/$/, '');
-        const url = `${baseUrl}/api/live/sessions/${encodeURIComponent(roomId)}/stream${stateQuery}`;
-        const headers = { Accept: 'text/event-stream' };
-        if (token) headers.Authorization = `Bearer ${token}`;
-        if (effectiveAsStudent) headers['X-Child-Participant'] = effectiveAsStudent;
-        if (cleanInvite) headers['X-Room-Invite'] = cleanInvite;
-
-        const res = await fetch(url, {
-          method: 'GET',
-          headers,
-          credentials: 'include',
-          cache: 'no-store',
-          signal: controller.signal,
-        });
-
-        if (!res.ok || !res.body) {
-          setSseConnected(false);
-          shouldReconnect = ![401, 403, 404].includes(res.status);
-          return;
-        }
-
-        setSseConnected(true);
-        setSyncConnected(true);
-
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = '';
-
         while (!cancelled) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const blocks = buffer.split('\n\n');
-          buffer = blocks.pop() || '';
+          const controller = new AbortController();
+          currentAbort = controller;
+          let token = cleanAuthOverride || refreshedToken || getAccessToken();
+          if (!token) {
+            authRefreshAttempts += 1;
+            try {
+              token = await refreshAccessToken();
+              if (token) refreshedToken = token;
+            } catch {
+              token = null;
+            }
+          }
+          if (cancelled) return;
 
-          for (const block of blocks) {
-            const lines = block.split('\n');
-            for (const line of lines) {
-              if (line.startsWith('data:')) {
-                const rawJson = line.slice(5).trim();
-                if (!rawJson) continue;
-                try {
-                  const parsed = JSON.parse(rawJson);
-                  if (parsed?.sessionContext) {
-                    setSyncedSessionContext(parsed.sessionContext);
+          const baseUrl = String(API_BASE_URL || '').replace(/\/$/, '');
+          const url = `${baseUrl}/api/live/sessions/${encodeURIComponent(roomId)}/stream${stateQuery}`;
+          const headers = { Accept: 'text/event-stream' };
+          if (token) headers.Authorization = `Bearer ${token}`;
+          if (effectiveAsStudent) headers['X-Child-Participant'] = effectiveAsStudent;
+          if (cleanInvite) headers['X-Room-Invite'] = cleanInvite;
+
+          const res = await fetch(url, {
+            method: 'GET',
+            headers,
+            credentials: 'include',
+            cache: 'no-store',
+            signal: controller.signal,
+          });
+
+          if (!res.ok || !res.body) {
+            setSseConnected(false);
+            if (res.status === 401 && !cleanAuthOverride && authRefreshAttempts < 1) {
+              authRefreshAttempts += 1;
+              try {
+                const nextToken = await refreshAccessToken();
+                if (cancelled) return;
+                if (nextToken) {
+                  refreshedToken = nextToken;
+                  continue;
+                }
+              } catch {
+                // Refresh failed: stop reconnecting with an expired session.
+              }
+            }
+            shouldReconnect = ![401, 403, 404].includes(res.status);
+            return;
+          }
+
+          // A live stream confirms auth; allow one refresh on a future expiry.
+          authRefreshAttempts = 0;
+          refreshedToken = '';
+          setSseConnected(true);
+          setSyncConnected(true);
+
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = '';
+
+          while (!cancelled) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            const blocks = buffer.split('\n\n');
+            buffer = blocks.pop() || '';
+
+            for (const block of blocks) {
+              const lines = block.split('\n');
+              for (const line of lines) {
+                if (line.startsWith('data:')) {
+                  const rawJson = line.slice(5).trim();
+                  if (!rawJson) continue;
+                  try {
+                    const parsed = JSON.parse(rawJson);
+                    if (parsed?.sessionContext) {
+                      setSyncedSessionContext(parsed.sessionContext);
+                    }
+                    if (parsed?.permissions) {
+                      setSyncedPermissions(parsed.permissions);
+                    }
+                    if (parsed?.sessionEnded || parsed?.classroomState?.controls?.sessionEnded) {
+                      setSessionEnded(true);
+                    }
+                    if (parsed?.classroomState) {
+                      applyIncomingState(parsed.classroomState, false);
+                    }
+                  } catch {
+                    // ignore malformed frame
                   }
-                  if (parsed?.permissions) {
-                    setSyncedPermissions(parsed.permissions);
-                  }
-                  if (parsed?.sessionEnded || parsed?.classroomState?.controls?.sessionEnded) {
-                    setSessionEnded(true);
-                  }
-                  if (parsed?.classroomState) {
-                    applyIncomingState(parsed.classroomState, false);
-                  }
-                } catch {
-                  // ignore malformed frame
                 }
               }
             }
           }
+          break;
         }
       } catch {
         // aborted or disconnected

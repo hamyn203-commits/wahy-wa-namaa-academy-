@@ -201,7 +201,7 @@ function Fixture() {
       h('button', { 'data-testid': 'open-harvest', onClick: openHarvest }, 'Open Harvest'),
       h('output', { 'data-testid': 'completed' }, String(completed))),
     h(Drawer, { activeMenu, onClose: () => setActiveMenu(''), roomProfile: profile, isHost: true, rosterStudents: roster, canOpenHarvest: true, onOpenHarvest: openHarvest, mushafFontScale: font, learnerSurfaceTone: tone, onChangeFontScale: setFont, onChangeSurfaceTone: setTone }),
-    h(Harvest, { isOpen: harvestOpen, onClose: () => setHarvestOpen(false), sessionId: 'classroom-local-fixture', sessionType: ${JSON.stringify(trial ? 'trial' : 'group_circle')}, roomProfile: profile, currentSurahName: 'الفاتحة', currentPageNum: 1, visitedPages: pages, pinnedMistakes: emptyArray, rosterStudents: roster, onlineUserIds: online, completedStudentIds: emptyArray, onCompletedInRoom: () => { setCompleted(true); setHarvestOpen(false); } }));
+    h(Harvest, { isOpen: harvestOpen, onClose: () => setHarvestOpen(false), sessionId: 'classroom-local-fixture', userId: 'local-teacher', sessionType: ${JSON.stringify(trial ? 'trial' : 'group_circle')}, roomProfile: profile, currentSurahName: 'الفاتحة', currentPageNum: 1, visitedPages: pages, pinnedMistakes: emptyArray, rosterStudents: roster, onlineUserIds: online, completedStudentIds: emptyArray, onCompletedInRoom: () => { setCompleted(true); setHarvestOpen(false); } }));
 }
 createRoot(document.getElementById('root')).render(h(I18nProvider, null, h(ToastProvider, null, h(${stage ? 'StageFixture' : 'Fixture'}))));
 </script></body></html>` });
@@ -541,6 +541,41 @@ test('report failure keeps Harvest open and retry sends reports without repeatin
   expect(fixture.requests.filter((request) => request.path.endsWith('/report'))).toHaveLength(2);
   expect(fixture.requests.filter((request) => request.path.endsWith('/attendance'))).toHaveLength(1);
   expect(fixture.requests.filter((request) => request.path.endsWith('/complete'))).toHaveLength(1);
+  expect(fixture.errors).toEqual([]);
+  expect(fixture.unexpectedRequests).toEqual([]);
+});
+
+test('Harvest draft survives page reload and clears only after confirmed save', async ({ page }, testInfo) => {
+  const fixture = await mountClassroomComponents(page);
+  const draftKey = 'wn_harvest_draft:v1:local-teacher:classroom-local-fixture';
+  const notes = 'مسودة الحصاد تنجو من إعادة التحميل';
+  const homework = 'واجب محفوظ بعد إعادة التحميل';
+  await page.getByTestId('open-harvest').click();
+  await expect(page.locator('.wn-harvest-panel')).toBeVisible();
+  await page.locator('#wn-harvest-group-notes').fill(notes);
+  await page.getByRole('button', { name: `${roster[1].name}: ${ar.live.workflow.attendedPill}`, exact: true }).click();
+  await page.getByRole('button', { name: `${ar.live.workflow.memorizationScore} — ${roster[0].name} 3/5`, exact: true }).click();
+  await page.getByRole('textbox', { name: `${ar.live.workflow.nextHomeworkLabel} — ${roster[0].name}`, exact: true }).fill(homework);
+  await expect.poll(() => page.evaluate((key) => {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw).draft.overallNotes : null;
+  }, draftKey)).toBe(notes);
+  await attachScreenshot(page, testInfo, 'harvest-draft-before-reload');
+
+  await page.reload();
+  await expect(page.getByTestId('open-harvest')).toBeVisible();
+  await expect(page.locator('.wn-harvest-panel')).toHaveCount(0);
+  await page.getByTestId('open-harvest').click();
+  await expect(page.locator('.wn-harvest-panel')).toBeVisible();
+  await expect(page.locator('#wn-harvest-group-notes')).toHaveValue(notes);
+  await expect(page.getByRole('button', { name: `${roster[1].name}: ${ar.live.workflow.absentPill}`, exact: true })).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.getByRole('button', { name: `${ar.live.workflow.memorizationScore} — ${roster[0].name} 3/5`, exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('textbox', { name: `${ar.live.workflow.nextHomeworkLabel} — ${roster[0].name}`, exact: true })).toHaveValue(homework);
+  await attachScreenshot(page, testInfo, 'harvest-draft-restored-after-reload');
+
+  await page.locator('.wn-harvest-submit-btn').click();
+  await expect(page.getByTestId('completed')).toHaveText('true');
+  await expect.poll(() => page.evaluate((key) => localStorage.getItem(key), draftKey)).toBeNull();
   expect(fixture.errors).toEqual([]);
   expect(fixture.unexpectedRequests).toEqual([]);
 });

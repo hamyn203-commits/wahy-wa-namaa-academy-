@@ -5,6 +5,13 @@ import { useI18n } from '../../i18n';
 import { useToast } from '../../context/ToastProvider';
 import { fmtTpl } from '../../components/classroom/classroomQuranContent';
 import useModalFocusTrap from '../../components/classroom/useModalFocusTrap';
+import {
+  buildHarvestDraftKey,
+  clearHarvestDraft,
+  loadHarvestDraft,
+  mergeHarvestRows,
+  saveHarvestDraft,
+} from './harvestDraft.js';
 
 function suggestScoreFromMistakes(mistakesCount) {
   if (mistakesCount <= 0) return 5;
@@ -13,10 +20,27 @@ function suggestScoreFromMistakes(mistakesCount) {
   return 2;
 }
 
+function sameHarvestRows(left, right) {
+  if (left === right) return true;
+  if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) return false;
+  return left.every((row, index) => {
+    const other = right[index];
+    return Boolean(row && other)
+      && row.studentId === other.studentId
+      && row.name === other.name
+      && row.attendanceStatus === other.attendanceStatus
+      && row.memorization === other.memorization
+      && row.tajweed === other.tajweed
+      && row.surahRecited === other.surahRecited
+      && row.nextHomework === other.nextHomework;
+  });
+}
+
 export default function InRoomHarvestCard({
   isOpen = false,
   onClose,
   sessionId = '',
+  userId = '',
   sessionType = 'regular',
   roomProfile,
   currentSurahName = '',
@@ -36,6 +60,7 @@ export default function InRoomHarvestCard({
   const wf = useMemo(() => t?.live?.workflow || {}, [t]);
   const draftSessionRef = useRef(null);
   const saveProgressRef = useRef({});
+  const draftBaselineRef = useRef(null);
   const handleClose = () => {
     if (!saveProgressRef.current.busy) onClose?.();
   };
@@ -101,31 +126,21 @@ export default function InRoomHarvestCard({
   const [completionConfirmed, setCompletionConfirmed] = useState(false);
   const [harvestSaved, setHarvestSaved] = useState(false);
   const [saveError, setSaveError] = useState('');
+  const [hydratedDraftKey, setHydratedDraftKey] = useState('');
+  const draftKey = useMemo(
+    () => buildHarvestDraftKey({ userId, sessionId }),
+    [userId, sessionId]
+  );
 
   useEffect(() => {
     if (!isOpen) return;
-    const isNewSession = draftSessionRef.current !== sessionId;
-    if (isNewSession) {
-      draftSessionRef.current = sessionId;
-      saveProgressRef.current = { completed: false, reportsSaved: false, busy: false };
-      setCompletionConfirmed(false);
-      setHarvestSaved(false);
-      setSaveError('');
-      setSubmitting(false);
-      setMemorization(suggestScoreFromMistakes(memMistakes));
-      setTajweed(suggestScoreFromMistakes(tajMistakes));
-      setSurahRecited(currentSurahName || '');
-      setNextHomework(autoHomeworkSuggestion);
-      setRecommendedTrack(roomProfile?.track || 'memorization');
-      setRecommendedLevel('beginner');
-      setFromAyah('');
-      setToAyah('');
-      setOverallNotes('');
-    }
+    const scopeKey = `${String(userId || '').trim()}::${sessionId || ''}`;
+    const isNewSession = draftSessionRef.current !== scopeKey;
 
+    let serverRows = null;
     if (Array.isArray(rosterStudents) && rosterStudents.length > 0) {
       const completedSet = new Set((completedStudentIds || []).map(String));
-      const rows = rosterStudents
+      serverRows = rosterStudents
         .map((st) => {
           const sid = String(st?.userId || st?.id || '').replace(/^student:/, '');
           if (!sid) return null;
@@ -152,23 +167,59 @@ export default function InRoomHarvestCard({
           };
         })
         .filter(Boolean);
+    }
+
+    if (isNewSession) {
+      const savedDraft = loadHarvestDraft({ userId, sessionId })?.draft || null;
+      const savedOnServer = savedDraft?.serverSaved === true;
+      draftSessionRef.current = scopeKey;
+      saveProgressRef.current = {
+        completed: savedOnServer,
+        reportsSaved: savedOnServer,
+        busy: false,
+        harvestSaved: savedOnServer,
+      };
+      draftBaselineRef.current = null;
+      setCompletionConfirmed(false);
+      setHarvestSaved(savedOnServer);
+      setSaveError('');
+      setSubmitting(false);
+
+      setMemorization(savedDraft?.memorization ?? suggestScoreFromMistakes(memMistakes));
+      setTajweed(savedDraft?.tajweed ?? suggestScoreFromMistakes(tajMistakes));
+      setSurahRecited(savedDraft?.surahRecited ?? (currentSurahName || ''));
+      setNextHomework(savedDraft?.nextHomework ?? autoHomeworkSuggestion);
+      setRecommendedTrack(savedDraft?.recommendedTrack ?? (roomProfile?.track || 'memorization'));
+      setRecommendedLevel(savedDraft?.recommendedLevel ?? 'beginner');
+      setFromAyah(savedDraft?.fromAyah ?? '');
+      setToAyah(savedDraft?.toAyah ?? '');
+      setOverallNotes(savedDraft?.overallNotes ?? '');
+      if (savedDraft?.studentRows) {
+        setStudentRows(mergeHarvestRows(savedDraft.studentRows, serverRows || []));
+      } else {
+        setStudentRows(serverRows || []);
+      }
+      setHydratedDraftKey(draftKey);
+      return;
+    }
+
+    if (serverRows !== null) {
+      const rows = serverRows;
       setStudentRows((previous) => {
-        if (isNewSession) return rows;
-        const existingIds = new Set(previous.map((row) => row.studentId));
         const savedAttendees = saveProgressRef.current.attendedStudentIds;
-        const addedRows = rows
-          .filter((row) => !existingIds.has(row.studentId))
-          .map((row) => savedAttendees
+        const mergedRows = mergeHarvestRows(previous, rows).map((row) => (
+          savedAttendees
             ? { ...row, attendanceStatus: savedAttendees.has(row.studentId) ? 'attended' : 'absent' }
-            : row);
-        return addedRows.length ? [...previous, ...addedRows] : previous;
+            : row
+        ));
+        return sameHarvestRows(previous, mergedRows) ? previous : mergedRows;
       });
-    } else if (isNewSession) {
-      setStudentRows([]);
     }
   }, [
     isOpen,
     sessionId,
+    userId,
+    draftKey,
     memMistakes,
     tajMistakes,
     currentSurahName,
@@ -181,6 +232,46 @@ export default function InRoomHarvestCard({
     completedStudentIds,
     wf.autoHomeworkTemplate,
   ]);
+
+  const draftPayload = useMemo(
+    () => ({
+      memorization,
+      tajweed,
+      surahRecited,
+      fromAyah,
+      toAyah,
+      nextHomework,
+      overallNotes,
+      recommendedLevel,
+      recommendedTrack,
+      studentRows,
+    }),
+    [
+      memorization,
+      tajweed,
+      surahRecited,
+      fromAyah,
+      toAyah,
+      nextHomework,
+      overallNotes,
+      recommendedLevel,
+      recommendedTrack,
+      studentRows,
+    ]
+  );
+
+  useEffect(() => {
+    if (!isOpen || !draftKey || hydratedDraftKey !== draftKey || harvestSaved) return;
+    const serialized = JSON.stringify(draftPayload);
+    if (draftBaselineRef.current === null) {
+      draftBaselineRef.current = serialized;
+      return;
+    }
+    if (serialized === draftBaselineRef.current) return;
+    if (saveHarvestDraft({ userId, sessionId, draft: draftPayload })) {
+      draftBaselineRef.current = serialized;
+    }
+  }, [isOpen, draftKey, hydratedDraftKey, harvestSaved, userId, sessionId, draftPayload]);
 
   if (!isOpen) return null;
 
@@ -344,10 +435,20 @@ export default function InRoomHarvestCard({
         );
       }
 
+      if (draftKey) {
+        saveHarvestDraft({
+          userId,
+          sessionId,
+          draft: { ...draftPayload, serverSaved: true },
+        });
+      }
       if (saveProgressRef.current !== progress) return;
       progress.harvestSaved = true;
       setHarvestSaved(true);
       const ended = await onCompletedInRoom?.();
+      if (ended !== false && draftKey) {
+        clearHarvestDraft({ userId, sessionId });
+      }
       if (saveProgressRef.current !== progress) return;
       if (ended === false) {
         const roomEndMessage = wf.harvestRoomEndFailed || 'Harvest saved, but the room could not be ended. Retry ending the room; you are still connected.';
