@@ -89,10 +89,17 @@ export default function LiveCircleQueueScreen() {
   // Fetch circles + accepted sessions ONCE on mount. The queue is bound to an
   // accepted group_circle session, never to the circle's generic student list.
   const mountedRef = useRef(true);
+  const loadRequestRef = useRef(0);
   const errorGenericRef = useRef(t.common.errorGeneric);
   errorGenericRef.current = t.common.errorGeneric;
 
   const loadInitialData = useCallback(async () => {
+    // Every attempt (mount, Retry, route-param change) owns a fresh token. Only
+    // the newest still-mounted attempt may apply data, error or loading flags,
+    // so an older slow response can never overwrite a newer binding.
+    const requestId = loadRequestRef.current + 1;
+    loadRequestRef.current = requestId;
+    const isCurrent = () => mountedRef.current && loadRequestRef.current === requestId;
     setLoadingData(true);
     setLoadError('');
     try {
@@ -104,7 +111,7 @@ export default function LiveCircleQueueScreen() {
           auth: true,
         }),
       ]);
-      if (!mountedRef.current) return;
+      if (!isCurrent()) return;
       const list = circlesRes?.circles || [];
       const accepted = sortAcceptedSessions(
         (sessionsRes?.sessions || []).filter(isAcceptedGroupCircleSession)
@@ -136,10 +143,10 @@ export default function LiveCircleQueueScreen() {
       // and circle-only deep links require an explicit picker selection).
       setSelectedSessionId(binding.sessionId);
     } catch (err) {
-      if (!mountedRef.current) return;
+      if (!isCurrent()) return;
       setLoadError(err instanceof Error && err.message ? err.message : errorGenericRef.current);
     } finally {
-      if (mountedRef.current) setLoadingData(false);
+      if (isCurrent()) setLoadingData(false);
     }
   }, [params.circleId, params.sessionId]);
 
@@ -148,8 +155,10 @@ export default function LiveCircleQueueScreen() {
     void loadInitialData();
     return () => {
       mountedRef.current = false;
+      // Invalidate any in-flight attempt on unmount or before the next route-param
+      // load (also neutralizes the StrictMode mount→cleanup→mount replay).
+      loadRequestRef.current += 1;
     };
-    // Intentionally mount-only: route params seed the initial binding.
   }, [loadInitialData]);
 
   const circleOptions = useMemo(() => {

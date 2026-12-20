@@ -2374,3 +2374,96 @@ test('US-015 join error mapping: MEETING_OUTSIDE_JOIN_WINDOW becomes a clear bil
   assert.match(contracts.resolveSessionJoinError({}, 'en', now).message, /Could not open the room/);
   assert.match(contracts.resolveSessionJoinError(new Error(''), 'en', now).message, /Could not open the room/);
 });
+
+test('US-015 Home next-session keeps joinable sessions for the full server window (final 30 minutes + short sessions)', () => {
+  const { sessionParticipantWindow } = require('../../../backend/services/sessionAccess.js');
+  const startIso = '2026-12-20T08:00:00Z';
+  const startMs = Date.parse(startIso);
+  const at = (minutesAfterStart) => startMs + minutesAfterStart * 60 * 1000;
+
+  // 60-minute session: server closes at +120 min (60 duration + 60 late grace),
+  // while the old Home heuristic dropped it at +90 min.
+  const full = {
+    _id: 'full',
+    type: 'regular',
+    status: 'accepted',
+    scheduledAt: startIso,
+    duration: 60,
+    lifecycle: {
+      joinOpen: true,
+      joinPhase: 'open',
+      opensAt: '2026-12-20T07:30:00Z',
+      closesAt: '2026-12-20T10:00:00Z',
+    },
+  };
+  const serverFull = sessionParticipantWindow({ scheduledAt: startIso, duration: 60 }, at(100));
+  assert.equal(serverFull.within, true);
+  assert.equal(serverFull.closesAt.getTime(), at(120));
+  assert.equal(contracts.resolveSessionJoinClosesAtMs(full), at(120));
+  // 09:40 (+100 min): inside the final 30 minutes that Home used to drop.
+  assert.equal(contracts.getNextUpcomingSession([full], at(100))?._id, 'full');
+  assert.equal(
+    contracts.getNextUpcomingSession(
+      [{ ...full, lifecycle: { ...full.lifecycle, joinOpen: false } }],
+      at(100)
+    )?._id,
+    'full'
+  );
+  // The close boundary is inclusive on the server (within = clock <= closesAt).
+  assert.equal(
+    contracts.getNextUpcomingSession(
+      [{ ...full, lifecycle: { ...full.lifecycle, joinOpen: false } }],
+      at(120)
+    )?._id,
+    'full'
+  );
+  // One millisecond past closesAt with joinOpen=false the session leaves Home.
+  assert.equal(
+    contracts.getNextUpcomingSession(
+      [{ ...full, lifecycle: { ...full.lifecycle, joinOpen: false } }],
+      at(120) + 1
+    ),
+    null
+  );
+  // Server joinOpen=true stays authoritative over local close-time arithmetic.
+  assert.equal(contracts.getNextUpcomingSession([full], at(300))?._id, 'full');
+
+  // Short session duration=5: server enforces the 15-minute floor, so it closes
+  // at +75 min; the old heuristic closed it at +35 min (5 duration + 30 grace).
+  const shortSession = { _id: 'short', type: 'regular', status: 'accepted', scheduledAt: startIso, duration: 5 };
+  const serverShort = sessionParticipantWindow({ scheduledAt: startIso, duration: 5 }, at(70));
+  assert.equal(serverShort.within, true);
+  assert.equal(serverShort.closesAt.getTime(), at(75));
+  assert.equal(contracts.resolveSessionJoinClosesAtMs(shortSession), serverShort.closesAt.getTime());
+  assert.equal(contracts.getNextUpcomingSession([shortSession], at(70))?._id, 'short');
+  assert.equal(contracts.getNextUpcomingSession([shortSession], at(75))?._id, 'short');
+  assert.equal(contracts.getNextUpcomingSession([shortSession], at(75) + 1), null);
+
+  // Missing/zero duration falls back to the server default of 60 min → closes at +120.
+  const noDuration = { _id: 'default', type: 'regular', status: 'accepted', scheduledAt: startIso };
+  assert.equal(sessionParticipantWindow({ scheduledAt: startIso, duration: 0 }, at(110)).within, true);
+  assert.equal(contracts.resolveSessionJoinClosesAtMs(noDuration), at(120));
+  assert.equal(contracts.getNextUpcomingSession([noDuration], at(110))?._id, 'default');
+  assert.equal(contracts.getNextUpcomingSession([noDuration], at(120) + 1), null);
+
+  // lifecycle.closesAt is authoritative over local duration arithmetic (even when earlier).
+  const customClose = {
+    _id: 'custom',
+    type: 'regular',
+    status: 'accepted',
+    scheduledAt: startIso,
+    duration: 300,
+    lifecycle: { joinOpen: false, closesAt: '2026-12-20T09:15:00.000Z' },
+  };
+  assert.equal(contracts.resolveSessionJoinClosesAtMs(customClose), Date.parse('2026-12-20T09:15:00.000Z'));
+  assert.equal(contracts.getNextUpcomingSession([customClose], at(74))?._id, 'custom');
+  assert.equal(contracts.getNextUpcomingSession([customClose], at(75) + 1), null);
+
+  // Invalid lifecycle.closesAt falls back to the same server rule; non-accepted
+  // statuses are still excluded from Home's next-session selector.
+  const invalidClose = { ...full, lifecycle: { joinOpen: false, closesAt: 'not-a-date' } };
+  assert.equal(contracts.resolveSessionJoinClosesAtMs(invalidClose), at(120));
+  assert.equal(contracts.getNextUpcomingSession([invalidClose], at(110))?._id, 'full');
+  assert.equal(contracts.getNextUpcomingSession([{ ...full, status: 'pending' }], at(60)), null);
+  assert.equal(contracts.getNextUpcomingSession([{ ...full, status: 'completed' }], at(60)), null);
+});

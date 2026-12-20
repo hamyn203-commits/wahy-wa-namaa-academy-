@@ -727,15 +727,37 @@ export function resolveAudioFileExtension(contentType?: string | null, fallbackU
   return '.m4a';
 }
 
+/**
+ * Server-compatible close of the participant join window:
+ * `scheduledAt + max(15, duration || 60) + 60` minutes, mirroring
+ * backend/services/sessionAccess.js (JOIN_EARLY_MINUTES=30, JOIN_LATE_MINUTES=60).
+ * When the server already exposes `lifecycle.closesAt`, that value is authoritative.
+ */
+export function resolveSessionJoinClosesAtMs(
+  session: Pick<TeacherSession, 'scheduledAt' | 'duration' | 'lifecycle'> | null | undefined
+): number | null {
+  if (!session || typeof session !== 'object') return null;
+  const startMs = Date.parse(String(session.scheduledAt || ''));
+  if (!Number.isFinite(startMs)) return null;
+  const lifecycleClosesAt = normalizeJoinInstant(session.lifecycle?.closesAt);
+  if (lifecycleClosesAt) return Date.parse(lifecycleClosesAt);
+  const rawDuration = Number(session.duration || 60);
+  const durationMinutes = Number.isFinite(rawDuration) ? Math.max(15, rawDuration) : 60;
+  return startMs + (durationMinutes + 60) * 60 * 1000;
+}
+
 export function getNextUpcomingSession(sessions: TeacherSession[], nowMs = Date.now()): TeacherSession | null {
   const candidates = (sessions || [])
     .filter((s) => s && s.status === 'accepted' && s.scheduledAt)
     .map((s) => {
       const startMs = new Date(s.scheduledAt).getTime();
-      const durationMs = (Number(s.duration) || 60) * 60 * 1000;
-      return { session: s, startMs, endGraceMs: startMs + durationMs + 30 * 60 * 1000 };
+      const closesAtMs = resolveSessionJoinClosesAtMs(s);
+      // Keep a session on Home for its whole server join window (until closesAt)
+      // or whenever the server says it is joinable, never just +30m of extra grace.
+      const stillJoinable = s.lifecycle?.joinOpen === true || (closesAtMs !== null && closesAtMs >= nowMs);
+      return { session: s, startMs, stillJoinable };
     })
-    .filter((item) => Number.isFinite(item.startMs) && item.endGraceMs >= nowMs)
+    .filter((item) => Number.isFinite(item.startMs) && item.stillJoinable)
     .sort((a, b) => a.startMs - b.startMs);
 
   return candidates[0]?.session || null;
