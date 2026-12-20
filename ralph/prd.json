@@ -313,7 +313,7 @@
       "title": "Diagnose cold-start E2E failure and complete real acceptance",
       "priority": 24,
       "passes": false,
-      "notes": "Cold-start root cause fixed (seed warms all model indexes); final full E2E 33/33 passed locally on Node 24 after all review fixes. Remaining: Node 22 CI confirmation and real Android/LiveKit acceptance before deploy.",
+      "notes": "Cold-start root cause fixed (seed warms all model indexes); final full E2E 33/33 locally on Node 24; draft PR #212 CI (run 50556968842) passed Frontend, Backend and Playwright on Node 22. Remaining: real Android/LiveKit acceptance, then merge/deploy.",
       "description": "As release owner, I need stable full E2E plus real device/LiveKit verification before deploy.",
       "acceptanceCriteria": [
         "Root cause of pending register POST on first cold test identified and fixed or proven environmental",
