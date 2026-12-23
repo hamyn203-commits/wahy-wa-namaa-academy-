@@ -36,6 +36,22 @@ function createApp() {
   return app;
 }
 
+function httpJsonRequest(url, { method, headers, body }) {
+  return new Promise((resolve, reject) => {
+    const req = http.request(url, { method, headers }, (res) => {
+      const chunks = [];
+      res.on('data', (chunk) => chunks.push(chunk));
+      res.on('end', () => resolve({
+        status: res.statusCode,
+        text: Buffer.concat(chunks).toString('utf8'),
+      }));
+    });
+    req.on('error', reject);
+    if (body !== undefined) req.write(body);
+    req.end();
+  });
+}
+
 async function request(app, { method = 'GET', path, token, body } = {}) {
   const server = http.createServer(app);
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -43,12 +59,17 @@ async function request(app, { method = 'GET', path, token, body } = {}) {
   try {
     const headers = { 'Content-Type': 'application/json' };
     if (token) headers.Authorization = `Bearer ${token}`;
-    const res = await fetch(`http://127.0.0.1:${port}${path}`, {
+    const payload = body !== undefined ? JSON.stringify(body) : undefined;
+    if (payload !== undefined) headers['Content-Length'] = Buffer.byteLength(payload);
+    // Use node:http rather than global fetch: fetch rejects valid ephemeral
+    // loopback ports that are on its "bad port" list (e.g. 6000), which made
+    // this test fail randomly in CI depending on the OS-assigned port.
+    const res = await httpJsonRequest(`http://127.0.0.1:${port}${path}`, {
       method,
       headers,
-      body: body !== undefined ? JSON.stringify(body) : undefined,
+      body: payload,
     });
-    const text = await res.text();
+    const text = res.text;
     let json = null;
     try {
       json = JSON.parse(text);
