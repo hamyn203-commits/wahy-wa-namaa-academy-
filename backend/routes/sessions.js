@@ -110,6 +110,64 @@ async function loadTeacherActiveCirclesForScheduling(teacherId) {
   }
 }
 
+const SLOT_ALREADY_BOOKED_CODE = 'SLOT_ALREADY_BOOKED';
+const REGULAR_SESSION_ALREADY_ACTIVE_CODE = 'REGULAR_SESSION_ALREADY_ACTIVE';
+const SLOT_ALREADY_BOOKED_MESSAGE = 'هذا الموعد محجوز بالفعل لدى المعلم — يرجى اختيار موعد آخر';
+
+function mapRegularBookingSlotFailure(booking) {
+  const duplicateSlot = booking.code === 'TEACHER_SLOT_CONFLICT' && booking.conflictKind === 'same_slot';
+  return {
+    status: booking.status,
+    body: {
+      error: duplicateSlot ? SLOT_ALREADY_BOOKED_MESSAGE : booking.error,
+      code: duplicateSlot ? SLOT_ALREADY_BOOKED_CODE : booking.code,
+      teacherTimezone: booking.teacherTimezone,
+    },
+  };
+}
+
+function mapRegularBookingDuplicateError(error) {
+  if (error?.code !== 11000) return null;
+  const keyPattern = error?.keyPattern && typeof error.keyPattern === 'object' ? error.keyPattern : {};
+  const keyValue = error?.keyValue && typeof error.keyValue === 'object' ? error.keyValue : {};
+  const message = String(error?.message || '');
+  const slotConflict = (
+    (keyPattern.teacher !== undefined && keyPattern.scheduledAt !== undefined)
+    || (keyValue.teacher !== undefined && keyValue.scheduledAt !== undefined)
+    || /teacher_1_scheduledAt_1|teacher.*scheduledAt/i.test(message)
+  );
+  if (slotConflict) {
+    return {
+      status: 409,
+      body: {
+        error: SLOT_ALREADY_BOOKED_MESSAGE,
+        code: SLOT_ALREADY_BOOKED_CODE,
+      },
+    };
+  }
+  const activeRegularConflict = (
+    (keyPattern.student !== undefined && keyPattern.teacher !== undefined && keyPattern.type !== undefined)
+    || (keyValue.student !== undefined && keyValue.teacher !== undefined && keyValue.type !== undefined && keyValue.type === 'regular')
+    || /student_teacher_regular_active_unique/i.test(message)
+  );
+  if (activeRegularConflict) {
+    return {
+      status: 409,
+      body: {
+        error: 'لديك حصة منتظمة قيد الانتظار أو مقبولة مع هذا المعلم',
+        code: REGULAR_SESSION_ALREADY_ACTIVE_CODE,
+      },
+    };
+  }
+  return {
+    status: 409,
+    body: {
+      error: 'تعذر إتمام الحجز بسبب تعارض في الحجز — يرجى إعادة المحاولة',
+      code: 'BOOKING_CONFLICT',
+    },
+  };
+}
+
 async function validateBookingSlot({
   teacher,
   scheduledAt,
@@ -192,6 +250,7 @@ async function validateBookingSlot({
   ));
 
   if (conflict) {
+    const sameSlotConflict = new Date(conflict.scheduledAt).getTime() === resolved.getTime();
     return {
       ok: false,
       status: 409,
@@ -199,6 +258,7 @@ async function validateBookingSlot({
         ? `هذا الموعد يتعارض مع حصة أخرى أو فترة الراحة (${rules.bufferMinutes} دقيقة) لدى المعلم`
         : 'هذا الموعد يتعارض مع حصة أخرى لدى المعلم',
       code: 'TEACHER_SLOT_CONFLICT',
+      conflictKind: sameSlotConflict ? 'same_slot' : 'overlap',
     };
   }
 
@@ -1190,14 +1250,7 @@ router.post('/regular', protect, async (req, res) => {
         duration: 60,
       });
       if (!booking.ok) {
-        return {
-          status: booking.status,
-          body: {
-            error: booking.error,
-            code: booking.code,
-            teacherTimezone: booking.teacherTimezone,
-          },
-        };
+        return mapRegularBookingSlotFailure(booking);
       }
 
       const autoAccept = Boolean(teacher.availabilityRules?.autoAcceptReturning);
@@ -1259,8 +1312,15 @@ router.post('/regular', protect, async (req, res) => {
       session,
     });
   } catch (error) {
+    const duplicateOutcome = mapRegularBookingDuplicateError(error);
+    if (duplicateOutcome) {
+      return res.status(duplicateOutcome.status).json(duplicateOutcome.body);
+    }
     const status = error.status || 400;
-    res.status(status).json({ error: safeErrorMessage(error, status), ...(error.code ? { code: error.code } : {}) });
+    res.status(status).json({
+      error: safeErrorMessage(error, status),
+      ...(typeof error.code === 'string' ? { code: error.code } : {}),
+    });
   }
 });
 
@@ -3390,4 +3450,7 @@ router.post('/:id/cancel-request', protect, authorize('student'), async (req, re
 });
 
 module.exports = router;
-
+module.exports.SLOT_ALREADY_BOOKED_CODE = SLOT_ALREADY_BOOKED_CODE;
+module.exports.mapRegularBookingSlotFailure = mapRegularBookingSlotFailure;
+module.exports.mapRegularBookingDuplicateError = mapRegularBookingDuplicateError;
+module.exports.validateBookingSlot = validateBookingSlot;

@@ -1989,6 +1989,8 @@ router.post('/paymob/webhook', async (req, res) => {
       received: true,
       processed: Boolean(result?.processed),
       duplicate: Boolean(result?.duplicate),
+      noop: Boolean(result?.noop),
+      ...(result?.reason ? { reason: result.reason } : {}),
     });
   } catch (error) {
     console.error('Paymob webhook persistence failed:', error.message);

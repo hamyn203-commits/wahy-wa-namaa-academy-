@@ -14,6 +14,7 @@ const TeacherLedger = require('../models/TeacherLedger');
 const {
   calculateTeacherBalance,
   requestTeacherPayout,
+  resolvePayoutIdempotencyKey,
 } = require('../services/teacherFinance');
 const { protect, authorize } = require('../middleware/auth');
 const { notifyAdmins, notifyUser, notifyGuardiansForStudent } = require('../utils/notify');
@@ -1669,6 +1670,7 @@ function serializeLegacyWithdrawal(entry) {
     ledgerStatus: entry.status,
     adminNote: entry.notes || '',
     referenceNumber: entry.referenceNumber || '',
+    payoutIdempotencyKey: entry.payoutIdempotencyKey || null,
     createdAt: entry.createdAt,
     processedAt: entry.processedAt,
   };
@@ -1708,6 +1710,10 @@ router.post('/withdrawals', protect, authorize('teacher'), async (req, res) => {
       payoutDetails: rawPayoutDetails,
       notes,
     } = req.body || {};
+    const idempotencyKey = resolvePayoutIdempotencyKey({
+      headers: req.headers,
+      body: req.body,
+    });
 
     const cleanAccount = String(accountInfo || '').trim();
     const mappedMethod = rawPayoutMethod || (method === 'bank' ? 'bank_transfer' : (method || 'vodafone_cash'));
@@ -1728,28 +1734,34 @@ router.post('/withdrawals', protect, authorize('teacher'), async (req, res) => {
       payoutMethod: mappedMethod,
       payoutDetails: resolvedDetails,
       notes,
+      idempotencyKey,
     });
+    const idempotentReplay = Boolean(transaction?.$locals?.idempotentReplay);
 
-    notifyAdmins({
-      type: 'system',
-      title: { ar: 'طلب سحب أرباح جديد', en: 'New withdrawal request' },
-      message: {
-        ar: `طلب معلم سحب ${transaction.amount} ${transaction.currency} ويحتاج مراجعة الإدارة.`,
-        en: `A tutor requested a withdrawal of ${transaction.amount} ${transaction.currency} and it needs admin review.`,
-      },
-      data: {
-        actionUrl: '/admin?tab=withdrawals',
-        metadata: { withdrawalId: String(transaction._id), amount: transaction.amount },
-      },
-      priority: 'high',
-    }).catch((error) => {
-      console.warn('Admin withdrawal notification failed:', error.message);
-    });
+    if (!idempotentReplay) {
+      notifyAdmins({
+        type: 'system',
+        title: { ar: 'طلب سحب أرباح جديد', en: 'New withdrawal request' },
+        message: {
+          ar: `طلب معلم سحب ${transaction.amount} ${transaction.currency} ويحتاج مراجعة الإدارة.`,
+          en: `A tutor requested a withdrawal of ${transaction.amount} ${transaction.currency} and it needs admin review.`,
+        },
+        data: {
+          actionUrl: '/admin?tab=withdrawals',
+          metadata: { withdrawalId: String(transaction._id), amount: transaction.amount },
+        },
+        priority: 'high',
+      }).catch((error) => {
+        console.warn('Admin withdrawal notification failed:', error.message);
+      });
+    }
 
     res.status(201).json({
       success: true,
+      idempotentReplay,
       withdrawal: serializeLegacyWithdrawal(transaction),
       transaction,
+      ...(idempotencyKey ? { idempotencyKey } : {}),
     });
   } catch (error) {
     const status = error?.status || 400;

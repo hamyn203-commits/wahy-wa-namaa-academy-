@@ -21,14 +21,22 @@
  *      Refund audit rollback is already covered by
  *      tests/paymentRefundSeatOwnership.rs0.cjs (scenario 3).
  *   4. Concurrent payout requests (cross-process workers + real HTTP routes),
- *      partial unique index, balance invariants and concurrent admin
- *      complete/reject processing of the same payout.
+ *      partial unique index, balance invariants, concurrent admin
+ *      complete/reject processing of the same payout, and client idempotency
+ *      keys (`Idempotency-Key` header / `idempotencyKey` body) on both payout
+ *      request endpoints: concurrent same-key replay, retry after
+ *      completion/rejection, different-key balance/one-open guards, and the
+ *      additive teacher-scoped partial unique index.
  *   5. Paymob webhook replay (same event id + same payment reference) through
  *      the real /api/payments/paymob/webhook route with a disposable HMAC
  *      secret: one financial effect, including replay of a full refund event.
+ *      A distinct succeeded event id for an already-settled reference is a
+ *      recorded no-op (`processed:false`, `noop:true`) and never revives a
+ *      refunded enrollment.
  *   6. Booking race for the same teacher slot: real POST /api/sessions/regular
  *      from two students plus a direct concurrent insert proof of the unique
- *      partial index.
+ *      partial index. Every route loser must get the same 409
+ *      `SLOT_ALREADY_BOOKED` (never raw 400 `code:'11000'`).
  *
  * Safety: the target database name must match the run-scoped allow-list pattern
  * `wahy_us021_finance_(test|rs0)_<unique suffix >= 8 chars>`; generic/shared
@@ -268,8 +276,8 @@ async function seedTeacherEarning(teacherId, amount) {
   });
 }
 
-async function requestJson(baseUrl, method, urlPath, { token, body } = {}) {
-  const headers = {};
+async function requestJson(baseUrl, method, urlPath, { token, body, headers: extraHeaders = {} } = {}) {
+  const headers = { ...extraHeaders };
   if (token) headers.Authorization = `Bearer ${token}`;
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   const res = await fetch(`${baseUrl}${urlPath}`, {
@@ -958,7 +966,279 @@ async function scenarioConcurrentPayouts(baseUrl, admin, adminToken) {
       audits: audits.length,
     }));
   }
-  console.log('PASS scenario 4 — concurrent payout requests/processing never overdraw or duplicate a payout; DB unique index holds');
+
+  // 4d — client idempotency key: four independent Node processes send the
+  // same key. Only one payout row may exist and every process must receive
+  // that same payout id (the losers replay the committed winning row).
+  {
+    const { teacher } = await createTeacher('payout-idem-workers');
+    await seedTeacherEarning(teacher._id, 300);
+    const idempotencyKey = `rs0-worker-idem-${Date.now()}-${++counter}`;
+    const results = await Promise.all(
+      Array.from({ length: 4 }, () => runWorkerProcess('request-payout', {
+        teacherId: String(teacher._id),
+        amount: 300,
+        idempotencyKey,
+      }))
+    );
+    assert.equal(results.every((entry) => entry.ok), true, JSON.stringify(results));
+    const payoutIds = new Set(results.map((entry) => entry.payoutId));
+    assert.equal(payoutIds.size, 1, `same-key workers must return the same payout id: ${JSON.stringify(results)}`);
+    assert.equal(results.filter((entry) => entry.replayed === false).length, 1, JSON.stringify(results));
+    assert.equal(results.filter((entry) => entry.replayed === true).length, 3, JSON.stringify(results));
+
+    const [payouts, balances, teacherAfter] = await Promise.all([
+      TeacherLedger.find({ teacher: teacher._id, type: 'payout' }).lean(),
+      calculateTeacherBalance(teacher._id),
+      Teacher.findById(teacher._id).select('+ledgerLockVersion').lean(),
+    ]);
+    assert.equal(payouts.length, 1, 'concurrent same-key workers may create only one payout row');
+    assert.equal(String(payouts[0]._id), [...payoutIds][0]);
+    assert.equal(payouts[0].payoutIdempotencyKey, idempotencyKey);
+    assert.equal(payouts[0].amount, 300);
+    assert.equal(payouts[0].status, 'pending');
+    assert.deepEqual(egpBalance(balances), { available: 0, pending: 300, withdrawn: 0, totalEarned: 300 });
+    assert.equal(Number(teacherAfter.ledgerLockVersion), 1, 'replayed/losing same-key transactions must not leave ledger lock bumps');
+
+    // The same client key used by a different teacher is allowed because the
+    // partial unique index is scoped to (teacher, payoutIdempotencyKey).
+    const { teacher: otherTeacher } = await createTeacher('payout-idem-other-teacher');
+    await seedTeacherEarning(otherTeacher._id, 150);
+    const otherPayout = await requestTeacherPayout({
+      teacherId: otherTeacher._id,
+      amount: 150,
+      currency: 'EGP',
+      payoutMethod: 'instapay',
+      payoutDetails: { ipaAddress: 'other-teacher@example.test' },
+      notes: 'US-028 same key different teacher',
+      idempotencyKey,
+    });
+    assert.equal(otherPayout.payoutIdempotencyKey, idempotencyKey);
+    assert.notEqual(String(otherPayout._id), [...payoutIds][0]);
+    assert.equal(await TeacherLedger.countDocuments({ teacher: otherTeacher._id, type: 'payout' }), 1);
+    console.log('scenario 4d cross-process same-key payout idempotency:', JSON.stringify({
+      key: idempotencyKey,
+      payoutIds: [...payoutIds],
+      replays: results.map((entry) => entry.replayed),
+      otherTeacherSameKeyAllowed: true,
+    }));
+  }
+
+  // 4e — both real HTTP payout surfaces accept `Idempotency-Key` header or
+  // `idempotencyKey` body. Concurrent same-key requests return the same id;
+  // retries after completion/rejection replay the original payout; different
+  // keys still obey balance and single-open-payout rules.
+  {
+    const { teacher, token } = await createTeacher('payout-idem-http');
+    await seedTeacherEarning(teacher._id, 500);
+    const key = `rs0-http-idem-${Date.now()}-${++counter}`;
+    const payoutBody = {
+      amount: 200,
+      currency: 'EGP',
+      payoutMethod: 'instapay',
+      payoutDetails: { ipaAddress: 'http-idem@example.test' },
+      notes: 'US-028 rs0 http payout idempotency',
+    };
+    const concurrent = await Promise.all([
+      requestJson(baseUrl, 'POST', '/api/finance/teacher/request-payout', {
+        token,
+        headers: { 'Idempotency-Key': key },
+        body: payoutBody,
+      }),
+      requestJson(baseUrl, 'POST', '/api/finance/teacher/request-payout', {
+        token,
+        headers: { 'Idempotency-Key': key },
+        body: { ...payoutBody, idempotencyKey: key },
+      }),
+      requestJson(baseUrl, 'POST', '/api/teachers/dashboard/withdrawals', {
+        token,
+        headers: { 'Idempotency-Key': key },
+        body: { ...payoutBody, accountInfo: 'http-idem@example.test' },
+      }),
+      requestJson(baseUrl, 'POST', '/api/teachers/dashboard/withdrawals', {
+        token,
+        headers: { 'Idempotency-Key': key },
+        body: {
+          amount: 200,
+          currency: 'EGP',
+          method: 'instapay',
+          accountInfo: 'http-idem@example.test',
+          idempotencyKey: key,
+        },
+      }),
+    ]);
+    assert.equal(concurrent.every((entry) => entry.status === 201), true, JSON.stringify(concurrent));
+    const ids = new Set(concurrent.map((entry) => String(entry.body?.transaction?._id || '')));
+    assert.equal(ids.size, 1, `same-key HTTP requests must return the same payout id: ${JSON.stringify(concurrent)}`);
+    const payoutId = [...ids][0];
+    assert.ok(payoutId && payoutId !== 'undefined');
+    assert.equal(concurrent.filter((entry) => entry.body.idempotentReplay === false).length, 1, JSON.stringify(concurrent.map((entry) => entry.body.idempotentReplay)));
+    assert.equal(concurrent.filter((entry) => entry.body.idempotentReplay === true).length, 3, JSON.stringify(concurrent.map((entry) => entry.body.idempotentReplay)));
+    assert.equal(concurrent.every((entry) => entry.body.idempotencyKey === key), true);
+
+    let [payouts, balances] = await Promise.all([
+      TeacherLedger.find({ teacher: teacher._id, type: 'payout' }).lean(),
+      calculateTeacherBalance(teacher._id),
+    ]);
+    assert.equal(payouts.length, 1);
+    assert.equal(String(payouts[0]._id), payoutId);
+    assert.equal(payouts[0].payoutIdempotencyKey, key);
+    assert.equal(payouts[0].status, 'pending');
+    assert.equal(payouts[0].amount, 200);
+    assert.deepEqual(egpBalance(balances), { available: 300, pending: 200, withdrawn: 0, totalEarned: 500 });
+
+    // Invalid/mismatched keys fail closed before touching the ledger.
+    const invalidKeyRes = await requestJson(baseUrl, 'POST', '/api/finance/teacher/request-payout', {
+      token,
+      headers: { 'Idempotency-Key': 'bad key!' },
+      body: payoutBody,
+    });
+    assert.equal(invalidKeyRes.status, 400, JSON.stringify(invalidKeyRes.body));
+    assert.equal(invalidKeyRes.body.code, 'INVALID_IDEMPOTENCY_KEY');
+    assert.equal(String(invalidKeyRes.body.error || '').includes('bad key!'), false);
+    const mismatchRes = await requestJson(baseUrl, 'POST', '/api/teachers/dashboard/withdrawals', {
+      token,
+      headers: { 'Idempotency-Key': `${key}-other` },
+      body: { ...payoutBody, idempotencyKey: key },
+    });
+    assert.equal(mismatchRes.status, 400, JSON.stringify(mismatchRes.body));
+    assert.equal(mismatchRes.body.code, 'IDEMPOTENCY_KEY_MISMATCH');
+    assert.equal(await TeacherLedger.countDocuments({ teacher: teacher._id, type: 'payout' }), 1);
+
+    // Complete the first payout, then retry the same key on both surfaces.
+    const completion = await requestJson(baseUrl, 'PUT', `/api/finance/admin/payouts/${payoutId}/process`, {
+      token: adminToken,
+      body: {
+        action: 'approve',
+        referenceNumber: `US028-PAYOUT-${Date.now()}`,
+        notes: 'US-028 rs0 payout completion',
+      },
+    });
+    assert.equal(completion.status, 200, JSON.stringify(completion.body));
+    assert.equal(completion.body.payout.status, 'completed');
+
+    const financeRetry = await requestJson(baseUrl, 'POST', '/api/finance/teacher/request-payout', {
+      token,
+      headers: { 'Idempotency-Key': key },
+      body: payoutBody,
+    });
+    assert.equal(financeRetry.status, 201, JSON.stringify(financeRetry.body));
+    assert.equal(String(financeRetry.body.transaction._id), payoutId);
+    assert.equal(financeRetry.body.transaction.status, 'completed');
+    assert.equal(financeRetry.body.idempotentReplay, true);
+    const dashboardRetry = await requestJson(baseUrl, 'POST', '/api/teachers/dashboard/withdrawals', {
+      token,
+      headers: { 'Idempotency-Key': key },
+      body: { ...payoutBody, accountInfo: 'http-idem@example.test' },
+    });
+    assert.equal(dashboardRetry.status, 201, JSON.stringify(dashboardRetry.body));
+    assert.equal(String(dashboardRetry.body.withdrawal._id), payoutId);
+    assert.equal(dashboardRetry.body.idempotentReplay, true);
+    assert.equal(dashboardRetry.body.withdrawal.payoutIdempotencyKey, key);
+    assert.equal(await TeacherLedger.countDocuments({ teacher: teacher._id, type: 'payout' }), 1);
+
+    // Direct DB guard: even a completed payout with the same teacher+key is
+    // protected by the additive partial unique index (status is not pending).
+    let directKeyDuplicate = null;
+    try {
+      await TeacherLedger.create({
+        teacher: teacher._id,
+        type: 'payout',
+        amount: 150,
+        currency: 'EGP',
+        status: 'rejected',
+        payoutMethod: 'instapay',
+        payoutDetails: { ipaAddress: 'dup-key@example.test' },
+        payoutIdempotencyKey: key,
+      });
+    } catch (error) {
+      directKeyDuplicate = error;
+    }
+    assert.ok(directKeyDuplicate, 'same teacher+key must be rejected even after the prior payout completed');
+    assert.equal(directKeyDuplicate.code, 11000);
+    assert.ok(directKeyDuplicate.keyPattern?.payoutIdempotencyKey, JSON.stringify(directKeyDuplicate.keyPattern || {}));
+
+    // Different key: balance and single-open-payout guards still apply.
+    const overdraw = await requestJson(baseUrl, 'POST', '/api/finance/teacher/request-payout', {
+      token,
+      headers: { 'Idempotency-Key': `${key}-overdraw` },
+      body: { ...payoutBody, amount: 301 },
+    });
+    assert.equal(overdraw.status, 400, JSON.stringify(overdraw.body));
+    assert.equal(overdraw.body.code, 'INSUFFICIENT_TEACHER_BALANCE');
+    assert.equal(await TeacherLedger.countDocuments({ teacher: teacher._id, type: 'payout' }), 1);
+
+    const secondKey = `${key}-second`;
+    const secondRes = await requestJson(baseUrl, 'POST', '/api/teachers/dashboard/withdrawals', {
+      token,
+      headers: { 'Idempotency-Key': secondKey },
+      body: { amount: 250, currency: 'EGP', method: 'instapay', accountInfo: 'http-idem@example.test' },
+    });
+    assert.equal(secondRes.status, 201, JSON.stringify(secondRes.body));
+    const secondPayoutId = String(secondRes.body.transaction._id);
+    assert.notEqual(secondPayoutId, payoutId);
+    assert.equal(secondRes.body.transaction.status, 'pending');
+    assert.equal(secondRes.body.transaction.amount, 250);
+    assert.equal(secondRes.body.idempotentReplay, false);
+
+    const thirdWhileOpen = await requestJson(baseUrl, 'POST', '/api/finance/teacher/request-payout', {
+      token,
+      headers: { 'Idempotency-Key': `${key}-third` },
+      body: { ...payoutBody, amount: 100 },
+    });
+    assert.equal(thirdWhileOpen.status, 409, JSON.stringify(thirdWhileOpen.body));
+    assert.equal(thirdWhileOpen.body.code, 'PAYOUT_ALREADY_PENDING');
+    assert.equal(await TeacherLedger.countDocuments({ teacher: teacher._id, type: 'payout' }), 2);
+
+    // Reject the second payout; retry with its key replays the rejected row
+    // instead of creating a new payout (and without balance re-check).
+    const rejection = await requestJson(baseUrl, 'PUT', `/api/finance/admin/payouts/${secondPayoutId}/process`, {
+      token: adminToken,
+      body: { action: 'reject', notes: 'US-028 rs0 reject for idempotent replay' },
+    });
+    assert.equal(rejection.status, 200, JSON.stringify(rejection.body));
+    assert.equal(rejection.body.payout.status, 'rejected');
+
+    const rejectedRetry = await requestJson(baseUrl, 'POST', '/api/finance/teacher/request-payout', {
+      token,
+      headers: { 'Idempotency-Key': secondKey },
+      body: { ...payoutBody, amount: 250 },
+    });
+    assert.equal(rejectedRetry.status, 201, JSON.stringify(rejectedRetry.body));
+    assert.equal(String(rejectedRetry.body.transaction._id), secondPayoutId);
+    assert.equal(rejectedRetry.body.transaction.status, 'rejected');
+    assert.equal(rejectedRetry.body.idempotentReplay, true);
+
+    [payouts, balances] = await Promise.all([
+      TeacherLedger.find({ teacher: teacher._id, type: 'payout' }).lean(),
+      calculateTeacherBalance(teacher._id),
+    ]);
+    assert.equal(payouts.length, 2, 'same-key retries must never add payout rows');
+    assert.deepEqual(egpBalance(balances), { available: 300, pending: 0, withdrawn: 200, totalEarned: 500 });
+
+    const ledgerIndexes = await TeacherLedger.collection.indexes();
+    const payoutKeyIndex = ledgerIndexes.find((index) => index.name === 'teacher_payout_idempotency_unique');
+    assert.ok(payoutKeyIndex, 'TeacherLedger.init() must create the payout idempotency index');
+    assert.equal(payoutKeyIndex.unique, true);
+    assert.deepEqual(payoutKeyIndex.key, { teacher: 1, payoutIdempotencyKey: 1 });
+    assert.equal(payoutKeyIndex.partialFilterExpression?.type, 'payout');
+    assert.equal(payoutKeyIndex.partialFilterExpression?.payoutIdempotencyKey?.$type, 'string');
+
+    console.log('scenario 4e http payout idempotency:', JSON.stringify({
+      concurrentStatuses: concurrent.map((entry) => entry.status),
+      payoutId,
+      replays: concurrent.map((entry) => entry.body.idempotentReplay),
+      invalidKey: { status: invalidKeyRes.status, code: invalidKeyRes.body.code },
+      mismatch: { status: mismatchRes.status, code: mismatchRes.body.code },
+      replayAfterCompleted: { status: financeRetry.status, sameId: true },
+      replayAfterRejected: { status: rejectedRetry.status, sameId: true },
+      differentKeyOverdraw: { status: overdraw.status, code: overdraw.body.code },
+      differentKeyWhileOpen: { status: thirdWhileOpen.status, code: thirdWhileOpen.body.code },
+      finalPayoutIds: payouts.map((entry) => `${entry._id}:${entry.status}`),
+      finalBalances: egpBalance(balances),
+    }));
+  }
+  console.log('PASS scenario 4 — concurrent payout requests/processing never overdraw or duplicate a payout; DB unique indexes and payout idempotency keys hold');
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1033,6 +1313,8 @@ async function scenarioWebhookReplay(baseUrl) {
   const duplicates = concurrent.filter((entry) => entry.body.duplicate === true);
   assert.equal(processed.length, 1, `exactly one concurrent webhook delivery may process: ${JSON.stringify(concurrent)}`);
   assert.equal(duplicates.length, 3, JSON.stringify(concurrent));
+  assert.equal(processed[0].body.noop, false);
+  assert.equal(concurrent.every((entry) => entry.body.noop === false), true);
 
   const [paymentAfter, eventsAfter, enrollmentsAfter, progressesAfter, courseAfter] = await Promise.all([
     Payment.findById(payment._id).lean(),
@@ -1057,9 +1339,12 @@ async function scenarioWebhookReplay(baseUrl) {
   assert.equal(sequentialReplay.status, 200);
   assert.equal(sequentialReplay.body.processed, false);
   assert.equal(sequentialReplay.body.duplicate, true);
+  assert.equal(sequentialReplay.body.noop, false);
 
   // Different provider event id but the same payment reference: the settled
-  // payment is not re-charged / re-enrolled / re-counted.
+  // payment is not re-charged / re-enrolled / re-counted AND the webhook must
+  // not claim `processed:true` because no state changed.
+  const settledAtBeforeSecondEvent = new Date(paymentAfter.settledAt).getTime();
   const secondTxId = `${transactionId}-b`;
   const secondEventObj = buildPaymobTransaction({
     payment,
@@ -1069,18 +1354,29 @@ async function scenarioWebhookReplay(baseUrl) {
   });
   const secondEvent = await postPaymobWebhook(baseUrl, secondEventObj);
   assert.equal(secondEvent.status, 200, JSON.stringify(secondEvent.body));
+  assert.equal(secondEvent.body.processed, false, `distinct no-op event must not report processed:true: ${JSON.stringify(secondEvent.body)}`);
+  assert.equal(secondEvent.body.duplicate, false);
+  assert.equal(secondEvent.body.noop, true);
+  assert.equal(secondEvent.body.reason, 'ALREADY_SETTLED');
   const [paymentAfterSecond, enrollmentsAfterSecond, progressesAfterSecond, courseAfterSecond, eventsAfterSecond] = await Promise.all([
     Payment.findById(payment._id).lean(),
     Enrollment.countDocuments({ student: student._id, course: course._id }),
     Progress.countDocuments({ student: student._id, course: course._id }),
     Course.findById(course._id).lean(),
-    PaymentWebhookEvent.countDocuments({ provider: 'paymob' }),
+    PaymentWebhookEvent.find({ provider: 'paymob' }).lean(),
   ]);
   assert.equal(paymentAfterSecond.providerTransactionId, transactionId, 'already-settled payment must keep its first provider transaction id');
+  assert.equal(new Date(paymentAfterSecond.settledAt).getTime(), settledAtBeforeSecondEvent, 'settledAt must not change on a no-op replay');
+  assert.equal(Number(paymentAfterSecond.refundedAmountMinor || 0), 0);
   assert.equal(enrollmentsAfterSecond, 1);
   assert.equal(progressesAfterSecond, 1);
   assert.equal(courseAfterSecond.stats.enrolled, 1);
-  assert.equal(eventsAfterSecond, 2);
+  assert.equal(eventsAfterSecond.length, 2);
+  const secondEventRecord = eventsAfterSecond.find((entry) => entry.eventId === secondTxId);
+  assert.ok(secondEventRecord, 'the distinct no-op event must still be recorded for audit/idempotency');
+  assert.equal(secondEventRecord.status, 'ignored');
+  assert.equal(secondEventRecord.failureCode, 'ALREADY_SETTLED');
+  assert.equal(String(secondEventRecord.payment), String(payment._id));
 
   // Full refund event replay: first delivery reverses enrollment/stats once,
   // same-event replays are duplicates, and a second distinct refund event id
@@ -1100,6 +1396,7 @@ async function scenarioWebhookReplay(baseUrl) {
   assert.equal(refundDeliveries.every((entry) => entry.status === 200), true, JSON.stringify(refundDeliveries));
   assert.equal(refundDeliveries.filter((entry) => entry.body.processed === true).length, 1);
   assert.equal(refundDeliveries.filter((entry) => entry.body.duplicate === true).length, 2);
+  assert.equal(refundDeliveries.filter((entry) => entry.body.processed === true)[0].body.noop, false);
 
   const [refundedPayment, refundedEnrollment, courseAfterRefund, refundEvents] = await Promise.all([
     Payment.findById(payment._id).lean(),
@@ -1124,6 +1421,10 @@ async function scenarioWebhookReplay(baseUrl) {
   });
   const secondRefund = await postPaymobWebhook(baseUrl, secondRefundObj);
   assert.equal(secondRefund.status, 200, JSON.stringify(secondRefund.body));
+  assert.equal(secondRefund.body.processed, false, JSON.stringify(secondRefund.body));
+  assert.equal(secondRefund.body.duplicate, false);
+  assert.equal(secondRefund.body.noop, true);
+  assert.equal(secondRefund.body.reason, 'ALREADY_REFUNDED');
   const [paymentAfterSecondRefund, enrollmentAfterSecondRefund, courseAfterSecondRefund] = await Promise.all([
     Payment.findById(payment._id).lean(),
     Enrollment.findOne({ student: student._id, course: course._id }).lean(),
@@ -1134,18 +1435,64 @@ async function scenarioWebhookReplay(baseUrl) {
   assert.equal(enrollmentAfterSecondRefund.status, 'cancelled');
   assert.equal(courseAfterSecondRefund.stats.enrolled, 0, 'a second refund event must not decrement enrolled stats below zero');
   assert.equal(await Progress.countDocuments({ student: student._id, course: course._id }), 1);
+  const secondRefundEventRecord = await PaymentWebhookEvent.findOne({
+    provider: 'paymob',
+    eventId: `${transactionId}-r2:refunded`,
+  }).lean();
+  assert.ok(secondRefundEventRecord);
+  assert.equal(secondRefundEventRecord.status, 'ignored');
+  assert.equal(secondRefundEventRecord.failureCode, 'ALREADY_REFUNDED');
+  assert.equal(await PaymentWebhookEvent.countDocuments({ provider: 'paymob' }), 4);
+
+  // A late distinct succeeded event arriving after the full refund must be a
+  // recorded no-op too: refund precedence is never undone by out-of-order
+  // success delivery and enrollment is never resurrected.
+  const lateSucceededObj = buildPaymobTransaction({
+    payment,
+    transactionId: `${transactionId}-late-success`,
+    orderId,
+    amountMinor,
+  });
+  const lateSucceeded = await postPaymobWebhook(baseUrl, lateSucceededObj);
+  assert.equal(lateSucceeded.status, 200, JSON.stringify(lateSucceeded.body));
+  assert.equal(lateSucceeded.body.processed, false, JSON.stringify(lateSucceeded.body));
+  assert.equal(lateSucceeded.body.duplicate, false);
+  assert.equal(lateSucceeded.body.noop, true);
+  assert.equal(lateSucceeded.body.reason, 'ALREADY_REFUNDED');
+  const [paymentAfterLateSucceeded, enrollmentAfterLateSucceeded, courseAfterLateSucceeded] = await Promise.all([
+    Payment.findById(payment._id).lean(),
+    Enrollment.findOne({ student: student._id, course: course._id }).lean(),
+    Course.findById(course._id).lean(),
+  ]);
+  assert.equal(paymentAfterLateSucceeded.status, 'refunded');
+  assert.equal(paymentAfterLateSucceeded.providerTransactionId, transactionId, 'late success must not overwrite the settled transaction id');
+  assert.equal(paymentAfterLateSucceeded.refundedAmountMinor, amountMinor);
+  assert.equal(enrollmentAfterLateSucceeded.status, 'cancelled', 'late success must not revive refunded enrollment');
+  assert.equal(enrollmentAfterLateSucceeded.payment.status, 'refunded');
+  assert.equal(courseAfterLateSucceeded.stats.enrolled, 0, 'late success must not increment course stats');
+  assert.equal(await Progress.countDocuments({ student: student._id, course: course._id }), 1);
+  const lateSucceededRecord = await PaymentWebhookEvent.findOne({
+    provider: 'paymob',
+    eventId: `${transactionId}-late-success`,
+  }).lean();
+  assert.ok(lateSucceededRecord);
+  assert.equal(lateSucceededRecord.status, 'ignored');
+  assert.equal(lateSucceededRecord.failureCode, 'ALREADY_REFUNDED');
+  assert.equal(await PaymentWebhookEvent.countDocuments({ provider: 'paymob' }), 5);
 
   console.log('scenario 5 webhook replay summary:', JSON.stringify({
-    concurrentSettlement: concurrent.map((entry) => ({ processed: entry.body.processed, duplicate: entry.body.duplicate })),
+    concurrentSettlement: concurrent.map((entry) => ({ processed: entry.body.processed, duplicate: entry.body.duplicate, noop: entry.body.noop })),
     sequentialReplay: sequentialReplay.body,
     differentEventId: secondEvent.body,
-    refundConcurrent: refundDeliveries.map((entry) => ({ processed: entry.body.processed, duplicate: entry.body.duplicate })),
+    refundConcurrent: refundDeliveries.map((entry) => ({ processed: entry.body.processed, duplicate: entry.body.duplicate, noop: entry.body.noop })),
+    secondDistinctRefund: secondRefund.body,
+    lateSuccessAfterRefund: lateSucceeded.body,
     finalPaymentStatus: paymentAfterSecondRefund.status,
     finalEnrollmentStatus: enrollmentAfterSecondRefund.status,
     finalEnrolledStat: courseAfterSecondRefund.stats.enrolled,
     events: await PaymentWebhookEvent.countDocuments({ provider: 'paymob' }),
   }));
-  console.log('PASS scenario 5 — real Paymob webhook replay settles/enrolls once and reverses once, including different event ids for the same payment reference');
+  console.log('PASS scenario 5 — real Paymob webhook replay settles/enrolls once and reverses once; distinct already-settled/already-refunded event ids are recorded no-ops (processed:false) and late success never revives refunded access');
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1202,7 +1549,10 @@ async function scenarioBookingRace(baseUrl, teacher) {
     const losers = [resA, resB].filter((entry) => entry.status !== 201);
     assert.equal(winners.length, 1, `exactly one student may book the slot: ${JSON.stringify([resA, resB])}`);
     assert.equal(losers.length, 1);
-    assert.ok([400, 409].includes(losers[0].status), JSON.stringify(losers[0]));
+    assert.equal(losers[0].status, 409, `every concurrent route loser must get HTTP 409: ${JSON.stringify(losers[0])}`);
+    assert.equal(losers[0].body.code, 'SLOT_ALREADY_BOOKED', `every concurrent route loser must get the stable public code: ${JSON.stringify(losers[0])}`);
+    assert.equal(losers[0].body.code === '11000' || losers[0].body.code === 11000, false);
+    assert.equal(/11000|E11000|duplicate key/i.test(JSON.stringify(losers[0].body)), false, `no raw duplicate-key DB detail may leak: ${JSON.stringify(losers[0])}`);
 
     const [sessions, studentASessions, studentBSessions] = await Promise.all([
       Session.find({ teacher: teacher._id, scheduledAt: slot, status: { $in: ['pending', 'accepted'] } }).lean(),
@@ -1281,8 +1631,14 @@ async function runWorker() {
           payoutMethod: 'instapay',
           payoutDetails: { ipaAddress: 'worker-payout@example.test' },
           notes: 'US-021 rs0 cross-process payout request race',
+          ...(workerArgs.idempotencyKey ? { idempotencyKey: workerArgs.idempotencyKey } : {}),
         });
-        result = { ok: true, payoutId: String(payout._id), amount: payout.amount };
+        result = {
+          ok: true,
+          payoutId: String(payout._id),
+          amount: payout.amount,
+          replayed: Boolean(payout?.$locals?.idempotentReplay),
+        };
       } catch (error) {
         result = {
           ok: false,
