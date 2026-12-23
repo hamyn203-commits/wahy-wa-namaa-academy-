@@ -112,7 +112,7 @@ function withLaunchEnv(overrides, fn) {
 test('US-020: public mode cannot drop mandatory launch features via LAUNCH_REQUIRED_FEATURES', () => {
   withLaunchEnv({ LAUNCH_MODE: 'public', LAUNCH_REQUIRED_FEATURES: 'email' }, () => {
     const required = getRequiredFeatures('public');
-    assert.deepEqual(required.slice().sort(), ['email', 'livekit', 'manual-payment', 'whatsapp']);
+    assert.deepEqual(required.slice().sort(), ['email', 'livekit', 'manual-payment']);
     assert.deepEqual(required, DEFAULT_PUBLIC_FEATURES);
   });
 
@@ -128,7 +128,7 @@ test('US-020: public mode cannot drop mandatory launch features via LAUNCH_REQUI
 test('US-020: public mode unions explicit feature extras with the mandatory defaults', () => {
   withLaunchEnv({
     LAUNCH_MODE: 'public',
-    LAUNCH_REQUIRED_FEATURES: ' EMAIL , whatsapp , custom-check, Email ',
+    LAUNCH_REQUIRED_FEATURES: ' EMAIL , whatsapp , custom-check, paymob, Email ',
   }, () => {
     const required = getRequiredFeatures('public');
     assert.equal(new Set(required).size, required.length, 'required features must be de-duplicated');
@@ -137,8 +137,26 @@ test('US-020: public mode unions explicit feature extras with the mandatory defa
       'email',
       'livekit',
       'manual-payment',
-      'whatsapp',
+      'paymob',
     ]);
+    assert.equal(required.includes('whatsapp'), false, 'WhatsApp is optional in public mode');
+  });
+});
+
+test('WhatsApp is optional for public launch even when explicitly listed or unconfigured', () => {
+  withLaunchEnv({
+    LAUNCH_MODE: 'public',
+    LAUNCH_REQUIRED_FEATURES: 'whatsapp',
+  }, () => {
+    const required = getRequiredFeatures('public');
+    assert.deepEqual(required.slice().sort(), ['email', 'livekit', 'manual-payment']);
+    const result = getLaunchReadiness({ databaseConnected: false });
+    assert.equal(result.features.whatsapp.configured, false);
+    assert.equal(
+      result.blockers.some((blocker) => blocker.feature === 'whatsapp'),
+      false,
+      'unconfigured WhatsApp must not block the public launch gate'
+    );
   });
 });
 
@@ -159,7 +177,7 @@ test('US-020: partial public feature list still returns ready:false with every m
       .filter((blocker) => blocker.code === 'FEATURE_NOT_CONFIGURED')
       .map((blocker) => blocker.feature)
       .sort();
-    assert.deepEqual(missingFeatures, ['email', 'livekit', 'manual-payment', 'whatsapp']);
+    assert.deepEqual(missingFeatures, ['email', 'livekit', 'manual-payment']);
     assert.ok(
       result.blockers.some((blocker) => blocker.code === 'DATABASE_NOT_CONNECTED'),
       'unrelated readiness blockers must still be reported'
@@ -183,7 +201,7 @@ test('US-020: closed-beta may still narrow required features explicitly', () => 
     assert.equal(result.mode, 'closed-beta');
     assert.deepEqual(result.requiredFeatures, ['email']);
     assert.equal(
-      result.blockers.some((blocker) => ['manual-payment', 'livekit', 'whatsapp'].includes(blocker.feature)),
+      result.blockers.some((blocker) => ['manual-payment', 'livekit'].includes(blocker.feature)),
       false,
       'closed-beta must keep its documented narrowing behavior'
     );

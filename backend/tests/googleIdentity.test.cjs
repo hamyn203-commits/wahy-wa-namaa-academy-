@@ -31,7 +31,14 @@ test('Google verifier checks signature, audience, email verification and expirat
     await assert.rejects(verifyGoogleCredential(token({ email_verified: false }), 'academy-client'));
     await assert.rejects(verifyGoogleCredential(token({ exp: 1 }), 'academy-client'));
     const valid = token();
-    await assert.rejects(verifyGoogleCredential(valid.slice(0, -2) + 'aa', 'academy-client'));
+    // Tamper a character in the middle of the signature. Replacing the last
+    // two characters with a hard-coded value was flaky (~1/4096 chance the
+    // original signature already ended in that value).
+    const tamperIndex = valid.lastIndexOf('.') + 10;
+    const tampered = valid.slice(0, tamperIndex)
+      + (valid[tamperIndex] === 'A' ? 'B' : 'A')
+      + valid.slice(tamperIndex + 1);
+    await assert.rejects(verifyGoogleCredential(tampered, 'academy-client'));
   } finally {
     global.fetch = originalFetch;
   }
