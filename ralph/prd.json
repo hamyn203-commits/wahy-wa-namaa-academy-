@@ -286,8 +286,8 @@
       "id": "US-022",
       "title": "Upgrade runtime dependencies with critical advisories",
       "priority": 22,
-      "passes": false,
-      "notes": "",
+      "passes": true,
+      "notes": "Done round 5: root lock upgrades (cross-spawn 7.1.2, dompurify 3.5.1, minimatch 11.0.19, semver 6.3.2, es-toolkit 1.54.0 via recharts); backend mongoose 6.13→9.13.6 with mongodb 7.9.1 (fixes critical SRV advisory) + semver 7.8.6; migrated five Mongoose pre-hooks off next() callbacks and fixed test harness _hasOpened leak; added mongooseModelHooks regressions. Backend 610/610; root+backend audit full/prod = 0; all rs0 proofs pass after upgrade; build/lint 0. Residual: deprecation warnings new:true→returnDocument after; transient bad-port fetch flake seen once in wave10b helper (pre-existing, rerun passed).",
       "description": "As a security owner, close the backend critical advisories and root production high advisory.",
       "acceptanceCriteria": [
         "mongoose/mongodb/semver upgraded safely with lockfile",
@@ -299,8 +299,8 @@
       "id": "US-023",
       "title": "Complete i18n parity and fallback ordering",
       "priority": 23,
-      "passes": false,
-      "notes": "",
+      "passes": true,
+      "notes": "Done round 5: added 128 missing native keys in each of de,fr,tr,ur,id,ms,ku (existing translations untouched); all 9 locales now 4737 flattened keys, 0 missing/extra/empty/placeholder/shape mismatches. Unified active→en→ar fallback in fallback.js + index.jsx, lazy-load English for non-en, resolveFamilyPortalCopy now active→en→ar; added scripts/i18n-parity.test.mjs (10/10) and wired to CI. Residual low: ad-hoc landingI18n/messenger dictionaries remain outside the unified i18n surface.",
       "description": "As a non-Arabic user, I want complete translations and RTL fallback English before Arabic.",
       "acceptanceCriteria": [
         "128 missing keys added to seven locales",
@@ -313,7 +313,7 @@
       "title": "Diagnose cold-start E2E failure and complete real acceptance",
       "priority": 24,
       "passes": false,
-      "notes": "Cold start fixed; round-3 CI green run 50581487556; round-4 changes pending CI. Preview OTA published (branch preview, group c3e93a97-eecf-42fa-8e9b-053a91f4119f) and launched on Redmi Note 8 Android 11; tested Home, Sessions, Messages, Students, Wallet, Reviews, Mushaf, Circle queue (explicit no-session prompt), Notifications, Homework, Profile via deep links with no JS errors. MIUI blocks adb input injection, so buttons/join-window/error-retry UI interactions and real LiveKit audio/video remain unverified. Public launch NO-GO.",
+      "notes": "Round 4 preview OTA group c3e93a97 loaded on Redmi Note 8 Android 11; major teacher screens verified via deep links with no JS errors. MIUI blocked adb input taps, so interactive join-window/retry and real LiveKit audio/video are still unverified. Round 5 did not add new device evidence (adb unavailable/disconnected); public launch remains NO-GO until real LiveKit/external features are verified.",
       "description": "As release owner, I need stable full E2E plus real device/LiveKit verification before deploy.",
       "acceptanceCriteria": [
         "Root cause of pending register POST on first cold test identified and fixed or proven environmental",
@@ -370,8 +370,8 @@
         "Payout requests accept an idempotency key with unique/replay protection"
       ],
       "priority": 28,
-      "passes": false,
-      "notes": ""
+      "passes": true,
+      "notes": "Done round 5: regular same-slot booking always 409 SLOT_ALREADY_BOOKED (pre-check + E11000 mapping, non-overlap keeps TEACHER_SLOT_CONFLICT); Paymob already-settled/already-refunded events are no-ops processed:false/noop:true recorded ignored with reasons and cannot revive enrollment; payout requests accept validated Idempotency-Key header or body with partial unique (teacher,payoutIdempotencyKey) index and replay same payout across pending/completed/rejected, both endpoints. Added 7 unit tests + rs0 scenarios 4d/4e/5 assertions/6; finance rs0 passes after Mongoose 9. Backend 610/610. Residual: mock finance mode is ephemeral; key optional for clients; no admin UI."
     },
     {
       "id": "US-029",
@@ -384,7 +384,7 @@
       ],
       "priority": 29,
       "passes": false,
-      "notes": ""
+      "notes": "Pending after the student app build that always sends roundId is actually distributed. Server still accepts omitted roundId for legacy clients for now; mismatch is rejected 409 ROUND_CHANGED."
     }
   ]
 }
