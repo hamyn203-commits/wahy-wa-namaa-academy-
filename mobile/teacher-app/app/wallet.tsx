@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   FlatList,
@@ -16,10 +16,16 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
+import { getRandomBytes } from 'expo-crypto';
 import { ArrowDownLeft, ArrowUpRight, Clock, Share2, Target, TrendingUp, Wallet, X } from 'lucide-react-native';
 import { useI18n } from '../src/i18n/I18nProvider';
 import { useTheme } from '../src/context/ThemeContext';
 import { api } from '../src/lib/api';
+import {
+  createPayoutIdempotencyKey,
+  createPayoutIntentTracker,
+  submitPayoutAttempt,
+} from '../src/lib/payoutIdempotency';
 import { secureStorage } from '../src/lib/secureStorage';
 import {
   getFinanceTransactionDisplay,
@@ -82,6 +88,14 @@ export default function TeacherWalletScreen() {
   const [bankAccountNumber, setBankAccountNumber] = useState('');
   const [paypalEmail, setPaypalEmail] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const payoutIntentRef = useRef(createPayoutIntentTracker({
+    generateKey: () => createPayoutIdempotencyKey((byteCount) => getRandomBytes(byteCount)),
+  }));
+
+  // Any edit to amount/currency/method/details starts a new payout intent.
+  useEffect(() => {
+    payoutIntentRef.current.invalidate();
+  }, [amount, currencyTab, payoutMethod, phone, ipaAddress, bankName, bankAccountNumber, paypalEmail]);
 
   // Hydrate persistent monthly goals + saved payout account details from SecureStore
   useEffect(() => {
@@ -193,16 +207,24 @@ export default function TeacherWalletScreen() {
 
     setSubmitting(true);
     try {
-      await api.post(
-        '/api/finance/teacher/request-payout',
+      const result = await submitPayoutAttempt(
+        payoutIntentRef.current,
         {
           amount: validation.amount,
           currency: currencyTab,
           payoutMethod,
           payoutDetails: validation.payoutDetails,
         },
-        { auth: true }
+        (path, body, options) => api.post(path, body, { auth: true, headers: options.headers })
       );
+      if (!result.ok) {
+        Alert.alert(
+          t.common.errorTitle,
+          result.error instanceof Error ? result.error.message : t.common.errorGeneric
+        );
+        return;
+      }
+      // Fresh 201 and `idempotentReplay: true` both settle here once; refresh server truth.
       // Persist preferred payout profile securely so teacher doesn't re-enter details every withdrawal
       void secureStorage.setSavedPayoutProfile({
         payoutMethod,
