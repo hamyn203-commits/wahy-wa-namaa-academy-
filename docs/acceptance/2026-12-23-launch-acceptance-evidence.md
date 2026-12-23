@@ -9,6 +9,9 @@ credentials, OTP codes, tokens, raw inbox addresses, or personal data.
   green; Vercel Production frontend + API deployments success).
 - Production readiness at capture: `/api/readiness` HTTP 200 `ready: true`,
   `databaseConnected: true`; `/api/launch-readiness` still HTTP 503 pending evidence flags.
+- Policy update (owner decision, 2026-12-23): WhatsApp is **optional** for public launch and
+  will not be configured with a provider key. Manual payment acceptance will be performed by
+  the owner directly. The public gate therefore requires email, manual-payment and livekit.
 - Local branch for code work: `codex/public-launch-acceptance` (PR #213).
 - Evidence artifacts under `reports/acceptance/` are untracked runtime output.
 
@@ -79,9 +82,12 @@ credentials, OTP codes, tokens, raw inbox addresses, or personal data.
   production enrollment has **not** been performed (no real funds moved; no admin access).
   `MANUAL_PAYMENT_E2E_VERIFIED` remains false. See runbook section 4 for the owner-run cycle.
 
-## WhatsApp — blocked on provider configuration
+## WhatsApp — optional by owner decision
 
-- Harness added (`scripts/acceptance/external/email-whatsapp-acceptance.mjs`); blocked run
+- Owner decision (2026-12-23): no WhatsApp provider key will be added; WhatsApp is removed
+  from public-launch requirements (including when explicitly listed in
+  `LAUNCH_REQUIRED_FEATURES` in public mode). Notifications still fail closed when unconfigured.
+- Harness remains available (`scripts/acceptance/external/email-whatsapp-acceptance.mjs`); blocked run
   recorded in `reports/acceptance/email-whatsapp/` because no Meta/Twilio credentials or
   opted-in test number exist locally and production reports `whatsapp` unconfigured.
 - No real message was sent. `WHATSAPP_E2E_VERIFIED` remains false. A free-form text send may
@@ -101,8 +107,8 @@ credentials, OTP codes, tokens, raw inbox addresses, or personal data.
    rejected (403).
 2. Provide/approve a real production or staging LiveKit cloud two-party join (incl. guardian
    observer if required); local loopback proof is not sufficient.
-3. Configure WhatsApp provider credentials + approved template path + opted-in test number;
-   send and confirm one real notification.
-4. Authorize and execute one small controlled manual transfer and admin approval on production,
-   recording exactly-one enrollment.
-5. Reconnect/unlock the Android device with UI automation input allowed for interactive QA.
+3. Authorize and execute one small controlled manual transfer and admin approval on production,
+   recording exactly-one enrollment (owner will run this acceptance directly).
+4. Reconnect/unlock the Android device with UI automation input allowed for interactive QA.
+
+WhatsApp is not a blocking action: the owner has declined to add a WhatsApp provider key.

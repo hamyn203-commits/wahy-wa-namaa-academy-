@@ -178,4 +178,4 @@
    - **البريد الإلكتروني (`Resend`)** ← ثم ضبط `EMAIL_DOMAIN_VERIFIED=true` و `EMAIL_E2E_VERIFIED=true`.
    - **الدفع اليدوي (`Manual Payment`)** ← ضبط حسابات الاستلام (InstaPay / المحفظة / البنك) وتنفيذ دورة دفع كاملة ← ثم ضبط `MANUAL_PAYMENT_E2E_VERIFIED=true`.
    - **القاعات الافتراضية (`LiveKit`)** ← ضبط مفاتيح LiveKit وتجربة غرفة صوت/فيديو حقيقية ← ثم ضبط `LIVEKIT_E2E_VERIFIED=true`.
-   - **إشعارات واتساب (`WhatsApp Cloud API / Twilio`)** ← ضبط التوكن وتجربة إشعار فعلي ← ثم ضبط `WHATSAPP_E2E_VERIFIED=true`.
+    - **إشعارات واتساب (`WhatsApp Cloud API / Twilio`)** ← اختيارية للإطلاق العام حسب قرار المالك في 2026-12-23؛ لا يلزم مفتاح واتساب لرفع علم الإطلاق، وتبقى الإشعارات فاشلة بأمان دون مزوّد.

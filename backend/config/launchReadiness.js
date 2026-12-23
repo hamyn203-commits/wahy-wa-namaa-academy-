@@ -3,7 +3,12 @@
 const { getConfigurationReadiness } = require('./readiness');
 const { getEmailProviderStatus } = require('./emailProvider');
 
-const DEFAULT_PUBLIC_FEATURES = ['email', 'manual-payment', 'livekit', 'whatsapp'];
+// Owner decision (2026-12-23): WhatsApp delivery is optional for public launch.
+// The proof remains reported in `features.whatsapp`, and notification delivery
+// still fails closed when no provider is configured, but the academy does not
+// require a WhatsApp provider key to launch publicly.
+const DEFAULT_PUBLIC_FEATURES = ['email', 'manual-payment', 'livekit'];
+const OPTIONAL_PUBLIC_FEATURES = ['whatsapp'];
 
 function hasValue(name) {
   return Boolean(String(process.env[name] || '').trim());
@@ -35,7 +40,10 @@ function getRequiredFeatures(mode) {
   // Public launch always requires the documented baseline. An explicit list may
   // only add requirements; it can never narrow the public gate.
   if (mode === 'public') {
-    return [...new Set([...DEFAULT_PUBLIC_FEATURES, ...explicit])];
+    // Explicit entries may add requirements, but optional channels such as
+    // WhatsApp are never promoted to launch blockers in public mode.
+    const requiredExtras = explicit.filter((feature) => !OPTIONAL_PUBLIC_FEATURES.includes(feature));
+    return [...new Set([...DEFAULT_PUBLIC_FEATURES, ...requiredExtras])];
   }
 
   if (explicit.length > 0) return [...new Set(explicit)];
@@ -153,6 +161,7 @@ function getLaunchReadiness({ databaseConnected = false } = {}) {
 
 module.exports = {
   DEFAULT_PUBLIC_FEATURES,
+  OPTIONAL_PUBLIC_FEATURES,
   getFeatureProofs,
   getLaunchReadiness,
   getRequiredFeatures,

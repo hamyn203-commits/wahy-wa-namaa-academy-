@@ -12,7 +12,9 @@ recorded and a human confirms receipt outside the application.
 - `email`: configured (`resend`), `domainVerified: true`, `e2eVerified: false`
 - `manual-payment`: configured, `e2eVerified: false`
 - `livekit`: configured, `e2eVerified: false`
-- `whatsapp`: not configured (`provider: null`)
+- `whatsapp`: not configured (`provider: null`) — **optional for public launch** by owner decision
+  (2026-12-23); it is reported for transparency but is not a launch blocker even if listed in
+  `LAUNCH_REQUIRED_FEATURES`.
 
 Production readiness is healthy: `/api/readiness` 200 with `ready: true`,
 `databaseConnected: true`, and `missingConfiguration: []`. Do not confuse the two gates.
@@ -76,8 +78,10 @@ deliveries if possible per T07.2 checklist.
 
 ## 2. WhatsApp (Meta Cloud API or Twilio)
 
-Current status: blocked — provider is not configured in production and no credentials or
-opted-in test number exist locally.
+Current status: **optional for public launch; no WhatsApp key will be added** (owner decision,
+2026-12-23). The channel remains visible in `features.whatsapp` and delivery still fails closed
+when unconfigured, but it does not block `/api/launch-readiness`. The harness below remains
+available if the owner later chooses to add a provider.
 
 Harness:
 
@@ -97,8 +101,8 @@ Meta Cloud API normally requires an approved template for business-initiated mes
 the 24-hour customer-service window. The owner must confirm the provider/template permits
 this controlled send or approve adding a template-capable path before expecting delivery.
 
-After a real receipt on the opted-in phone, record evidence and let the owner set
-`WHATSAPP_E2E_VERIFIED=true`.
+If a provider is added later and a real receipt is confirmed, record evidence and let the
+owner set `WHATSAPP_E2E_VERIFIED=true`. This is not required for the current public launch.
 
 ## 3. LiveKit
 
@@ -152,7 +156,8 @@ screenshots (no personal data), and crashes. No flags should be set from screen-
 
 ## 6. Close and verify
 
-After all four external features have recorded evidence and owner-confirmed receipts:
+After email, manual payment and LiveKit have recorded evidence and owner-confirmed receipts
+(WhatsApp is optional and not a gate):
 
 1. Set the flags in Vercel (API project) and redeploy production.
 2. `GET https://api.wahywanamaa.com/api/launch-readiness` must return 200 `ready: true` with

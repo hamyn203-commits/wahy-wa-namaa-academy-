@@ -36,7 +36,12 @@ Public mode requires:
 3. Email configured, sending domain verified and a real E2E delivery verified.
 4. Manual payment configured and a real transfer → private proof → admin approval → exactly-once enrollment flow verified.
 5. LiveKit configured and a real classroom E2E verified.
-6. WhatsApp configured and a real E2E notification verified.
+
+WhatsApp notifications are **optional** for public launch (owner decision, 2026-12-23).
+The proof remains visible in `/api/launch-readiness` under `features.whatsapp`, and
+notification delivery still fails closed without a provider, but no WhatsApp key is
+required for the gate. Listing `whatsapp` explicitly in `LAUNCH_REQUIRED_FEATURES` does
+not make it a public-mode blocker.
 
 ### Verification flags
 
@@ -44,12 +49,13 @@ Flags are operational evidence markers. They must be changed to `true` only afte
 
 ```env
 LAUNCH_MODE=public
-LAUNCH_REQUIRED_FEATURES=email,manual-payment,livekit,whatsapp
+LAUNCH_REQUIRED_FEATURES=email,manual-payment,livekit
 
 EMAIL_DOMAIN_VERIFIED=false
 EMAIL_E2E_VERIFIED=false
 MANUAL_PAYMENT_E2E_VERIFIED=false
 LIVEKIT_E2E_VERIFIED=false
+# Optional channel, not required for public launch:
 WHATSAPP_E2E_VERIFIED=false
 ```
 
@@ -118,7 +124,7 @@ Before a public GO decision:
 - [ ] Payment becomes succeeded only from the admin review endpoint.
 - [ ] Enrollment/fulfillment is created exactly once.
 - [ ] LiveKit teacher + student + guardian/observer flow verified.
-- [ ] WhatsApp reminder reaches a real opted-in test number.
+- [ ] (Optional) WhatsApp reminder reaches a real opted-in test number. WhatsApp is not a public-launch requirement under the 2026-12-23 owner decision.
 - [ ] Student registration/login/refresh/logout smoke test passes.
 - [ ] Teacher onboarding/OTP/application/admin review smoke test passes.
 - [ ] Guardian-child authorization and redaction smoke test passes.
@@ -134,7 +140,7 @@ At creation of T07:
 - Email transport is configured, but Resend is restricted to the account test address until a sending domain is verified.
 - Paymob integration code remains available for a future automated gateway, but it is no longer a default launch requirement.
 - Manual payment destinations and a real approval E2E proof are still required before public launch.
-- WhatsApp is not configured.
+- WhatsApp is not configured, but it is optional for public launch (owner decision, 2026-12-23) and is no longer a launch blocker.
 - LiveKit is not configured.
 - The academy still uses the Vercel hostname instead of a custom public domain.
 

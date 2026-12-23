@@ -75,7 +75,7 @@ test('launch readiness fails closed until external launch proofs exist', async (
   assert.equal(result.response.status, 503);
   assert.equal(result.body.ready, false);
   assert.equal(result.body.mode, 'public');
-  assert.deepEqual(result.body.requiredFeatures, ['email', 'manual-payment', 'livekit', 'whatsapp']);
+    assert.deepEqual(result.body.requiredFeatures, ['email', 'manual-payment', 'livekit']);
   assert.equal(Array.isArray(result.body.blockers), true);
   assert.equal(result.body.blockers.length > 0, true);
   assert.equal(JSON.stringify(result.body).includes('JWT_SECRET'), false);
