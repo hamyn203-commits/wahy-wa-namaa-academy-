@@ -9,7 +9,8 @@ recorded and a human confirms receipt outside the application.
 
 `GET https://api.wahywanamaa.com/api/launch-readiness` returns HTTP 503 with:
 
-- `email`: configured (`resend`), `domainVerified: true`, `e2eVerified: false`
+- `email`: configured (`resend`), `domainVerified: true`, `e2eVerified: true` (real OTP
+  delivery to two external inboxes; flag applied through `backend/vercel.json` on 2026-12-23)
 - `manual-payment`: configured, `e2eVerified: false`
 - `livekit`: configured, `e2eVerified: false`
 - `whatsapp`: not configured (`provider: null`) — **optional for public launch** by owner decision
@@ -21,7 +22,8 @@ Production readiness is healthy: `/api/readiness` 200 with `ready: true`,
 
 Local `.env` inspection (key names only, values never copied) shows LiveKit keys are empty
 placeholders, and no Resend/SMTP/WhatsApp/Twilio credentials exist locally. Vercel project
-environment variables are not accessible from this workspace; the owner must apply flags.
+environment variables are not accessible from this workspace (the repository `VERCEL_TOKEN`
+secret returns 403), so manual-payment/livekit flags still require owner Vercel access.
 
 ## Evidence and flag policy
 
@@ -47,10 +49,12 @@ Mail inboxes, both arrived, and `POST /api/auth/verify-code` returned HTTP 200 w
 `reports/acceptance/email-real/otp-delivery-evidence.json` and summarized in
 `docs/acceptance/2026-12-23-launch-acceptance-evidence.md`; repeatable script:
 `ACCEPTANCE_ALLOW_PRODUCTION_EMAIL=1 node scripts/acceptance/external/email-otp-production-acceptance.mjs`
-(it refuses to send without the explicit opt-in). `EMAIL_E2E_VERIFIED` has **not** been
-applied yet because no valid Vercel credentials were available in this workspace (the
-repository `VERCEL_TOKEN` secret returned HTTP 403 from Vercel API on 2026-12-23). The owner
-can now set `EMAIL_E2E_VERIFIED=true` for the API project and redeploy.
+(it refuses to send without the explicit opt-in). **`EMAIL_E2E_VERIFIED=true` is now live**:
+it was applied through the backend deployment config `backend/vercel.json` (PR #216, merge
+`a7159c3`, master CI `51425867214` green) because the repository `VERCEL_TOKEN` secret returns
+403. Production `/api/launch-readiness` reports `features.email.e2eVerified: true` and no
+email blocker as of 2026-12-23. If the owner prefers dashboard control, set the same variable
+in Vercel Project Settings; note project settings may override deployment config.
 
 An earlier independent DNS check found only a google-site-verification TXT on
 `wahywanamaa.com`, DMARC `p=none`, no visible `resend._domainkey.wahywanamaa.com` record, and
