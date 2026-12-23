@@ -1,0 +1,108 @@
+# Launch acceptance evidence — 2026-12-23
+
+This record captures real acceptance work for the public-launch closure goal. It contains no
+credentials, OTP codes, tokens, raw inbox addresses, or personal data.
+
+## Environment
+
+- Production commit: `7083d3b` (merged PR #213; master CI run `51402946813` all four jobs
+  green; Vercel Production frontend + API deployments success).
+- Production readiness at capture: `/api/readiness` HTTP 200 `ready: true`,
+  `databaseConnected: true`; `/api/launch-readiness` still HTTP 503 pending evidence flags.
+- Local branch for code work: `codex/public-launch-acceptance` (PR #213).
+- Evidence artifacts under `reports/acceptance/` are untracked runtime output.
+
+## Email — REAL E2E PASSED (2026-12-23 18:42 UTC)
+
+- Endpoint: production `https://api.wahywanamaa.com/api/auth/send-verification`.
+- Two separate disposable external inboxes (Guerrilla Mail) were created.
+- For each inbox: send endpoint returned HTTP 200 with `success: true`; the OTP email arrived
+  in the external inbox; the 6-digit code extracted from the received email was accepted by
+  production `POST /api/auth/verify-code` with HTTP 200, `success: true`, and a verification
+  token issued. Neither code nor token was stored.
+- Sanitized evidence: `reports/acceptance/email-real/otp-delivery-evidence.json`
+  (`passed: true`, `twoExternalInboxesVerified: true`, masked recipients only).
+- Repeatable script: `scripts/acceptance/external/email-otp-production-acceptance.mjs`
+  (requires explicit `ACCEPTANCE_ALLOW_PRODUCTION_EMAIL=1`).
+- This satisfies the T07 checklist item "OTP delivered to at least two external test inboxes"
+  and real delivery through the configured production provider. DNS records (SPF/DKIM) still
+  had no visible apex/send-subdomain records in an independent check earlier that day; review
+  them in Resend for deliverability, but actual delivery was proven.
+- **Flag status:** `EMAIL_E2E_VERIFIED` remains `false` in Vercel because no valid Vercel
+  credentials were available here. Owner can now set it to `true` and redeploy the API.
+
+## First-user audit — local isolated preview (2026-12-23)
+
+- Target: built preview at `http://127.0.0.1:3500` backed by seeded isolated
+  `wahy_playwright` database; no production data.
+- Four persona passes executed sequentially by one agent using direct Playwright automation:
+  impatient (landing → primary CTA → `/ar/start`), skeptic (`/ar/plans`, `/ar/faq`,
+  `/ar/privacy`, `/ar/terms`), mobile (375×812 landing/menu/plans), breaker (invalid/empty
+  login, back navigation, unknown route).
+- Summary: 4 personas run, 4 reached first success, 0 issues (0 high). No horizontal overflow
+  at 1440, 375 desktop/mobile or plans page; mobile menu opens; policy/pricing routes HTTP
+  200 with substantial content; invalid login stays on `/ar/login`; unknown route renders the
+  localized 404 UI. All console errors were expected unauthenticated `/api/auth/refresh`
+  401s (plus the intentionally invalid `/api/auth/login` 401 in the breaker pass); no
+  unexpected page errors or failed requests.
+- Evidence: `reports/acceptance/first-user/audit.json` and screenshots under
+  `reports/acceptance/first-user/evidence/`.
+- Limitations: direct Playwright (no Playwright MCP connector); single agent, not four
+  independent subagents; slow-3G throttling not tested; first-success reached at the
+  start/pricing/legal surfaces, not at completing a new registration.
+
+## LiveKit — local real-SFU proof passed; cloud acceptance pending
+
+- Official open-source LiveKit server v1.14.1 on loopback, two isolated Chromium contexts,
+  real login and actual LiveRoom UI, fake camera/microphone devices, real WebRTC media (RTP
+  both ways, remote video attached/advancing, SFU reports one room with both participants).
+- Teacher-first run: 19/19 checks — `reports/acceptance/livekit/local-proof-20261223-d/`.
+- Concurrent-first-join regression: found `POST /api/live/token` returning HTTP 500
+  `LIVE_SESSION_CHANGED` (optimistic `__v` conflict) when teacher and student joined a fresh
+  room simultaneously. Fixed on `master` (`8106c44` within PR #213) by running token
+  state work inside the per-room lock and reloading the latest session inside the lock;
+  unexpected conflicts map to 409. Re-run with `LIVEKIT_ACCEPTANCE_CONCURRENT_JOIN=1`
+  passed 19/19 — `reports/acceptance/livekit/local-20261223174615-de82/`.
+- Local proof limitations: loopback SFU + dev keys + fake media only. It does **not** verify
+  LiveKit Cloud credentials, TURN/NAT/firewalls, real devices, mobile WebViews, capacity, or
+  long sessions, and does **not** justify `LIVEKIT_E2E_VERIFIED=true`.
+- Production cloud acceptance still needs approved Vercel/LiveKit credentials or a real
+  cloud join; Vercel API access attempts from GitHub Actions with the repository
+  `VERCEL_TOKEN` secret returned HTTP 403 on 2026-12-23 (run IDs 51407622226 and 51408044510,
+  temporary workflow removed).
+
+## Manual payment — local proof only
+
+- `node --test backend/tests/manualPayments.test.cjs backend/tests/manualPaymentSettlement.integration.test.cjs`
+  passed 11/11. Record: `reports/acceptance/manual-payment/local-code-proof.json`.
+- A real controlled transfer → private proof → independent admin approval → exactly one
+  production enrollment has **not** been performed (no real funds moved; no admin access).
+  `MANUAL_PAYMENT_E2E_VERIFIED` remains false. See runbook section 4 for the owner-run cycle.
+
+## WhatsApp — blocked on provider configuration
+
+- Harness added (`scripts/acceptance/external/email-whatsapp-acceptance.mjs`); blocked run
+  recorded in `reports/acceptance/email-whatsapp/` because no Meta/Twilio credentials or
+  opted-in test number exist locally and production reports `whatsapp` unconfigured.
+- No real message was sent. `WHATSAPP_E2E_VERIFIED` remains false. A free-form text send may
+  also require an approved Meta template outside the 24-hour customer-service window.
+
+## Device — unavailable
+
+- `adb devices` returned no connected devices during this closure work. Prior round-4
+  preview OTA QA verified screen loading over deep links on a Redmi Note 8, but interactive
+  taps were blocked by MIUI (`INJECT_EVENTS`) and a real LiveKit call was not verified.
+- Device-specific interactive acceptance remains pending.
+
+## Blocking owner actions
+
+1. Set Vercel flags for genuinely proven features (email may be set now) and redeploy the API
+   project; valid Vercel access is required because the current `VERCEL_TOKEN` secret is
+   rejected (403).
+2. Provide/approve a real production or staging LiveKit cloud two-party join (incl. guardian
+   observer if required); local loopback proof is not sufficient.
+3. Configure WhatsApp provider credentials + approved template path + opted-in test number;
+   send and confirm one real notification.
+4. Authorize and execute one small controlled manual transfer and admin approval on production,
+   recording exactly-one enrollment.
+5. Reconnect/unlock the Android device with UI automation input allowed for interactive QA.

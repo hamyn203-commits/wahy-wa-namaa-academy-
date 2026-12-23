@@ -38,12 +38,23 @@ environment variables are not accessible from this workspace; the owner must app
 
 ## 1. Email (Resend or SMTP)
 
-Current status: blocked on an external test inbox and provider credentials in the operator
-environment. DNS independent check on 2026-12-23 found only a google-site-verification TXT on
+Current status (updated 2026-12-23): **real delivery proof obtained**. Production
+`POST /api/auth/send-verification` delivered OTP emails to two separate external Guerrilla
+Mail inboxes, both arrived, and `POST /api/auth/verify-code` returned HTTP 200 with
+`success: true` and a verification token for both. Sanitized evidence is in
+`reports/acceptance/email-real/otp-delivery-evidence.json` and summarized in
+`docs/acceptance/2026-12-23-launch-acceptance-evidence.md`; repeatable script:
+`ACCEPTANCE_ALLOW_PRODUCTION_EMAIL=1 node scripts/acceptance/external/email-otp-production-acceptance.mjs`
+(it refuses to send without the explicit opt-in). `EMAIL_E2E_VERIFIED` has **not** been
+applied yet because no valid Vercel credentials were available in this workspace (the
+repository `VERCEL_TOKEN` secret returned HTTP 403 from Vercel API on 2026-12-23). The owner
+can now set `EMAIL_E2E_VERIFIED=true` for the API project and redeploy.
+
+An earlier independent DNS check found only a google-site-verification TXT on
 `wahywanamaa.com`, DMARC `p=none`, no visible `resend._domainkey.wahywanamaa.com` record, and
-`send.wahywanamaa.com` NXDOMAIN (Google DoH and Windows DNS). The production env reports
-`EMAIL_DOMAIN_VERIFIED=true`, so re-check the Resend dashboard; do not treat DNS as verified
-by the env flag alone.
+`send.wahywanamaa.com` NXDOMAIN. Since real OTP delivery to two external inboxes succeeded,
+this DNS snapshot was not proof of failure, but the Resend domain records should still be
+reviewed in the dashboard for long-term deliverability.
 
 Harness:
 
