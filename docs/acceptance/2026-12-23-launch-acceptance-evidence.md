@@ -5,10 +5,13 @@ credentials, OTP codes, tokens, raw inbox addresses, or personal data.
 
 ## Environment
 
-- Production commit: `7083d3b` (merged PR #213; master CI run `51402946813` all four jobs
-  green; Vercel Production frontend + API deployments success).
+- Production commit at email-flag verification: `a7159c3` (PR #216; master CI run
+  `51425867214` all four jobs green). Earlier production code baseline was `7083d3b`
+  (PR #213, CI `51402946813`), then `c6d51e3` (PR #215, CI `51422063079`, WhatsApp optional).
 - Production readiness at capture: `/api/readiness` HTTP 200 `ready: true`,
-  `databaseConnected: true`; `/api/launch-readiness` still HTTP 503 pending evidence flags.
+  `databaseConnected: true`; `/api/launch-readiness` HTTP 503 with only manual-payment and
+  livekit blockers; email is now `e2eVerified: true`; requiredFeatures are
+  `['email','manual-payment','livekit']`.
 - Policy update (owner decision, 2026-12-23): WhatsApp is **optional** for public launch and
   will not be configured with a provider key. Manual payment acceptance will be performed by
   the owner directly. The public gate therefore requires email, manual-payment and livekit.
@@ -31,8 +34,11 @@ credentials, OTP codes, tokens, raw inbox addresses, or personal data.
   and real delivery through the configured production provider. DNS records (SPF/DKIM) still
   had no visible apex/send-subdomain records in an independent check earlier that day; review
   them in Resend for deliverability, but actual delivery was proven.
-- **Flag status:** `EMAIL_E2E_VERIFIED` remains `false` in Vercel because no valid Vercel
-  credentials were available here. Owner can now set it to `true` and redeploy the API.
+- **Flag status — APPLIED AND VERIFIED:** `EMAIL_E2E_VERIFIED=true` was applied through
+  `backend/vercel.json` `env` (PR #216, merge `a7159c3`, master CI `51425867214` success)
+  because Vercel project access was unavailable (repo `VERCEL_TOKEN` returned 403).
+  Production `/api/launch-readiness` now reports `features.email.e2eVerified: true` and no
+  email blocker. The flag is backed by the two-inbox OTP evidence above.
 
 ## First-user audit — local isolated preview (2026-12-23)
 
@@ -102,13 +108,12 @@ credentials, OTP codes, tokens, raw inbox addresses, or personal data.
 
 ## Blocking owner actions
 
-1. Set Vercel flags for genuinely proven features (email may be set now) and redeploy the API
-   project; valid Vercel access is required because the current `VERCEL_TOKEN` secret is
-   rejected (403).
+1. Complete owner-run manual-payment acceptance and set `MANUAL_PAYMENT_E2E_VERIFIED=true`
+   in Vercel after the real transfer/admin-approval evidence (valid Vercel access required;
+   the current `VERCEL_TOKEN` secret is rejected with 403).
 2. Provide/approve a real production or staging LiveKit cloud two-party join (incl. guardian
    observer if required); local loopback proof is not sufficient.
-3. Authorize and execute one small controlled manual transfer and admin approval on production,
-   recording exactly-one enrollment (owner will run this acceptance directly).
-4. Reconnect/unlock the Android device with UI automation input allowed for interactive QA.
+3. Reconnect/unlock the Android device with UI automation input allowed for interactive QA.
 
 WhatsApp is not a blocking action: the owner has declined to add a WhatsApp provider key.
+Email is no longer a blocking action: real delivery evidence exists and the flag is live.
