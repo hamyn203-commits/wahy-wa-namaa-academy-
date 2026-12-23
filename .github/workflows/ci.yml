@@ -51,10 +51,16 @@ jobs:
       - name: i18n parity and fallback order
         run: node scripts/i18n-parity.test.mjs
 
+      - name: Ad-hoc i18n parity and fallback order
+        run: node --test scripts/adhoc-i18n-parity.test.mjs
+
       - name: Classroom unit tests
         env:
           NODE_OPTIONS: --experimental-vm-modules
         run: node --test src/pages/LiveRoom/*.test.mjs src/components/classroom/*.test.mjs
+
+      - name: Payout idempotency unit tests
+        run: npm run test:payout
 
       - name: Build
         run: npm run build --ignore-scripts

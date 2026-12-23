@@ -1,4 +1,4 @@
-export { pickLocale, handleRovingKeyDown } from './landingI18n';
+export { pickLocale, handleRovingKeyDown } from './landingI18n.js';
 
 export const JOURNEY_COPY = {
   ar: {
@@ -1153,7 +1153,6 @@ export const CTA_COPY = {
     assurances: ['Sesi penilaian tahap percuma dahulu', 'Dipadankan dengan halaqah & guru yang sesuai', 'Mula dengan jelas tanpa tekanan awal'],
   },
   ku: {
-    eyebrow: '',
     badge: 'ئەکادیمیای وەحی و نەما',
     title: 'گەشتەکەت لەگەڵ قورئان بە هەنگاوێکی سادە و ڕوون دەستپێبکە',
     lead: 'قورئان فێردەبین، لەبەری دەکەین و پێی گەشە دەکەین. بەشەکەت هەڵبژێرە و وەک قوتابی یان بەخێوکار تۆمارببە.',
