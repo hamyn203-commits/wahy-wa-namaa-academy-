@@ -108,7 +108,7 @@ router.get('/:id', async (req, res) => {
     const video = await VideoAsset.findOneAndUpdate(
       { _id: req.params.id, isPublished: true },
       { $inc: { views: 1 } },
-      { new: true }
+      { returnDocument: 'after' }
     );
     if (!video) return res.status(404).json({ error: 'الفيديو غير موجود' });
     res.json(video);
@@ -131,7 +131,7 @@ router.put('/:id', protect, authorize('admin'), async (req, res) => {
   try {
     if (!isValidObjectId(req.params.id)) return res.status(400).json({ error: 'معرف الفيديو غير صالح' });
     const payload = sanitizeVideoPayload(req.body || {});
-    const video = await VideoAsset.findByIdAndUpdate(req.params.id, payload, { new: true, runValidators: true });
+    const video = await VideoAsset.findByIdAndUpdate(req.params.id, payload, { returnDocument: 'after', runValidators: true });
     if (!video) return res.status(404).json({ error: 'الفيديو غير موجود' });
     res.json(video);
   } catch (error) {

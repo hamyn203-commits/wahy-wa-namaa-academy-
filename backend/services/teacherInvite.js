@@ -316,7 +316,7 @@ async function bindFirstIpAtomic(doc, clientIp) {
       {
         $set: { boundIpHash: ipHash, boundIpMasked: masked, boundAt: now },
       },
-      { new: true }
+      { returnDocument: 'after' }
     ).select('+boundIpHash');
 
     if (locked) {
@@ -489,7 +489,7 @@ async function consumeTeacherInviteAtomic(rawToken, { email = '', name = '', cli
         ...ipFilter,
       },
       updateOps,
-      { new: true }
+      { returnDocument: 'after' }
     ).select('+boundIpHash');
 
     if (!updated) {
@@ -654,7 +654,7 @@ async function resetTeacherInviteIpLock(inviteId) {
     const updated = await TeacherInvite.findOneAndUpdate(
       { _id: new mongoose.Types.ObjectId(cleanId) },
       { $set: { boundIpHash: null, boundIpMasked: '', boundAt: null } },
-      { new: true }
+      { returnDocument: 'after' }
     ).populate('createdBy', 'name email').populate('revokedBy', 'name');
     if (!updated) return { ok: false, status: 404, error: 'Invitation not found' };
     return { ok: true, invite: serializeInviteForAdmin(updated) };
@@ -681,7 +681,7 @@ async function revokeTeacherInvite(inviteId, adminUserId) {
     const updated = await TeacherInvite.findOneAndUpdate(
       { _id: new mongoose.Types.ObjectId(cleanId) },
       { $set: { revokedAt: now, revokedBy: new mongoose.Types.ObjectId(String(adminUserId)) } },
-      { new: true }
+      { returnDocument: 'after' }
     ).populate('createdBy', 'name email').populate('revokedBy', 'name');
     if (!updated) return { ok: false, status: 404, error: 'Invitation not found' };
     return { ok: true, invite: serializeInviteForAdmin(updated) };

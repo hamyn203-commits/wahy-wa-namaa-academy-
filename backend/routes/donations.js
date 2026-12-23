@@ -246,7 +246,7 @@ router.put('/:id/status', protect, authorize('admin'), async (req, res) => {
         $set: setFields,
         ...(Object.keys(unsetFields).length ? { $unset: unsetFields } : {}),
       },
-      { new: true, runValidators: true }
+      { returnDocument: 'after', runValidators: true }
     );
     if (!donation) return res.status(409).json({ error: 'تغيرت حالة التبرع بالتزامن، أعد المحاولة' });
 

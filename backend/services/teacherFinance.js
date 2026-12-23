@@ -332,7 +332,7 @@ async function ensureLegacyOpeningEntries(teacherId) {
       const doc = await TeacherLedger.findOneAndUpdate(
         filter,
         update,
-        { upsert: true, new: true, setDefaultsOnInsert: true },
+        { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true },
       );
       return Boolean(doc);
     } catch (error) {
@@ -481,7 +481,7 @@ async function ensureSessionEarning({
       },
       {
         upsert: true,
-        new: true,
+        returnDocument: 'after',
         setDefaultsOnInsert: true,
       },
     );
@@ -788,7 +788,7 @@ async function processTeacherPayout({
           status: { $in: ['pending', 'processing'] },
         },
         { $set: setFields },
-        { new: true, ...(dbSession ? { session: dbSession } : {}) }
+        { returnDocument: 'after', ...(dbSession ? { session: dbSession } : {}) }
       ).populate('teacher');
 
       const updated = await updatedQuery;

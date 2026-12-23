@@ -410,7 +410,7 @@ router.post('/:studentId/audio', sendLimiter, (req, res, next) => {
             audioPath: storedRef,
           },
         },
-        { upsert: true, new: true, runValidators: true, setDefaultsOnInsert: true }
+        { upsert: true, returnDocument: 'after', runValidators: true, setDefaultsOnInsert: true }
       );
     } catch (error) {
       if (error.code !== 11000) throw error;
@@ -436,7 +436,7 @@ router.post('/:studentId/audio', sendLimiter, (req, res, next) => {
             status: 'sent',
             data: { supportMessage: message._id, metadata: { studentId: String(student._id) }, actionUrl: toAdmin ? `/admin?tab=messages&student=${student._id}` : '/student/dashboard?tab=support' },
           },
-        }, { upsert: true, new: true, runValidators: true });
+        }, { upsert: true, returnDocument: 'after', runValidators: true });
       } catch (error) {
         if (error.code !== 11000) throw error;
         notice = await Notification.findOne(noticeFilter);
@@ -528,7 +528,7 @@ router.post('/:studentId/media', sendLimiter, (req, res, next) => {
             attachmentPath: storedRef,
           },
         },
-        { upsert: true, new: true, runValidators: true, setDefaultsOnInsert: true }
+        { upsert: true, returnDocument: 'after', runValidators: true, setDefaultsOnInsert: true }
       );
     } catch (error) {
       if (error.code !== 11000) throw error;
@@ -561,7 +561,7 @@ router.post('/:studentId/media', sendLimiter, (req, res, next) => {
             status: 'sent',
             data: { supportMessage: message._id, metadata: { studentId: String(student._id) }, actionUrl: toAdmin ? `/admin?tab=messages&student=${student._id}` : '/student/dashboard?tab=support' },
           },
-        }, { upsert: true, new: true, runValidators: true });
+        }, { upsert: true, returnDocument: 'after', runValidators: true });
       } catch (error) {
         if (error.code !== 11000) throw error;
         notice = await Notification.findOne(noticeFilter);
@@ -612,7 +612,7 @@ router.post('/:studentId/messages', sendLimiter, async (req, res, next) => {
     }
     let message;
     try {
-      message = await Message.findOneAndUpdate({ sender: req.user.id, clientId }, { $setOnInsert: { student: student._id, senderRole: req.user.role, text: text.trim() } }, { upsert: true, new: true, runValidators: true, setDefaultsOnInsert: true });
+      message = await Message.findOneAndUpdate({ sender: req.user.id, clientId }, { $setOnInsert: { student: student._id, senderRole: req.user.role, text: text.trim() } }, { upsert: true, returnDocument: 'after', runValidators: true, setDefaultsOnInsert: true });
     } catch (error) {
       if (error.code !== 11000) throw error;
       message = await Message.findOne({ sender: req.user.id, clientId });
@@ -628,7 +628,7 @@ router.post('/:studentId/messages', sendLimiter, async (req, res, next) => {
         type: 'support-message', title: { ar: admin ? `رسالة من ${student.name}` : 'رسالة من الإدارة', en: admin ? 'New student message' : 'New administration message' },
         message: { ar: message.text.slice(0, 140), en: message.text.slice(0, 140) }, status: 'sent',
         data: { supportMessage: message._id, metadata: { studentId: String(student._id) }, actionUrl: admin ? `/admin?tab=messages&student=${student._id}` : '/student/dashboard?tab=support' },
-      } }, { upsert: true, new: true, runValidators: true }); }
+      } }, { upsert: true, returnDocument: 'after', runValidators: true }); }
       catch (error) { if (error.code !== 11000) throw error; notice = await Notification.findOne(noticeFilter); }
       // A reader can open the chat between saving the message and saving its notice.
       const receipt = await Message.findById(message._id).select('readAt').lean();

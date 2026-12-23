@@ -106,7 +106,7 @@ router.get('/:slug', async (req, res) => {
     const post = await Blog.findOneAndUpdate(
       { slug: String(req.params.slug || '').trim().slice(0, 180), status: 'published' },
       { $inc: { views: 1 } },
-      { new: true }
+      { returnDocument: 'after' }
     );
     if (!post) return res.status(404).json({ error: 'Post not found' });
     res.json(pickLocalized(post, locale));

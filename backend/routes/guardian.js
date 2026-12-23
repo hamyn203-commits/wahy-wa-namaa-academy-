@@ -130,7 +130,7 @@ async function claimPendingGuardianInvitation(invitationId, actorId, nextStatus)
       $set: { status: nextStatus, respondedBy: actorId, respondedAt: new Date() },
       $push: { history: { action: nextStatus, actor: actorId, at: new Date() } },
     },
-    { new: true },
+    { returnDocument: 'after' },
   );
 }
 
@@ -1328,7 +1328,7 @@ router.post('/link-child', protect, authorize('guardian'), requireActiveGuardian
         'onboarding.completed': { $ne: false },
       },
       { $unset: { guardianLinkCode: 1 } },
-      { new: false },
+      { returnDocument: 'before' },
     ).select('+guardianLinkCode guardian name age enrollmentSection onboarding');
 
     if (!student) {

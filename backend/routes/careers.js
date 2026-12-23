@@ -89,7 +89,7 @@ router.put('/applications/:id/status', protect, authorize('admin'), async (req, 
     const app = await JobApplication.findByIdAndUpdate(
       req.params.id,
       { status },
-      { new: true, runValidators: true }
+      { returnDocument: 'after', runValidators: true }
     );
     if (!app) return res.status(404).json({ error: 'الطلب غير موجود' });
     await logAdminAction({

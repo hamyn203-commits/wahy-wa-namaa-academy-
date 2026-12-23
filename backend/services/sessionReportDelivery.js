@@ -77,7 +77,7 @@ async function claimSessionReportDelivery({ sessionId, studentId, report, recipi
       $set: { status: 'sending', claimToken, lastAttemptAt: now, lastError: '' },
       $inc: { attempts: 1 },
     },
-    { new: true }
+    { returnDocument: 'after' }
   );
   if (retried) return { acquired: true, claimToken, record: retried };
 

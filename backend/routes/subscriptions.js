@@ -422,7 +422,7 @@ router.post('/select', protect, authorize('student', 'guardian'), async (req, re
     const subscription = await StudentSubscription.findOneAndUpdate(
       { student: req.user.id, status: 'pending_payment', renewalOf: null },
       { $set: update, $setOnInsert: { student: req.user.id } },
-      { new: true, upsert: true, runValidators: true, setDefaultsOnInsert: true }
+      { returnDocument: 'after', upsert: true, runValidators: true, setDefaultsOnInsert: true }
     );
 
     return res.status(201).json({
@@ -676,7 +676,7 @@ router.post('/select-family-bundle', protect, authorize('guardian'), async (req,
           { student: sid, status: 'pending_payment', renewalOf: null },
           { $set: update, $setOnInsert: { student: sid } },
           {
-            new: true,
+            returnDocument: 'after',
             upsert: true,
             runValidators: true,
             setDefaultsOnInsert: true,
@@ -762,7 +762,7 @@ router.delete('/:id/draft', protect, authorize('student', 'guardian'), async (re
     const cancelled = await StudentSubscription.findOneAndUpdate(
       { _id: req.params.id, student: targetStudentId, status: 'pending_payment' },
       { $set: { status: 'cancelled' } },
-      { new: true }
+      { returnDocument: 'after' }
     );
     if (!cancelled) {
       return res.status(404).json({ error: 'مسودة الاشتراك غير موجودة أو لم تعد قابلة للإلغاء', code: 'SUBSCRIPTION_DRAFT_NOT_FOUND' });

@@ -248,7 +248,7 @@ async function applyVisitToProfile(event = {}) {
         },
       } : {}),
     },
-    { upsert: true, new: true, setDefaultsOnInsert: true }
+    { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
   );
 
   // Session accounting: the `$ne` guard makes the increment happen exactly once
@@ -402,7 +402,7 @@ async function linkVisitToLead({
         createdAt: new Date(),
       },
     },
-    { upsert: true, new: true, setDefaultsOnInsert: true }
+    { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
   );
 
   const profile = await VisitorProfile.findOne({ visitorId: resolvedVisitorId });
@@ -580,7 +580,7 @@ async function markVisitorSubscribed({
             createdAt: new Date(),
           },
         },
-        { upsert: true, new: true, setDefaultsOnInsert: true }
+        { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
       ).catch(() => {});
     }
 
@@ -590,7 +590,7 @@ async function markVisitorSubscribed({
         $max: { stageRank: 6 },
         ...(userId ? { $set: { 'identity.userId': userId, 'identity.leadType': 'subscribed' } } : {}),
       },
-      { new: true }
+      { returnDocument: 'after' }
     );
   } catch (err) {
     console.warn('[analytics] markVisitorSubscribed failed:', err?.message || err);

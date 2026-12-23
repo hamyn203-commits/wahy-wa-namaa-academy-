@@ -878,7 +878,7 @@ router.post('/subscription/:id/manual', protect, authorize('student', 'guardian'
                 status: 'payment_review',
               },
             },
-            { new: true, session: dbSession }
+            { returnDocument: 'after', session: dbSession }
           );
           if (!updatedSub) {
             const conflictErr = new Error('تغيرت بيانات الباقة أثناء رفع الإيصال، يرجى إعادة المحاولة');
