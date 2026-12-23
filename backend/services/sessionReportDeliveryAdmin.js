@@ -647,7 +647,7 @@ async function confirmSessionReportDeliveryManually({ token, reason, actorId, re
     const updatedDoc = await SessionReportDelivery.findOneAndUpdate(
       { _id: deliveryId, status: 'unknown' },
       { $set: { status: 'sent', sentAt: now }, $unset: { claimToken: 1 } },
-      dbSession ? { new: true, session: dbSession } : { new: true }
+      dbSession ? { returnDocument: 'after', session: dbSession } : { returnDocument: 'after' }
     );
     if (!updatedDoc) {
       throw deliveryAdminError(409, 'DELIVERY_STATE_CONFLICT', 'Delivery state changed before it could be confirmed; refresh and review it again');
@@ -753,7 +753,7 @@ async function recoverStaleSessionReportDeliveryManually({
     const updatedDoc = await SessionReportDelivery.findOneAndUpdate(
       { _id: deliveryId, status: 'sending', lastAttemptAt: { $lt: staleBefore } },
       { $set: { status: 'unknown', lastError: recoveryMessage }, $unset: { claimToken: 1 } },
-      { new: true, session: dbSession }
+      { returnDocument: 'after', session: dbSession }
     );
     if (!updatedDoc) {
       throw deliveryAdminError(409, 'DELIVERY_STATE_CONFLICT', 'Delivery state changed before stale recovery could be applied; refresh and review it again');
@@ -950,7 +950,7 @@ async function retrySessionReportDeliveryManually({
         $set: { status: 'sending', claimToken, lastAttemptAt: now, lastError: '' },
         $inc: { attempts: 1 },
       },
-      dbSession ? { new: true, session: dbSession } : { new: true }
+      dbSession ? { returnDocument: 'after', session: dbSession } : { returnDocument: 'after' }
     );
     if (!claimedDoc) {
       throw deliveryAdminError(409, 'DELIVERY_STATE_CONFLICT', 'Delivery state changed before the retry could start; refresh and review it again');

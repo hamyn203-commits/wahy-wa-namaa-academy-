@@ -107,7 +107,7 @@ async function reserveEmailSendQuotaAsync(email) {
             expiresAt: new Date(now + EMAIL_HOURLY_WINDOW_MS),
           },
         },
-        { upsert: true, new: true }
+        { upsert: true, returnDocument: 'after' }
       );
       if (resetDoc) {
         return {
@@ -141,7 +141,7 @@ async function reserveEmailSendQuotaAsync(email) {
       $inc: { count: 1 },
       $set: { lastSentAt: new Date(now) },
     },
-    { new: true }
+    { returnDocument: 'after' }
   );
 
   if (!incremented) {
@@ -183,7 +183,7 @@ async function registerVerificationTokenUpload(jti, expSeconds, maxUploads = MAX
           expiresAt: new Date(now + ttlMs),
         },
       },
-      { upsert: true, new: true }
+      { upsert: true, returnDocument: 'after' }
     ).catch((err) => (err?.code === 11000 ? null : Promise.reject(err)));
     return Boolean(updated && !updated.consumed && Number(updated.uploadCount || 0) <= maxUploads);
   }
@@ -219,7 +219,7 @@ async function consumeVerificationTokenJti(jti, expSeconds) {
           expiresAt: new Date(now + ttlMs),
         },
       },
-      { upsert: true, new: true }
+      { upsert: true, returnDocument: 'after' }
     ).catch((err) => (err?.code === 11000 ? null : Promise.reject(err)));
     return Boolean(updated);
   }
@@ -341,7 +341,7 @@ router.post('/verify-code', async (req, res) => {
       const query = VerificationCode.findOneAndUpdate(
         { email, method: 'email' },
         { $inc: { attempts: 1 } },
-        { sort: { createdAt: -1 }, new: true }
+        { sort: { createdAt: -1 }, returnDocument: 'after' }
       );
       verification = typeof query?.select === 'function' ? await query.select('+code') : await query;
     } else {

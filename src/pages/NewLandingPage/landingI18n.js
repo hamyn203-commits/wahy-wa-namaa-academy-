@@ -1,6 +1,22 @@
-export function pickLocale(dict, locale, isRTL) {
+import { deepFallback } from '../../i18n/fallback.js';
+
+/**
+ * Resolve a landing copy table with the same fallback semantics as the core
+ * I18nProvider: active locale → English → Arabic, with nested deep merge and
+ * blank/null/undefined leaves stripped so they never hide a usable fallback.
+ *
+ * `isRTL` only picks the starting dictionary when `locale` has no table of its
+ * own (matching the old behaviour for unsupported locales); it never swaps
+ * Arabic ahead of English.
+ */
+export function pickLocale(dict, locale, isRTL = false) {
   if (!dict) return {};
-  return dict[locale] || (isRTL ? dict.ar : dict.en) || dict.en || dict.ar;
+  const normalized = typeof locale === 'string'
+    ? locale.trim().toLowerCase().replace(/_/g, '-').split('-')[0]
+    : '';
+  const code = normalized === 'ckb' ? 'ku' : normalized;
+  const active = (code && dict[code]) || (isRTL ? dict.ar : dict.en) || dict.en || dict.ar;
+  return deepFallback(active, dict.en, dict.ar);
 }
 
 export function handleRovingKeyDown({ event, keys, currentKey, onSelect, isRTL = false }) {
@@ -33,6 +49,8 @@ export function handleRovingKeyDown({ event, keys, currentKey, onSelect, isRTL =
   }
 }
 
+// Flat `locale -> label` map (not a nested copy table): each value is the full
+// skip-link string, so translations differ in character length by design.
 export const SKIP_TO_CONTENT = {
   ar: 'تخطي إلى المحتوى الرئيسي',
   en: 'Skip to main content',
@@ -976,8 +994,7 @@ export const SHOWCASE_COPY = {
     tile2Title: 'تقدّم مرئي بدل الإحساس بالتشتت',
     tile2Desc: 'اضغط على أرقام المحطات أعلاه لمعاينة كيف ينتقل الطالب من التقييم الأولي حتى الإتقان.',
     classroomAria: 'منظور الغرفة المباشرة',
-    classroomTitlePrefix: 'منظور ',
-    classroomTitleSuffix: '',
+    classroomTitle: 'منظور {role}',
     tile3Title: 'فصل مباشر يحترم دور الطالب والمعلم والأسرة',
     tile3Desc: 'واجهة هادئة خالية من الضجيج تركز على المصحف والتسميع مع حماية تلقائية للمحادثة.',
     familyKicker: 'نموذج تقرير الأسرة',
@@ -1022,8 +1039,7 @@ export const SHOWCASE_COPY = {
     tile2Title: 'Visible progress instead of scattered activity',
     tile2Desc: 'Select any milestone number above to see how each learner moves from assessment to retention.',
     classroomAria: 'Classroom role perspective',
-    classroomTitlePrefix: '',
-    classroomTitleSuffix: ' View',
+    classroomTitle: '{role} View',
     tile3Title: 'A live classroom tailored for learner, tutor, and parent',
     tile3Desc: 'Focused, distraction-free classroom UI with synchronized Mushaf and built-in safeguarding.',
     familyKicker: 'SESSION REPORT SAMPLE',
@@ -1068,8 +1084,7 @@ export const SHOWCASE_COPY = {
     tile2Title: 'Une progression visible à chaque étape',
     tile2Desc: 'Cliquez sur une étape ci-dessus pour voir le chemin de l’évaluation jusqu’à la maîtrise.',
     classroomAria: 'Vue de la classe en direct',
-    classroomTitlePrefix: 'Vue ',
-    classroomTitleSuffix: '',
+    classroomTitle: 'Vue {role}',
     tile3Title: 'Une classe pensée pour élève, enseignant et parent',
     tile3Desc: 'Interface apaisée centrée sur le Mushaf avec protection intégrée des échanges.',
     familyKicker: 'EXEMPLE DE RAPPORT FAMILLE',
@@ -1114,8 +1129,7 @@ export const SHOWCASE_COPY = {
     tile2Title: 'Sichtbarer Fortschritt statt Verzetteln',
     tile2Desc: 'Wählen Sie eine Stufe oben, um den Weg von der Einstufung bis zum Zertifikat zu sehen.',
     classroomAria: 'Rollenansicht im Live-Klassenraum',
-    classroomTitlePrefix: '',
-    classroomTitleSuffix: '-Ansicht',
+    classroomTitle: '{role}-Ansicht',
     tile3Title: 'Ein Live-Raum für Schüler, Lehrkraft & Eltern',
     tile3Desc: 'Ruhige Oberfläche mit synchronem Mushaf und integriertem Chat-Schutz.',
     familyKicker: 'BEISPIEL FAMILIENBERICHT',
@@ -1160,8 +1174,7 @@ export const SHOWCASE_COPY = {
     tile2Title: 'Dağınıklık yerine görünür ilerleme',
     tile2Desc: 'İlk değerlendirmeden icazet düzeyine ilerleyişi görmek için yukarıdaki numaralara tıklayın.',
     classroomAria: 'Canlı sınıf rol görünümü',
-    classroomTitlePrefix: '',
-    classroomTitleSuffix: ' Görünümü',
+    classroomTitle: '{role} Görünümü',
     tile3Title: 'Öğrenci, hoca ve aileye saygılı canlı sınıf',
     tile3Desc: 'Eşzamanlı Mushaf ve otomatik sohbet korumasıyla gürültüsüz, odaklanmış arayüz.',
     familyKicker: 'AİLE RAPORU ÖRNEĞİ',
@@ -1206,8 +1219,7 @@ export const SHOWCASE_COPY = {
     tile2Title: 'انتشار کے بجائے واضح اور نظر آنے والی پیش رفت',
     tile2Desc: 'ابتدائی جائزے سے تکمیل تک کا سفر دیکھنے کے لیے اوپر مرحلہ نمبر منتخب کریں۔',
     classroomAria: 'لائیو کلاس کا منظر',
-    classroomTitlePrefix: '',
-    classroomTitleSuffix: ' کا منظر',
+    classroomTitle: '{role} کا منظر',
     tile3Title: 'ایسی لائیو کلاس جو طالب علم، استاد اور خاندان کا لحاظ رکھے',
     tile3Desc: 'مصحف اور تلاوت پر مرکوز پُرسکون انٹرفیس، چیٹ کی خودکار حفاظت کے ساتھ۔',
     familyKicker: 'خاندانی رپورٹ کا نمونہ',
@@ -1252,8 +1264,7 @@ export const SHOWCASE_COPY = {
     tile2Title: 'Kemajuan terlihat jelas tanpa rasa bingung',
     tile2Desc: 'Pilih nomor tahap di atas untuk melihat perjalanan dari evaluasi awal hingga sertifikasi.',
     classroomAria: 'Sudut pandang kelas langsung',
-    classroomTitlePrefix: 'Tampilan ',
-    classroomTitleSuffix: '',
+    classroomTitle: 'Tampilan {role}',
     tile3Title: 'Kelas langsung yang menghargai peran murid, guru & keluarga',
     tile3Desc: 'Antarmuka tenang bebas gangguan yang berfokus pada Mushaf dan pengamanan obrolan.',
     familyKicker: 'CONTOH LAPORAN KELUARGA',
@@ -1298,8 +1309,7 @@ export const SHOWCASE_COPY = {
     tile2Title: 'Kemajuan jelas menggantikan rasa tercari-cari',
     tile2Desc: 'Pilih nombor peringkat di atas untuk melihat perjalanan daripada penilaian hingga pengiktirafan.',
     classroomAria: 'Perspektif peranan bilik darjah',
-    classroomTitlePrefix: 'Paparan ',
-    classroomTitleSuffix: '',
+    classroomTitle: 'Paparan {role}',
     tile3Title: 'Bilik darjah langsung yang menghormati pelajar, guru & keluarga',
     tile3Desc: 'Antara muka tenang bebas gangguan yang berfokus kepada Mushaf dan keselamatan sembang.',
     familyKicker: 'CONTOH LAPORAN KELUARGA',
@@ -1344,8 +1354,7 @@ export const SHOWCASE_COPY = {
     tile2Title: 'پێشکەوتنی بەرچاو لەبری سەرلێشێواوی',
     tile2Desc: 'کلیک لە ژمارەی قۆناغەکانی سەرەوە بکە بۆ بینینی گەشتی قوتابی لە هەڵسەنگاندنەوە تا لێهاتوویی.',
     classroomAria: 'دیدی پۆلی ڕاستەوخۆ',
-    classroomTitlePrefix: 'دیدی ',
-    classroomTitleSuffix: '',
+    classroomTitle: 'دیدی {role}',
     tile3Title: 'پۆلی ڕاستەوخۆ کە ڕێز لە ڕۆڵی قوتابی و مامۆستا و خێزان دەگرێت',
     tile3Desc: 'ڕووکارێکی ئارام بە موصحەفی هاوکات و پاراستنی خۆکار بۆ گفتوگۆکان.',
     familyKicker: 'نموونەی ڕاپۆرتی خێزان',

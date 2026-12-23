@@ -161,7 +161,7 @@ async function process24HourReminders() {
               ],
             },
             { $set: { 'reminders.dayBeforeClaimUntil': new Date(claimNow.getTime() + 4 * 60 * 1000) } },
-            { new: true }
+            { returnDocument: 'after' }
           );
           if (!claimed) continue;
         }
@@ -274,7 +274,7 @@ async function process30MinuteReminders() {
               ],
             },
             { $set: { 'reminders.halfHourClaimUntil': new Date(claimNow.getTime() + 4 * 60 * 1000) } },
-            { new: true }
+            { returnDocument: 'after' }
           );
           if (!claimed) continue;
         }

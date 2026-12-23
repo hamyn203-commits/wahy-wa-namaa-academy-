@@ -104,7 +104,7 @@ function createDistributedRateLimiter({ windowMs = 15 * 60 * 1000, max = 8, scop
           $inc: { count: 1 },
           $setOnInsert: { windowStart: new Date(bucket * windowMs), expiresAt },
         },
-        { upsert: true, new: true }
+        { upsert: true, returnDocument: 'after' }
       );
       if (Number(doc?.count || 0) > max) {
         const retrySeconds = Math.max(1, Math.ceil(((bucket + 1) * windowMs - now) / 1000));

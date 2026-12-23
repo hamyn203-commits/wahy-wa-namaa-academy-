@@ -99,14 +99,14 @@ async function recordFailedPasswordAttempt(user, lockExpired, maxAttempts = MAX_
       lockExpired
         ? { $set: { failedLoginAttempts: 1, lockUntil: null } }
         : { $inc: { failedLoginAttempts: 1 } },
-      { new: true }
+      { returnDocument: 'after' }
     )).catch(() => null);
     const attempts = Number(updated?.failedLoginAttempts ?? (lockExpired ? 1 : Number(user.failedLoginAttempts || 0) + 1));
     if (attempts >= maxAttempts) {
       await Promise.resolve(User.findByIdAndUpdate(
         user._id,
         { $set: { lockUntil: lockValue } },
-        { new: true }
+        { returnDocument: 'after' }
       )).catch(() => {});
     }
     return;
@@ -257,7 +257,7 @@ async function recordFailedChildPin(user, lockExpired) {
       lockExpired
         ? { $set: { childPinFailedAttempts: 1, childPinLockUntil: null } }
         : { $inc: { childPinFailedAttempts: 1 } },
-      { new: true }
+      { returnDocument: 'after' }
     ).select('+childPinFailedAttempts')
   ).catch(() => null);
   const attempts = Number(
@@ -487,7 +487,7 @@ router.post('/register', async (req, res) => {
         await Guardian.findOneAndUpdate(
           { user: user._id },
           { $setOnInsert: { user: user._id, children: [] } },
-          { upsert: true, new: true }
+          { upsert: true, returnDocument: 'after' }
         ).catch((error) => {
           console.warn('Guardian profile upsert warning:', error.message);
         });
@@ -1136,7 +1136,7 @@ router.post('/refresh', verifyRefreshToken, async (req, res) => {
           const ledgerClaim = await VerificationLedger.findOneAndUpdate(
             { kind: 'refresh_jti', key: `${user._id}:${presentedJti}`, consumed: { $ne: true } },
             { $set: { consumed: true, expiresAt: ttlExpiresAt } },
-            { upsert: true, new: true }
+            { upsert: true, returnDocument: 'after' }
           ).catch((err) => (err?.code === 11000 ? null : Promise.reject(err)));
           if (!ledgerClaim) {
             await Promise.resolve(User.findByIdAndUpdate(user._id, {
@@ -1164,7 +1164,7 @@ router.post('/refresh', verifyRefreshToken, async (req, res) => {
           {
             $push: { consumedRefreshJtis: { $each: [presentedJti], $slice: -MAX_CONSUMED_REFRESH_JTIS } },
           },
-          { new: true }
+          { returnDocument: 'after' }
         );
         if (!rotated) {
           await Promise.resolve(User.findByIdAndUpdate(user._id, {
@@ -1268,7 +1268,7 @@ router.post('/logout', readRefreshTokenIfValid, readAccessTokenIfValid, async (r
             await VerificationLedger.findOneAndUpdate(
               { kind: 'logout_jti', key: `${currentUser._id}:${refreshJti}` },
               { $set: { consumed: true, expiresAt: ttlExpiresAt } },
-              { upsert: true, new: true }
+              { upsert: true, returnDocument: 'after' }
             ).catch(() => {});
           }
 
@@ -1435,7 +1435,7 @@ router.patch('/me', verifyAccessToken, async (req, res) => {
           $set: patchFields,
           ...(Object.keys(unsetFields).length > 0 ? { $unset: unsetFields } : {}),
         },
-        { new: true, runValidators: true }
+        { returnDocument: 'after', runValidators: true }
       );
     }
 
@@ -1886,7 +1886,7 @@ router.post('/logout-all', verifyAccessToken, async (req, res) => {
         $inc: { refreshTokenVersion: 1 },
         $set: { sessionsRevokedAt: revokedAt },
       },
-      { new: true }
+      { returnDocument: 'after' }
     ).select('+refreshTokenVersion +sessionsRevokedAt');
 
     return res.json({
@@ -2016,7 +2016,7 @@ router.post('/privacy/delete-request', verifyAccessToken, async (req, res) => {
       ...(deactivateImmediately ? { $inc: { refreshTokenVersion: 1 } } : {}),
     };
 
-    const updated = await User.findByIdAndUpdate(req.user.id, updateDoc, { new: true });
+    const updated = await User.findByIdAndUpdate(req.user.id, updateDoc, { returnDocument: 'after' });
     if (!updated) {
       return res.status(404).json({ error: 'User not found' });
     }

@@ -42,6 +42,10 @@ import LiveTrainingInviteBanner from './LiveTrainingInviteBanner';
 import TeacherMushafBoardPanel from './TeacherMushafBoardPanel';
 import TeacherRecurringSeriesModal from './TeacherRecurringSeriesModal';
 import { extractClassroomHarvestSummary } from '../../lib/classroomHarvest';
+import {
+  createPayoutIntentTracker,
+  submitPayoutAttempt,
+} from '../../lib/payoutIdempotency';
 
 const SESSION_RATE = 50;
 const WEEK_DAYS = [
@@ -171,6 +175,7 @@ export default function TeacherDashboard() {
   const [withdrawError, setWithdrawError] = useState('');
   const [withdrawing, setWithdrawing] = useState(false);
   const withdrawLock = useRef(false);
+  const payoutIntentRef = useRef(createPayoutIntentTracker());
 
   const [studentModal, setStudentModal] = useState(null);
   const [studentSummary, setStudentSummary] = useState(null);
@@ -345,6 +350,11 @@ export default function TeacherDashboard() {
   }, [toast, profileLoadFailedMsg, dashboardLoadFailedMsg]);
 
   useEffect(() => { if (ready) load(); }, [ready, load]);
+
+  // Any edit to the payout form starts a new intent, even if older values are restored.
+  useEffect(() => {
+    payoutIntentRef.current.invalidate();
+  }, [withdrawForm]);
 
   const fetchAnalytics = useCallback(async () => {
     setAnalyticsLoading(true);
@@ -1048,13 +1058,25 @@ export default function TeacherDashboard() {
       }
       if (withdrawForm.payoutMethod === 'paypal') payoutDetails.paypalEmail = withdrawForm.paypalEmail;
 
-      await api.post('/api/finance/teacher/request-payout', {
+      const payoutPayload = {
         amount: Number(withdrawForm.amount),
         currency: withdrawForm.currency,
         payoutMethod: withdrawForm.payoutMethod,
         payoutDetails,
-      }, { auth: true });
+      };
 
+      const result = await submitPayoutAttempt(
+        payoutIntentRef.current,
+        payoutPayload,
+        (path, body, options) => api.post(path, body, { ...options, auth: true }),
+      );
+
+      if (!result.ok) {
+        toast.error(result.error?.message || toastsDict.withdrawFailed || 'فشل طلب السحب');
+        return;
+      }
+
+      // Fresh 201 and `idempotentReplay: true` both settle here once; refresh server truth.
       toast.success(toastsDict.withdrawSuccess || 'تم إرسال طلب السحب للإدارة');
       setWithdrawForm({
         amount: '',

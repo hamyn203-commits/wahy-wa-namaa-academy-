@@ -475,7 +475,7 @@ router.post('/:id/join', protect, authorize('student', 'guardian', 'admin'), asy
         $expr: { $lt: [{ $size: '$students' }, cap] },
       },
       { $addToSet: { students: studentUser._id } },
-      { new: true }
+      { returnDocument: 'after' }
     );
 
     if (!updatedCircle) {

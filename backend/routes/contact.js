@@ -135,7 +135,7 @@ router.put('/:id/reply', protect, authorize('admin'), async (req, res) => {
     const msg = await ContactMessage.findByIdAndUpdate(
       req.params.id,
       { adminReply: cleanReply, status, repliedBy: req.user.id, repliedAt: new Date() },
-      { new: true, runValidators: true }
+      { returnDocument: 'after', runValidators: true }
     );
     if (!msg) return res.status(404).json({ error: 'الرسالة غير موجودة' });
 
@@ -174,7 +174,7 @@ router.put('/:id/reply', protect, authorize('admin'), async (req, res) => {
       replyDeliveryError: delivery.error || '',
       replyDeliveredAt: delivery.sent ? new Date() : null,
     };
-    const updated = await ContactMessage.findByIdAndUpdate(msg._id, deliveryPatch, { new: true });
+    const updated = await ContactMessage.findByIdAndUpdate(msg._id, deliveryPatch, { returnDocument: 'after' });
 
     try {
       await logAdminAction({
@@ -212,7 +212,7 @@ router.put('/:id/status', protect, authorize('admin'), async (req, res) => {
     const msg = await ContactMessage.findByIdAndUpdate(
       req.params.id,
       { status: req.body.status },
-      { new: true, runValidators: true }
+      { returnDocument: 'after', runValidators: true }
     );
     if (!msg) return res.status(404).json({ error: 'الرسالة غير موجودة' });
     await logAdminAction({

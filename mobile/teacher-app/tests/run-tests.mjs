@@ -17,6 +17,7 @@ try {
     tscScript,
     'src/lib/surahs.ts',
     'src/lib/contracts.ts',
+    'src/lib/payoutIdempotency.ts',
     'src/lib/circleQueueDraftStore.ts',
     'src/lib/offlineQueueLogic.ts',
     '--outDir',
@@ -38,7 +39,7 @@ try {
   if (compile.status !== 0) {
     exitCode = compile.status || 1;
   } else {
-    const run = spawnSync(process.execPath, ['--test', 'tests/contracts.test.mjs'], {
+    const run = spawnSync(process.execPath, ['--test', 'tests/contracts.test.mjs', 'tests/payoutIdempotency.test.mjs'], {
       cwd: appRoot,
       stdio: 'inherit',
     });

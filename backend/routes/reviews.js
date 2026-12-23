@@ -269,7 +269,7 @@ router.put('/:id/approve', protect, authorize('admin'), async (req, res) => {
     const review = await Review.findByIdAndUpdate(
       req.params.id,
       { isApproved },
-      { new: true }
+      { returnDocument: 'after' }
     );
 
     if (!review) {

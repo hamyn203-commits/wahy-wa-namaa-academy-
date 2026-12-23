@@ -258,7 +258,7 @@ export default function ProductShowcaseSection() {
             >
               <div className="wn-product-classroom__teacher">
                 <span aria-hidden="true"><Radio size={18} /></span>
-                <strong>{`${copy.classroomTitlePrefix}${currentClassroom.label}${copy.classroomTitleSuffix}`}</strong>
+                <strong>{copy.classroomTitle.replace('{role}', currentClassroom.label)}</strong>
                 <small>{currentClassroom.headline}</small>
               </div>
               <div className="wn-product-classroom__rail">

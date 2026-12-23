@@ -1,0 +1,152 @@
+# Public Launch Acceptance Runbook
+
+This runbook closes the operational gap between `GET /api/readiness` (runtime healthy) and
+`GET /api/launch-readiness` (commercial launch ready). `configured` is not `verified`: every
+`*_E2E_VERIFIED` flag may be set to `true` only after the matching real-world acceptance is
+recorded and a human confirms receipt outside the application.
+
+## Current baseline (2026-12-23)
+
+`GET https://api.wahywanamaa.com/api/launch-readiness` returns HTTP 503 with:
+
+- `email`: configured (`resend`), `domainVerified: true`, `e2eVerified: false`
+- `manual-payment`: configured, `e2eVerified: false`
+- `livekit`: configured, `e2eVerified: false`
+- `whatsapp`: not configured (`provider: null`)
+
+Production readiness is healthy: `/api/readiness` 200 with `ready: true`,
+`databaseConnected: true`, and `missingConfiguration: []`. Do not confuse the two gates.
+
+Local `.env` inspection (key names only, values never copied) shows LiveKit keys are empty
+placeholders, and no Resend/SMTP/WhatsApp/Twilio credentials exist locally. Vercel project
+environment variables are not accessible from this workspace; the owner must apply flags.
+
+## Evidence and flag policy
+
+- Evidence files live under `reports/acceptance/<feature>/` and must contain only timestamps,
+  commit, provider name, masked recipient, marker, result flags, and screenshot/console
+  references. Never include tokens, raw API keys, full recipient addresses, or raw provider
+  error bodies.
+- Set Vercel env flags only after the evidence exists and the recipient confirmed receipt.
+  Flags live in Vercel Project Settings → Environment Variables for the API project, then a
+  new production deployment is required:
+  `EMAIL_DOMAIN_VERIFIED`, `EMAIL_E2E_VERIFIED`, `MANUAL_PAYMENT_E2E_VERIFIED`,
+  `LIVEKIT_E2E_VERIFIED`, `WHATSAPP_E2E_VERIFIED`.
+- After changing flags, verify `GET /api/launch-readiness` returns HTTP 200 with `ready: true`
+  and run the manual GitHub **Launch Readiness** workflow (`launch-readiness.yml`).
+- Setting a flag without a recorded real acceptance is a release-policy violation.
+
+## 1. Email (Resend or SMTP)
+
+Current status: blocked on an external test inbox and provider credentials in the operator
+environment. DNS independent check on 2026-12-23 found only a google-site-verification TXT on
+`wahywanamaa.com`, DMARC `p=none`, no visible `resend._domainkey.wahywanamaa.com` record, and
+`send.wahywanamaa.com` NXDOMAIN (Google DoH and Windows DNS). The production env reports
+`EMAIL_DOMAIN_VERIFIED=true`, so re-check the Resend dashboard; do not treat DNS as verified
+by the env flag alone.
+
+Harness:
+
+```powershell
+# Never commit or echo the env file. Supply a controlled external test inbox.
+$env:ACCEPTANCE_EMAIL_TO = 'your-test-inbox@example.com'
+# Load credentials only in your operator shell (RESEND_API_KEY + EMAIL_FROM, or SMTP_*):
+node scripts/acceptance/external/email-whatsapp-acceptance.mjs --channel email
+```
+
+The harness accepts only real `resend`/`smtp` provider results (`sent: true`); console/mock
+fallback is reported as not verified and exits non-zero. It writes
+`reports/acceptance/email-whatsapp/email-*.json` and prints a marker. Confirm the marker in
+the test inbox, save the receipt evidence, then the owner may set `EMAIL_E2E_VERIFIED=true`.
+
+Owner prerequisites: verify the sending domain in Resend (SPF/DKIM/DMARC records present),
+provide a controlled external inbox, and run/authorize the send. Record two external inbox
+deliveries if possible per T07.2 checklist.
+
+## 2. WhatsApp (Meta Cloud API or Twilio)
+
+Current status: blocked — provider is not configured in production and no credentials or
+opted-in test number exist locally.
+
+Harness:
+
+```powershell
+$env:ACCEPTANCE_WHATSAPP_TO = '+20xxxxxxxxxx'   # controlled opted-in test number
+# Standard provider credentials: WHATSAPP_CLOUD_TOKEN (or WHATSAPP_TOKEN)
+# + WHATSAPP_PHONE_NUMBER_ID, or TWILIO_ACCOUNT_SID + TWILIO_AUTH_TOKEN +
+# TWILIO_WHATSAPP_FROM.
+node scripts/acceptance/external/email-whatsapp-acceptance.mjs --channel whatsapp
+```
+
+Only real `whatsapp-cloud`/`twilio-whatsapp` success counts; `console-wa-link` and
+`not-configured` never qualify. The harness writes a sanitized evidence JSON with a marker.
+
+Provider caveat: `backend/services/notificationDispatcher.js` currently sends free-form text.
+Meta Cloud API normally requires an approved template for business-initiated messages outside
+the 24-hour customer-service window. The owner must confirm the provider/template permits
+this controlled send or approve adding a template-capable path before expecting delivery.
+
+After a real receipt on the opted-in phone, record evidence and let the owner set
+`WHATSAPP_E2E_VERIFIED=true`.
+
+## 3. LiveKit
+
+Current status: production reports configured (`e2eVerified: false`) but Vercel credentials
+are unavailable in this workspace. Local `.env` contains empty/placeholder LiveKit values, so
+no real cloud join can be executed locally without approved non-production credentials.
+
+Acceptance needs a real two-party join (teacher + student, and guardian/observer if
+applicable) against the production or an approved staging LiveKit URL, using the actual
+LiveRoom UI. `scripts/acceptance/livekit/` contains the repeatable harness/runbook produced
+for this closure when available; a disposable self-hosted LiveKit SFU on loopback may prove
+the code path and UI, but it does **not** justify the production flag.
+
+After both parties connect, remote video/audio tracks are attached and visible, and the
+sanitized evidence is recorded, the owner may set `LIVEKIT_E2E_VERIFIED=true`.
+
+## 4. Manual payment (real controlled transfer)
+
+Current status: production configured (`e2eVerified: false`). No real money may be moved by
+an agent without explicit owner authorization; local mock/QA destinations do not qualify.
+
+Required production acceptance (T07.2d):
+
+1. Student opens a subscription/plan, chooses manual payment, and uploads a private proof of
+   a small controlled transfer to the configured InstaPay/mobile-wallet/bank destination.
+2. Confirm the payment stays pending until an admin independently verifies the funds outside
+   the academy.
+3. Admin approves from the review endpoint; payment becomes succeeded only through that
+   action and exactly one enrollment/fulfillment is created (audit log present). Replaying
+   approval must not create a second enrollment.
+4. Keep evidence: transfer reference (redacted as needed), student/payment IDs, pending →
+   approved statuses, enrollment count = 1, audit entry, no raw receipt image in shared logs.
+
+Only after this real cycle is recorded may the owner set
+`MANUAL_PAYMENT_E2E_VERIFIED=true`. See `reports/acceptance/manual-payment/` for the local
+code-path proof and owner checklist when present; a local isolated-DB proof is useful code
+evidence but never authorizes the production flag.
+
+## 5. Real Android device and teacher app
+
+Current status: no device connected (`adb devices` empty). Round 4 preview OTA (group
+`c3e93a97-eecf-42fa-8e9b-053a91f4119f`) loaded major teacher screens over deep links on a
+Redmi Note 8, but MIUI blocked `adb shell input tap` (`INJECT_EVENTS`) and a real LiveKit call
+was not verified.
+
+To finish interactive acceptance the owner should connect and unlock the phone and either
+enable **USB debugging (Security settings)** so tap input is allowed or authorize a supported
+UI automation driver. Re-run Home, Sessions/Messages, join window, retry states, wallet,
+mushaf, circle-queue, and a real LiveKit call; record device model/Android version, flows,
+screenshots (no personal data), and crashes. No flags should be set from screen-load-only QA.
+
+## 6. Close and verify
+
+After all four external features have recorded evidence and owner-confirmed receipts:
+
+1. Set the flags in Vercel (API project) and redeploy production.
+2. `GET https://api.wahywanamaa.com/api/launch-readiness` must return 200 `ready: true` with
+   `blockers: []`; `/api/readiness` must remain 200 `ready: true`.
+3. Run the manual GitHub **Launch Readiness** workflow and keep its green run URL as
+   closure evidence.
+4. Update T07 docs and record the final GO decision. Until then the public launch status
+   remains NO-GO even though code is deployed and runtime is healthy.

@@ -297,7 +297,7 @@ router.post('/check-badges', protect, async (req, res) => {
         const claimedBadge = await UserBadge.findOneAndUpdate(
           { _id: userBadge._id, isUnlocked: true, notificationSent: { $ne: true } },
           { $set: { notificationSent: true } },
-          { new: true }
+          { returnDocument: 'after' }
         );
         if (!claimedBadge) continue;
 

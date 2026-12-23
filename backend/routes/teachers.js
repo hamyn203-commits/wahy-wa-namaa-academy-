@@ -2500,7 +2500,7 @@ router.put('/admin/:id/review', protect, authorize('admin'), async (req, res) =>
         $inc: { refreshTokenVersion: 1 },
         ...(action !== 'approve' ? { $set: { sessionsRevokedAt: new Date() } } : {}),
       },
-      { new: true }
+      { returnDocument: 'after' }
     ).select('name email');
 
     if (['rejected', 'suspended'].includes(teacher.status)) {

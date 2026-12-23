@@ -126,7 +126,7 @@ router.patch('/:id', protect, async (req, res) => {
     const student = await Student.findByIdAndUpdate(
       req.params.id,
       { $set: updates },
-      { new: true, runValidators: true }
+      { returnDocument: 'after', runValidators: true }
     );
     if (req.user.role === 'admin') {
       logAdminAction({

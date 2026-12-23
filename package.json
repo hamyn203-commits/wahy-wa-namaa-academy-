@@ -13,6 +13,7 @@
     "start": "vite preview",
     "safety:production": "node scripts/production-safety-scan.cjs",
     "test:routes": "node scripts/route-contracts.mjs",
+    "test:payout": "node --test src/lib/payoutIdempotency.test.mjs",
     "design:scan": "node scripts/design-token-scan.mjs",
     "design:scan:report": "node scripts/design-token-scan.mjs --report",
     "design:scan:update": "node scripts/design-token-scan.mjs --update",

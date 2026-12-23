@@ -275,7 +275,7 @@ router.post('/draft', trialDraftLimiter, async (req, res) => {
     await GuardianDraft.findOneAndUpdate(
       { visitorId, form: 'free-trial' },
       { $set: setFields, $setOnInsert: { createdAt: new Date() } },
-      { upsert: true, new: true, setDefaultsOnInsert: true },
+      { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true },
     );
 
     // Nothing about the visitor is echoed back: whether an account already exists

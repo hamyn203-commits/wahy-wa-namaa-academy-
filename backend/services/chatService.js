@@ -80,7 +80,7 @@ async function upsertMember({ conversationId, userId, role, canSend = true }) {
           isArchived: false,
         },
       },
-      { upsert: true, new: true, setDefaultsOnInsert: true }
+      { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
     );
   } catch (err) {
     if (err?.code === 11000) {
@@ -154,7 +154,7 @@ async function migrateLegacySessionMessages(conversation, teacherId, studentId) 
     const updatedConv = await Conversation.findByIdAndUpdate(
       conversation._id,
       { $inc: { lastSeq: 1 } },
-      { new: true }
+      { returnDocument: 'after' }
     );
     if (!updatedConv) break;
 
@@ -244,7 +244,7 @@ async function ensureDirectConversation({ teacherDoc, studentId }) {
           isActive: true,
         },
       },
-      { upsert: true, new: true, setDefaultsOnInsert: true }
+      { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
     );
   } catch (err) {
     if (err?.code === 11000) {
@@ -296,7 +296,7 @@ async function ensureGroupCircleConversation(circleDoc, teacherDoc) {
           isActive: true,
         },
       },
-      { upsert: true, new: true, setDefaultsOnInsert: true }
+      { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
     );
   } catch (err) {
     if (err?.code === 11000) {
@@ -353,7 +353,7 @@ async function ensureTeacherChannelConversation(teacherDoc, studentIds = []) {
           isActive: true,
         },
       },
-      { upsert: true, new: true, setDefaultsOnInsert: true }
+      { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
     );
   } catch (err) {
     if (err?.code === 11000) {
@@ -407,7 +407,7 @@ async function ensureGuardianTeacherConversation({ teacherDoc, guardianUserId, s
           isActive: true,
         },
       },
-      { upsert: true, new: true, setDefaultsOnInsert: true }
+      { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
     );
   } catch (err) {
     if (err?.code === 11000) {
@@ -841,7 +841,7 @@ async function publishAutomatedConversationCard({
   const updatedConv = await Conversation.findByIdAndUpdate(
     conversation._id,
     { $inc: { lastSeq: 1 } },
-    { new: true }
+    { returnDocument: 'after' }
   );
   if (!updatedConv) return null;
 

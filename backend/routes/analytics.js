@@ -424,7 +424,7 @@ router.post('/draft', async (req, res) => {
     await GuardianDraft.findOneAndUpdate(
       { visitorId, form },
       { $set: setFields, $setOnInsert: { createdAt: new Date() } },
-      { upsert: true, new: true, setDefaultsOnInsert: true }
+      { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
     );
 
     return res.status(202).json({ ok: true });
@@ -544,7 +544,7 @@ router.post('/teacher-funnel', async (req, res) => {
           startedAt: now,
         },
       },
-      { upsert: true, new: true }
+      { upsert: true, returnDocument: 'after' }
     );
 
     return res.status(202).json({

@@ -37,7 +37,7 @@ async function ensureReferralCode(user) {
             $or: [{ referralCode: { $exists: false } }, { referralCode: null }, { referralCode: '' }],
           },
           { $set: { referralCode: code } },
-          { new: true }
+          { returnDocument: 'after' }
         );
         if (updated?.referralCode) {
           user.referralCode = updated.referralCode;

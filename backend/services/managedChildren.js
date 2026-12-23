@@ -475,7 +475,7 @@ async function updateManagedChildProfile({ guardianUserId, studentId, rawProfile
     throw httpError('لا توجد بيانات للتحديث', 400, 'CHILD_PROFILE_EMPTY');
   }
 
-  const updated = await User.findByIdAndUpdate(child._id, { $set: updates }, { new: true })
+  const updated = await User.findByIdAndUpdate(child._id, { $set: updates }, { returnDocument: 'after' })
     .select('+childLoginCode');
   if (updates.name) {
     await Student.updateOne({ user: child._id }, { $set: { name: updates.name } }).catch(() => {});
@@ -558,7 +558,7 @@ async function issueKidAccess({
     updates.childQrTokenExpires = qrExpiresAt;
   }
 
-  const updated = await User.findByIdAndUpdate(child._id, { $set: updates }, { new: true })
+  const updated = await User.findByIdAndUpdate(child._id, { $set: updates }, { returnDocument: 'after' })
     .select('+childLoginCode +childPinHash');
 
   return {

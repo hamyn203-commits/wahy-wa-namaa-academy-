@@ -427,7 +427,7 @@ router.put('/tutor-preferences', protect, authorize('student'), async (req, res)
     const preference = await StudentTutorPreference.findOneAndUpdate(
       { student: req.user.id },
       { $set: { matching }, $setOnInsert: { student: req.user.id } },
-      { upsert: true, new: true }
+      { upsert: true, returnDocument: 'after' }
     ).lean();
 
     return res.json({
@@ -466,7 +466,7 @@ router.post('/favorites/:teacherId', protect, authorize('student'), async (req, 
     const preference = await StudentTutorPreference.findOneAndUpdate(
       { student: req.user.id },
       update,
-      { upsert: true, new: true }
+      { upsert: true, returnDocument: 'after' }
     ).lean();
 
     return res.json({

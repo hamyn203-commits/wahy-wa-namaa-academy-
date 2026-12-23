@@ -856,7 +856,7 @@ async function createAndFanoutMessage({
   const updatedConv = await Conversation.findByIdAndUpdate(
     conversation._id,
     { $inc: { lastSeq: 1 } },
-    { new: true }
+    { returnDocument: 'after' }
   );
   const seq = updatedConv.lastSeq;
   const previewText = defaultPreviewText(kind, cleanText || ayahCard?.uthmaniText || '');
