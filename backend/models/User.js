@@ -252,7 +252,7 @@ UserSchema.index(
   }
 );
 
-UserSchema.pre('save', async function(next) {
+UserSchema.pre('save', async function prepareUserBeforeSave() {
   if (this.isModified('phone')) {
     this.phoneNormalized = normalizePhone(this.phone) || undefined;
     if (!this.$locals?.preservePhoneVerified) {
@@ -278,15 +278,10 @@ UserSchema.pre('save', async function(next) {
     }
   }
 
-  if (!this.isModified('password')) return next();
-  
-  try {
-    const salt = await bcrypt.genSalt(12);
-    this.password = await bcrypt.hash(this.password, salt);
-    next();
-  } catch (error) {
-    next(error);
-  }
+  if (!this.isModified('password')) return;
+
+  const salt = await bcrypt.genSalt(12);
+  this.password = await bcrypt.hash(this.password, salt);
 });
 
 UserSchema.methods.comparePassword = async function(candidatePassword) {

@@ -284,24 +284,22 @@ PaymentSchema.index(
 PaymentSchema.index({ provider: 1, status: 1, createdAt: -1 });
 PaymentSchema.index({ donation: 1, status: 1 });
 
-PaymentSchema.pre('validate', function paymentRelationValidation(next) {
+PaymentSchema.pre('validate', function paymentRelationValidation() {
   if (this.kind === 'course_enrollment') {
     if (!this.student || !this.course) {
-      return next(new Error('Course payments require student and course'));
+      throw new Error('Course payments require student and course');
     }
   }
 
   if (this.kind === 'subscription') {
     if (!this.student || !this.subscription) {
-      return next(new Error('Subscription payments require student and subscription'));
+      throw new Error('Subscription payments require student and subscription');
     }
   }
 
   if (this.kind === 'donation' && !this.donation) {
-    return next(new Error('Donation payments require a donation reference'));
+    throw new Error('Donation payments require a donation reference');
   }
-
-  return next();
 });
 
 const Payment = mongoose.model('Payment', PaymentSchema);
