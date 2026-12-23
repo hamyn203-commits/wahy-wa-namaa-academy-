@@ -2188,290 +2188,299 @@ router.post('/token', verifyLiveRoomAuth, async (req, res) => {
 
     if (!liveSession) return res.status(404).json({ message: 'Session not found' });
 
-    const baseAccess = await getRoomAccess(liveSession, req.user, {
-      allowHostReopen: true,
-      trainingRoomId: req.trainingRoomId || '',
-      inviteToken: extractRequestInvite(req),
-    });
-
-    let access = baseAccess;
-    let childParticipant = null;
-    let sharedChildrenDocs = [];
-    const requestedMode = String(req.body?.mode || '').trim();
-    const rawSharedInput = req.body?.studentIds !== undefined
-      ? req.body.studentIds
-      : req.body?.asStudents;
-    const requestedSharedIds = rawSharedInput !== undefined ? parseRequestedStudentIds(rawSharedInput) : [];
-    const requestedStudentId = String(req.body?.studentId || req.body?.asStudent || '').trim();
-    const isChildParticipantRequest = requestedMode === 'child_participant'
-      || rawSharedInput !== undefined
-      || (req.user.role === 'guardian' && Boolean(requestedStudentId));
-
-    if (isChildParticipantRequest) {
-      if (baseAccess.sessionEnded) {
-        return res.status(403).json({
-          message: 'انتهت هذه الحصة بالفعل',
-          code: 'SESSION_ENDED',
-          sessionEnded: true,
-        });
-      }
-      const targetIds = requestedSharedIds.length > 0
-        ? requestedSharedIds
-        : (requestedStudentId ? [requestedStudentId] : []);
-      const ticket = await resolveGuardianSharedChildren(
-        req.user,
-        targetIds,
-        baseAccess.bookedSession,
-      );
-      if (!ticket.ok) {
-        return res.status(ticket.status || 403).json({
-          message: ticket.message,
-          code: ticket.code,
-        });
-      }
-      const withinWindow = baseAccess.bookedSession
-        && sessionParticipantWindow(baseAccess.bookedSession).within;
-      if (!withinWindow) {
-        return res.status(403).json({
-          message: 'تتاح القاعة قبل موعد الحصة بنصف ساعة فقط',
-          code: 'LIVE_OUTSIDE_JOIN_WINDOW',
-        });
-      }
-      sharedChildrenDocs = ticket.children;
-      childParticipant = sharedChildrenDocs[0];
-      access = {
-        ...baseAccess,
-        allowed: true,
-        isObserver: false,
-        isChildParticipant: true,
-        observedChildIds: sharedChildrenDocs.map((c) => String(c._id)),
-      };
-    } else if (!baseAccess.allowed) {
-      return res.status(403).json({
-        message: baseAccess.sessionEnded ? 'انتهت هذه الحصة بالفعل' : 'You are not assigned to this live session',
-        ...(baseAccess.sessionEnded ? { code: 'SESSION_ENDED', sessionEnded: true } : {}),
+    return await withRoomStateLock(liveSession.roomId, async () => {
+      // Concurrent first joins (teacher + student) must apply started/admitted
+      // state onto the latest document version while holding the per-room lock.
+      liveSession = await LiveSession.findOne({ roomId: liveSession.roomId });
+      if (!liveSession) return res.status(404).json({ message: 'Session not found' });
+      const baseAccess = await getRoomAccess(liveSession, req.user, {
+        allowHostReopen: true,
+        trainingRoomId: req.trainingRoomId || '',
+        inviteToken: extractRequestInvite(req),
       });
-    }
 
-    const isSharedFamilyDevice = sharedChildrenDocs.length >= 2;
+      let access = baseAccess;
+      let childParticipant = null;
+      let sharedChildrenDocs = [];
+      const requestedMode = String(req.body?.mode || '').trim();
+      const rawSharedInput = req.body?.studentIds !== undefined
+        ? req.body.studentIds
+        : req.body?.asStudents;
+      const requestedSharedIds = rawSharedInput !== undefined ? parseRequestedStudentIds(rawSharedInput) : [];
+      const requestedStudentId = String(req.body?.studentId || req.body?.asStudent || '').trim();
+      const isChildParticipantRequest = requestedMode === 'child_participant'
+        || rawSharedInput !== undefined
+        || (req.user.role === 'guardian' && Boolean(requestedStudentId));
 
-    // The effective actor is the primary child when a guardian starts the lesson for them.
-    const effectiveUser = childParticipant
-      ? {
-        ...req.user,
-        id: String(childParticipant._id),
-        role: 'student',
-        name: childParticipant.name,
-      }
-      : req.user;
-    const role = effectiveUser.role;
-    const effectiveUserId = String(effectiveUser.id);
-    const isTrainingRoom = Boolean(access.isTrainingRoom || liveSession.kind === 'teacher_training');
-    const classroomRole = isTrainingRoom ? (access.classroomRole || (access.isHost ? role : 'student')) : role;
-    const liveKitIdentityRole = isTrainingRoom && !access.isSuperHost ? 'student' : role;
-
-    const sessionType = isTrainingRoom ? 'group_circle' : (access.bookedSession?.type || '');
-
-    // Auto-enroll explicitly invited approved teachers entering via 1-tap Live Banner
-    if (isTrainingRoom && !access.isSuperHost && role === 'teacher') {
-      await ensureInvitedTrainingParticipantEnrolled(liveSession, effectiveUser, access);
-    }
-
-    if (access.isHost && access.sessionEnded && access.bookedSession?.status === 'accepted') {
-      const reopenedState = applyHostStatePatch(
-        liveSession.classroomState,
-        { controls: { sessionEnded: false, endedAtMs: 0 } },
-        { sessionType }
-      );
-      liveSession.endedAt = null;
-      liveSession.endedBy = null;
-      await persistClassroomState(liveSession, reopenedState);
-    }
-
-    let activeSharedChildren = sharedChildrenDocs;
-    if (isSharedFamilyDevice) {
-      const normState = normalizeClassroomState(liveSession.classroomState, { sessionType });
-      const removedSet = new Set(normState.moderation.removedStudentIds || []);
-      activeSharedChildren = sharedChildrenDocs.filter((c) => !removedSet.has(String(c._id)));
-      if (activeSharedChildren.length === 0) {
+      if (isChildParticipantRequest) {
+        if (baseAccess.sessionEnded) {
+          return res.status(403).json({
+            message: 'انتهت هذه الحصة بالفعل',
+            code: 'SESSION_ENDED',
+            sessionEnded: true,
+          });
+        }
+        const targetIds = requestedSharedIds.length > 0
+          ? requestedSharedIds
+          : (requestedStudentId ? [requestedStudentId] : []);
+        const ticket = await resolveGuardianSharedChildren(
+          req.user,
+          targetIds,
+          baseAccess.bookedSession,
+        );
+        if (!ticket.ok) {
+          return res.status(ticket.status || 403).json({
+            message: ticket.message,
+            code: ticket.code,
+          });
+        }
+        const withinWindow = baseAccess.bookedSession
+          && sessionParticipantWindow(baseAccess.bookedSession).within;
+        if (!withinWindow) {
+          return res.status(403).json({
+            message: 'تتاح القاعة قبل موعد الحصة بنصف ساعة فقط',
+            code: 'LIVE_OUTSIDE_JOIN_WINDOW',
+          });
+        }
+        sharedChildrenDocs = ticket.children;
+        childParticipant = sharedChildrenDocs[0];
+        access = {
+          ...baseAccess,
+          allowed: true,
+          isObserver: false,
+          isChildParticipant: true,
+          observedChildIds: sharedChildrenDocs.map((c) => String(c._id)),
+        };
+      } else if (!baseAccess.allowed) {
         return res.status(403).json({
-          message: 'تم إخراجك من هذه الحلقة بواسطة المعلم',
-          code: 'STUDENT_REMOVED_FROM_ROOM',
+          message: baseAccess.sessionEnded ? 'انتهت هذه الحصة بالفعل' : 'You are not assigned to this live session',
+          ...(baseAccess.sessionEnded ? { code: 'SESSION_ENDED', sessionEnded: true } : {}),
         });
       }
-      if (
-        normState.moderation.roomLocked
-        && !activeSharedChildren.some((c) => normState.moderation.admittedStudentIds.includes(String(c._id)))
-      ) {
-        return res.status(403).json({
-          message: 'الغرفة مقفلة حالياً بعد بدء التسميع — استأذن المعلم لفتحها',
-          code: 'ROOM_LOCKED',
-        });
-      }
-    } else {
-      const moderationGate = evaluateClassroomModerationGate(
-        liveSession.classroomState,
-        access,
-        effectiveUser,
-        { sessionType, allowEndedRead: false }
-      );
-      if (moderationGate.blocked) {
-        return res.status(moderationGate.status).json({
-          message: moderationGate.message,
-          code: moderationGate.code,
-        });
-      }
-    }
 
-    if (access.isHost) {
-      const started = ensureClassroomStarted(liveSession.classroomState, { sessionType });
-      if (started.changed) {
-        await persistClassroomState(liveSession, started.state);
+      const isSharedFamilyDevice = sharedChildrenDocs.length >= 2;
+
+      // The effective actor is the primary child when a guardian starts the lesson for them.
+      const effectiveUser = childParticipant
+        ? {
+          ...req.user,
+          id: String(childParticipant._id),
+          role: 'student',
+          name: childParticipant.name,
+        }
+        : req.user;
+      const role = effectiveUser.role;
+      const effectiveUserId = String(effectiveUser.id);
+      const isTrainingRoom = Boolean(access.isTrainingRoom || liveSession.kind === 'teacher_training');
+      const classroomRole = isTrainingRoom ? (access.classroomRole || (access.isHost ? role : 'student')) : role;
+      const liveKitIdentityRole = isTrainingRoom && !access.isSuperHost ? 'student' : role;
+
+      const sessionType = isTrainingRoom ? 'group_circle' : (access.bookedSession?.type || '');
+
+      // Auto-enroll explicitly invited approved teachers entering via 1-tap Live Banner
+      if (isTrainingRoom && !access.isSuperHost && role === 'teacher') {
+        await ensureInvitedTrainingParticipantEnrolled(liveSession, effectiveUser, access);
       }
-    }
-    if ((role === 'student' || (isTrainingRoom && !access.isSuperHost)) && !access.isObserver) {
-      const idsToAdmit = isSharedFamilyDevice
-        ? activeSharedChildren.map((c) => String(c._id))
-        : [effectiveUserId];
-      let nextState = liveSession.classroomState;
-      let anyChanged = false;
-      for (const sid of idsToAdmit) {
-        const admission = registerAdmittedStudent(nextState, sid, { sessionType });
-        if (admission.changed) {
-          nextState = admission.state;
-          anyChanged = true;
+
+      if (access.isHost && access.sessionEnded && access.bookedSession?.status === 'accepted') {
+        const reopenedState = applyHostStatePatch(
+          liveSession.classroomState,
+          { controls: { sessionEnded: false, endedAtMs: 0 } },
+          { sessionType }
+        );
+        liveSession.endedAt = null;
+        liveSession.endedBy = null;
+        await persistClassroomState(liveSession, reopenedState);
+      }
+
+      let activeSharedChildren = sharedChildrenDocs;
+      if (isSharedFamilyDevice) {
+        const normState = normalizeClassroomState(liveSession.classroomState, { sessionType });
+        const removedSet = new Set(normState.moderation.removedStudentIds || []);
+        activeSharedChildren = sharedChildrenDocs.filter((c) => !removedSet.has(String(c._id)));
+        if (activeSharedChildren.length === 0) {
+          return res.status(403).json({
+            message: 'تم إخراجك من هذه الحلقة بواسطة المعلم',
+            code: 'STUDENT_REMOVED_FROM_ROOM',
+          });
+        }
+        if (
+          normState.moderation.roomLocked
+          && !activeSharedChildren.some((c) => normState.moderation.admittedStudentIds.includes(String(c._id)))
+        ) {
+          return res.status(403).json({
+            message: 'الغرفة مقفلة حالياً بعد بدء التسميع — استأذن المعلم لفتحها',
+            code: 'ROOM_LOCKED',
+          });
+        }
+      } else {
+        const moderationGate = evaluateClassroomModerationGate(
+          liveSession.classroomState,
+          access,
+          effectiveUser,
+          { sessionType, allowEndedRead: false }
+        );
+        if (moderationGate.blocked) {
+          return res.status(moderationGate.status).json({
+            message: moderationGate.message,
+            code: moderationGate.code,
+          });
         }
       }
-      if (anyChanged) {
-        await persistClassroomState(liveSession, nextState);
+
+      if (access.isHost) {
+        const started = ensureClassroomStarted(liveSession.classroomState, { sessionType });
+        if (started.changed) {
+          await persistClassroomState(liveSession, started.state);
+        }
       }
-    }
-
-    if (access.isObserver) {
-      const becamePresent = markObserverPresence(liveSession.roomId, req.user.id);
-      if (becamePresent) {
-        broadcastClassroomSseState(liveSession, liveSession.classroomState);
+      if ((role === 'student' || (isTrainingRoom && !access.isSuperHost)) && !access.isObserver) {
+        const idsToAdmit = isSharedFamilyDevice
+          ? activeSharedChildren.map((c) => String(c._id))
+          : [effectiveUserId];
+        let nextState = liveSession.classroomState;
+        let anyChanged = false;
+        for (const sid of idsToAdmit) {
+          const admission = registerAdmittedStudent(nextState, sid, { sessionType });
+          if (admission.changed) {
+            nextState = admission.state;
+            anyChanged = true;
+          }
+        }
+        if (anyChanged) {
+          await persistClassroomState(liveSession, nextState);
+        }
       }
-    }
 
-    const activeSharedIds = activeSharedChildren.map((c) => String(c._id));
-    const useFamilyIdentity = activeSharedChildren.length >= 2;
-    const capabilities = useFamilyIdentity
-      ? computeUnionStudentCapabilities(liveSession.classroomState, activeSharedIds, {
-          sessionEnded: false,
-          sessionType,
-        }).capabilities
-      : computeParticipantCapabilities(liveSession.classroomState, {
-          role: classroomRole,
-          userId: useFamilyIdentity ? activeSharedIds[0] : (activeSharedChildren[0] ? String(activeSharedChildren[0]._id) : effectiveUserId),
-          isHost: Boolean(access.isHost),
-          isObserver: Boolean(access.isObserver),
-          sessionEnded: false,
-          sessionType,
-        });
-    const publishSources = buildPublishSourcesFromCapabilities(capabilities);
-    const canPublish = !access.isObserver && publishSources.length > 0;
+      if (access.isObserver) {
+        const becamePresent = markObserverPresence(liveSession.roomId, req.user.id);
+        if (becamePresent) {
+          broadcastClassroomSseState(liveSession, liveSession.classroomState);
+        }
+      }
 
-    // Never expose the account email to other participants; use the display name.
-    let participantName;
-    let identity;
-    if (useFamilyIdentity) {
-      const sortedIds = [...activeSharedIds].sort();
-      identity = `family:${sortedIds.join('+')}`;
-      const firstNames = activeSharedChildren.map(
-        (c) => String(c.name || '').trim().split(/\s+/)[0] || String(c.name || 'طالب').trim()
-      );
-      participantName = firstNames.join(' + ').slice(0, 80) || 'عائلة';
-    } else {
-      const singleChild = activeSharedChildren[0] || childParticipant;
-      const singleId = singleChild ? String(singleChild._id) : effectiveUserId;
-      const participantUser = singleChild
-        ? singleChild
-        : await User.findById(singleId).select('name').lean().catch(() => null);
-      participantName = String(
-        participantUser?.name || req.body?.participantName || role
-      ).trim().slice(0, 80) || role;
-      identity = `${liveKitIdentityRole}:${singleId}`;
-    }
+      const activeSharedIds = activeSharedChildren.map((c) => String(c._id));
+      const useFamilyIdentity = activeSharedChildren.length >= 2;
+      const capabilities = useFamilyIdentity
+        ? computeUnionStudentCapabilities(liveSession.classroomState, activeSharedIds, {
+            sessionEnded: false,
+            sessionType,
+          }).capabilities
+        : computeParticipantCapabilities(liveSession.classroomState, {
+            role: classroomRole,
+            userId: useFamilyIdentity ? activeSharedIds[0] : (activeSharedChildren[0] ? String(activeSharedChildren[0]._id) : effectiveUserId),
+            isHost: Boolean(access.isHost),
+            isObserver: Boolean(access.isObserver),
+            sessionEnded: false,
+            sessionType,
+          });
+      const publishSources = buildPublishSourcesFromCapabilities(capabilities);
+      const canPublish = !access.isObserver && publishSources.length > 0;
 
-    const token = await createToken({
-      roomName: liveSession.roomId,
-      identity,
-      participantName,
-      capabilities,
-      isObserver: Boolean(access.isObserver),
-      ttlMinutes: 60,
-    });
-    const sessionContext = await buildSessionContext(liveSession, access.bookedSession, {
-      isSharedFamilyDevice: Boolean(isSharedFamilyDevice),
-    });
-    const profileKey = sessionContext?.roomProfile?.profileKey || '';
-    const primaryActiveChild = activeSharedChildren[0] || childParticipant;
-    const primaryActiveId = primaryActiveChild ? String(primaryActiveChild._id) : effectiveUserId;
-    const presentedState = presentClassroomState(liveSession.classroomState, {
-      isHost: access.isHost,
-      isObserver: access.isObserver,
-      viewerUserId: primaryActiveId,
-      viewerRole: classroomRole,
-      observedChildIds: access.observedChildIds || [],
-      observerPresent: isObserverPresentInRoom(liveSession.roomId),
-      sessionEnded: false,
-      sessionType,
-      profileKey,
-    });
-    if (useFamilyIdentity) {
-      presentedState.capabilities = {
-        ...(presentedState.capabilities || {}),
-        canPublishMic: Boolean(capabilities.canPublishMic),
-        canPublishCamera: Boolean(capabilities.canPublishCamera),
-        canPublishData: Boolean(capabilities.canPublishData),
-        canScreenShare: false,
-        isMutedByHost: Boolean(capabilities.isMutedByHost),
-        isRemoved: Boolean(capabilities.isRemoved),
-      };
-    }
-    const sharedChildrenPayload = useFamilyIdentity
-      ? activeSharedChildren.map((c) => ({
-          id: String(c._id),
-          name: String(c.name || '').trim(),
-          avatarPreset: String(c.avatarPreset || ''),
-        }))
-      : undefined;
+      // Never expose the account email to other participants; use the display name.
+      let participantName;
+      let identity;
+      if (useFamilyIdentity) {
+        const sortedIds = [...activeSharedIds].sort();
+        identity = `family:${sortedIds.join('+')}`;
+        const firstNames = activeSharedChildren.map(
+          (c) => String(c.name || '').trim().split(/\s+/)[0] || String(c.name || 'طالب').trim()
+        );
+        participantName = firstNames.join(' + ').slice(0, 80) || 'عائلة';
+      } else {
+        const singleChild = activeSharedChildren[0] || childParticipant;
+        const singleId = singleChild ? String(singleChild._id) : effectiveUserId;
+        const participantUser = singleChild
+          ? singleChild
+          : await User.findById(singleId).select('name').lean().catch(() => null);
+        participantName = String(
+          participantUser?.name || req.body?.participantName || role
+        ).trim().slice(0, 80) || role;
+        identity = `${liveKitIdentityRole}:${singleId}`;
+      }
 
-    return res.json({
-      token,
-      roomId: liveSession.roomId,
-      serverUrl: LIVEKIT_URL,
-      sessionContext,
-      classroomState: presentedState,
-      permissions: {
-        role: classroomRole,
-        actualRole: role,
-        isHost: Boolean(access.isHost),
-        isSuperHost: Boolean(access.isSuperHost),
-        canEndRoom: isTrainingRoom ? Boolean(access.isSuperHost) : Boolean(access.isHost),
-        isTrainingRoom,
-        isPracticeHost: Boolean(access.isPracticeHost),
-        practiceHostId: access.practiceHostId || '',
-        practiceHostName: access.practiceHostName || '',
+      const token = await createToken({
+        roomName: liveSession.roomId,
+        identity,
+        participantName,
+        capabilities,
         isObserver: Boolean(access.isObserver),
-        isChildParticipant: Boolean(childParticipant),
-        ...(childParticipant ? {
-          studentId: primaryActiveId,
-          activeStudentId: primaryActiveId,
-          childName: String(primaryActiveChild?.name || participantName),
-          guardianId: String(req.user.id),
-          isSharedFamilyDevice: Boolean(useFamilyIdentity),
-          ...(sharedChildrenPayload ? { sharedChildren: sharedChildrenPayload } : {}),
-        } : {}),
-        displayName: participantName,
-        canPublish,
-        canPublishMic: Boolean(capabilities.canPublishMic),
-        canPublishCamera: Boolean(capabilities.canPublishCamera),
-        canScreenShare: Boolean(capabilities.canScreenShare),
-      },
+        ttlMinutes: 60,
+      });
+      const sessionContext = await buildSessionContext(liveSession, access.bookedSession, {
+        isSharedFamilyDevice: Boolean(isSharedFamilyDevice),
+      });
+      const profileKey = sessionContext?.roomProfile?.profileKey || '';
+      const primaryActiveChild = activeSharedChildren[0] || childParticipant;
+      const primaryActiveId = primaryActiveChild ? String(primaryActiveChild._id) : effectiveUserId;
+      const presentedState = presentClassroomState(liveSession.classroomState, {
+        isHost: access.isHost,
+        isObserver: access.isObserver,
+        viewerUserId: primaryActiveId,
+        viewerRole: classroomRole,
+        observedChildIds: access.observedChildIds || [],
+        observerPresent: isObserverPresentInRoom(liveSession.roomId),
+        sessionEnded: false,
+        sessionType,
+        profileKey,
+      });
+      if (useFamilyIdentity) {
+        presentedState.capabilities = {
+          ...(presentedState.capabilities || {}),
+          canPublishMic: Boolean(capabilities.canPublishMic),
+          canPublishCamera: Boolean(capabilities.canPublishCamera),
+          canPublishData: Boolean(capabilities.canPublishData),
+          canScreenShare: false,
+          isMutedByHost: Boolean(capabilities.isMutedByHost),
+          isRemoved: Boolean(capabilities.isRemoved),
+        };
+      }
+      const sharedChildrenPayload = useFamilyIdentity
+        ? activeSharedChildren.map((c) => ({
+            id: String(c._id),
+            name: String(c.name || '').trim(),
+            avatarPreset: String(c.avatarPreset || ''),
+          }))
+        : undefined;
+
+      return res.json({
+        token,
+        roomId: liveSession.roomId,
+        serverUrl: LIVEKIT_URL,
+        sessionContext,
+        classroomState: presentedState,
+        permissions: {
+          role: classroomRole,
+          actualRole: role,
+          isHost: Boolean(access.isHost),
+          isSuperHost: Boolean(access.isSuperHost),
+          canEndRoom: isTrainingRoom ? Boolean(access.isSuperHost) : Boolean(access.isHost),
+          isTrainingRoom,
+          isPracticeHost: Boolean(access.isPracticeHost),
+          practiceHostId: access.practiceHostId || '',
+          practiceHostName: access.practiceHostName || '',
+          isObserver: Boolean(access.isObserver),
+          isChildParticipant: Boolean(childParticipant),
+          ...(childParticipant ? {
+            studentId: primaryActiveId,
+            activeStudentId: primaryActiveId,
+            childName: String(primaryActiveChild?.name || participantName),
+            guardianId: String(req.user.id),
+            isSharedFamilyDevice: Boolean(useFamilyIdentity),
+            ...(sharedChildrenPayload ? { sharedChildren: sharedChildrenPayload } : {}),
+          } : {}),
+          displayName: participantName,
+          canPublish,
+          canPublishMic: Boolean(capabilities.canPublishMic),
+          canPublishCamera: Boolean(capabilities.canPublishCamera),
+          canScreenShare: Boolean(capabilities.canScreenShare),
+        },
+      });
     });
   } catch (error) {
+    if (error?.code === 'LIVE_SESSION_CHANGED') {
+      return res.status(409).json({ message: 'تغيرت حالة الغرفة، حدّث الصفحة ثم أعد المحاولة.', code: 'LIVE_SESSION_CHANGED' });
+    }
     console.error('Token generation error:', error);
     return res.status(500).json({ message: 'Failed to generate token' });
   }
