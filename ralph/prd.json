@@ -1,0 +1,390 @@
+{
+  "project": "Wahy Wa Namaa Academy",
+  "branchName": "ralph/classroom-teacher-app-closed-loop",
+  "description": "Closed-loop upgrade of the live classroom and teacher app with verified code and user experience",
+  "userStories": [
+    {
+      "id": "US-001",
+      "title": "Clear CI blockers",
+      "priority": 1,
+      "passes": true,
+      "notes": "Done in round 1: Session partial index uses seriesId:null; stage2 proof passes with index assertion; brittle settlement regex contracts replaced by existing behavioral tests; certificate palette tokenized; design:scan passes. Also removed Badge duplicate code index and warm all model indexes in seed-playwright after dropDatabase, because E2E first registration was blocked behind cold index builds. Added self-heal for legacy Session index (drop/recreate when the seriesId filter is missing), called in app middleware, Node startup and the stage-2 proof; simulated legacy index on rs0 healed and stage-2 proof passed. Final full E2E 33/33, backend 510/510, classroom Playwright 39/39.",
+      "description": "As a developer, I need design:scan, test:security and the real rs0 stage-2 proof to pass so the branch can merge.",
+      "acceptanceCriteria": [
+        "Session partial index uses supported seriesId:null predicate and is asserted on rs0",
+        "test:security passes with behavioral settlement coverage",
+        "design:scan passes with zero regressions",
+        "Typecheck/build/lint pass"
+      ]
+    },
+    {
+      "id": "US-002",
+      "title": "Accurate LiveKit banner and localized classroom tool labels",
+      "priority": 2,
+      "passes": true,
+      "notes": "Done: liveKitPendingNoDemo added to 9 locales; dev demo button only for dev admin; drawer uses live.tajweedLab.tabMetronome/tabQaida; verified in real browser on /ar/live and classroom Tools drawer.",
+      "description": "As a teacher, I want an actionable status and tool names in my language.",
+      "acceptanceCriteria": [
+        "Non-dev-admin users see liveKitPendingNoDemo in 9 locales",
+        "Demo button only for dev admin",
+        "Tool labels resolve from live.tajweedLab in Arabic and all locales"
+      ]
+    },
+    {
+      "id": "US-003",
+      "title": "Decouple microphone policy from camera policy",
+      "priority": 3,
+      "passes": true,
+      "notes": "Done: nextMicPolicyControls helper used by both classroom handlers; reciter-only labels now mention microphone only in 9 locales; micPolicy unit test passes.",
+      "description": "As a teacher, I want the reciter-only microphone action to never change camera access.",
+      "acceptanceCriteria": [
+        "Mic toggle patch contains no cameraPolicy key",
+        "Drawer and CircleTurnManager use the shared helper",
+        "Labels across 9 locales describe microphone only",
+        "Unit test passes"
+      ]
+    },
+    {
+      "id": "US-004",
+      "title": "Single Qari target for drawer, compass and Mushaf",
+      "priority": 4,
+      "passes": true,
+      "notes": "Done: resolveQariTarget helper, visible-ayah callback, page-stamped page data, stale-page guard; unit tests 7/7; real browser page 62 sent surah 3 ayah 92 matching visible ayah 92. Visible ayah is now page-stamped and stale/mismatched page references are ignored (test added).",
+      "description": "As a teacher, playing the current ayah from tools must match the ayah shown to students.",
+      "acceptanceCriteria": [
+        "Selected ayah wins, then visible ayah, then first loaded page verse, then surah start",
+        "Stale page data is ignored",
+        "Browser verification matches visible ayah"
+      ]
+    },
+    {
+      "id": "US-005",
+      "title": "Teacher app ends room only after server confirmation",
+      "priority": 5,
+      "passes": true,
+      "notes": "Done: endLiveRoomWithFallback used with training/invite headers; failure keeps room, resets endingSession and shows feedback; contract tests pass; typecheck 0. Each end attempt now has a 20s timeout and late completion after leaving the screen does not navigate or update state.",
+      "description": "As a teacher, a failed end request must not navigate me to evaluation while the room stays open.",
+      "acceptanceCriteria": [
+        "Primary then fallback; both failures return false",
+        "No navigation on failure; visible error and retry allowed",
+        "Training/invite credentials used",
+        "Unit tests pass and typecheck passes"
+      ]
+    },
+    {
+      "id": "US-006",
+      "title": "Homework audio cache key includes submission version",
+      "priority": 6,
+      "passes": true,
+      "notes": "Done: submissionAudioCacheKey uses submittedAt/submissionFile; homework.tsx keys playback with it; contract tests pass. Key now prioritizes submissionFile, with a same-timestamp/new-file test.",
+      "description": "As a teacher, after a revision request I must hear the new recording, not the cached old one.",
+      "acceptanceCriteria": [
+        "Cache key changes between submissions",
+        "Filesystem-safe key",
+        "homework.tsx uses the helper",
+        "Tests pass"
+      ]
+    },
+    {
+      "id": "US-007",
+      "title": "Persist harvest draft across reload",
+      "priority": 7,
+      "passes": true,
+      "notes": "Done round 2: harvestDraft.js keyed user/session/schema with validation, 24h TTL, current-roster pruning and serverSaved marker; InRoomHarvestCard hydrates/restores, LiveRoom passes userId. Classroom unit 132/132 and Playwright 42/42 incl. page-reload test. Residual cross-tab sync is US-027.",
+      "description": "As a teacher, I must not lose attendance, scores and notes if the classroom tab reloads before saving.",
+      "acceptanceCriteria": [
+        "Local draft keyed by user+session+schema version",
+        "Restored on reload without overwriting newer server rows",
+        "Cleared only after confirmed final save",
+        "Remount test and page.reload browser test pass"
+      ]
+    },
+    {
+      "id": "US-008",
+      "title": "No false success in classroom operations",
+      "priority": 8,
+      "passes": true,
+      "notes": "Done round 3: updateClassroomState returns explicit {ok,error,classroomState}; pointers/notes/games/queue/whiteboard wait for server confirmation, keep drawer/context on failure with sending/error/retry; validation 409 non-retryable vs LIVE_SESSION_CHANGED conflicts never auto-replay relative closures; 408/502/504 outcomes marked unknown; truthful network copy in 9 locales. Classroom unit 142/142, browser 48/48. Residual: no server idempotency keys; an explicitly repeated note pin after an ambiguous network failure can duplicate a student-log annotation.",
+      "description": "As a teacher or student, success toasts for pointers, notes, games and queue must appear only after server confirmation.",
+      "acceptanceCriteria": [
+        "updateClassroomState returns explicit success/failure",
+        "Failed operations keep context and show error with retry",
+        "Drawers close only after success or preserve action context",
+        "503/409 tests and browser test pass"
+      ]
+    },
+    {
+      "id": "US-009",
+      "title": "Reconnect classroom SSE after token expiry",
+      "priority": 9,
+      "passes": true,
+      "notes": "Done round 2: SSE 401 refreshes once then reconnects with bounded budget; fixed authTokenOverride stays terminal; refresh budget resets only after stream open. Classroom unit 132/132; dedicated useClassroomSync tests pass.",
+      "description": "As a returning student, sync should recover after a 401 by refreshing once and reconnecting.",
+      "acceptanceCriteria": [
+        "401 without fixed auth override triggers one refresh and reconnect",
+        "403/404 stay terminal; attempts bounded",
+        "401-then-success test preserves fixed-token test"
+      ]
+    },
+    {
+      "id": "US-010",
+      "title": "Notification preferences survive failed load",
+      "priority": 10,
+      "passes": true,
+      "notes": "Done round 2: canonical email/push/telegram/sms contract, strict four-key normalization, wrapped PUT {preferences}, save generation/modal guards, loading/error/retry and disabled save until ready. Teacher app tests 30/30 and typecheck 0; device UI pending.",
+      "description": "As a teacher, a failed preferences GET must not let defaults overwrite my real choices.",
+      "acceptanceCriteria": [
+        "Save blocked until GET succeeds",
+        "Error and retry shown in modal",
+        "Late GET does not overwrite newer edits",
+        "Failure-then-retry test passes"
+      ]
+    },
+    {
+      "id": "US-011",
+      "title": "Resolve attendance inside group session completion",
+      "priority": 11,
+      "passes": true,
+      "notes": "Done round 2: completion modal renders roster attendance, lets teacher mark attended/absent, blocks unresolved/zero-attendance; effective score/report rows derive from attendance overrides + queue bank; PATCH attendance then PUT complete with retry/409 lock guard. Teacher tests 30/30; simulated flow, no native device run.",
+      "description": "As a teacher, I want to mark pending students attended/absent inside the evaluation modal before ending a group session.",
+      "acceptanceCriteria": [
+        "Modal shows group roster and attendance state",
+        "excused stays untouched; submission blocked with clear message if unresolved or nobody attended",
+        "Integration test covers two pending students resolved then completion"
+      ]
+    },
+    {
+      "id": "US-012",
+      "title": "Bind circle queue to a specific session",
+      "priority": 12,
+      "passes": true,
+      "notes": "Done round 3: queue bound to explicit accepted sessionId; roster from that session attendance; injective session+student draft keys; legacy/unbound drafts ignored; per-key serialized draft store + handoff waits save+flush; no silent auto-bind (picker required, Students prefers current/next/latest); 37/37 mobile tests; reviewer blocker fixed and re-verified. Residual: no native device UI run.",
+      "description": "As a teacher, grades from the recitation queue must never be attributed to a different group session.",
+      "acceptanceCriteria": [
+        "Queue opened with sessionId and built from session roster",
+        "Draft key includes sessionId+student; unbound legacy drafts ignored",
+        "Two-session test proves no grade mixing"
+      ]
+    },
+    {
+      "id": "US-013",
+      "title": "Load older messages in teacher chat",
+      "priority": 13,
+      "passes": true,
+      "notes": "Done round 2: beforeSeq pagination, merge/dedupe, cursor/hasMore guards, scroll anchor correction and polling deferral while older-page anchor pending. Teacher tests 30/30; native scroll feel unverified.",
+      "description": "As a teacher, I need access to messages older than the latest 50 in long conversations.",
+      "acceptanceCriteria": [
+        "Top scroll requests older page with beforeSeq and merges without duplicates",
+        "Scroll position preserved; hasMore stops requests",
+        "Periodic refresh preserves older loaded messages",
+        "More-than-50 test passes"
+      ]
+    },
+    {
+      "id": "US-014",
+      "title": "Wallet and review stats reflect server truth",
+      "priority": 14,
+      "passes": true,
+      "notes": "Done round 3: payout sign/tone/label from type+status (completed negative; pending neutral; rejected/cancelled explicit not deducted); reviews use server all-time ratingBreakdown/categoryAverages/totalReviews/averageRating; backend route-level 60-review test (latest list 50, stats all 60, unapproved excluded); mobile 37/37. Residual: route loads all rating rows into Node; Mongo aggregate pipeline is a scale follow-up.",
+      "description": "As a teacher, rejected payouts must not look deducted and rating summaries must use server aggregates.",
+      "acceptanceCriteria": [
+        "Wallet sign/label depends on type+status for pending/completed/rejected/cancelled",
+        "Reviews use ratingBreakdown and categoryAverages from backend",
+        "Unit/data tests cover both"
+      ]
+    },
+    {
+      "id": "US-015",
+      "title": "Teacher app join window and honest empty/error states",
+      "priority": 15,
+      "passes": true,
+      "notes": "Done round 4: getSessionJoinGate uses lifecycle.joinOpen/opensAt/closesAt (fail-closed on missing lifecycle), Home/Sessions/PreClassBriefModal gated with opening time and MEETING_OUTSIDE_JOIN_WINDOW mapping, auto-refresh at opensAt, chat/circle-queue/mushaf initial-load errors with retry distinct from empty. Follow-up: Home closesAt matches server +60min/duration floor, circle-queue latest-load token, mushaf student-scoped progress writes and error clearing. Teacher typecheck 0, tests 40/40. Real preview on device: Home/Sessions/Messages/Mushaf loaded; interactive modal/timer not tapped (MIUI blocks adb input).",
+      "description": "As a teacher, the join button should respect joinOpen and network failures must show retryable errors rather than empty data.",
+      "acceptanceCriteria": [
+        "Button disabled/labeled with opening time when outside window",
+        "MEETING_OUTSIDE_JOIN_WINDOW translated to clear message",
+        "Chat, circle queue and mushaf show error+retry distinct from empty"
+      ]
+    },
+    {
+      "id": "US-016",
+      "title": "Active child exit context and localized shared-device UI",
+      "priority": 16,
+      "passes": true,
+      "notes": "Done round 4: activeChildContext helpers; LiveRoom exit/end/remote-ended/token-fallback/standalone-preview/disconnect use activeChildId first; FamilySharedDeviceBar uses useI18n with 7 keys in all 9 locales. Tests: classroom units 165/165, Playwright 51/51 incl. child-2 leave assertion. Residual: browser fixture mirrors LiveRoom exit handler; source guard covers production wiring, no full outer LiveRoom mount.",
+      "description": "As a guardian on a shared device, leaving/ending after switching children must use the active child and messages in my locale.",
+      "acceptanceCriteria": [
+        "Exit/end paths use activeChildId || asStudent",
+        "FamilySharedDeviceBar and critical messages use useI18n across 9 locales",
+        "Browser test switches child then exits/ends"
+      ]
+    },
+    {
+      "id": "US-017",
+      "title": "Student app does not claim failed quiz answer was sent",
+      "priority": 17,
+      "passes": true,
+      "notes": "Done round 4: student marks answered only after 2xx or strict 409 ALREADY_SUBMITTED; network/5xx keep options+retry; late responses scoped to round; client sends captured roundId; backend rejects mismatch 409 ROUND_CHANGED without submission/stars; tests student 22/22 plus backend live classroom 3/3. Residual: legacy student app builds omitting roundId remain accepted until rollout (US-029).",
+      "description": "As a student on a weak network, failed quiz submissions must keep my options and allow retry.",
+      "acceptanceCriteria": [
+        "answeredRoundId set only after 201 or 409 already-answered",
+        "Network/5xx show error and keep options enabled"
+      ]
+    },
+    {
+      "id": "US-018",
+      "title": "Whiteboard stamps and eraser respect student board target",
+      "priority": 18,
+      "passes": true,
+      "notes": "Done round 3: server addStamp/removeStampId/strokes/undo/clear target the existing own student board; inherited prototype keys (__proto__/constructor/etc.) rejected 409 INVALID_WHITEBOARD_TARGET with no Object.prototype mutation; client eraser/stamps send targetStudentBoardId; backend 5 new tests + browser review test (48/48).",
+      "description": "As a teacher reviewing a student board, stamps and removal must apply to that board, not the main board.",
+      "acceptanceCriteria": [
+        "Server addStamp/removeStampId honor targetStudentBoardId",
+        "Client eraser sends target board id",
+        "Backend and browser tests cover student-board review"
+      ]
+    },
+    {
+      "id": "US-019",
+      "title": "Renewal refunds must not eject student from active circle",
+      "priority": 19,
+      "passes": true,
+      "notes": "Done with residual in round 2: live-seat ownership guard, renewal_queued detach to awaiting_placement, circle subscriptionUsageVersion serialization lock. Backend 527/527; real rs0 proof 3/3 scenarios pass. Residual: manual approval/admin lifecycle transitions do not participate in the lock (US-026). Round 3 implemented US-026 closing the manual approval/admin seat-lock residual.",
+      "description": "As the academy, refunding a queued renewal must not remove the student from the original active circle.",
+      "acceptanceCriteria": [
+        "renewal_queued/awaiting_placement refunds never touch circle membership, attendance or User.circle",
+        "Only live subscriptions with no other active membership lose the seat",
+        "Behavioral/real test proves original seat remains"
+      ]
+    },
+    {
+      "id": "US-020",
+      "title": "Public launch gate cannot be narrowed by env",
+      "priority": 20,
+      "passes": true,
+      "notes": "Done round 2: public mode unions DEFAULT_PUBLIC_FEATURES with explicit extras; closed-beta narrowing preserved; tests pass (backend 527/527).",
+      "description": "As launch owner, public mode must always require email, manual-payment, livekit and whatsapp.",
+      "acceptanceCriteria": [
+        "LAUNCH_REQUIRED_FEATURES only adds to public defaults",
+        "Partial explicit list still returns ready:false with missing blockers",
+        "Test covers narrowing attempt"
+      ]
+    },
+    {
+      "id": "US-021",
+      "title": "Real MongoDB tests for sensitive finance flows",
+      "priority": 21,
+      "passes": true,
+      "notes": "Done round 4: explicit-run backend/tests/financeTransactions.rs0.cjs proves all six scenarios on real rs0 (concurrent manual approvals, approve+reject, audit rollback, concurrent payouts/processing, webhook replay, booking race) through real routes/services with unique run-scoped DB guards; backend unit 596/596. Follow-up observations queued as US-028 (raw 11000 booking code, webhook no-op processed flag, payout idempotency key).",
+      "description": "As an engineering team, we need real replica-set evidence rather than mocked transactions.",
+      "acceptanceCriteria": [
+        "rs0 scenarios: concurrent manual approvals, approval+reject, audit failure rollback, concurrent payouts, webhook replay, booking race",
+        "Green npm test alone is not treated as atomicity proof"
+      ]
+    },
+    {
+      "id": "US-022",
+      "title": "Upgrade runtime dependencies with critical advisories",
+      "priority": 22,
+      "passes": true,
+      "notes": "Done round 5: root lock upgrades (cross-spawn 7.1.2, dompurify 3.5.1, minimatch 11.0.19, semver 6.3.2, es-toolkit 1.54.0 via recharts); backend mongoose 6.13→9.13.6 with mongodb 7.9.1 (fixes critical SRV advisory) + semver 7.8.6; migrated five Mongoose pre-hooks off next() callbacks and fixed test harness _hasOpened leak; added mongooseModelHooks regressions. Backend 610/610; root+backend audit full/prod = 0; all rs0 proofs pass after upgrade; build/lint 0. Residual: deprecation warnings new:true→returnDocument after; transient bad-port fetch flake seen once in wave10b helper (pre-existing, rerun passed).",
+      "description": "As a security owner, close the backend critical advisories and root production high advisory.",
+      "acceptanceCriteria": [
+        "mongoose/mongodb/semver upgraded safely with lockfile",
+        "dompurify upgrade removes production high",
+        "Backend tests and production build pass"
+      ]
+    },
+    {
+      "id": "US-023",
+      "title": "Complete i18n parity and fallback ordering",
+      "priority": 23,
+      "passes": true,
+      "notes": "Done round 5: added 128 missing native keys in each of de,fr,tr,ur,id,ms,ku (existing translations untouched); all 9 locales now 4737 flattened keys, 0 missing/extra/empty/placeholder/shape mismatches. Unified active→en→ar fallback in fallback.js + index.jsx, lazy-load English for non-en, resolveFamilyPortalCopy now active→en→ar; added scripts/i18n-parity.test.mjs (10/10) and wired to CI. Residual low: ad-hoc landingI18n/messenger dictionaries remain outside the unified i18n surface.",
+      "description": "As a non-Arabic user, I want complete translations and RTL fallback English before Arabic.",
+      "acceptanceCriteria": [
+        "128 missing keys added to seven locales",
+        "deepFallback order is active -> en -> ar with CI parity test",
+        "Critical components stop using isRTL for language selection"
+      ]
+    },
+    {
+      "id": "US-024",
+      "title": "Diagnose cold-start E2E failure and complete real acceptance",
+      "priority": 24,
+      "passes": false,
+      "notes": "Round 4 preview OTA group c3e93a97 loaded on Redmi Note 8 Android 11; major teacher screens verified via deep links with no JS errors. MIUI blocked adb input taps, so interactive join-window/retry and real LiveKit audio/video are still unverified. Round 5 did not add new device evidence (adb unavailable/disconnected); public launch remains NO-GO until real LiveKit/external features are verified.",
+      "description": "As release owner, I need stable full E2E plus real device/LiveKit verification before deploy.",
+      "acceptanceCriteria": [
+        "Root cause of pending register POST on first cold test identified and fixed or proven environmental",
+        "Full Playwright E2E passes on Node 22 or environmental failure documented with evidence",
+        "Real Android device/emulator + LiveKit room verified; deploy and live check documented"
+      ]
+    },
+    {
+      "id": "US-025",
+      "title": "Admin workflow for unknown/failed report deliveries",
+      "priority": 25,
+      "passes": true,
+      "notes": "Done round 4: admin-only GET list (redacted, filtered, bounded) + confirm-delivered + retry + stale-sending recovery; unknown retry requires strict confirmPossibleDuplicate; opaque encrypted action tokens, source version re-check in claim, fail-closed transaction/audit handling, legacy marker __v guards. Delivery unit 17/17, rs0 4/4; backend 596/596. Residual: live WhatsApp provider stubbed; admin UI not added (API only); agent follow-up completed despite worker 503.",
+      "description": "As an admin, I need to inspect unknown/failed WhatsApp deliveries and retry explicitly with audit.",
+      "acceptanceCriteria": [
+        "Protected admin endpoint lists sending/unknown/failed with session, student, attempts, error",
+        "No automatic retry for unknown; manual confirm/retry audited",
+        "Tests on isolated MongoDB and service level pass"
+      ]
+    },
+    {
+      "id": "US-026",
+      "title": "Serialize manual renewal approval and admin transitions on circle seat locks",
+      "description": "As finance owner, renewal approval and admin lifecycle changes must share the circle lock used by refunds.",
+      "acceptanceCriteria": [
+        "Renewal approval locks circle revision in the same transaction before seat decisions",
+        "Real rs0 concurrent approval+refund test leaves no student seated without membership",
+        "Unrelated admin behavior unchanged"
+      ],
+      "priority": 26,
+      "passes": true,
+      "notes": "Done round 3: shared circleSeatLock with subscriptionUsageVersion lock; manual renewal approval locks before source/membership decision; admin set-status/change-teacher/restore/upgrade and lifecycle resume/extend/cancel use fresh-read+lock+membership; non-seated pause clears circle; post-approval auto-placement candidate preserved; reconnect/non-DB live paths fail closed. Backend 579/579; new rs0 4 scenarios pass (live/completed source races, audit rollback, admin routes); existing refund rs0 3/3. Residual: adminPeople audit logging remains post-commit best-effort; private 1:1 renewals unaffected."
+    },
+    {
+      "id": "US-027",
+      "title": "Synchronize harvest drafts across teacher tabs",
+      "description": "As a teacher with two tabs open, an old tab must not resurrect or overwrite a saved/newer harvest draft.",
+      "acceptanceCriteria": [
+        "Listen to storage/BroadcastChannel or re-read latest state before writes",
+        "Stale tab cannot overwrite newer draft or resurrect cleared draft",
+        "Multi-tab or simulated storage-event test passes"
+      ],
+      "priority": 27,
+      "passes": true,
+      "notes": "Done round 4: harvest drafts carry monotonic revision/updatedAt; guarded commit requires exact revision; storage listener rebases lower/higher stale state; tombstone-first clear with truthful failure/retry; serverSaved drafts lock other tabs; submit handles stale/cleared post-save commit. Classroom units 165/165 incl. multi-tab tests, Playwright 51/51. Residual: localStorage check-set not atomic across processes (no Web Locks)."
+    },
+    {
+      "id": "US-028",
+      "title": "Harden remaining finance API semantics from rs0 observations",
+      "description": "Close booking error mapping, webhook no-op processed flag, and payout request-id idempotency found by real rs0 proofs.",
+      "acceptanceCriteria": [
+        "Concurrent duplicate slot returns 409 SLOT_ALREADY_BOOKED not raw 400 code 11000",
+        "A distinct succeeded webhook event for an already-settled payment does not report processed:true without state change",
+        "Payout requests accept an idempotency key with unique/replay protection"
+      ],
+      "priority": 28,
+      "passes": true,
+      "notes": "Done round 5: regular same-slot booking always 409 SLOT_ALREADY_BOOKED (pre-check + E11000 mapping, non-overlap keeps TEACHER_SLOT_CONFLICT); Paymob already-settled/already-refunded events are no-ops processed:false/noop:true recorded ignored with reasons and cannot revive enrollment; payout requests accept validated Idempotency-Key header or body with partial unique (teacher,payoutIdempotencyKey) index and replay same payout across pending/completed/rejected, both endpoints. Added 7 unit tests + rs0 scenarios 4d/4e/5 assertions/6; finance rs0 passes after Mongoose 9. Backend 610/610. Residual: mock finance mode is ephemeral; key optional for clients; no admin UI."
+    },
+    {
+      "id": "US-029",
+      "title": "Require roundId on student game answers after app rollout",
+      "description": "After the student app build that sends roundId is distributed, make roundId mandatory server-side to protect legacy clients too.",
+      "acceptanceCriteria": [
+        "Confirm rollout of student app version sending roundId",
+        "Server rejects missing roundId with a clear code",
+        "Old-client rejection test added"
+      ],
+      "priority": 29,
+      "passes": false,
+      "notes": "Pending after the student app build that always sends roundId is actually distributed. Server still accepts omitted roundId for legacy clients for now; mismatch is rejected 409 ROUND_CHANGED."
+    }
+  ]
+}

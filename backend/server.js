@@ -17,6 +17,12 @@ async function start() {
       throw new Error('MONGODB_URI or MONGODB_URL is required for production Node runtime');
     }
 
+    if (connected) {
+      // Heal the legacy partial index before accepting traffic (no-op when the
+      // corrected index already exists).
+      await require('./models/Session').ensureRegularSessionUniqueIndex?.().catch(() => {});
+    }
+
     if (connected && process.env.ENABLE_IN_PROCESS_SCHEDULER !== 'false') {
       startScheduler();
     }

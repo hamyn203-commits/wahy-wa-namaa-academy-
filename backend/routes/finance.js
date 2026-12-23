@@ -17,6 +17,7 @@ const {
   MIN_PAYOUT_USD,
   toMinor,
   fromMinor,
+  resolvePayoutIdempotencyKey,
   validateAndNormalizePayoutInput,
   validateHttpsReceiptUrl,
   calculateTeacherBalance,
@@ -141,6 +142,10 @@ router.get('/teacher/transactions', protect, authorize('teacher'), async (req, r
 router.post('/teacher/request-payout', protect, authorize('teacher'), async (req, res) => {
   try {
     const { amount, currency = 'EGP', payoutMethod, payoutDetails, notes } = req.body || {};
+    const idempotencyKey = resolvePayoutIdempotencyKey({
+      headers: req.headers,
+      body: req.body,
+    });
     const validated = validateAndNormalizePayoutInput({
       amount,
       currency,
@@ -163,8 +168,11 @@ router.post('/teacher/request-payout', protect, authorize('teacher'), async (req
           status: 'pending',
           notes: validated.cleanNotes,
           description: `طلب سحب أرباح بقيمة ${validated.numAmount} ${validated.curr} عبر ${validated.payoutMethod}`,
+          ...(idempotencyKey ? { payoutIdempotencyKey: idempotencyKey } : {}),
           createdAt: new Date().toISOString(),
         },
+        idempotentReplay: false,
+        ...(idempotencyKey ? { idempotencyKey } : {}),
       });
     }
 
@@ -180,12 +188,16 @@ router.post('/teacher/request-payout', protect, authorize('teacher'), async (req
       payoutMethod,
       payoutDetails,
       notes,
+      idempotencyKey,
     });
+    const idempotentReplay = Boolean(transaction?.$locals?.idempotentReplay);
 
     res.status(201).json({
       success: true,
       message: 'تم تقديم طلب سحب الأرباح بنجاح وجارٍ مراجعته من قِبل الإدارة',
       transaction,
+      idempotentReplay,
+      ...(idempotencyKey ? { idempotencyKey } : {}),
     });
   } catch (error) {
     if (error?.code === 11000) {

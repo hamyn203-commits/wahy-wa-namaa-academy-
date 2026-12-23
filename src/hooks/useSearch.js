@@ -1,4 +1,4 @@
-import { useState, useMemo, useCallback } from 'react';
+import { useState, useMemo, useCallback, useEffect } from 'react';
 
 export function useSearch(items, searchFields = ['name'], options = {}) {
   const [searchQuery, setSearchQuery] = useState('');
@@ -7,12 +7,12 @@ export function useSearch(items, searchFields = ['name'], options = {}) {
   const [sortBy, setSortBy] = useState(options.defaultSort || null);
   const [sortOrder, setSortOrder] = useState(options.defaultOrder || 'asc');
 
-  useState(() => {
+  useEffect(() => {
     const timer = setTimeout(() => {
       setDebouncedQuery(searchQuery);
     }, options.debounceMs || 300);
     return () => clearTimeout(timer);
-  }, [searchQuery]);
+  }, [searchQuery, options.debounceMs]);
 
   const filteredItems = useMemo(() => {
     let result = [...items];
@@ -132,11 +132,11 @@ export function usePagination(items, itemsPerPage = 10) {
     return pages;
   }, [currentPage, totalPages]);
 
-  useState(() => {
-    if (currentPage > totalPages && totalPages > 0) {
+  useEffect(() => {
+    if (totalPages > 0 && currentPage > totalPages) {
       setCurrentPage(totalPages);
     }
-  }, [items.length]);
+  }, [currentPage, totalPages]);
 
   return {
     currentPage,

@@ -258,6 +258,48 @@ export function getSurahForPage(page) {
   return QURAN_SURAHS[0];
 }
 
+/**
+ * Single source of truth for the ayah the Qari should recite.
+ * Priority: an explicitly selected ayah -> the ayah currently shown in the
+ * stream -> the first ayah on the loaded page -> the page's surah start.
+ * The drawer/compass must use the same target as the in-Mushaf play button.
+ */
+export function resolveQariTarget({ ayahKey = '', visibleAyah = null, pageData = null, page = 1 } = {}) {
+  const fromKeyMatch = /^(\d+):(\d+)$/.exec(String(ayahKey || '').trim());
+  if (fromKeyMatch) {
+    const surah = Number(fromKeyMatch[1]);
+    const ayah = Number(fromKeyMatch[2]);
+    if (surah > 0 && ayah > 0) return { surah, ayah, key: `${surah}:${ayah}` };
+  }
+
+  const visibleSurah = Number(visibleAyah?.surahNum || 0);
+  const visibleNum = Number(visibleAyah?.num || 0);
+  const visiblePageIsCurrent = !visibleAyah?.page || Number(visibleAyah.page) === Number(page);
+  if (visiblePageIsCurrent && visibleSurah > 0 && visibleNum > 0) {
+    return {
+      surah: visibleSurah,
+      ayah: visibleNum,
+      key: String(visibleAyah.key || `${visibleSurah}:${visibleNum}`),
+    };
+  }
+
+  const pageDataIsCurrent =
+    !pageData?.page || Number(pageData.page) === Number(page);
+  const firstPageVerse = pageDataIsCurrent && Array.isArray(pageData?.verses)
+    ? pageData.verses.find((verse) => Number(verse?.surahNum) > 0 && Number(verse?.num) > 0)
+    : null;
+  if (firstPageVerse) {
+    return {
+      surah: Number(firstPageVerse.surahNum),
+      ayah: Number(firstPageVerse.num),
+      key: String(firstPageVerse.key || `${firstPageVerse.surahNum}:${firstPageVerse.num}`),
+    };
+  }
+
+  const surahObj = getSurahForPage(page);
+  return { surah: surahObj.id, ayah: 1, key: `${surahObj.id}:1` };
+}
+
 const HONORIFIC_PREFIX_RE = /^(?:فضيلة\s+|سماحة\s+)?(?:الشيخ(?:ة)?|الدكتور(?:ة)?|الأستاذ(?:ة)?|المعلم(?:ة)?|د\.|أ\.|م\.|Sheikh|Shaykh|Ustadh|Ustadha|Dr\.|Prof\.)\s*/gi;
 
 export function extractArabicPersonBadge(rawName, fallbackInitial = 'ح') {

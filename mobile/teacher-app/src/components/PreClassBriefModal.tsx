@@ -20,6 +20,7 @@ import {
 import { useTheme } from '../context/ThemeContext';
 import { useI18n } from '../i18n/I18nProvider';
 import { api } from '../lib/api';
+import { getSessionJoinGate } from '../lib/contracts';
 import { PreClassBriefResponse, TeacherSession } from '../types/teacher';
 import { PrimaryButton } from './PrimaryButton';
 import { StateView } from './StateView';
@@ -69,6 +70,12 @@ export function PreClassBriefModal({ session, onClose, onEnterRoom }: PreClassBr
       active = false;
     };
   }, [session?._id, t.common.errorGeneric]);
+
+  const joinGate = session
+    ? getSessionJoinGate(session, locale, {
+        openLabel: ar ? 'دخول القاعة الآن' : 'Enter Classroom Now',
+      })
+    : null;
 
   return (
     <Modal visible={Boolean(session)} transparent animationType="slide" onRequestClose={onClose}>
@@ -243,15 +250,23 @@ export function PreClassBriefModal({ session, onClose, onEnterRoom }: PreClassBr
             </ScrollView>
           )}
 
-          {session && onEnterRoom ? (
-            <PrimaryButton
-              label={ar ? 'دخول القاعة الآن' : 'Enter Classroom Now'}
-              onPress={() => {
-                onClose();
-                onEnterRoom(session);
-              }}
-              icon={<Video size={16} color={colors.textInverse} />}
-            />
+          {session && onEnterRoom && joinGate ? (
+            <>
+              <PrimaryButton
+                label={joinGate.label}
+                disabled={!joinGate.canJoin}
+                onPress={() => {
+                  onClose();
+                  onEnterRoom(session);
+                }}
+                icon={<Video size={16} color={colors.textInverse} />}
+              />
+              {!joinGate.canJoin ? (
+                <Text style={[styles.joinHint, { textAlign: align, color: palette.textSecondary }]}>
+                  {joinGate.hint}
+                </Text>
+              ) : null}
+            </>
           ) : null}
         </View>
       </View>
@@ -275,6 +290,7 @@ const styles = StyleSheet.create({
   closeBtn: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   center: { paddingVertical: spacing.xxl, alignItems: 'center', gap: spacing.sm },
   loadingText: { fontSize: 13, fontFamily: fonts.medium },
+  joinHint: { fontSize: 12, fontFamily: fonts.medium, lineHeight: 18 },
   scroll: { gap: spacing.md, paddingBottom: spacing.md },
   learnerCard: {
     borderRadius: radius.lg,

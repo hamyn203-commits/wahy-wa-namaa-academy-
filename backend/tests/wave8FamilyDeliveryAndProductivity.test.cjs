@@ -16,6 +16,7 @@ const Session = require('../models/Session');
 const GroupCircle = require('../models/GroupCircle');
 const Guardian = require('../models/Guardian');
 const chatService = require('../services/chatService');
+const sessionReportDelivery = require('../services/sessionReportDelivery');
 
 // Require routes BEFORE mutating mongoose.connection.readyState
 const sessionsRouter = require('../routes/sessions');
@@ -91,6 +92,7 @@ test('Wave 8: POST /sessions/:id/report auto-delivers in-app card to guardian_te
     duration: 60,
     studentReports: [],
     attendance: [{ student: studentId, status: 'attended' }],
+    __v: 0,
     async save() { return this; },
   };
 
@@ -113,10 +115,14 @@ test('Wave 8: POST /sessions/:id/report auto-delivers in-app card to guardian_te
   const origTeacherFindOne = Teacher.findOne;
   const origTeacherFindById = Teacher.findById;
   const origSessionFindById = Session.findById;
+  const origSessionUpdateOne = Session.updateOne;
+  const origSessionExists = Session.exists;
   const origCircleFindById = GroupCircle.findById;
   const origGuardianFind = Guardian.find;
   const origGuardianFindOne = Guardian.findOne;
   const origPublishCard = chatService.publishAutomatedConversationCard;
+  const origClaimDelivery = sessionReportDelivery.claimSessionReportDelivery;
+  const origSettleDelivery = sessionReportDelivery.settleSessionReportDelivery;
 
   t.after(() => {
     Object.defineProperty(mongoose.connection, 'readyState', { value: origReadyState, configurable: true });
@@ -124,10 +130,14 @@ test('Wave 8: POST /sessions/:id/report auto-delivers in-app card to guardian_te
     Teacher.findOne = origTeacherFindOne;
     Teacher.findById = origTeacherFindById;
     Session.findById = origSessionFindById;
+    Session.updateOne = origSessionUpdateOne;
+    Session.exists = origSessionExists;
     GroupCircle.findById = origCircleFindById;
     Guardian.find = origGuardianFind;
     Guardian.findOne = origGuardianFindOne;
     chatService.publishAutomatedConversationCard = origPublishCard;
+    sessionReportDelivery.claimSessionReportDelivery = origClaimDelivery;
+    sessionReportDelivery.settleSessionReportDelivery = origSettleDelivery;
   });
 
   Object.defineProperty(mongoose.connection, 'readyState', { value: 1, configurable: true });
@@ -156,9 +166,47 @@ test('Wave 8: POST /sessions/:id/report auto-delivers in-app card to guardian_te
     return chainable(null);
   };
   Session.findById = (id) => (String(id) === String(sessionId) ? chainable(sessionDoc) : chainable(null));
+  Session.updateOne = async (filter, update) => {
+    if (String(filter._id) !== String(sessionId)) return { modifiedCount: 0 };
+    if (Number.isInteger(filter.__v) && Number(sessionDoc.__v || 0) !== filter.__v) {
+      return { modifiedCount: 0 };
+    }
+    const reportMatch = filter.studentReports?.$elemMatch;
+    if (reportMatch) {
+      const entry = sessionDoc.studentReports.find((item) => (
+        String(item.student) === String(reportMatch.student)
+        && item.reportVersion === reportMatch.reportVersion
+      ));
+      if (!entry) return { modifiedCount: 0 };
+      for (const [path, value] of Object.entries(update.$set || {})) {
+        const field = path.match(/^studentReports\.\$\.(.+)$/)?.[1];
+        if (field) entry[field] = value;
+      }
+    } else {
+      sessionDoc.studentReports = update.$set.studentReports;
+    }
+    sessionDoc.__v = Number(sessionDoc.__v || 0) + Number(update.$inc?.__v || 0);
+    return { modifiedCount: 1 };
+  };
+  Session.exists = async (filter) => {
+    const reportMatch = filter.studentReports?.$elemMatch;
+    return reportMatch && String(filter._id) === String(sessionId)
+      && sessionDoc.studentReports.some((item) => (
+        String(item.student) === String(reportMatch.student)
+        && item.reportVersion === reportMatch.reportVersion
+      ))
+      ? { _id: sessionId }
+      : null;
+  };
   GroupCircle.findById = (id) => (String(id) === String(circleId) ? chainable(circleDoc) : chainable(null));
   Guardian.find = () => chainable([{ _id: oid(), user: guardianUserId }]);
   Guardian.findOne = () => chainable(null);
+  sessionReportDelivery.claimSessionReportDelivery = async () => ({
+    acquired: true,
+    claimToken: 'wave8-test-claim',
+    record: { _id: 'wave8-test-delivery' },
+  });
+  sessionReportDelivery.settleSessionReportDelivery = async () => true;
 
   chatService.publishAutomatedConversationCard = async (payload) => {
     publishedCards.push(payload);

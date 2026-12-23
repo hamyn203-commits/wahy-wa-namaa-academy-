@@ -17,6 +17,7 @@ try {
     tscScript,
     'src/lib/surahs.ts',
     'src/lib/contracts.ts',
+    'src/lib/circleQueueDraftStore.ts',
     'src/lib/offlineQueueLogic.ts',
     '--outDir',
     outDir,

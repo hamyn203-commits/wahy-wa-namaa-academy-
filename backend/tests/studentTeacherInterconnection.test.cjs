@@ -91,6 +91,7 @@ test('teacher dashboard merges group circles, strips student PII, redacts peer r
 
   const original = {
     readyState: mongoose.connection.readyState,
+    hasOpened: mongoose.connection._hasOpened,
     UserFindById: User.findById,
     UserFind: User.find,
     TeacherFindOne: Teacher.findOne,
@@ -258,6 +259,10 @@ test('teacher dashboard merges group circles, strips student PII, redacts peer r
     Guardian.find = original.GuardianFind;
     Notification.createAndSend = original.NotificationCreateAndSend;
     mongoose.connection.readyState = original.readyState;
+    // Mongoose 9's readyState setter marks the connection as opened when set
+    // to 1. Restore that flag too, or later new models compile against a
+    // fake-connected connection with no db and crash in NativeCollection.onOpen.
+    mongoose.connection._hasOpened = original.hasOpened;
     delete require.cache[require.resolve('../routes/teacherDashboard')];
   });
 
@@ -310,6 +315,7 @@ test('student evaluations include group circles with peer redaction, homework de
 
   const original = {
     readyState: mongoose.connection.readyState,
+    hasOpened: mongoose.connection._hasOpened,
     UserFindById: User.findById,
     SessionFind: Session.find,
     TeacherTaskFind: TeacherTask.find,
@@ -428,6 +434,7 @@ test('student evaluations include group circles with peer redaction, homework de
     HomeworkSubmission.find = original.HomeworkSubmissionFind;
     Teacher.findOne = original.TeacherFindOne;
     mongoose.connection.readyState = original.readyState;
+    mongoose.connection._hasOpened = original.hasOpened;
     delete require.cache[require.resolve('../routes/studentDashboard')];
     delete require.cache[require.resolve('../routes/homework')];
   });
@@ -464,6 +471,7 @@ test('sessions allow student reschedule acceptance and pending request cancellat
 
   const original = {
     readyState: mongoose.connection.readyState,
+    hasOpened: mongoose.connection._hasOpened,
     UserFindById: User.findById,
     TeacherFindById: Teacher.findById,
     SessionFindOne: Session.findOne,
@@ -563,6 +571,7 @@ test('sessions allow student reschedule acceptance and pending request cancellat
     Guardian.find = original.GuardianFind;
     Notification.createAndSend = original.NotificationCreateAndSend;
     mongoose.connection.readyState = original.readyState;
+    mongoose.connection._hasOpened = original.hasOpened;
     delete require.cache[require.resolve('../routes/sessions')];
   });
 

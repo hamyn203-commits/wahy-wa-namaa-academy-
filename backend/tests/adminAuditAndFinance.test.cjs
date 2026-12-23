@@ -38,34 +38,40 @@ test('AdminAuditLog blocks updates on existing records (append-only)', async () 
     entityId: '123',
   });
 
-  // For a new doc, pre('save') should allow it
+  // A new document still passes schema validation.
   assert.equal(doc.isNew, true);
   await new Promise((resolve, reject) => {
     doc.validate().then(() => resolve()).catch(reject);
   });
 
-  // Emulate an existing document that was already saved
+  // Emulate an existing document and verify the real save path rejects it
+  // before any collection write can happen.
   doc.isNew = false;
   doc.action = 'tampered_action';
-
-  // Attempting to save should trigger the append-only error
-  await assert.rejects(
-    async () => {
-      // In Mongoose schema middleware, doc.$__save or running pre hooks
-      await new Promise((resolve, reject) => {
-        // Trigger save hooks manually if not connected to live Mongo
-        const middleware = AdminAuditLog.schema.s.hooks;
-        middleware.execPre('save', doc, (err) => {
-          if (err) return reject(err);
-          resolve();
-        });
-      });
-    },
-    (err) => {
-      assert.match(err.message, /Admin audit log entries are append-only/);
-      return true;
-    }
-  );
+  const originalInsertOne = AdminAuditLog.collection.insertOne;
+  const originalUpdateOne = AdminAuditLog.collection.updateOne;
+  let writes = 0;
+  AdminAuditLog.collection.insertOne = async () => {
+    writes += 1;
+    return { acknowledged: true, insertedId: doc._id };
+  };
+  AdminAuditLog.collection.updateOne = async () => {
+    writes += 1;
+    return { acknowledged: true, matchedCount: 1, modifiedCount: 1 };
+  };
+  try {
+    await assert.rejects(
+      () => doc.save(),
+      (err) => {
+        assert.match(err.message, /Admin audit log entries are append-only/);
+        return true;
+      }
+    );
+    assert.equal(writes, 0, 'append-only rejection must happen before persistence');
+  } finally {
+    AdminAuditLog.collection.insertOne = originalInsertOne;
+    AdminAuditLog.collection.updateOne = originalUpdateOne;
+  }
 });
 
 const origReadyState = mongoose.connection.readyState;

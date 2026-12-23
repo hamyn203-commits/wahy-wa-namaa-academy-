@@ -110,6 +110,64 @@ async function loadTeacherActiveCirclesForScheduling(teacherId) {
   }
 }
 
+const SLOT_ALREADY_BOOKED_CODE = 'SLOT_ALREADY_BOOKED';
+const REGULAR_SESSION_ALREADY_ACTIVE_CODE = 'REGULAR_SESSION_ALREADY_ACTIVE';
+const SLOT_ALREADY_BOOKED_MESSAGE = 'هذا الموعد محجوز بالفعل لدى المعلم — يرجى اختيار موعد آخر';
+
+function mapRegularBookingSlotFailure(booking) {
+  const duplicateSlot = booking.code === 'TEACHER_SLOT_CONFLICT' && booking.conflictKind === 'same_slot';
+  return {
+    status: booking.status,
+    body: {
+      error: duplicateSlot ? SLOT_ALREADY_BOOKED_MESSAGE : booking.error,
+      code: duplicateSlot ? SLOT_ALREADY_BOOKED_CODE : booking.code,
+      teacherTimezone: booking.teacherTimezone,
+    },
+  };
+}
+
+function mapRegularBookingDuplicateError(error) {
+  if (error?.code !== 11000) return null;
+  const keyPattern = error?.keyPattern && typeof error.keyPattern === 'object' ? error.keyPattern : {};
+  const keyValue = error?.keyValue && typeof error.keyValue === 'object' ? error.keyValue : {};
+  const message = String(error?.message || '');
+  const slotConflict = (
+    (keyPattern.teacher !== undefined && keyPattern.scheduledAt !== undefined)
+    || (keyValue.teacher !== undefined && keyValue.scheduledAt !== undefined)
+    || /teacher_1_scheduledAt_1|teacher.*scheduledAt/i.test(message)
+  );
+  if (slotConflict) {
+    return {
+      status: 409,
+      body: {
+        error: SLOT_ALREADY_BOOKED_MESSAGE,
+        code: SLOT_ALREADY_BOOKED_CODE,
+      },
+    };
+  }
+  const activeRegularConflict = (
+    (keyPattern.student !== undefined && keyPattern.teacher !== undefined && keyPattern.type !== undefined)
+    || (keyValue.student !== undefined && keyValue.teacher !== undefined && keyValue.type !== undefined && keyValue.type === 'regular')
+    || /student_teacher_regular_active_unique/i.test(message)
+  );
+  if (activeRegularConflict) {
+    return {
+      status: 409,
+      body: {
+        error: 'لديك حصة منتظمة قيد الانتظار أو مقبولة مع هذا المعلم',
+        code: REGULAR_SESSION_ALREADY_ACTIVE_CODE,
+      },
+    };
+  }
+  return {
+    status: 409,
+    body: {
+      error: 'تعذر إتمام الحجز بسبب تعارض في الحجز — يرجى إعادة المحاولة',
+      code: 'BOOKING_CONFLICT',
+    },
+  };
+}
+
 async function validateBookingSlot({
   teacher,
   scheduledAt,
@@ -192,6 +250,7 @@ async function validateBookingSlot({
   ));
 
   if (conflict) {
+    const sameSlotConflict = new Date(conflict.scheduledAt).getTime() === resolved.getTime();
     return {
       ok: false,
       status: 409,
@@ -199,6 +258,7 @@ async function validateBookingSlot({
         ? `هذا الموعد يتعارض مع حصة أخرى أو فترة الراحة (${rules.bufferMinutes} دقيقة) لدى المعلم`
         : 'هذا الموعد يتعارض مع حصة أخرى لدى المعلم',
       code: 'TEACHER_SLOT_CONFLICT',
+      conflictKind: sameSlotConflict ? 'same_slot' : 'overlap',
     };
   }
 
@@ -1190,14 +1250,7 @@ router.post('/regular', protect, async (req, res) => {
         duration: 60,
       });
       if (!booking.ok) {
-        return {
-          status: booking.status,
-          body: {
-            error: booking.error,
-            code: booking.code,
-            teacherTimezone: booking.teacherTimezone,
-          },
-        };
+        return mapRegularBookingSlotFailure(booking);
       }
 
       const autoAccept = Boolean(teacher.availabilityRules?.autoAcceptReturning);
@@ -1259,8 +1312,15 @@ router.post('/regular', protect, async (req, res) => {
       session,
     });
   } catch (error) {
+    const duplicateOutcome = mapRegularBookingDuplicateError(error);
+    if (duplicateOutcome) {
+      return res.status(duplicateOutcome.status).json(duplicateOutcome.body);
+    }
     const status = error.status || 400;
-    res.status(status).json({ error: safeErrorMessage(error, status), ...(error.code ? { code: error.code } : {}) });
+    res.status(status).json({
+      error: safeErrorMessage(error, status),
+      ...(typeof error.code === 'string' ? { code: error.code } : {}),
+    });
   }
 });
 
@@ -1426,6 +1486,31 @@ router.get('/my-sessions', protect, async (req, res) => {
   }
 });
 
+async function persistAcceptedSessionAttendance(session) {
+  const attendanceWriteEnabled = Boolean(mongoose.connection?.db)
+    && typeof Session.updateOne === 'function';
+  if (!attendanceWriteEnabled) {
+    await session.save();
+    return true;
+  }
+
+  const attendanceVersion = Number.isInteger(session.__v) ? session.__v : 0;
+  const attendanceWrite = await Session.updateOne(
+    {
+      _id: session._id,
+      status: 'accepted',
+      $or: [
+        { __v: attendanceVersion },
+        ...(attendanceVersion === 0 ? [{ __v: { $exists: false } }] : []),
+      ],
+    },
+    { $set: { attendance: session.attendance }, $inc: { __v: 1 } }
+  );
+  const updated = Number(attendanceWrite?.modifiedCount ?? attendanceWrite?.nModified ?? 0) === 1;
+  if (updated) session.__v = attendanceVersion + 1;
+  return updated;
+}
+
 router.put('/:id/attendance', protect, authorize('teacher', 'admin'), async (req, res) => {
   try {
     const records = Array.isArray(req.body?.records) ? req.body.records : [];
@@ -1487,7 +1572,12 @@ router.put('/:id/attendance', protect, authorize('teacher', 'admin'), async (req
       }
     }
 
-    await session.save();
+    if (!(await persistAcceptedSessionAttendance(session))) {
+      return res.status(409).json({
+        error: 'Session changed while saving attendance. Refresh and retry.',
+        code: 'ATTENDANCE_SESSION_CHANGED',
+      });
+    }
     await session.populate('attendance.student', req.user.role === 'admin' ? 'name email avatar' : 'name avatar');
 
     return res.json({
@@ -1951,8 +2041,16 @@ router.put('/:id/complete', protect, authorize('teacher'), async (req, res) => {
       && Boolean(mongoose.connection?.db)
       && typeof Session.updateOne === 'function';
     if (atomicClaimEnabled) {
+      const completionVersion = Number.isInteger(session.__v) ? session.__v : 0;
       const claim = await Session.updateOne(
-        { _id: session._id, status: 'accepted' },
+        {
+          _id: session._id,
+          status: 'accepted',
+          $or: [
+            { __v: completionVersion },
+            ...(completionVersion === 0 ? [{ __v: { $exists: false } }] : []),
+          ],
+        },
         { $set: { status: 'completed' } }
       );
       if (!claim?.modifiedCount) {
@@ -2525,7 +2623,12 @@ router.patch('/:id/attendance', protect, authorize('teacher', 'admin'), async (r
       }
     }
 
-    await session.save();
+    if (!(await persistAcceptedSessionAttendance(session))) {
+      return res.status(409).json({
+        error: 'تغيرت الحصة أثناء حفظ الحضور. حدّث البيانات ثم أعد المحاولة.',
+        code: 'ATTENDANCE_SESSION_CHANGED',
+      });
+    }
     await session.populate('attendance.student', req.user.role === 'admin' ? 'name email avatar' : 'name avatar');
 
     return res.json({
@@ -2827,7 +2930,7 @@ router.post('/:id/rsvp', protect, async (req, res) => {
 router.post('/:id/report', protect, authorize('teacher', 'admin'), sessionReportLimiter, async (req, res) => {
   try {
     const { studentReports } = req.body;
-    const session = await Session.findById(req.params.id);
+    let session = await Session.findById(req.params.id);
 
     if (!session) {
       return res.status(404).json({ error: 'الحصة غير موجودة' });
@@ -2849,30 +2952,36 @@ router.post('/:id/report', protect, authorize('teacher', 'admin'), sessionReport
       }
     }
 
-    const reportsInput = Array.isArray(studentReports) ? studentReports : [req.body];
-    if (reportsInput.length === 0 || (!reportsInput[0].student && !session.student)) {
+    if (studentReports !== undefined && !Array.isArray(studentReports)) {
       return res.status(400).json({ error: 'بيانات التقرير أو معرف الطالب مطلوبة' });
     }
-
-    const { sendSessionReport } = require('../services/whatsapp');
-    const { resolveGuardianOrStudentPhone } = require('../services/scheduler');
-    const { publishAutomatedConversationCard } = require('../services/chatService');
-    const Guardian = require('../models/Guardian');
-    const User = require('../models/User');
-
-    const teacherFull = session.teacher
-      ? await Teacher.findById(session.teacher).select('_id user personalInfo.fullName').lean().catch(() => null)
-      : null;
-
-    if (!session.studentReports) {
-      session.studentReports = [];
+    const reportsInput = Array.isArray(studentReports) ? studentReports : [req.body];
+    if (reportsInput.length === 0) {
+      return res.status(400).json({ error: 'بيانات التقرير أو معرف الطالب مطلوبة' });
     }
-
-    const results = [];
+    const preparedReports = [];
+    const recipientIds = new Set();
+    const reportFields = [
+      'memorizationScore', 'tajweedScore', 'surahRecited', 'fromAyah',
+      'toAyah', 'nextHomework', 'notes',
+    ];
+    const { createReportContentFingerprint } = require('../services/sessionReportDelivery');
 
     for (const reportItem of reportsInput) {
-      const studentId = reportItem.student || reportItem.studentId || session.student;
-      if (!studentId) continue;
+      if (!reportItem || typeof reportItem !== 'object' || Array.isArray(reportItem)) {
+        return res.status(400).json({ error: 'بيانات التقرير أو معرف الطالب مطلوبة' });
+      }
+      const studentId = String(reportItem.student || reportItem.studentId || session.student || '').trim();
+      if (!isValidObjectId(studentId)) {
+        return res.status(400).json({ error: 'بيانات التقرير أو معرف الطالب مطلوبة' });
+      }
+      if (recipientIds.has(studentId)) {
+        return res.status(400).json({
+          error: 'أرسل تقريراً واحداً فقط لكل طالب في الطلب',
+          code: 'SESSION_REPORT_DUPLICATE_STUDENT',
+        });
+      }
+      recipientIds.add(studentId);
 
       if (!(await sessionIncludesStudent(session, studentId))) {
         return res.status(403).json({ error: 'لا يمكن إضافة تقرير لطالب غير مسجل في هذه الحصة' });
@@ -2898,27 +3007,238 @@ router.post('/:id/report', protect, authorize('teacher', 'admin'), sessionReport
         sentToWhatsApp: false,
         sentAt: undefined
       };
+      reportData.reportVersion = createReportContentFingerprint({
+        sessionId: session._id,
+        studentId,
+        report: reportData,
+      });
 
-      // Dispatch WhatsApp report to guardian/student
-      try {
-        const recipientPhone = await resolveGuardianOrStudentPhone(studentUser);
+      const previousReport = session.studentReports?.find(
+        (entry) => String(entry.student) === studentId
+      );
+      const unchanged = previousReport && reportFields.every(
+        (field) => String(previousReport[field] ?? '') === String(reportData[field] ?? '')
+      );
+      if (unchanged && previousReport.sentToWhatsApp) {
+        reportData.sentToWhatsApp = true;
+        reportData.sentAt = previousReport.sentAt;
+      }
+      preparedReports.push({ studentId, studentUser, reportData });
+    }
+
+    const nextReports = Array.from(session.studentReports || [], (entry) =>
+      typeof entry.toObject === 'function' ? entry.toObject() : { ...entry }
+    );
+    for (const { studentId, reportData } of preparedReports) {
+      const existingIdx = nextReports.findIndex(
+        (entry) => String(entry.student) === studentId
+      );
+      if (existingIdx > -1) {
+        nextReports[existingIdx] = { ...nextReports[existingIdx], ...reportData };
+      } else {
+        nextReports.push(reportData);
+      }
+    }
+
+    const expectedVersion = Number.isInteger(session.__v) ? session.__v : null;
+    const versionFilter = expectedVersion === null
+      ? { $or: [{ __v: { $exists: false } }, { __v: 0 }] }
+      : { __v: expectedVersion };
+    const reportWrite = await Session.updateOne(
+      { _id: session._id, ...versionFilter },
+      { $set: { studentReports: nextReports }, $inc: { __v: 1 } },
+      { runValidators: true }
+    );
+    if (Number(reportWrite?.modifiedCount ?? reportWrite?.nModified ?? 0) !== 1) {
+      const latestSession = await Session.findById(session._id);
+      const hasSameReportVersions = latestSession && preparedReports.every(({ studentId, reportData }) => (
+        latestSession.studentReports?.some((entry) => (
+          String(entry.student) === studentId
+          && entry.reportVersion === reportData.reportVersion
+        ))
+      ));
+      if (!hasSameReportVersions) {
+        return res.status(409).json({
+          error: 'تم تعديل تقرير الحصة في طلب آخر. حدّث الصفحة ثم أعد المحاولة.',
+          code: 'SESSION_REPORT_CONCURRENT_UPDATE',
+        });
+      }
+      session = latestSession;
+    } else {
+      session.studentReports = nextReports;
+      session.__v = (expectedVersion ?? 0) + 1;
+    }
+
+    const { sendSessionReport } = require('../services/whatsapp');
+    const {
+      claimSessionReportDelivery,
+      createReportCardClientId,
+      settleSessionReportDelivery,
+    } = require('../services/sessionReportDelivery');
+    const { resolveGuardianOrStudentPhone } = require('../services/scheduler');
+    const { publishAutomatedConversationCard } = require('../services/chatService');
+    const Guardian = require('../models/Guardian');
+    const markReportDelivered = async (studentId, reportData, sentAt) => {
+      const result = await Session.updateOne(
+        {
+          _id: session._id,
+          studentReports: {
+            $elemMatch: {
+              student: studentId,
+              reportVersion: reportData.reportVersion,
+            },
+          },
+        },
+        {
+          $set: {
+            'studentReports.$.sentToWhatsApp': true,
+            'studentReports.$.sentAt': sentAt,
+          },
+          $inc: { __v: 1 },
+        }
+      );
+      const updated = Number(result?.modifiedCount ?? result?.nModified ?? 0) === 1;
+      if (updated) {
+        reportData.sentToWhatsApp = true;
+        reportData.sentAt = sentAt;
+        session.__v = Number(session.__v || 0) + 1;
+      }
+      return updated;
+    };
+    const teacherFull = session.teacher
+      ? await Teacher.findById(session.teacher).select('_id user personalInfo.fullName').lean().catch(() => null)
+      : null;
+    const results = [];
+
+    for (const { studentId, studentUser } of preparedReports) {
+      const reportData = session.studentReports.find((entry) => String(entry.student) === studentId);
+      const memScore = reportData.memorizationScore;
+      const tajScore = reportData.tajweedScore;
+
+      let whatsappDeliveryStatus = reportData.sentToWhatsApp ? 'sent' : 'pending';
+      if (!reportData.sentToWhatsApp) {
+        let recipientPhone = '';
+        try {
+          recipientPhone = await resolveGuardianOrStudentPhone(studentUser);
+        } catch (phoneError) {
+          console.warn('⚠️ [Session Report] Could not resolve recipient phone:', phoneError.message);
+        }
+
         if (recipientPhone) {
-          const waResult = await sendSessionReport(session, studentUser, reportData, recipientPhone);
-          if (waResult?.success) {
-            reportData.sentToWhatsApp = true;
-            reportData.sentAt = new Date();
+          let claim = null;
+          try {
+            claim = await claimSessionReportDelivery({
+              sessionId: session._id,
+              studentId,
+              report: reportData,
+              recipientPhone,
+            });
+          } catch (claimError) {
+            console.error('❌ [Session Report] Could not claim WhatsApp delivery:', claimError.message);
+          }
+
+          if (claim && !claim.acquired) {
+            whatsappDeliveryStatus = claim.record.status;
+            if (claim.record.status === 'sent') {
+              await markReportDelivered(studentId, reportData, claim.record.sentAt || new Date());
+            }
+          } else if (claim?.acquired) {
+            const isCurrentVersion = await Session.exists({
+              _id: session._id,
+              studentReports: {
+                $elemMatch: {
+                  student: studentId,
+                  reportVersion: reportData.reportVersion,
+                },
+              },
+            });
+            let waResult = { success: false, reason: 'Report was superseded before delivery' };
+            if (isCurrentVersion) {
+              try {
+                waResult = await sendSessionReport(session, studentUser, reportData, recipientPhone);
+              } catch (waError) {
+                console.error('❌ [Session Report] WhatsApp dispatch failed:', waError.message);
+                waResult = { success: false, deliveryUnknown: true, reason: 'Delivery result is unknown' };
+              }
+            } else {
+              whatsappDeliveryStatus = 'superseded';
+            }
+
+            if (waResult?.success) {
+              const sentAt = new Date();
+              let deliveryAcknowledged = false;
+              try {
+                deliveryAcknowledged = await settleSessionReportDelivery({
+                  id: claim.record._id,
+                  claimToken: claim.claimToken,
+                  status: 'sent',
+                  provider: waResult.provider || '',
+                  providerMessageId: waResult.data?.messages?.[0]?.id || waResult.data?.sid || '',
+                  sentAt,
+                });
+              } catch (settleError) {
+                console.error('❌ [Session Report] Could not persist WhatsApp acknowledgment:', settleError.message);
+              }
+              if (deliveryAcknowledged) {
+                whatsappDeliveryStatus = 'sent';
+                await markReportDelivered(studentId, reportData, sentAt);
+              } else {
+                whatsappDeliveryStatus = 'unknown';
+                try {
+                  await settleSessionReportDelivery({
+                    id: claim.record._id,
+                    claimToken: claim.claimToken,
+                    status: 'unknown',
+                    provider: waResult.provider || '',
+                    providerMessageId: waResult.data?.messages?.[0]?.id || waResult.data?.sid || '',
+                    lastError: 'WhatsApp provider accepted the message but its acknowledgment was not persisted',
+                  });
+                } catch (unknownError) {
+                  console.error('❌ [Session Report] Could not persist unknown WhatsApp outcome:', unknownError.message);
+                }
+              }
+            } else {
+              if (isCurrentVersion) whatsappDeliveryStatus = waResult?.deliveryUnknown ? 'unknown' : 'failed';
+              try {
+                await settleSessionReportDelivery({
+                  id: claim.record._id,
+                  claimToken: claim.claimToken,
+                  status: isCurrentVersion ? whatsappDeliveryStatus : 'failed',
+                  provider: waResult?.provider || '',
+                  lastError: waResult?.reason || '',
+                });
+              } catch (settleError) {
+                console.error('❌ [Session Report] Could not persist WhatsApp outcome:', settleError.message);
+              }
+            }
           }
         } else {
           console.warn(`⚠️ [Session Report] No phone found for student ${studentUser?.name} (${studentId})`);
         }
-      } catch (waErr) {
-        console.error('❌ [Session Report] WhatsApp dispatch failed:', waErr.message);
       }
 
-      // Guaranteed in-app fallback: deliver structured report card to linked guardian_teacher Messenger thread
       let deliveredToGuardianChat = false;
       if (teacherFull?._id && teacherFull?.user && (Boolean(mongoose.connection?.db) || Guardian.find !== mongoose.Model.find)) {
         try {
+          const isCurrentVersion = await Session.exists({
+            _id: session._id,
+            studentReports: {
+              $elemMatch: {
+                student: studentId,
+                reportVersion: reportData.reportVersion,
+              },
+            },
+          });
+          if (!isCurrentVersion) {
+            results.push({
+              studentId,
+              studentName: studentUser?.name,
+              sentToWhatsApp: reportData.sentToWhatsApp,
+              whatsappDeliveryStatus,
+              deliveredToGuardianChat: false,
+            });
+            continue;
+          }
           const gQuery = Guardian.find({
             isActive: { $ne: false },
             'children.student': studentId,
@@ -2949,11 +3269,19 @@ router.post('/:id/report', protect, authorize('teacher', 'admin'), sessionReport
               senderName: teacherFull.personalInfo?.fullName || 'المعلم',
               kind: 'session_summary',
               text: cardText,
-              clientId: `session_report_${session._id}_${studentId}_g_${gDoc.user}`,
+              clientId: createReportCardClientId({
+                sessionId: session._id,
+                studentId,
+                guardianUserId: gDoc.user,
+                report: reportData,
+              }),
               activityCard: {
+                cardType: 'session_summary',
                 sessionId: session._id,
                 title: `تقرير حصة ${studentUser.name || ''}`.trim(),
-                surahName: reportData.surahRecited || '',
+                surahRecited: reportData.surahRecited || '',
+                fromAyah: reportData.fromAyah || null,
+                toAyah: reportData.toAyah || null,
                 memorizationScore: memScore,
                 tajweedScore: tajScore,
                 nextHomework: reportData.nextHomework || '',
@@ -2967,33 +3295,27 @@ router.post('/:id/report', protect, authorize('teacher', 'admin'), sessionReport
         }
       }
 
-      // Upsert report in session.studentReports
-      const existingIdx = session.studentReports.findIndex(
-        (r) => r.student && r.student.toString() === studentId.toString()
-      );
-      if (existingIdx > -1) {
-        const prevObj = typeof session.studentReports[existingIdx]?.toObject === 'function'
-          ? session.studentReports[existingIdx].toObject()
-          : { ...session.studentReports[existingIdx] };
-        session.studentReports[existingIdx] = { ...prevObj, ...reportData };
-      } else {
-        session.studentReports.push(reportData);
-      }
-
       results.push({
         studentId,
         studentName: studentUser?.name,
         sentToWhatsApp: reportData.sentToWhatsApp,
+        whatsappDeliveryStatus,
         deliveredToGuardianChat,
       });
     }
 
-    await session.save();
+    let latestReports = session.studentReports;
+    try {
+      const latestSession = await Session.findById(session._id).select('studentReports').lean();
+      if (Array.isArray(latestSession?.studentReports)) latestReports = latestSession.studentReports;
+    } catch {
+      // Keep the saved request snapshot if refreshing the response state fails.
+    }
 
     res.json({
       success: true,
-      message: 'تم حفظ تقرير الحصة وإرساله بنجاح',
-      sessionReports: session.studentReports,
+      message: 'تم حفظ تقرير الحصة بنجاح',
+      sessionReports: latestReports,
       dispatchSummary: results
     });
   } catch (error) {
@@ -3128,4 +3450,7 @@ router.post('/:id/cancel-request', protect, authorize('student'), async (req, re
 });
 
 module.exports = router;
-
+module.exports.SLOT_ALREADY_BOOKED_CODE = SLOT_ALREADY_BOOKED_CODE;
+module.exports.mapRegularBookingSlotFailure = mapRegularBookingSlotFailure;
+module.exports.mapRegularBookingDuplicateError = mapRegularBookingDuplicateError;
+module.exports.validateBookingSlot = validateBookingSlot;

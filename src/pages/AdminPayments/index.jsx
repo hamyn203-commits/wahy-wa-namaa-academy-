@@ -232,18 +232,21 @@ export default function AdminPayments() {
       [isRTL ? 'المسترد' : 'Refunded', `${data.refunded} ${data.currency}`],
       [isRTL ? 'الصافي المدفوع' : 'Net paid', `${data.net} ${data.currency}`],
     ];
-    const html = `<html dir="${isRTL ? 'rtl' : 'ltr'}"><head><meta charset="utf-8"><title>${data.receiptNumber}</title>`
+    const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (ch) => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+    }[ch]));
+    const html = `<html dir="${isRTL ? 'rtl' : 'ltr'}"><head><meta charset="utf-8"><title>${esc(data.receiptNumber)}</title>`
       + '<style>body{font-family:system-ui,"Segoe UI",Tahoma;margin:24px;color:black;background:white}'
       + 'table{width:100%;border-collapse:collapse;margin-top:12px}'
       + 'td,th{border:1px solid gray;padding:8px;text-align:start}'
       + 'h1{margin:0 0 4px 0}small{color:dimgray}</style></head><body>'
-      + `<h1>${data.academyName}</h1><small>${data.academyNameEn}</small>`
+      + `<h1>${esc(data.academyName)}</h1><small>${esc(data.academyNameEn)}</small>`
       + '<table><tbody>'
-      + rows.map(([label, value]) => `<tr><th>${label}</th><td>${String(value ?? '')}</td></tr>`).join('')
+      + rows.map(([label, value]) => `<tr><th>${esc(label)}</th><td>${esc(value)}</td></tr>`).join('')
       + '</tbody></table>'
       + (data.refunds?.length
         ? '<table><thead><tr><th>المسترد</th><th>المرجع</th><th>التاريخ</th></tr></thead><tbody>'
-          + data.refunds.map((row) => `<tr><td>${row.amountMinor / 100} ${data.currency}</td><td>${row.refundReference || ''}</td><td>${row.refundedAt ? new Date(row.refundedAt).toLocaleDateString() : ''}</td></tr>`).join('')
+          + data.refunds.map((row) => `<tr><td>${esc(row.amountMinor / 100)} ${esc(data.currency)}</td><td>${esc(row.refundReference)}</td><td>${esc(row.refundedAt ? new Date(row.refundedAt).toLocaleDateString() : '')}</td></tr>`).join('')
           + '</tbody></table>'
         : '')
       + '</body></html>';

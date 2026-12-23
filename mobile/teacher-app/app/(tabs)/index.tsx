@@ -37,7 +37,7 @@ import { useTheme } from '../../src/context/ThemeContext';
 import { useI18n } from '../../src/i18n/I18nProvider';
 import { api } from '../../src/lib/api';
 import { swrCache } from '../../src/lib/cache';
-import { getNextUpcomingSession } from '../../src/lib/contracts';
+import { getNextUpcomingSession, getSessionJoinGate, resolveSessionJoinError } from '../../src/lib/contracts';
 import { formatCurrency, formatDateTime, getSessionTitle, isSessionLiveSoon } from '../../src/lib/formatters';
 import { syncLocalSessionReminders } from '../../src/lib/reminders';
 import {
@@ -300,6 +300,11 @@ export default function TeacherHomeScreen() {
 
   const handleEnterRoom = async (session: TeacherSession) => {
     if (enteringRoom) return;
+    const joinGate = getSessionJoinGate(session, locale, { openLabel: t.home.enterRoom });
+    if (!joinGate.canJoin) {
+      Alert.alert(t.common.errorTitle, joinGate.hint || joinGate.label);
+      return;
+    }
     setEnteringRoom(true);
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
     try {
@@ -323,7 +328,10 @@ export default function TeacherHomeScreen() {
         });
       }
     } catch (err) {
-      Alert.alert(t.common.errorTitle, err instanceof Error ? err.message : t.common.errorGeneric);
+      const feedback = resolveSessionJoinError(err, locale);
+      Alert.alert(t.common.errorTitle, feedback.message);
+      // Server rejected the join window: refresh lifecycle fields so the button matches server truth.
+      if (feedback.isOutsideJoinWindow) void loadDashboard('focus');
     } finally {
       setEnteringRoom(false);
     }
@@ -347,6 +355,19 @@ export default function TeacherHomeScreen() {
     availableUsd > 0
       ? `${formatCurrency(availableEgp, 'EGP', locale)} + ${formatCurrency(availableUsd, 'USD', locale)}`
       : formatCurrency(availableEgp, 'EGP', locale);
+  const nextJoinGate = nextSession ? getSessionJoinGate(nextSession, locale, { openLabel: t.home.enterRoom }) : null;
+  const nextJoinOpensAt = nextJoinGate?.state === 'closed_before' ? nextJoinGate.opensAt : null;
+
+  // Ask the server to recompute lifecycle.joinOpen once the announced opening time arrives.
+  useEffect(() => {
+    if (!nextJoinOpensAt) return undefined;
+    const delay = Date.parse(nextJoinOpensAt) - Date.now() + 1500;
+    if (!Number.isFinite(delay) || delay <= 0 || delay > 24 * 60 * 60 * 1000) return undefined;
+    const timer = setTimeout(() => {
+      void loadDashboard('focus');
+    }, delay);
+    return () => clearTimeout(timer);
+  }, [nextJoinOpensAt, loadDashboard]);
 
   return (
     <SafeAreaView style={[styles.safe, { backgroundColor: palette.bg }]} edges={['top']}>
@@ -605,9 +626,10 @@ export default function TeacherHomeScreen() {
                     </Text>
                     <View style={[styles.nextActions, { flexDirection: rowDir }]}>
                       <PrimaryButton
-                        label={t.home.enterRoom}
+                        label={nextJoinGate ? nextJoinGate.label : t.home.enterRoom}
                         onPress={() => void handleEnterRoom(nextSession)}
                         loading={enteringRoom}
+                        disabled={!nextJoinGate?.canJoin}
                         icon={<Video size={16} color={colors.textInverse} />}
                         style={styles.flex}
                       />
@@ -624,6 +646,19 @@ export default function TeacherHomeScreen() {
                         icon={<MessageSquare size={16} color={isDark ? palette.emerald : colors.emeraldDark} />}
                       />
                     </View>
+                    {nextJoinGate && !nextJoinGate.canJoin ? (
+                      <View
+                        style={[
+                          styles.joinNotice,
+                          { flexDirection: rowDir, backgroundColor: palette.surface, borderColor: palette.border },
+                        ]}
+                      >
+                        <Clock size={13} color={colors.warning} />
+                        <Text style={[styles.joinNoticeText, { textAlign: align, color: palette.textSecondary }]}>
+                          {nextJoinGate.hint}
+                        </Text>
+                      </View>
+                    ) : null}
                   </View>
                 ) : (
                   <View style={styles.emptyNext}>
@@ -644,11 +679,19 @@ export default function TeacherHomeScreen() {
                       hour: '2-digit',
                       minute: '2-digit',
                     });
+                    const joinGate = getSessionJoinGate(sess, locale, { openLabel: t.home.enterRoom });
                     return (
                       <Pressable
                         key={sess._id}
+                        disabled={!joinGate.canJoin}
                         onPress={() => void handleEnterRoom(sess)}
-                        style={[styles.timelineRow, { flexDirection: rowDir, borderColor: palette.border }]}
+                        accessibilityRole="button"
+                        accessibilityState={{ disabled: !joinGate.canJoin }}
+                        style={[
+                          styles.timelineRow,
+                          { flexDirection: rowDir, borderColor: palette.border },
+                          !joinGate.canJoin && styles.rowDisabled,
+                        ]}
                       >
                         <View style={[styles.timeBadge, { backgroundColor: palette.emeraldSoft }]}>
                           <Text style={[styles.timeBadgeText, { color: palette.emerald }]}>{timeStr}</Text>
@@ -657,11 +700,12 @@ export default function TeacherHomeScreen() {
                           <Text style={[styles.tlName, { textAlign: align, color: palette.text }]} numberOfLines={1}>
                             {getSessionTitle(sess, locale)}
                           </Text>
-                          <Text style={[styles.tlSub, { textAlign: align, color: palette.textSecondary }]}>
+                          <Text style={[styles.tlSub, { textAlign: align, color: palette.textSecondary }]} numberOfLines={2}>
                             {sess.duration || 60} {t.common.minutes}
+                            {!joinGate.canJoin ? ` • ${joinGate.hint || joinGate.label}` : ''}
                           </Text>
                         </View>
-                        <Video size={17} color={palette.emerald} />
+                        <Video size={17} color={joinGate.canJoin ? palette.emerald : palette.textTertiary} />
                       </Pressable>
                     );
                   })}
@@ -886,6 +930,16 @@ const styles = StyleSheet.create({
   nextName: { fontSize: 16, fontFamily: fonts.extraBold },
   nextMeta: { fontSize: 13, fontFamily: fonts.medium },
   nextActions: { gap: spacing.sm, marginTop: spacing.xs },
+  joinNotice: {
+    alignItems: 'center',
+    gap: spacing.xs,
+    borderWidth: 1,
+    borderRadius: radius.md,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.sm,
+  },
+  joinNoticeText: { flex: 1, fontSize: 12, fontFamily: fonts.medium, lineHeight: 18 },
+  rowDisabled: { opacity: 0.65 },
   emptyNext: { alignItems: 'center', paddingVertical: spacing.md, gap: 4 },
   emptyNextTitle: { fontSize: 14, fontFamily: fonts.bold },
   emptyNextDesc: { fontSize: 12, fontFamily: fonts.regular, textAlign: 'center' },

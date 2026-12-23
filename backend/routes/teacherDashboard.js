@@ -14,6 +14,7 @@ const TeacherLedger = require('../models/TeacherLedger');
 const {
   calculateTeacherBalance,
   requestTeacherPayout,
+  resolvePayoutIdempotencyKey,
 } = require('../services/teacherFinance');
 const { protect, authorize } = require('../middleware/auth');
 const { notifyAdmins, notifyUser, notifyGuardiansForStudent } = require('../utils/notify');
@@ -21,6 +22,7 @@ const { deleteStoredReference } = require('../utils/storageLifecycle');
 const objectStorage = require('../services/objectStorage');
 const { sanitizeTeacherProfileChange, listChangedFields } = require('../services/teacherProfileChange');
 const { doesTeacherOwnStudent } = require('../utils/teacherStudentScope');
+const { aggregateTeacherReviewStats } = require('../services/teacherReviewStats');
 
 const SESSION_RATE = 50;
 const HOMEWORK_UPLOAD_ROOT = path.resolve(process.cwd(), 'uploads', 'homework');
@@ -119,7 +121,13 @@ router.use((req, res, next) => {
   if (key === 'POST /withdrawals') return protect(req, res, () => authorize('teacher')(req, res, () => res.status(201).json({ success: true, withdrawal: { _id: `mock-withdraw-${Date.now()}`, amount: req.body.amount, method: req.body.method, accountInfo: req.body.accountInfo, status: 'pending' } })));
   if (key === 'GET /availability') return protect(req, res, () => authorize('teacher')(req, res, () => res.json({ availability: [] })));
   if (key === 'PUT /availability') return protect(req, res, () => authorize('teacher')(req, res, () => res.json({ success: true, availability: req.body.availability || [] })));
-  if (key === 'GET /reviews') return protect(req, res, () => authorize('teacher')(req, res, () => res.json({ reviews: [], averageRating: 0, totalReviews: 0 })));
+  if (key === 'GET /reviews') return protect(req, res, () => authorize('teacher')(req, res, () => res.json({
+    reviews: [],
+    averageRating: 0,
+    totalReviews: 0,
+    ratingBreakdown: { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 },
+    categoryAverages: { teaching: 0, patience: 0, communication: 0, punctuality: 0 },
+  })));
   if (key === 'GET /circles') return protect(req, res, () => authorize('teacher')(req, res, () => res.json({ circles: [] })));
   return next();
 });
@@ -1662,6 +1670,7 @@ function serializeLegacyWithdrawal(entry) {
     ledgerStatus: entry.status,
     adminNote: entry.notes || '',
     referenceNumber: entry.referenceNumber || '',
+    payoutIdempotencyKey: entry.payoutIdempotencyKey || null,
     createdAt: entry.createdAt,
     processedAt: entry.processedAt,
   };
@@ -1701,6 +1710,10 @@ router.post('/withdrawals', protect, authorize('teacher'), async (req, res) => {
       payoutDetails: rawPayoutDetails,
       notes,
     } = req.body || {};
+    const idempotencyKey = resolvePayoutIdempotencyKey({
+      headers: req.headers,
+      body: req.body,
+    });
 
     const cleanAccount = String(accountInfo || '').trim();
     const mappedMethod = rawPayoutMethod || (method === 'bank' ? 'bank_transfer' : (method || 'vodafone_cash'));
@@ -1721,28 +1734,34 @@ router.post('/withdrawals', protect, authorize('teacher'), async (req, res) => {
       payoutMethod: mappedMethod,
       payoutDetails: resolvedDetails,
       notes,
+      idempotencyKey,
     });
+    const idempotentReplay = Boolean(transaction?.$locals?.idempotentReplay);
 
-    notifyAdmins({
-      type: 'system',
-      title: { ar: 'طلب سحب أرباح جديد', en: 'New withdrawal request' },
-      message: {
-        ar: `طلب معلم سحب ${transaction.amount} ${transaction.currency} ويحتاج مراجعة الإدارة.`,
-        en: `A tutor requested a withdrawal of ${transaction.amount} ${transaction.currency} and it needs admin review.`,
-      },
-      data: {
-        actionUrl: '/admin?tab=withdrawals',
-        metadata: { withdrawalId: String(transaction._id), amount: transaction.amount },
-      },
-      priority: 'high',
-    }).catch((error) => {
-      console.warn('Admin withdrawal notification failed:', error.message);
-    });
+    if (!idempotentReplay) {
+      notifyAdmins({
+        type: 'system',
+        title: { ar: 'طلب سحب أرباح جديد', en: 'New withdrawal request' },
+        message: {
+          ar: `طلب معلم سحب ${transaction.amount} ${transaction.currency} ويحتاج مراجعة الإدارة.`,
+          en: `A tutor requested a withdrawal of ${transaction.amount} ${transaction.currency} and it needs admin review.`,
+        },
+        data: {
+          actionUrl: '/admin?tab=withdrawals',
+          metadata: { withdrawalId: String(transaction._id), amount: transaction.amount },
+        },
+        priority: 'high',
+      }).catch((error) => {
+        console.warn('Admin withdrawal notification failed:', error.message);
+      });
+    }
 
     res.status(201).json({
       success: true,
+      idempotentReplay,
       withdrawal: serializeLegacyWithdrawal(transaction),
       transaction,
+      ...(idempotencyKey ? { idempotencyKey } : {}),
     });
   } catch (error) {
     const status = error?.status || 400;
@@ -1967,31 +1986,24 @@ router.get('/reviews', protect, authorize('teacher'), async (req, res) => {
     if (!teacher) return res.status(404).json({ error: 'Teacher profile not found' });
 
     const Review = require('../models/Review');
-    const rawReviews = await Review.find({ teacher: teacher._id, isApproved: true })
-      .populate('student', 'name avatar')
-      .sort({ createdAt: -1 })
-      .limit(50);
+    const [rawReviews, allReviewStatsRows] = await Promise.all([
+      Review.find({ teacher: teacher._id, isApproved: true })
+        .populate('student', 'name avatar')
+        .sort({ createdAt: -1 })
+        .limit(50),
+      // Complete projection over ALL approved reviews for this teacher (the
+      // list above is only the latest 50). Rating/category aggregates must
+      // never be derived from the paged list alone.
+      Review.find({ teacher: teacher._id, isApproved: true })
+        .select('rating categories')
+        .lean(),
+    ]);
+    const stats = aggregateTeacherReviewStats(allReviewStatsRows);
 
     // Respect the student's anonymity choice: the reviewed teacher must never
     // learn the identity or the exact session behind an anonymous review.
-    const ratingBreakdown = { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 };
-    const catSums = { teaching: 0, patience: 0, communication: 0, punctuality: 0 };
-    const catCounts = { teaching: 0, patience: 0, communication: 0, punctuality: 0 };
-
     const reviews = rawReviews.map((review) => {
       const obj = typeof review?.toObject === 'function' ? review.toObject() : { ...review };
-      const star = Math.max(1, Math.min(5, Math.round(Number(obj.rating) || 5)));
-      ratingBreakdown[star] = (ratingBreakdown[star] || 0) + 1;
-
-      if (obj.categories && typeof obj.categories === 'object') {
-        for (const k of ['teaching', 'patience', 'communication', 'punctuality']) {
-          const v = Number(obj.categories[k]);
-          if (Number.isFinite(v) && v >= 1 && v <= 5) {
-            catSums[k] += v;
-            catCounts[k] += 1;
-          }
-        }
-      }
 
       if (obj.isAnonymous) {
         delete obj.session;
@@ -2002,18 +2014,12 @@ router.get('/reviews', protect, authorize('teacher'), async (req, res) => {
       return obj;
     });
 
-    const categoryAverages = {};
-    for (const k of ['teaching', 'patience', 'communication', 'punctuality']) {
-      categoryAverages[k] = catCounts[k] > 0 ? Math.round((catSums[k] / catCounts[k]) * 10) / 10 : 0;
-    }
-
-    const totalReviews = Number(teacher.rating?.count || reviews.length || 0);
     res.json({
       reviews,
-      averageRating: totalReviews > 0 ? Number(teacher.rating?.average || 0) : 0,
-      totalReviews,
-      ratingBreakdown,
-      categoryAverages,
+      averageRating: stats.averageRating,
+      totalReviews: stats.totalReviews,
+      ratingBreakdown: stats.ratingBreakdown,
+      categoryAverages: stats.categoryAverages,
     });
   } catch (error) {
     res.status(500).json({ error: safeErrorMessage(error, 500) });

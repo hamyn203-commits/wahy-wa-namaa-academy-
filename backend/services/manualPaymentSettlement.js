@@ -14,6 +14,13 @@ const { isRunningCircle, circleStatusForCount, operationalCapacity } = require('
 const { getPlan } = require('../config/subscriptionPlans');
 const { assertPaymentTransition } = require('../utils/paymentIntegrity');
 const { createEnrollmentForSettledPayment } = require('./paymentSettlement');
+const {
+  LIVE_CIRCLE_SEAT_STATUSES,
+  lockCircleRevisions,
+  canValidateCircleSeat,
+  isStudentSeatedInCircle,
+  assertCircleSeatDatabaseReady,
+} = require('./circleSeatLock');
 
 async function syncUpcomingCircleAttendance(circleId, studentId, fromDate, session) {
   if (mongoose.connection.readyState === 1 || Session.updateMany !== mongoose.Model.updateMany) {
@@ -176,6 +183,11 @@ async function processManualPaymentReview({
     throw error;
   }
 
+  // A production reconnect must fail closed (503) instead of buffering an
+  // unlocked read or starting a non-transactional review. Unit-test doubles
+  // that stub the models/session without a connection are still allowed.
+  assertCircleSeatDatabaseReady();
+
   const shouldWriteAudit = Boolean(
     req
     || mongoose.connection.readyState === 1
@@ -295,20 +307,46 @@ async function processManualPaymentReview({
           const paidAt = new Date();
           let renewalQueued = false;
           let renewalActivated = false;
-          let renewalCircleId = subscription.circle ? String(subscription.circle) : null;
+          // US-026 review fix: remember the candidate circle from the freshly
+          // read renewal BEFORE any awaiting_placement branch clears
+          // `subscription.circle`. The route uses this candidate to retry
+          // placement through `placeSubscription`, which re-validates teacher,
+          // compatibility, capacity and writes the full seat projections; the
+          // persisted renewal keeps `circle: null` until placement succeeds.
+          const renewalCircleId = subscription.circle ? String(subscription.circle) : null;
 
           if (subscription.renewalOf) {
+            // US-026: the renewal approval is a seat decision. Take the shared
+            // circle revision lock inside this transaction BEFORE reading the
+            // source or deciding whether the source still holds the seat / which
+            // circle reference to keep. A refund of the source bumps the same
+            // circle in its own transaction whenever the source still holds that
+            // seat, so the two transactions serialize: either the refund commits
+            // first and this approval retries against a fresh snapshot (source
+            // cancelled -> awaiting_placement, no circle), or this approval
+            // commits first and the refund sees the queued renewal and detaches
+            // it. The bump rolls back with the transaction on failure.
+            await lockCircleRevisions([subscription.circle], session);
             const source = await StudentSubscription.findOne({
               _id: subscription.renewalOf,
               student: payment.student,
             }).session(session);
 
-            if (
+            // A queued renewal keeps pointing at the circle only while the live
+            // source actually owns that seat: same circle reference AND current
+            // membership (circle roster + User.circle) read under the lock.
+            const seatVerified = !canValidateCircleSeat(session)
+              || await isStudentSeatedInCircle(subscription.circle, payment.student, session);
+            const sourceHoldsSeat = Boolean(
               source
-              && ['active', 'placed', 'paused'].includes(source.status)
+              && LIVE_CIRCLE_SEAT_STATUSES.includes(String(source.status))
               && Number(source.sessionsRemaining || 0) > 0
               && subscription.circle
-            ) {
+              && String(source.circle || '') === String(subscription.circle)
+              && seatVerified
+            );
+
+            if (sourceHoldsSeat) {
               subscription.status = 'renewal_queued';
               subscription.renewalQueuedAt = paidAt;
               renewalQueued = true;
@@ -316,9 +354,27 @@ async function processManualPaymentReview({
               const circle = await GroupCircle.findById(subscription.circle).session(session);
               const plan = getPlan(subscription.planKey);
 
+              // Safeguarding parity with subscriptionPlacement.placeSubscription:
+              // never seat a student in a circle whose gender/age group excludes them.
+              const circleGender = String(circle?.gender || '');
+              const studentDoc = circle
+                ? await User.findById(payment.student).select('gender age').session(session).lean()
+                : null;
+              const sGender = String(studentDoc?.gender || '');
+              const sAge = Number(studentDoc?.age || 0);
+              const circleMatchesStudent = !circleGender
+                || (['boys', 'men'].includes(circleGender) && sGender === 'male'
+                  && !(circleGender === 'boys' && sAge >= 18)
+                  && !(circleGender === 'men' && sAge < 18))
+                || (['girls', 'women'].includes(circleGender) && sGender === 'female'
+                  && !(circleGender === 'girls' && sAge >= 18)
+                  && !(circleGender === 'women' && sAge < 18))
+                || (circleGender === 'kids_mixed' && sAge > 0 && sAge <= 12);
+
               if (
                 circle
                 && plan
+                && circleMatchesStudent
                 && !['paused', 'completed'].includes(circle.status)
                 && circle.subscriptionPlanKey === subscription.planKey
                 && (!circle.subscriptionSection || circle.subscriptionSection === subscription.section)
@@ -349,9 +405,11 @@ async function processManualPaymentReview({
                 }
               } else {
                 subscription.status = 'awaiting_placement';
+                subscription.circle = null;
               }
             } else {
               subscription.status = 'awaiting_placement';
+              subscription.circle = null;
             }
           } else {
             subscription.status = 'awaiting_placement';
@@ -520,4 +578,3 @@ async function processManualPaymentReview({
 module.exports = {
   processManualPaymentReview,
 };
-

@@ -846,20 +846,34 @@ async function publishAutomatedConversationCard({
   if (!updatedConv) return null;
 
   const previewText = defaultPreviewText(kind, text || activityCard.title || '');
-  const created = await ChatMessage.create({
-    conversation: conversation._id,
-    seq: updatedConv.lastSeq,
-    clientId: dedupeClientId,
-    sender: resolvedSender,
-    senderRole: 'teacher',
-    senderName,
-    recipientScope: 'everyone',
-    kind,
-    text: String(text || '').slice(0, 2000),
-    lang: 'ar',
-    activityCard,
-    sessionRef: activityCard.sessionId || null,
-  });
+  let created;
+  try {
+    created = await ChatMessage.create({
+      conversation: conversation._id,
+      seq: updatedConv.lastSeq,
+      clientId: dedupeClientId,
+      sender: resolvedSender,
+      senderRole: 'teacher',
+      senderName,
+      recipientScope: 'everyone',
+      kind,
+      text: String(text || '').slice(0, 2000),
+      lang: 'ar',
+      activityCard: { ...activityCard, cardType: activityCard.cardType || kind },
+      sessionRef: activityCard.sessionId || null,
+    });
+  } catch (createError) {
+    if (createError?.code !== 11000) throw createError;
+    const concurrentlyCreated = await ChatMessage.findOne({ sender: resolvedSender, clientId: dedupeClientId }).lean();
+    if (concurrentlyCreated) {
+      await Conversation.updateOne(
+        { _id: conversation._id, lastSeq: updatedConv.lastSeq },
+        { $inc: { lastSeq: -1 } }
+      ).catch(() => {});
+      return concurrentlyCreated;
+    }
+    throw createError;
+  }
 
   const now = created.createdAt || new Date();
   await Promise.all([

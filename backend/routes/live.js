@@ -11,7 +11,13 @@ const Session = require('../models/Session');
 const Teacher = require('../models/Teacher');
 const Guardian = require('../models/Guardian');
 const GroupCircle = require('../models/GroupCircle');
+const StudentSubscription = require('../models/StudentSubscription');
+const TrialRequest = require('../models/TrialRequest');
+const MushafProgress = require('../models/MushafProgress');
+const Student = require('../models/Student');
 const AdminAuditLog = require('../models/AdminAuditLog');
+const { resolveRoomProfile } = require('../services/classroomProfileService');
+const { resolvePageFromSurahNameOrNumber } = require('../services/quranSurahPages');
 const {
   verifyAccessToken,
   verifyAccessTokenString,
@@ -836,8 +842,89 @@ function serializeTrainingInvitedTeachers(liveSession) {
   }));
 }
 
-async function buildSessionContext(liveSession, bookedSession) {
+function canQueryModel(Model, method) {
+  return Boolean(
+    mongoose.connection?.db
+    || (Model && typeof Model[method] === 'function' && Model[method] !== mongoose.Model[method])
+  );
+}
+
+async function safeOptionalQuery(Model, method, queryFn, timeoutMs = 800) {
+  if (!canQueryModel(Model, method)) return null;
+  try {
+    return await Promise.race([
+      Promise.resolve(queryFn()).catch(() => null),
+      new Promise((resolve) => setTimeout(() => resolve(null), timeoutMs)),
+    ]);
+  } catch {
+    return null;
+  }
+}
+
+async function buildStudentResumeMemory(sid, circleCurrentSurah = '') {
+  const [lastSession, mushafProg, studentDoc] = await Promise.all([
+    safeOptionalQuery(Session, 'findOne', () =>
+      Session.findOne({
+        $or: [{ student: sid }, { 'attendance.student': sid }],
+        status: 'completed',
+      })
+        .select('teacherEvaluation studentReports scheduledAt')
+        .sort({ scheduledAt: -1 })
+        .lean()
+    ),
+    safeOptionalQuery(MushafProgress, 'findOne', () =>
+      MushafProgress.findOne({ student: sid }).select('annotations').lean()
+    ),
+    safeOptionalQuery(Student, 'findOne', () =>
+      Student.findOne({ user: sid }).select('currentSurah homework').lean()
+    ),
+  ]);
+
+  const annotations = Array.isArray(mushafProg?.annotations) ? mushafProg.annotations : [];
+  const openMistakes = annotations.filter((a) => !a?.resolved);
+  const latestMistake = openMistakes[openMistakes.length - 1] || null;
+
+  const matchedReport = Array.isArray(lastSession?.studentReports)
+    ? lastSession.studentReports.find((r) => String(r?.student || '') === String(sid))
+    : null;
+  const ev = lastSession?.teacherEvaluation || null;
+
+  const evalSurah = String(matchedReport?.surahRecited || ev?.surahRecited || '').trim();
+  const fromAyah = Number(matchedReport?.fromAyah ?? ev?.fromAyah ?? 0) || null;
+  const toAyah = Number(matchedReport?.toAyah ?? ev?.toAyah ?? 0) || null;
+  const lastHomework = String(
+    matchedReport?.nextHomework || ev?.nextHomework || studentDoc?.homework || ''
+  ).trim().slice(0, 400);
+
+  const surahCandidate =
+    evalSurah
+    || latestMistake?.surahNumber
+    || latestMistake?.surahName
+    || String(studentDoc?.currentSurah || '').trim()
+    || String(circleCurrentSurah || '').trim();
+
+  const resolvedPage = resolvePageFromSurahNameOrNumber(surahCandidate);
+  const hasMeaningfulHistory = Boolean(
+    resolvedPage || evalSurah || openMistakes.length > 0 || lastHomework
+  );
+  if (!hasMeaningfulHistory) return null;
+
+  return {
+    page: resolvedPage?.page || 1,
+    surahNumber: resolvedPage?.surahNumber || Number(latestMistake?.surahNumber || 1) || 1,
+    surahName: resolvedPage?.surahName || evalSurah || String(latestMistake?.surahName || '').trim(),
+    fromAyah,
+    toAyah,
+    lastHomework,
+    openMistakesCount: openMistakes.length,
+    lastSessionAt: lastSession?.scheduledAt || null,
+  };
+}
+
+async function buildSessionContext(liveSession, bookedSession, options = {}) {
   if (!liveSession) return null;
+  const isSharedFamilyDevice = Boolean(options?.isSharedFamilyDevice);
+
   if (liveSession.kind === 'teacher_training') {
     const participants = Array.isArray(liveSession.training?.participants)
       ? liveSession.training.participants
@@ -861,10 +948,19 @@ async function buildSessionContext(liveSession, bookedSession) {
     const practiceHostName = String(
       liveSession.training?.practiceHostName || liveSession.classroomState?.controls?.practiceHostName || ''
     );
+    const roomProfile = resolveRoomProfile({
+      kind: 'teacher_training',
+      sessionType: 'teacher_training',
+      planKey: 'teacher_training',
+      rosterCount: roster.length,
+    });
     return {
       sessionId: null,
       kind: 'teacher_training',
       sessionType: 'teacher_training',
+      planKey: 'teacher_training',
+      track: 'memorization',
+      isFamilyBundle: false,
       isTrainingRoom: true,
       practiceHostId,
       practiceHostName,
@@ -878,6 +974,8 @@ async function buildSessionContext(liveSession, bookedSession) {
       scheduledAt: liveSession.createdAt || null,
       duration: 90,
       roster,
+      roomProfile,
+      resumeMemory: null,
     };
   }
   const studentIds = new Set();
@@ -889,9 +987,10 @@ async function buildSessionContext(liveSession, bookedSession) {
       if (entry?.student) studentIds.add(String(entry.student));
     }
   }
+  const studentIdList = Array.from(studentIds);
   let roster = [];
-  if (studentIds.size > 0) {
-    const users = await User.find({ _id: { $in: Array.from(studentIds) } }).select('_id name').lean().catch(() => []);
+  if (studentIdList.length > 0) {
+    const users = await User.find({ _id: { $in: studentIdList } }).select('_id name').lean().catch(() => []);
     roster = users.map((u) => ({
       id: `student:${u._id}`,
       userId: String(u._id),
@@ -926,16 +1025,123 @@ async function buildSessionContext(liveSession, bookedSession) {
       }
     }
   }
+
+  const [circleDoc, activeSubs, trialDoc, resumeList] = await Promise.all([
+    bookedSession?.circle
+      ? safeOptionalQuery(GroupCircle, 'findById', () =>
+          GroupCircle.findById(bookedSession.circle)
+            .select('subscriptionPlanKey track level targetAgeGroup currentSurah capacity name')
+            .lean()
+        )
+      : Promise.resolve(null),
+    studentIdList.length > 0
+      ? safeOptionalQuery(StudentSubscription, 'find', () =>
+          StudentSubscription.find({
+            student: { $in: studentIdList },
+            status: { $in: ['active', 'placed', 'awaiting_placement'] },
+          })
+            .select('student planKey familyBundleId section preferredTeacher circle')
+            .sort({ updatedAt: -1 })
+            .lean()
+        )
+      : Promise.resolve([]),
+    bookedSession?.type === 'trial' && bookedSession?._id
+      ? safeOptionalQuery(TrialRequest, 'findOne', () =>
+          TrialRequest.findOne({ scheduledSession: bookedSession._id })
+            .select('preferredTrack currentLevel age')
+            .lean()
+        )
+      : Promise.resolve(null),
+    roster.length > 0
+      ? Promise.all(
+          roster.slice(0, 6).map(async (r) => ({
+            userId: r.userId,
+            resume: await buildStudentResumeMemory(r.userId, ''),
+          }))
+        ).catch(() => [])
+      : Promise.resolve([]),
+  ]);
+
+  const subsArray = Array.isArray(activeSubs) ? activeSubs : [];
+  const primarySub = subsArray[0] || null;
+  const circlePlanKey = String(circleDoc?.subscriptionPlanKey || '').trim();
+  const hasBundle = Boolean(
+    subsArray.some((s) => Boolean(s?.familyBundleId))
+    || isSharedFamilyDevice
+    || liveSession?.classroomState?.workflow?.profileKey === 'family_mini'
+  );
+  const rawType = String(bookedSession?.type || 'regular').trim();
+  const durationNum = Number(bookedSession?.duration || 60);
+
+  let planKey = circlePlanKey || String(primarySub?.planKey || '').trim();
+  if (!planKey) {
+    if (rawType === 'trial' || rawType === 'assessment') planKey = 'trial';
+    else if (hasBundle) planKey = 'mini';
+    else if (rawType === 'group_circle') planKey = 'focused';
+    else planKey = durationNum >= 55 ? 'private_intensive' : 'private';
+  }
+
+  const track = String(circleDoc?.track || trialDoc?.preferredTrack || 'memorization').trim() || 'memorization';
+  const targetAgeGroup = String(
+    circleDoc?.targetAgeGroup
+    || (trialDoc?.age && Number(trialDoc.age) <= 7
+        ? 'kids_4_7'
+        : trialDoc?.age && Number(trialDoc.age) <= 12
+          ? 'kids_8_12'
+          : '')
+  ).trim();
+
+  const resumeByUser = new Map((Array.isArray(resumeList) ? resumeList : []).map((x) => [x.userId, x.resume]));
+  const enrichedRoster = roster.map((r) => {
+    let resume = resumeByUser.get(r.userId) || null;
+    if (!resume && circleDoc?.currentSurah) {
+      const circlePage = resolvePageFromSurahNameOrNumber(circleDoc.currentSurah);
+      if (circlePage) {
+        resume = {
+          page: circlePage.page,
+          surahNumber: circlePage.surahNumber,
+          surahName: circlePage.surahName,
+          fromAyah: null,
+          toAyah: null,
+          lastHomework: '',
+          openMistakesCount: 0,
+          lastSessionAt: null,
+        };
+      }
+    }
+    return resume ? { ...r, resume } : r;
+  });
+
+  const roomProfile = resolveRoomProfile({
+    sessionType: rawType,
+    kind: liveSession.kind || 'booked',
+    planKey,
+    isFamilyBundle: hasBundle,
+    isSharedFamilyDevice: hasBundle,
+    track,
+    targetAgeGroup,
+    duration: durationNum,
+    rosterCount: enrichedRoster.length,
+  });
+
+  const resumeMemory = enrichedRoster.find((r) => r.resume)?.resume || null;
+
   return {
     sessionId: bookedSession?._id ? String(bookedSession._id) : null,
-    sessionType: bookedSession?.type || 'regular',
+    sessionType: rawType || 'regular',
+    planKey,
+    isFamilyBundle: hasBundle,
+    track,
+    targetAgeGroup,
     teacherId,
     teacherName,
     title: liveSession.title || 'حلقة تعليمية',
     subject: liveSession.subject || 'quran',
     scheduledAt: bookedSession?.scheduledAt || liveSession.scheduledAt || null,
-    duration: bookedSession?.duration || 60,
-    roster,
+    duration: durationNum || 60,
+    roster: enrichedRoster,
+    roomProfile,
+    resumeMemory,
   };
 }
 
@@ -1205,7 +1411,7 @@ router.post('/training/rooms', verifyAccessToken, requireRole('admin'), async (r
     const inviteExpiresAt = new Date(Date.now() + expiresHours * 60 * 60 * 1000);
     const scheduledStartAt = startsInMinutes > 0 ? new Date(Date.now() + startsInMinutes * 60 * 1000) : null;
 
-    const initialState = buildInitialClassroomState({ sessionType: 'group_circle' });
+    const initialState = buildInitialClassroomState({ sessionType: 'group_circle', profileKey: 'teacher_training' });
     initialState.controls.micPolicy = 'open';
     initialState.controls.cameraPolicy = 'open';
     initialState.controls.chatMode = 'everyone';
@@ -1951,6 +2157,7 @@ router.post('/token', verifyLiveRoomAuth, async (req, res) => {
         if (!preflightAccess.allowed) {
           return res.status(403).json({ message: 'You are not assigned to this live session' });
         }
+        const preflightCtx = await buildSessionContext({ kind: 'booked', createdAt: new Date() }, bookedSession);
         const roomId = `session_${crypto.randomBytes(16).toString('hex')}`;
         try {
           liveSession = await LiveSession.create({
@@ -1962,7 +2169,12 @@ router.post('/token', verifyLiveRoomAuth, async (req, res) => {
             subject: 'quran',
             isLive: false,
             participants: 0,
-            classroomState: buildInitialClassroomState({ sessionType: bookedSession.type || '' }),
+            classroomState: buildInitialClassroomState({
+              sessionType: bookedSession.type || '',
+              profileKey: preflightCtx?.roomProfile?.profileKey,
+              initialPage: preflightCtx?.resumeMemory?.page || 1,
+              initialSurahNumber: preflightCtx?.resumeMemory?.surahNumber || 1,
+            }),
           });
         } catch (createError) {
           // Teacher and student may join at the same instant: the unique
@@ -2190,7 +2402,10 @@ router.post('/token', verifyLiveRoomAuth, async (req, res) => {
       isObserver: Boolean(access.isObserver),
       ttlMinutes: 60,
     });
-    const sessionContext = await buildSessionContext(liveSession, access.bookedSession);
+    const sessionContext = await buildSessionContext(liveSession, access.bookedSession, {
+      isSharedFamilyDevice: Boolean(isSharedFamilyDevice),
+    });
+    const profileKey = sessionContext?.roomProfile?.profileKey || '';
     const primaryActiveChild = activeSharedChildren[0] || childParticipant;
     const primaryActiveId = primaryActiveChild ? String(primaryActiveChild._id) : effectiveUserId;
     const presentedState = presentClassroomState(liveSession.classroomState, {
@@ -2202,6 +2417,7 @@ router.post('/token', verifyLiveRoomAuth, async (req, res) => {
       observerPresent: isObserverPresentInRoom(liveSession.roomId),
       sessionEnded: false,
       sessionType,
+      profileKey,
     });
     if (useFamilyIdentity) {
       presentedState.capabilities = {
@@ -2470,6 +2686,9 @@ router.post('/sessions', verifyAccessToken, requireRole('teacher', 'admin'), asy
       }
     }
 
+    const preflightCtx = bookedSession
+      ? await buildSessionContext({ kind: 'booked', createdAt: new Date() }, bookedSession)
+      : null;
     const roomId = `session_${crypto.randomBytes(16).toString('hex')}`;
     const liveSession = await LiveSession.create({
       roomId,
@@ -2480,7 +2699,12 @@ router.post('/sessions', verifyAccessToken, requireRole('teacher', 'admin'), asy
       subject: String(subject || 'general').slice(0, 80),
       isLive: false,
       participants: 0,
-      classroomState: buildInitialClassroomState({ sessionType: bookedSession?.type || '' }),
+      classroomState: buildInitialClassroomState({
+        sessionType: bookedSession?.type || '',
+        profileKey: preflightCtx?.roomProfile?.profileKey,
+        initialPage: preflightCtx?.resumeMemory?.page || 1,
+        initialSurahNumber: preflightCtx?.resumeMemory?.surahNumber || 1,
+      }),
     });
 
     if (bookedSession) {
@@ -2566,7 +2790,8 @@ async function endLiveSessionRoom(liveSession, actorUser = null, req = null, ses
 }
 
 router.patch('/sessions/:roomId/live', verifyLiveRoomAuth, requireRole('teacher', 'admin'), async (req, res) => {
-  try {
+  return withRoomStateLock(req.params.roomId, async () => {
+    try {
     const wantsLive = Boolean(req.body.isLive);
     const { liveSession, access, notFound } = await resolveAuthorizedRoomForState(
       req.params.roomId,
@@ -2598,9 +2823,7 @@ router.patch('/sessions/:roomId/live', verifyLiveRoomAuth, requireRole('teacher'
           broadcastClassroomSseState(liveSession, started.state);
         }
       }
-      if (typeof liveSession.save === 'function') {
-        await liveSession.save();
-      }
+      await persistClassroomState(liveSession, liveSession.classroomState);
     }
 
     const sessionContext = await buildSessionContext(liveSession, access.bookedSession);
@@ -2609,13 +2832,18 @@ router.patch('/sessions/:roomId/live', verifyLiveRoomAuth, requireRole('teacher'
       sessionEnded: !wantsLive && req.body.endSession !== false,
       sessionContext,
     });
-  } catch {
-    return res.status(500).json({ message: 'Failed to update session' });
-  }
+    } catch (error) {
+      if (error?.code === 'LIVE_SESSION_CHANGED') {
+        return res.status(409).json({ message: 'تغيرت حالة الغرفة، حدّث الصفحة ثم أعد المحاولة.', code: error.code });
+      }
+      return res.status(500).json({ message: 'Failed to update session' });
+    }
+  });
 });
 
 router.post('/sessions/:roomId/end', verifyLiveRoomAuth, requireRole('teacher', 'admin'), async (req, res) => {
-  try {
+  return withRoomStateLock(req.params.roomId, async () => {
+    try {
     const { liveSession, access, notFound } = await resolveAuthorizedRoomForState(
       req.params.roomId,
       req.user,
@@ -2651,9 +2879,13 @@ router.post('/sessions/:roomId/end', verifyLiveRoomAuth, requireRole('teacher', 
         sessionType,
       }),
     });
-  } catch {
-    return res.status(500).json({ message: 'Failed to end live session' });
-  }
+    } catch (error) {
+      if (error?.code === 'LIVE_SESSION_CHANGED') {
+        return res.status(409).json({ message: 'تغيرت حالة الغرفة، حدّث الصفحة ثم أعد المحاولة.', code: error.code });
+      }
+      return res.status(500).json({ message: 'Failed to end live session' });
+    }
+  });
 });
 
 async function resolveAuthorizedRoomForState(roomName, user, accessOptions = {}) {
@@ -2668,6 +2900,7 @@ async function resolveAuthorizedRoomForState(roomName, user, accessOptions = {})
       if (!preflightAccess.allowed) {
         return { liveSession: null, access: preflightAccess, notFound: false };
       }
+      const preflightCtx = await buildSessionContext({ kind: 'booked', createdAt: new Date() }, bookedSession);
       const roomId = `session_${crypto.randomBytes(16).toString('hex')}`;
       try {
           liveSession = await LiveSession.create({
@@ -2679,7 +2912,12 @@ async function resolveAuthorizedRoomForState(roomName, user, accessOptions = {})
             subject: 'quran',
             isLive: false,
             participants: 0,
-            classroomState: buildInitialClassroomState({ sessionType: bookedSession.type || '' }),
+            classroomState: buildInitialClassroomState({
+              sessionType: bookedSession.type || '',
+              profileKey: preflightCtx?.roomProfile?.profileKey,
+              initialPage: preflightCtx?.resumeMemory?.page || 1,
+              initialSurahNumber: preflightCtx?.resumeMemory?.surahNumber || 1,
+            }),
           });
       } catch (createError) {
         if (createError?.code !== 11000) throw createError;
@@ -2926,6 +3164,7 @@ function broadcastClassroomSseState(liveSession, nextState) {
         observerPresent,
         sessionEnded,
         sessionType: client.sessionType || '',
+        profileKey: isTrainingRoom ? 'teacher_training' : (client.profileKey || ''),
       });
       if (Array.isArray(client.sharedChildIds) && client.sharedChildIds.length >= 2) {
         const union = computeUnionStudentCapabilities(nextState, client.sharedChildIds, {
@@ -3026,19 +3265,17 @@ function broadcastClassroomSseState(liveSession, nextState) {
 }
 
 async function persistClassroomState(liveSession, nextState) {
-  liveSession.classroomState = nextState;
-  if (typeof liveSession.markModified === 'function') {
-    liveSession.markModified('classroomState');
-  }
-  if (typeof liveSession.save === 'function') {
-    await liveSession.save();
-  } else if (
-    liveSession._id &&
-    typeof LiveSession.updateOne === 'function' &&
-    (Boolean(mongoose.connection?.db) || LiveSession.updateOne !== mongoose.Model.updateOne)
-  ) {
-    await LiveSession.updateOne(
-      { _id: liveSession._id },
+  const canUseAtomicWrite = liveSession._id
+    && typeof LiveSession.updateOne === 'function'
+    && (Boolean(mongoose.connection?.db) || LiveSession.updateOne !== mongoose.Model.updateOne);
+  const expectedVersion = Number.isInteger(liveSession.__v) ? liveSession.__v : 0;
+  const versionFilter = Number.isInteger(liveSession.__v)
+    ? { __v: expectedVersion }
+    : { $or: [{ __v: { $exists: false } }, { __v: 0 }] };
+
+  if (canUseAtomicWrite) {
+    const result = await LiveSession.updateOne(
+      { _id: liveSession._id, ...versionFilter },
       {
         $set: {
           classroomState: nextState,
@@ -3047,10 +3284,26 @@ async function persistClassroomState(liveSession, nextState) {
             : {}),
           isLive: Boolean(liveSession.isLive),
           ...(liveSession.endedAt !== undefined ? { endedAt: liveSession.endedAt } : {}),
+          ...(liveSession.endedBy !== undefined ? { endedBy: liveSession.endedBy } : {}),
         },
+        $inc: { __v: 1 },
       }
-    ).catch(() => {});
+    );
+    const updated = Number(result?.modifiedCount ?? result?.nModified ?? 0) === 1;
+    if (!updated) {
+      const error = new Error('Live session changed while saving classroom state');
+      error.code = 'LIVE_SESSION_CHANGED';
+      throw error;
+    }
+    liveSession.__v = expectedVersion + 1;
+  } else if (typeof liveSession.save === 'function') {
+    liveSession.classroomState = nextState;
+    if (typeof liveSession.markModified === 'function') {
+      liveSession.markModified('classroomState');
+    }
+    await liveSession.save();
   }
+  liveSession.classroomState = nextState;
   broadcastClassroomSseState(liveSession, nextState);
 }
 
@@ -3253,6 +3506,11 @@ router.get('/sessions/:roomId/stream', verifyLiveRoomAuth, allowGuardianAsChild,
       broadcastClassroomSseState(liveSession, liveSession.classroomState);
     }
 
+    const sessionContext = await buildSessionContext(liveSession, access.bookedSession, {
+      isSharedFamilyDevice: sharedChildIds.length >= 2,
+    });
+    const profileKey = sessionContext?.roomProfile?.profileKey || '';
+    subEntry.profileKey = profileKey;
     const initialPresented = presentClassroomState(liveSession.classroomState, {
       isHost: Boolean(access.isHost),
       isObserver: Boolean(access.isObserver),
@@ -3262,6 +3520,7 @@ router.get('/sessions/:roomId/stream', verifyLiveRoomAuth, allowGuardianAsChild,
       observerPresent: isObserverPresentInRoom(roomKey),
       sessionEnded,
       sessionType,
+      profileKey,
     });
     if (sharedChildIds.length >= 2) {
       const unionCaps = computeUnionStudentCapabilities(liveSession.classroomState, sharedChildIds, {
@@ -3287,7 +3546,6 @@ router.get('/sessions/:roomId/stream', verifyLiveRoomAuth, allowGuardianAsChild,
           (liveSession.endedAt ? new Date(liveSession.endedAt).getTime() : Date.now()),
       };
     }
-    const sessionContext = await buildSessionContext(liveSession, access.bookedSession);
     const initialCaps = initialPresented.capabilities || {};
     const initialTrainingPerms = isTrainingRoom
       ? {
@@ -3425,6 +3683,10 @@ router.get('/sessions/:roomId/state', verifyLiveRoomAuth, allowGuardianAsChild, 
       await ensureInvitedTrainingParticipantEnrolled(liveSession, req.user, access);
     }
 
+    const sessionContext = await buildSessionContext(liveSession, access.bookedSession, {
+      isSharedFamilyDevice: sharedChildIds.length >= 2,
+    });
+    const profileKey = sessionContext?.roomProfile?.profileKey || '';
     const presentedState = presentClassroomState(liveSession.classroomState, {
       isHost: Boolean(access.isHost),
       isObserver: Boolean(access.isObserver),
@@ -3434,6 +3696,7 @@ router.get('/sessions/:roomId/state', verifyLiveRoomAuth, allowGuardianAsChild, 
       observerPresent: isObserverPresentInRoom(liveSession.roomId),
       sessionEnded,
       sessionType,
+      profileKey,
     });
     if (sharedChildIds.length >= 2) {
       const unionCaps = computeUnionStudentCapabilities(liveSession.classroomState, sharedChildIds, {
@@ -3472,7 +3735,6 @@ router.get('/sessions/:roomId/state', verifyLiveRoomAuth, allowGuardianAsChild, 
         }))
       : undefined;
 
-    const sessionContext = await buildSessionContext(liveSession, access.bookedSession);
     return res.json({
       roomId: liveSession.roomId,
       sessionEnded,
@@ -3525,14 +3787,18 @@ router.patch('/sessions/:roomId/state', verifyLiveRoomAuth, requireRole('teacher
 
       const isTrainingRoom = Boolean(access.isTrainingRoom || liveSession.kind === 'teacher_training');
       const sessionType = isTrainingRoom ? 'group_circle' : (access.bookedSession?.type || '');
+      const patchProfileKey = isTrainingRoom ? 'teacher_training' : '';
       const prevState = liveSession.classroomState;
+      if (liveSession.endedAt || prevState?.controls?.sessionEnded) {
+        return res.status(409).json({ message: 'انتهت الغرفة ولا يمكن تعديل حالتها.', code: 'SESSION_ENDED' });
+      }
       const sanitizedPatch = { ...(req.body || {}) };
       if (isTrainingRoom && !access.isSuperHost && sanitizedPatch.controls && typeof sanitizedPatch.controls === 'object') {
         // Delegated practiceHost cannot end the training room via PATCH /state
         delete sanitizedPatch.controls.sessionEnded;
         delete sanitizedPatch.controls.endedAtMs;
       }
-      const nextState = applyHostStatePatch(prevState, sanitizedPatch, { sessionType });
+      const nextState = applyHostStatePatch(prevState, sanitizedPatch, { sessionType, profileKey: patchProfileKey });
       const auditEvents = diffClassroomAuditEvents(prevState, nextState, { sessionType });
       const shouldEnforceSfu = didMediaOrTurnPolicyChange(prevState, nextState, sessionType);
 
@@ -3551,9 +3817,19 @@ router.patch('/sessions/:roomId/state', verifyLiveRoomAuth, requireRole('teacher
           observerPresent: isObserverPresentInRoom(liveSession.roomId),
           sessionEnded: Boolean(nextState.controls?.sessionEnded),
           sessionType,
+          profileKey: patchProfileKey,
         }),
       });
-    } catch {
+    } catch (error) {
+      if (error?.code === 'LIVE_SESSION_CHANGED') {
+        return res.status(409).json({ message: 'تغيرت حالة الغرفة، حدّث الصفحة ثم أعد المحاولة.', code: error.code });
+      }
+      if (error?.code === 'INVALID_WHITEBOARD_TARGET') {
+        return res.status(error.status || 409).json({
+          message: error.message || 'لوح الطالب المطلوب غير موجود في هذه الجلسة.',
+          code: error.code,
+        });
+      }
       return res.status(500).json({ message: 'Failed to update classroom state' });
     }
   });
@@ -3924,6 +4200,7 @@ router.post('/sessions/:roomId/game-answer', verifyLiveRoomAuth, allowGuardianAs
         studentId: req.user.id,
         studentName,
         answer: req.body?.answer,
+        roundId: req.body?.roundId,
       });
 
       if (!outcome.ok) {

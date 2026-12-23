@@ -2,6 +2,15 @@
 
 const crypto = require('crypto');
 
+const { getSurahForPageBackend } = require('./quranSurahPages');
+const {
+  inferProfileKeyFromSessionType,
+  getProfileSteps,
+  isValidStepForProfile,
+  nextStepId,
+  prevStepId,
+} = require('./classroomProfileService');
+
 const ALLOWED_VEIL_MODES = new Set(['none', 'heads', 'alternating', 'full']);
 const ALLOWED_MUSHAF_DISPLAY_MODES = new Set(['stream', 'manuscript']);
 const ALLOWED_MODALS = new Set(['none', 'metronome', 'makharij', 'qaida', 'ritual']);
@@ -123,6 +132,23 @@ function cleanStr(val, maxLen = 120, fallback = '') {
   return String(val).trim().slice(0, maxLen);
 }
 
+function isSafeMapKey(key) {
+  return (
+    Boolean(key) &&
+    key !== '__proto__' &&
+    key !== 'prototype' &&
+    key !== 'constructor' &&
+    !Object.prototype.hasOwnProperty.call(Object.prototype, key)
+  );
+}
+
+function targetBoardError() {
+  const targetError = new Error('لوح الطالب المطلوب غير موجود في هذه الجلسة.');
+  targetError.code = 'INVALID_WHITEBOARD_TARGET';
+  targetError.status = 409;
+  return targetError;
+}
+
 function normalizeAnswerText(val) {
   if (Array.isArray(val)) {
     return val.map((w) => cleanStr(w, 80)).filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
@@ -187,15 +213,30 @@ function normalizeClassroomState(raw = {}, options = {}) {
   const ch = src.chat && typeof src.chat === 'object' ? src.chat : {};
   const ctrl = src.controls && typeof src.controls === 'object' ? src.controls : {};
   const mod = src.moderation && typeof src.moderation === 'object' ? src.moderation : {};
+  const wf = src.workflow && typeof src.workflow === 'object' ? src.workflow : {};
   const sessionType = cleanStr(options?.sessionType, 32, '');
-  const isGroupDefault = sessionType === 'group_circle';
+  const resolvedProfileKey = inferProfileKeyFromSessionType(
+    sessionType,
+    options?.profileKey || wf.profileKey
+  );
+  const profileSteps = getProfileSteps(resolvedProfileKey);
+  const rawActiveStep = cleanStr(wf.activeStepId, 48, '');
+  const resolvedActiveStepId = profileSteps.includes(rawActiveStep)
+    ? rawActiveStep
+    : (isValidStepForProfile(resolvedProfileKey, rawActiveStep) && !options?.profileKey
+        ? rawActiveStep
+        : profileSteps[0]);
+  const completedStepIds = Array.isArray(wf.completedStepIds)
+    ? [...new Set(wf.completedStepIds.map((s) => cleanStr(s, 48, '')).filter((s) => s && isValidStepForProfile(resolvedProfileKey, s)))].slice(0, 20)
+    : [];
+  const isGroupDefault = sessionType === 'group_circle' && resolvedProfileKey !== 'family_mini';
   const now = Date.now();
 
   const rawBoards = wb.studentBoards && typeof wb.studentBoards === 'object' ? wb.studentBoards : {};
   const studentBoards = {};
   for (const [sid, bVal] of Object.entries(rawBoards).slice(0, 15)) {
     const cleanSid = cleanStr(sid, 64, '');
-    if (!cleanSid || cleanSid.startsWith('$') || cleanSid.includes('.') || !bVal || typeof bVal !== 'object') continue;
+    if (!isSafeMapKey(cleanSid) || cleanSid.startsWith('$') || cleanSid.includes('.') || !bVal || typeof bVal !== 'object') continue;
     studentBoards[cleanSid] = {
       studentId: cleanSid,
       studentName: cleanStr(bVal.studentName, 80, 'طالب'),
@@ -222,7 +263,7 @@ function normalizeClassroomState(raw = {}, options = {}) {
   const studentStars = {};
   for (const [k, v] of Object.entries(rawStars).slice(0, 40)) {
     const cleanKey = cleanStr(k, 80);
-    if (cleanKey && !cleanKey.startsWith('$') && !cleanKey.includes('.')) {
+    if (isSafeMapKey(cleanKey) && !cleanKey.startsWith('$') && !cleanKey.includes('.')) {
       studentStars[cleanKey] = clampInt(v, 0, 9999, 0);
     }
   }
@@ -451,12 +492,46 @@ function normalizeClassroomState(raw = {}, options = {}) {
       mutedStudentIds: cleanStudentIdList(mod.mutedStudentIds, 40),
       removedStudentIds: cleanStudentIdList(mod.removedStudentIds, 40),
     },
+    workflow: {
+      profileKey: resolvedProfileKey,
+      activeStepId: resolvedActiveStepId,
+      completedStepIds,
+      stepStartedAtMs: Number(wf.stepStartedAtMs) || 0,
+    },
     updatedAtMs: Number(src.updatedAtMs) || 0,
   };
 }
 
 function buildInitialClassroomState(options = {}) {
-  return normalizeClassroomState({}, options);
+  const base = {};
+  const initPage = clampInt(options?.initialPage, 1, 604, 0);
+  const explicitSurah = clampInt(options?.initialSurahNumber, 1, 114, 0);
+  const initSurah =
+    explicitSurah > 0
+      ? explicitSurah
+      : initPage > 0
+        ? getSurahForPageBackend(initPage).id
+        : 0;
+  if (initPage > 0 || initSurah > 0) {
+    base.mushaf = {
+      ...(initPage > 0 ? { page: initPage } : {}),
+      ...(initSurah > 0 ? { surahNumber: initSurah } : {}),
+    };
+  }
+  if (options?.profileKey) {
+    base.workflow = { profileKey: options.profileKey };
+  }
+  return normalizeClassroomState(base, options);
+}
+
+function nextUpdatedAtMs(state, now = Date.now()) {
+  const previous = Number(state?.updatedAtMs);
+  const serverTime = Number(now);
+  return Math.max(
+    Number.isFinite(serverTime) ? serverTime : 0,
+    Number.isFinite(previous) ? previous + 1 : 1,
+    1
+  );
 }
 
 function ensureClassroomStarted(existingRaw = {}, options = {}, startedAtMs = Date.now()) {
@@ -466,7 +541,7 @@ function ensureClassroomStarted(existingRaw = {}, options = {}, startedAtMs = Da
   }
   const stamp = Math.max(1, Number(startedAtMs) || Date.now());
   next.controls.startedAtMs = stamp;
-  next.updatedAtMs = stamp;
+  next.updatedAtMs = nextUpdatedAtMs(next, stamp);
   return { state: next, changed: true };
 }
 
@@ -716,33 +791,35 @@ function applyHostStatePatch(existingRaw = {}, patch = {}, options = {}) {
     if (pw.syllableMode !== undefined) next.whiteboard.syllableMode = Boolean(pw.syllableMode);
     if (pw.tracingLetter !== undefined) next.whiteboard.tracingLetter = cleanStr(pw.tracingLetter, 8, 'ب');
 
-    const targetBoardSid = stripStudentPrefix(pw.targetStudentBoardId || '');
+    const rawTargetBoardId =
+      pw.targetStudentBoardId === undefined || pw.targetStudentBoardId === null
+        ? ''
+        : String(pw.targetStudentBoardId).trim();
+    const targetBoardSid = stripStudentPrefix(rawTargetBoardId);
     const validTargetBoardSid =
       targetBoardSid && !targetBoardSid.startsWith('$') && !targetBoardSid.includes('.')
         ? targetBoardSid
         : '';
 
-    const ensureTargetStudentBoard = () => {
-      if (!validTargetBoardSid) return null;
-      if (!next.whiteboard.studentBoards[validTargetBoardSid]) {
-        next.whiteboard.studentBoards[validTargetBoardSid] = {
-          studentId: validTargetBoardSid,
-          studentName: cleanStr(pw.targetStudentName, 80, 'طالب'),
-          strokes: [],
-          updatedAt: now,
-          badge: '',
-        };
-      }
-      return next.whiteboard.studentBoards[validTargetBoardSid];
+    // US-018: target-board actions must never leak onto the main board. The target
+    // must be a real student board already present in this session; invalid or
+    // stale targets fail the whole PATCH (HTTP 409 via INVALID_WHITEBOARD_TARGET).
+    const resolveTargetStudentBoard = () => {
+      const board =
+        validTargetBoardSid &&
+        isSafeMapKey(validTargetBoardSid) &&
+        Object.prototype.hasOwnProperty.call(next.whiteboard.studentBoards, validTargetBoardSid)
+          ? next.whiteboard.studentBoards[validTargetBoardSid]
+          : null;
+      if (!board) throw targetBoardError();
+      return board;
     };
 
     if (pw.clearMainBoard) {
-      if (validTargetBoardSid) {
-        const tb = ensureTargetStudentBoard();
-        if (tb) {
-          tb.strokes = [];
-          tb.updatedAt = now;
-        }
+      if (rawTargetBoardId) {
+        const targetBoard = resolveTargetStudentBoard();
+        targetBoard.strokes = [];
+        targetBoard.updatedAt = now;
       } else {
         next.whiteboard.strokes = [];
         next.whiteboard.stamps = [];
@@ -754,6 +831,7 @@ function applyHostStatePatch(existingRaw = {}, patch = {}, options = {}) {
       next.whiteboard.boardsFrozen = false;
     }
     if (pw.addStroke && typeof pw.addStroke === 'object') {
+      const targetBoard = rawTargetBoardId ? resolveTargetStudentBoard() : null;
       const normalized = normalizeStrokes(
         [
           {
@@ -765,41 +843,55 @@ function applyHostStatePatch(existingRaw = {}, patch = {}, options = {}) {
         now
       );
       if (normalized.length > 0) {
-        if (validTargetBoardSid) {
-          const tb = ensureTargetStudentBoard();
-          if (tb) {
-            tb.strokes = [...(tb.strokes || []), normalized[0]].slice(-50);
-            tb.updatedAt = now;
-          }
+        if (targetBoard) {
+          targetBoard.strokes = [...(targetBoard.strokes || []), normalized[0]].slice(-50);
+          targetBoard.updatedAt = now;
         } else {
           next.whiteboard.strokes = [...next.whiteboard.strokes, normalized[0]].slice(-60);
         }
       }
     }
     if (pw.undoLastStroke) {
-      if (validTargetBoardSid && next.whiteboard.studentBoards[validTargetBoardSid]) {
-        next.whiteboard.studentBoards[validTargetBoardSid].strokes = (
-          next.whiteboard.studentBoards[validTargetBoardSid].strokes || []
-        ).slice(0, -1);
-        next.whiteboard.studentBoards[validTargetBoardSid].updatedAt = now;
+      if (rawTargetBoardId) {
+        const targetBoard = resolveTargetStudentBoard();
+        targetBoard.strokes = (targetBoard.strokes || []).slice(0, -1);
+        targetBoard.updatedAt = now;
       } else {
         next.whiteboard.strokes = next.whiteboard.strokes.slice(0, -1);
       }
     }
     if (pw.addStamp && typeof pw.addStamp === 'object') {
-      const normalized = normalizeStamps([pw.addStamp], 1);
-      if (normalized.length > 0) {
-        next.whiteboard.stamps = [...next.whiteboard.stamps, normalized[0]].slice(-30);
+      if (rawTargetBoardId) {
+        const targetBoard = resolveTargetStudentBoard();
+        const normalized = normalizeStamps([pw.addStamp], 1);
+        if (normalized.length > 0) {
+          targetBoard.stamps = [...(targetBoard.stamps || []), normalized[0]].slice(-15);
+          targetBoard.updatedAt = now;
+        }
+      } else {
+        const normalized = normalizeStamps([pw.addStamp], 1);
+        if (normalized.length > 0) {
+          next.whiteboard.stamps = [...next.whiteboard.stamps, normalized[0]].slice(-30);
+        }
       }
     }
     if (pw.removeStampId) {
       const sid = cleanStr(pw.removeStampId, 48, '');
-      next.whiteboard.stamps = next.whiteboard.stamps.filter((s) => s.id !== sid);
+      if (rawTargetBoardId) {
+        const targetBoard = resolveTargetStudentBoard();
+        targetBoard.stamps = (targetBoard.stamps || []).filter((s) => s.id !== sid);
+        targetBoard.updatedAt = now;
+      } else {
+        next.whiteboard.stamps = next.whiteboard.stamps.filter((s) => s.id !== sid);
+      }
     }
     if (pw.reviewStudentBoard && typeof pw.reviewStudentBoard === 'object') {
       const targetSid = cleanStr(pw.reviewStudentBoard.studentId, 64, '');
       const badge = ALLOWED_BOARD_BADGES.has(pw.reviewStudentBoard.badge) ? pw.reviewStudentBoard.badge : '';
-      if (targetSid && next.whiteboard.studentBoards[targetSid]) {
+      if (targetSid) {
+        if (!isSafeMapKey(targetSid) || !Object.prototype.hasOwnProperty.call(next.whiteboard.studentBoards, targetSid)) {
+          throw targetBoardError();
+        }
         const prevBadge = next.whiteboard.studentBoards[targetSid].badge;
         next.whiteboard.studentBoards[targetSid].badge = badge;
         if (badge === 'star' && prevBadge !== 'star') {
@@ -1037,7 +1129,43 @@ function applyHostStatePatch(existingRaw = {}, patch = {}, options = {}) {
     }
   }
 
-  next.updatedAtMs = now;
+  if (patch.workflow && typeof patch.workflow === 'object') {
+    const pwf = patch.workflow;
+    const nextProfileKey = inferProfileKeyFromSessionType(
+      cleanStr(options?.sessionType, 32, ''),
+      pwf.profileKey || options?.profileKey || next.workflow.profileKey
+    );
+    next.workflow.profileKey = nextProfileKey;
+    const stepsForProfile = getProfileSteps(nextProfileKey);
+    if (pwf.resetSteps) {
+      next.workflow.activeStepId = stepsForProfile[0];
+      next.workflow.completedStepIds = [];
+      next.workflow.stepStartedAtMs = now;
+    } else if (pwf.nextStep) {
+      const prevStep = next.workflow.activeStepId;
+      const targetStep = nextStepId(nextProfileKey, prevStep);
+      if (prevStep && prevStep !== targetStep && !next.workflow.completedStepIds.includes(prevStep)) {
+        next.workflow.completedStepIds = [...next.workflow.completedStepIds, prevStep].slice(-20);
+      }
+      next.workflow.activeStepId = targetStep;
+      next.workflow.stepStartedAtMs = now;
+    } else if (pwf.prevStep) {
+      next.workflow.activeStepId = prevStepId(nextProfileKey, next.workflow.activeStepId);
+      next.workflow.stepStartedAtMs = now;
+    } else if (pwf.activeStepId !== undefined || pwf.setStepId !== undefined) {
+      const reqStep = cleanStr(pwf.activeStepId !== undefined ? pwf.activeStepId : pwf.setStepId, 48, '');
+      if (reqStep && isValidStepForProfile(nextProfileKey, reqStep)) {
+        const prevStep = next.workflow.activeStepId;
+        if (prevStep && prevStep !== reqStep && !next.workflow.completedStepIds.includes(prevStep)) {
+          next.workflow.completedStepIds = [...next.workflow.completedStepIds, prevStep].slice(-20);
+        }
+        next.workflow.activeStepId = reqStep;
+        next.workflow.stepStartedAtMs = now;
+      }
+    }
+  }
+
+  next.updatedAtMs = nextUpdatedAtMs(next, now);
   return next;
 }
 
@@ -1053,6 +1181,7 @@ function recordStudentMushafPointer(existingRaw = {}, { studentId, studentName, 
   if (!next.controls.studentPointerAllowed) {
     return { ok: false, status: 403, message: 'مؤشر الطالب مقفل — يفتحه المعلم فقط عند السؤال' };
   }
+  const now = Date.now();
   next.mushaf.studentPointer = {
     studentId: cleanId,
     studentName: cleanStr(studentName, 80, 'طالب'),
@@ -1060,9 +1189,9 @@ function recordStudentMushafPointer(existingRaw = {}, { studentId, studentName, 
     ayahKey: cleanStr(pointerPayload.ayahKey, 32, ''),
     wordIndex: clampInt(pointerPayload.wordIndex, -1, 250, -1),
     wordText: cleanStr(pointerPayload.wordText, 100, ''),
-    timestamp: Date.now(),
+    timestamp: now,
   };
-  next.updatedAtMs = Date.now();
+  next.updatedAtMs = nextUpdatedAtMs(next, now);
   return { ok: true, state: next };
 }
 
@@ -1102,7 +1231,7 @@ function recordStudentWhiteboardAction(existingRaw = {}, { studentId, studentNam
       next.whiteboard.strokes = next.whiteboard.strokes.filter((s) => s.authorId !== cleanId);
       next.whiteboard.stamps = next.whiteboard.stamps.filter((s) => s.authorId !== cleanId);
     }
-    next.updatedAtMs = now;
+    next.updatedAtMs = nextUpdatedAtMs(next, now);
     return { ok: true, state: next };
   }
 
@@ -1135,14 +1264,14 @@ function recordStudentWhiteboardAction(existingRaw = {}, { studentId, studentNam
     }
     currentBoard.updatedAt = now;
     next.whiteboard.studentBoards[cleanId] = currentBoard;
-    next.updatedAtMs = now;
+    next.updatedAtMs = nextUpdatedAtMs(next, now);
     return { ok: true, state: next };
   }
 
   return { ok: false, status: 403, message: 'الكتابة على السبورة متاحة للمعلم حالياً' };
 }
 
-function recordStudentGameAnswer(existingRaw = {}, { studentId, studentName, answer }) {
+function recordStudentGameAnswer(existingRaw = {}, { studentId, studentName, answer, roundId }) {
   const next = normalizeClassroomState(existingRaw);
   const cleanId = stripStudentPrefix(studentId);
   if (!cleanId) {
@@ -1154,8 +1283,27 @@ function recordStudentGameAnswer(existingRaw = {}, { studentId, studentName, ans
   if (next.activeGame.status !== 'active' || !next.activeGame.roundId) {
     return { ok: false, status: 400, message: 'لا توجد جولة تحدي نشطة حالياً' };
   }
+  // The client must say which round it answered. Without this check a request
+  // delayed across a teacher advancing the round would be recorded against the
+  // new round (possibly with the wrong answer/stars). Legacy clients that omit
+  // roundId keep their previous behavior until they update.
+  const submittedRoundId = String(roundId || '').trim();
+  const activeRoundId = String(next.activeGame.roundId || '');
+  if (submittedRoundId && submittedRoundId !== activeRoundId) {
+    return {
+      ok: false,
+      status: 409,
+      code: 'ROUND_CHANGED',
+      message: 'انتهت هذه الجولة — انتظر الجولة التالية ثم أعد الإجابة',
+    };
+  }
   if (next.activeGame.submissions.some((s) => s.studentId === cleanId)) {
-    return { ok: false, status: 409, message: 'تم إرسال إجابتك لهذه الجولة بالفعل' };
+    return {
+      ok: false,
+      status: 409,
+      code: 'ALREADY_SUBMITTED',
+      message: 'تم إرسال إجابتك لهذه الجولة بالفعل',
+    };
   }
 
   const normalizedSubmitted = normalizeAnswerText(answer);
@@ -1198,7 +1346,7 @@ function recordStudentGameAnswer(existingRaw = {}, { studentId, studentName, ans
       0
     );
   }
-  next.updatedAtMs = now;
+  next.updatedAtMs = nextUpdatedAtMs(next, now);
 
   return {
     ok: true,
@@ -1238,7 +1386,7 @@ function recordActiveListenerBell(existingRaw = {}, { studentId, studentName, pa
   };
 
   next.engagement.activeListenerAlerts = [alertEntry, ...next.engagement.activeListenerAlerts].slice(0, 20);
-  next.updatedAtMs = now;
+  next.updatedAtMs = nextUpdatedAtMs(next, now);
   return { ok: true, state: next, alert: alertEntry };
 }
 
@@ -1255,7 +1403,7 @@ function recordStudentHandRaise(existingRaw = {}, { studentId, studentName, rais
   const now = Date.now();
   if (!raised) {
     next.circleQueue.queue = next.circleQueue.queue.filter((item) => item.studentId !== cleanId);
-    next.updatedAtMs = now;
+    next.updatedAtMs = nextUpdatedAtMs(next, now);
     return { ok: true, state: next, inQueue: false, queuePosition: null };
   }
 
@@ -1278,7 +1426,7 @@ function recordStudentHandRaise(existingRaw = {}, { studentId, studentName, rais
     raisedAt: now,
   };
   next.circleQueue.queue = [...next.circleQueue.queue, entry].slice(0, 25);
-  next.updatedAtMs = now;
+  next.updatedAtMs = nextUpdatedAtMs(next, now);
   return {
     ok: true,
     state: next,
@@ -1336,7 +1484,7 @@ function recordClassroomChatMessage(
   };
 
   next.chat.messages = [...next.chat.messages, messageItem].slice(-50);
-  next.updatedAtMs = now;
+  next.updatedAtMs = nextUpdatedAtMs(next, now);
   return { ok: true, state: next, messageItem };
 }
 
@@ -1492,7 +1640,7 @@ function applyParticipantModeration(
     return { ok: false, status: 400, message: 'إجراء غير مدعوم' };
   }
 
-  next.updatedAtMs = now;
+  next.updatedAtMs = nextUpdatedAtMs(next, now);
   return { ok: true, state: next, targetStudentId: cleanId };
 }
 
@@ -1573,6 +1721,14 @@ function diffClassroomAuditEvents(prevRaw = {}, nextRaw = {}, { sessionType = ''
         practiceHostId: next.controls.practiceHostId || '',
         practiceHostName: next.controls.practiceHostName || '',
       },
+    });
+  }
+  if (prev.workflow?.activeStepId !== next.workflow?.activeStepId) {
+    events.push({
+      action: 'workflow_step_changed',
+      targetId: next.workflow?.activeStepId || '',
+      before: prev.workflow?.activeStepId || '',
+      after: next.workflow?.activeStepId || '',
     });
   }
   if (!prev.controls.sessionEnded && next.controls.sessionEnded) {

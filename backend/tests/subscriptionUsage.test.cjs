@@ -3,7 +3,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 
-const { attendanceDecision } = require('../services/subscriptionUsage');
+const { attendanceDecision, individualSubscriptionQuery } = require('../services/subscriptionUsage');
 
 test('eligible early excuse preserves the subscription credit', () => {
   assert.deepEqual(
@@ -36,4 +36,10 @@ test('attended confirmed and pending roster entries consume one credit', () => {
     attendanceDecision({ status: 'pending' }),
     { outcome: 'consumed', reason: 'pending' }
   );
+});
+
+test('individual settlement accepts private and private_intensive packages', () => {
+  const query = individualSubscriptionQuery({ studentId: 'student-1', teacherId: 'teacher-1' });
+  assert.deepEqual(query.planKey, { $in: ['private', 'private_intensive'] });
+  assert.deepEqual(query.$or, [{ preferredTeacher: 'teacher-1' }, { preferredTeacher: null }]);
 });

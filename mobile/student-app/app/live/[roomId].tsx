@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -19,12 +19,24 @@ import { useKeepAwake } from 'expo-keep-awake';
 import { Audio } from 'expo-av';
 import * as ImagePicker from 'expo-image-picker';
 import * as Haptics from 'expo-haptics';
-import { Bell, BookOpen, CheckCircle, PhoneOff, Radio, Sparkles, Star, Trophy } from 'lucide-react-native';
+import { Bell, CheckCircle, PhoneOff, Radio, Sparkles, Star, Trophy } from 'lucide-react-native';
 import { useAuth } from '../../src/context/AuthContext';
 import { useI18n } from '../../src/i18n/I18nProvider';
 import { api } from '../../src/lib/api';
 import { isManagedKidUser } from '../../src/lib/childHelpers';
 import { SITE_URL } from '../../src/lib/config';
+import {
+  GAME_ANSWER_SUCCESS_STATUS,
+  INITIAL_LIVE_GAME_ANSWER_STATE,
+  buildGameAnswerRequestBody,
+  classifyGameAnswerError,
+  classifyGameAnswerResponse,
+  getGameAnswerErrorMessage,
+  getGameAnswerResultText,
+  liveGameAnswerReducer,
+  selectLiveGameAnswerView,
+} from '../../src/lib/liveGameAnswer';
+import type { GameAnswerOutcome, GameAnswerSuccessPayload } from '../../src/lib/liveGameAnswer';
 import { StateView } from '../../src/components/StateView';
 import { colors, fonts, radius, spacing } from '../../src/theme/tokens';
 
@@ -62,6 +74,11 @@ interface StudentRemoteClassroomState {
     sessionEnded?: boolean;
     endedAtMs?: number;
   };
+  workflow?: {
+    profileKey?: string;
+    activeStepId?: string;
+    completedStepIds?: string[];
+  };
 }
 
 interface EndedSessionContext {
@@ -70,7 +87,36 @@ interface EndedSessionContext {
   teacherId?: string | null;
   teacherName?: string;
   title?: string;
+  roomProfile?: {
+    profileKey?: string;
+    steps?: string[];
+    features?: {
+      listenerBell?: boolean;
+      handRaise?: boolean;
+      turnQueue?: boolean;
+    };
+  };
 }
+
+const STUDENT_STEP_LABELS: Record<string, { ar: string; en: string }> = {
+  opening: { ar: 'الاستفتاح', en: 'Opening' },
+  recitation: { ar: 'التسميع', en: 'Recitation' },
+  coaching: { ar: 'التصحيح', en: 'Coaching' },
+  harvest: { ar: 'الحصاد', en: 'Harvest' },
+  major_review: { ar: 'المراجعة', en: 'Review' },
+  new_recitation: { ar: 'الورد الجديد', en: 'New Portion' },
+  tajweed_stop: { ar: 'التجويد', en: 'Tajweed' },
+  sibling_turns: { ar: 'تسميع الإخوة', en: 'Siblings' },
+  shared_coaching: { ar: 'تصحيح مشترك', en: 'Coaching' },
+  family_challenge: { ar: 'تحدي الأسرة', en: 'Challenge' },
+  circle_turns: { ar: 'أدوار الحلقة', en: 'Turns' },
+  group_coaching: { ar: 'تصحيح جماعي', en: 'Coaching' },
+  circle_challenge: { ar: 'مسابقة الحلقة', en: 'Quiz' },
+  welcome: { ar: 'ترحيب', en: 'Welcome' },
+  reading_check: { ar: 'فحص التلاوة', en: 'Reading' },
+  hifz_tajweed_check: { ar: 'الحفظ والتجويد', en: 'Hifz & Tajweed' },
+  placement: { ar: 'تحديد المستوى', en: 'Placement' },
+};
 
 const MOBILE_PRAISE_TAGS_AR = ['إتقان التجويد', 'صبر وتشجيع', 'شرح واضح', 'التزام بالموعد'];
 const MOBILE_PRAISE_TAGS_EN = ['Great Tajweed', 'Patient & kind', 'Clear teaching', 'On time'];
@@ -112,8 +158,11 @@ export default function LiveClassroomScreen() {
   const [roomState, setRoomState] = useState<StudentRemoteClassroomState>({});
   const [celebrationBanner, setCelebrationBanner] = useState<{ emoji: string; label: string } | null>(null);
   const [bellNotice, setBellNotice] = useState(false);
-  const [answeredRoundId, setAnsweredRoundId] = useState('');
-  const [answerResultText, setAnswerResultText] = useState('');
+  const [gameAnswerState, dispatchGameAnswer] = useReducer(
+    liveGameAnswerReducer,
+    INITIAL_LIVE_GAME_ANSWER_STATE
+  );
+  const [lastGameAttempt, setLastGameAttempt] = useState<{ roundId: string; option: string } | null>(null);
   const [sessionEnded, setSessionEnded] = useState(false);
   const [sessionContext, setSessionContext] = useState<EndedSessionContext | null>(null);
   const [ratingStars, setRatingStars] = useState(5);
@@ -127,6 +176,8 @@ export default function LiveClassroomScreen() {
   const lastReactionIdRef = useRef('');
   const webViewRef = useRef<WebView | null>(null);
   const pushedWebTokenRef = useRef<string | null>(null);
+  const answerLocksRef = useRef<Map<string, 'pending' | 'answered'>>(new Map());
+  const activeRoundIdRef = useRef('');
 
   const effectiveActiveChildId = activeChildId || cleanAsStudent || sharedStudentIds[0] || '';
   const stateQuery = useMemo(() => {
@@ -293,28 +344,61 @@ export default function LiveClassroomScreen() {
   };
 
   const handleNativeGameAnswer = async (opt: string) => {
-    const roundId = roomState.activeGame?.roundId || '';
-    if (!rawRoom || !roundId || answeredRoundId === roundId) return;
-    setAnsweredRoundId(roundId);
+    const roundId = activeRoundIdRef.current || roomState.activeGame?.roundId || '';
+    if (!rawRoom || !roundId) return;
+    const locks = answerLocksRef.current;
+    const lock = locks.get(roundId);
+    // Block duplicate in-flight taps (and repeats after confirmation) for this round
+    // synchronously, without locking the UI for other rounds or after a failure.
+    if (lock === 'pending' || lock === 'answered') return;
+    locks.set(roundId, 'pending');
+    setLastGameAttempt({ roundId, option: opt });
+    dispatchGameAnswer({ type: 'start', roundId });
+
+    let outcome: GameAnswerOutcome;
     try {
-      const res = await api.post<{ submission?: { isCorrect: boolean; starsAwarded: number } }>(
+      const res = await api.post<GameAnswerSuccessPayload>(
         `/api/live/sessions/${cleanRoom}/game-answer${actionChildQuery}`,
-        {
+        // Bind the submission to the round captured at tap time so a delayed
+        // request cannot be applied to a newer round by the server.
+        buildGameAnswerRequestBody({
+          roundId,
           answer: opt,
-          ...(effectiveActiveChildId ? { asStudent: effectiveActiveChildId } : {}),
-        },
+          asStudent: effectiveActiveChildId,
+        }),
         { auth: true }
       );
-      if (res?.submission?.isCorrect) {
-        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-        setAnswerResultText(`ما شاء الله! إجابة صحيحة 🌟 (+${res.submission.starsAwarded} نجوم)`);
-      } else {
-        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-        setAnswerResultText('تم إرسال إجابتك — تابع كشف النتيجة مع المعلم');
-      }
-    } catch {
-      setAnswerResultText('تم إرسال إجابتك بالفعل');
+      // api.post resolves only for a 2xx response; the live route answers accepted
+      // submissions with 201 and throws ApiError (status/code/data) otherwise.
+      outcome = classifyGameAnswerResponse({ status: GAME_ANSWER_SUCCESS_STATUS, data: res });
+    } catch (err) {
+      outcome = classifyGameAnswerError(err);
     }
+
+    if (outcome.kind === 'accepted') {
+      if (roundId === activeRoundIdRef.current) {
+        locks.set(roundId, 'answered');
+        if (outcome.submission?.isCorrect) {
+          void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        } else {
+          void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+        }
+      } else {
+        // Late confirmation for an old round: the reducer will not mark the new
+        // round answered, so release this round's lock to keep both in sync.
+        locks.delete(roundId);
+      }
+    } else {
+      locks.delete(roundId);
+    }
+
+    dispatchGameAnswer({
+      type: 'resolve',
+      roundId,
+      activeRoundId: activeRoundIdRef.current,
+      outcome,
+      errorMessage: getGameAnswerErrorMessage(outcome, locale),
+    });
   };
 
   const handleWebViewMessage = useCallback(
@@ -325,6 +409,7 @@ export default function LiveClassroomScreen() {
           sessionContext?: EndedSessionContext;
           childId?: string;
           childName?: string;
+          style?: string;
         };
         if (parsed?.type === 'WWN_SESSION_ENDED') {
           triggerLearnerSessionEnd(parsed.sessionContext || null);
@@ -333,6 +418,12 @@ export default function LiveClassroomScreen() {
         } else if (parsed?.type === 'WWN_ACTIVE_CHILD_CHANGED' && typeof parsed.childId === 'string' && parsed.childId.trim()) {
           setActiveChildId(parsed.childId.trim());
           setActiveChildName(String(parsed.childName || '').trim());
+        } else if (parsed?.type === 'WWN_HAPTIC') {
+          if (parsed.style === 'selection') {
+            void Haptics.selectionAsync().catch(() => {});
+          } else {
+            void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+          }
         }
       } catch {
         // ignore non-JSON messages
@@ -433,14 +524,35 @@ export default function LiveClassroomScreen() {
     : 'true;';
 
   const totalStars = roomState.engagement?.totalStars ?? 0;
-  const syncedPage = roomState.mushaf?.page ?? 1;
   const activeGame = roomState.activeGame;
+  const activeRoundId = activeGame?.roundId || '';
+  // Latest active round for in-flight responses: a response settling after polling
+  // moved to another round is resolved against the new round, not its tap-time round.
+  activeRoundIdRef.current = activeRoundId;
+  const gameAnswerView = selectLiveGameAnswerView(gameAnswerState, activeRoundId);
+  const showListenerBell = Boolean(
+    !isSilentObserver &&
+      sessionContext?.roomProfile?.features?.listenerBell === true &&
+      roomState.controls?.allowHandRaise !== false
+  );
+  const syncedStepLabel = useMemo(() => {
+    const steps = Array.isArray(sessionContext?.roomProfile?.steps) && sessionContext.roomProfile.steps.length > 0
+      ? sessionContext.roomProfile.steps
+      : ['opening', 'recitation', 'coaching', 'harvest'];
+    const rawStep = String(roomState.workflow?.activeStepId || '').trim();
+    const idx = steps.indexOf(rawStep);
+    const safeIdx = idx >= 0 ? idx : 0;
+    const stepId = steps[safeIdx] || 'opening';
+    const entry = STUDENT_STEP_LABELS[stepId];
+    const title = entry ? (locale === 'ar' ? entry.ar : entry.en) : stepId;
+    return `${safeIdx + 1}/${steps.length} • ${title}`;
+  }, [sessionContext?.roomProfile?.steps, roomState.workflow?.activeStepId, locale]);
   const showNativeQuickQuiz =
     activeGame?.status === 'active' &&
     Boolean(activeGame.roundId) &&
     Array.isArray(activeGame.options) &&
     activeGame.options.length > 0 &&
-    answeredRoundId !== activeGame.roundId;
+    !gameAnswerView.answered;
 
   useEffect(() => {
     if (sessionEnded && skipPostSessionRating) {
@@ -612,9 +724,8 @@ export default function LiveClassroomScreen() {
               : (locale === 'ar' ? 'الحلقة التفاعلية' : 'Interactive Room')}
           </Text>
           <View style={styles.metaChip}>
-            <BookOpen size={11} color={colors.mint} />
-            <Text style={styles.metaChipText}>
-              {locale === 'ar' ? `ص ${syncedPage}` : `p. ${syncedPage}`}
+            <Text style={styles.metaChipText} numberOfLines={1}>
+              {syncedStepLabel}
             </Text>
           </View>
           {roomState.whiteboard?.permission === 'all_miniboards' ? (
@@ -631,7 +742,7 @@ export default function LiveClassroomScreen() {
         </View>
 
         <View style={[styles.actionsRow, { flexDirection: isRTL ? 'row-reverse' : 'row' }]}>
-          {!isSilentObserver && roomState.controls?.allowHandRaise !== false ? (
+          {showListenerBell ? (
             <Pressable
               onPress={() => void handleListenerBell()}
               style={({ pressed }) => [styles.bellBtn, bellNotice && styles.bellBtnSent, pressed && styles.pressed]}
@@ -733,21 +844,60 @@ export default function LiveClassroomScreen() {
           <View style={styles.quizSheet}>
             <Text style={styles.quizBadge}>🎮 تحدٍّ مباشر من المعلم • {activeGame.surahName || 'قرآن كريم'}</Text>
             <Text style={styles.quizPrompt}>{activeGame.prompt}</Text>
+            {gameAnswerView.error ? (
+              <View style={styles.quizErrorBox}>
+                <Text style={styles.quizErrorText} accessibilityLiveRegion="polite">
+                  {gameAnswerView.error.message}
+                </Text>
+                {gameAnswerView.error.retryable && lastGameAttempt?.roundId === activeRoundId ? (
+                  <Pressable
+                    onPress={() => void handleNativeGameAnswer(lastGameAttempt.option)}
+                    disabled={gameAnswerView.submitting}
+                    style={({ pressed }) => [styles.quizRetryBtn, pressed && styles.pressed]}
+                    accessibilityRole="button"
+                  >
+                    <Text style={styles.quizRetryText}>
+                      {locale === 'ar' ? 'إعادة المحاولة' : 'Retry'}
+                    </Text>
+                  </Pressable>
+                ) : null}
+              </View>
+            ) : null}
             <View style={styles.quizGrid}>
               {(activeGame.options || []).map((opt) => (
                 <Pressable
                   key={opt}
+                  disabled={gameAnswerView.submitting}
                   onPress={() => void handleNativeGameAnswer(opt)}
-                  style={({ pressed }) => [styles.quizOptBtn, pressed && styles.pressed]}
+                  style={({ pressed }) => [
+                    styles.quizOptBtn,
+                    gameAnswerView.submitting && styles.quizOptBtnDisabled,
+                    pressed && styles.pressed,
+                  ]}
+                  accessibilityRole="button"
+                  accessibilityState={{ disabled: gameAnswerView.submitting }}
                 >
                   <Text style={styles.quizOptText}>{opt}</Text>
                 </Pressable>
               ))}
             </View>
+            {gameAnswerView.submitting ? (
+              <View
+                style={[
+                  styles.quizSendingRow,
+                  { flexDirection: isRTL ? 'row-reverse' : 'row' },
+                ]}
+              >
+                <ActivityIndicator size="small" color={colors.emerald} />
+                <Text style={styles.quizSendingText}>
+                  {locale === 'ar' ? 'جارٍ إرسال الإجابة...' : 'Sending your answer...'}
+                </Text>
+              </View>
+            ) : null}
           </View>
-        ) : answerResultText && activeGame?.roundId === answeredRoundId ? (
-          <Pressable onPress={() => setAnswerResultText('')} style={styles.resultPill}>
-            <Text style={styles.resultPillText}>{answerResultText}</Text>
+        ) : gameAnswerView.result ? (
+          <Pressable onPress={() => dispatchGameAnswer({ type: 'dismiss_result' })} style={styles.resultPill}>
+            <Text style={styles.resultPillText}>{getGameAnswerResultText(gameAnswerView.result)}</Text>
           </Pressable>
         ) : null}
       </View>
@@ -848,6 +998,22 @@ const styles = StyleSheet.create({
   },
   quizBadge: { color: colors.emerald, fontSize: 11, fontFamily: fonts.bold, textAlign: 'center' },
   quizPrompt: { color: colors.emeraldNight, fontSize: 16, fontFamily: fonts.quranBold, textAlign: 'center' },
+  quizErrorBox: {
+    backgroundColor: colors.dangerSoft,
+    borderRadius: radius.md,
+    paddingVertical: spacing.sm,
+    paddingHorizontal: spacing.md,
+    alignItems: 'center',
+    gap: 6,
+  },
+  quizErrorText: { color: colors.danger, fontSize: 12, fontFamily: fonts.bold, textAlign: 'center' },
+  quizRetryBtn: {
+    backgroundColor: colors.danger,
+    borderRadius: radius.pill,
+    paddingVertical: 6,
+    paddingHorizontal: spacing.md,
+  },
+  quizRetryText: { color: colors.white, fontSize: 12, fontFamily: fonts.bold },
   quizGrid: { gap: 8 },
   quizOptBtn: {
     backgroundColor: colors.white,
@@ -858,7 +1024,10 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.md,
     alignItems: 'center',
   },
+  quizOptBtnDisabled: { opacity: 0.55 },
   quizOptText: { color: colors.emeraldDeep, fontSize: 14, fontFamily: fonts.bold },
+  quizSendingRow: { alignItems: 'center', justifyContent: 'center', gap: 8 },
+  quizSendingText: { color: colors.emerald, fontSize: 12, fontFamily: fonts.bold },
   resultPill: {
     position: 'absolute',
     left: spacing.md,

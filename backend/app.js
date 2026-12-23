@@ -329,6 +329,9 @@ app.use('/api', async (req, res, next) => {
 
   try {
     await connectDB();
+    if (mongoose.connection.readyState === 1) {
+      await require('./models/Session').ensureRegularSessionUniqueIndex?.().catch(() => {});
+    }
     return next();
   } catch {
     return res.status(503).json({ error: 'Database temporarily unavailable' });
@@ -502,6 +505,7 @@ app.use('/api/blog', require('./routes/blog'));
 app.use('/api/contact', require('./routes/contact'));
 app.use('/api/ai', require('./routes/ai'));
 app.use('/api/setup', require('./routes/setup'));
+app.use('/api/admin/report-deliveries', require('./routes/adminReportDeliveries'));
 app.use('/api/admin/people', require('./routes/adminPeople'));
 app.use('/api/admin/growth', require('./routes/adminGrowth'));
 app.use('/api/admin', require('./routes/admin'));

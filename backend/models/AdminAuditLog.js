@@ -67,16 +67,15 @@ const immutableOperations = [
 ];
 
 for (const operation of immutableOperations) {
-  AdminAuditLogSchema.pre(operation, function blockAuditMutation(next) {
-    next(new Error('Admin audit log entries are append-only'));
+  AdminAuditLogSchema.pre(operation, function blockAuditMutation() {
+    throw new Error('Admin audit log entries are append-only');
   });
 }
 
-AdminAuditLogSchema.pre('save', function (next) {
+AdminAuditLogSchema.pre('save', function auditLogMustBeNew() {
   if (!this.isNew) {
-    return next(new Error('Admin audit log entries are append-only'));
+    throw new Error('Admin audit log entries are append-only');
   }
-  next();
 });
 
 module.exports = mongoose.model('AdminAuditLog', AdminAuditLogSchema);

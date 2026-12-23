@@ -197,8 +197,8 @@ export default function CircleTurnManager({
                 type="button"
                 onClick={onLockMicsToReciter}
                 className={`btn-mute-all min-h-[40px] ${micPolicy === 'reciter_only' ? 'is-active' : ''}`}
-                title={c.reciterOnlyTitle || 'Restrict microphone and camera to the active reciter'}
-                aria-label={c.reciterOnlyAria || 'Restrict microphone and camera to the active reciter'}
+                title={c.reciterOnlyTitle || 'Restrict the microphone to the active reciter only'}
+                aria-label={c.reciterOnlyAria || 'Restrict the microphone to the active reciter only'}
                 aria-pressed={micPolicy === 'reciter_only'}
               >
                 <VolumeX size={14} aria-hidden="true" />

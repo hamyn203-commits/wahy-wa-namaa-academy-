@@ -1,10 +1,12 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   Alert,
   FlatList,
   Modal,
   Pressable,
   RefreshControl,
+  ScrollView,
   StyleSheet,
   Switch,
   Text,
@@ -16,7 +18,15 @@ import { Bell, CheckCheck, ChevronLeft, ChevronRight, Sliders, Trash2, X } from 
 import { useI18n } from '../src/i18n/I18nProvider';
 import { useTheme } from '../src/context/ThemeContext';
 import { api } from '../src/lib/api';
-import { resolveTeacherNotificationRoute } from '../src/lib/contracts';
+import {
+  buildNotificationPreferencesPutBody,
+  INITIAL_NOTIFICATION_PREFERENCES_STATE,
+  isNotificationPreferencesSaveCurrent,
+  normalizeNotificationPreferences,
+  notificationPreferencesReducer,
+  NotificationPreferenceKey,
+  resolveTeacherNotificationRoute,
+} from '../src/lib/contracts';
 import { formatDateTime, getLocalizedText } from '../src/lib/formatters';
 import { NotificationItem } from '../src/types/teacher';
 import { IslamicHero } from '../src/components/IslamicHero';
@@ -24,13 +34,6 @@ import { PrimaryButton } from '../src/components/PrimaryButton';
 import { SkeletonCard } from '../src/components/SkeletonCard';
 import { StateView } from '../src/components/StateView';
 import { colors, fonts, radius, shadows, spacing } from '../src/theme/tokens';
-
-interface NotifPrefs {
-  email: boolean;
-  whatsapp: boolean;
-  push: boolean;
-  inApp: boolean;
-}
 
 export default function TeacherNotificationsScreen() {
   const router = useRouter();
@@ -48,9 +51,14 @@ export default function TeacherNotificationsScreen() {
   const [unreadOnly, setUnreadOnly] = useState(false);
 
   // Channel Preferences Modal
-  const [prefsOpen, setPrefsOpen] = useState(false);
+  const [prefsState, dispatchPrefs] = useReducer(
+    notificationPreferencesReducer,
+    INITIAL_NOTIFICATION_PREFERENCES_STATE
+  );
+  const prefsRequestRef = useRef(0);
+  const saveGenerationRef = useRef(0);
+  const savingPrefsRef = useRef(false);
   const [savingPrefs, setSavingPrefs] = useState(false);
-  const [prefs, setPrefs] = useState<NotifPrefs>({ email: true, whatsapp: true, push: true, inApp: true });
 
   const loadNotifications = useCallback(async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true);
@@ -71,33 +79,103 @@ export default function TeacherNotificationsScreen() {
     void loadNotifications(false);
   }, [loadNotifications]);
 
-  const openPreferences = async () => {
-    setPrefsOpen(true);
+  const fetchPreferences = useCallback(async (requestId: number) => {
     try {
-      const res = await api.get<{ preferences?: Partial<NotifPrefs> }>('/api/notifications/preferences', { auth: true });
-      if (res?.preferences) {
-        setPrefs((prev) => ({
-          email: res.preferences?.email ?? prev.email,
-          whatsapp: res.preferences?.whatsapp ?? prev.whatsapp,
-          push: res.preferences?.push ?? prev.push,
-          inApp: res.preferences?.inApp ?? prev.inApp,
-        }));
+      const res = await api.get<{ preferences?: unknown }>('/api/notifications/preferences', { auth: true });
+      const loaded = normalizeNotificationPreferences(res?.preferences);
+      if (!loaded) {
+        dispatchPrefs({
+          type: 'load_error',
+          requestId,
+          message: ar
+            ? 'تعذر تحميل تفضيلاتك الحقيقية — أعد المحاولة قبل الحفظ.'
+            : 'Could not load your real preferences — retry before saving.',
+        });
+        return;
       }
-    } catch {
-      // Keep defaults
+      dispatchPrefs({ type: 'load_success', requestId, preferences: loaded });
+    } catch (err) {
+      dispatchPrefs({
+        type: 'load_error',
+        requestId,
+        message: err instanceof Error ? err.message : t.common.errorGeneric,
+      });
     }
+  }, [ar, t.common.errorGeneric]);
+
+  const openPreferences = () => {
+    const requestId = prefsRequestRef.current + 1;
+    prefsRequestRef.current = requestId;
+    // Starting a new modal session invalidates any earlier PUT's success/error callback.
+    saveGenerationRef.current += 1;
+    dispatchPrefs({ type: 'open', requestId });
+    void fetchPreferences(requestId);
+  };
+
+  const retryPreferences = () => {
+    if (!prefsState.open) return;
+    const requestId = prefsRequestRef.current + 1;
+    prefsRequestRef.current = requestId;
+    dispatchPrefs({ type: 'load_start', requestId });
+    void fetchPreferences(requestId);
+  };
+
+  const closePreferences = () => {
+    // Never dismiss/switch the modal while its PUT is in flight: the bound save
+    // would otherwise be able to close a reopened modal or race a newer payload.
+    if (savingPrefsRef.current) return;
+    // Invalidate any in-flight GET so a late response cannot land after close/reopen.
+    prefsRequestRef.current += 1;
+    saveGenerationRef.current += 1;
+    dispatchPrefs({ type: 'close' });
+  };
+
+  const setPreference = (key: NotificationPreferenceKey, value: boolean) => {
+    if (savingPrefsRef.current) return;
+    dispatchPrefs({ type: 'edit', key, value });
   };
 
   const savePreferences = async () => {
-    if (savingPrefs) return;
+    if (savingPrefsRef.current) return;
+    // Never PUT defaults: saving is only allowed after the real GET succeeded.
+    if (!prefsState.open || prefsState.status !== 'ready') return;
+    const saveGeneration = saveGenerationRef.current;
+    const requestId = prefsRequestRef.current;
+    const payload = buildNotificationPreferencesPutBody(prefsState.values);
+    savingPrefsRef.current = true;
     setSavingPrefs(true);
     try {
-      await api.put('/api/notifications/preferences', prefs, { auth: true });
-      setPrefsOpen(false);
+      await api.put('/api/notifications/preferences', payload, { auth: true });
+      // Bind this result to the modal session + save generation that started it.
+      if (
+        !isNotificationPreferencesSaveCurrent({
+          saveGeneration,
+          currentSaveGeneration: saveGenerationRef.current,
+          requestId,
+          currentRequestId: prefsRequestRef.current,
+        })
+      ) {
+        return;
+      }
+      // Close only this modal session; advance both tokens so no older callback can land.
+      prefsRequestRef.current += 1;
+      saveGenerationRef.current += 1;
+      dispatchPrefs({ type: 'close' });
       Alert.alert(ar ? 'تم الحفظ' : 'Saved', ar ? 'تم تحديث تفضيلات الإشعارات بنجاح.' : 'Notification preferences saved.');
     } catch (err) {
+      if (
+        !isNotificationPreferencesSaveCurrent({
+          saveGeneration,
+          currentSaveGeneration: saveGenerationRef.current,
+          requestId,
+          currentRequestId: prefsRequestRef.current,
+        })
+      ) {
+        return;
+      }
       Alert.alert(t.common.errorTitle, err instanceof Error ? err.message : t.common.errorGeneric);
     } finally {
+      savingPrefsRef.current = false;
       setSavingPrefs(false);
     }
   };
@@ -235,7 +313,7 @@ export default function TeacherNotificationsScreen() {
         rightSlot={
           <View style={{ flexDirection: rowDir, gap: 6 }}>
             <Pressable
-              onPress={() => void openPreferences()}
+              onPress={openPreferences}
               style={[styles.markAllBtn, { flexDirection: rowDir }]}
               accessibilityRole="button"
               accessibilityLabel={ar ? 'تفضيلات الإشعارات' : 'Notification Preferences'}
@@ -323,38 +401,82 @@ export default function TeacherNotificationsScreen() {
       )}
 
       {/* Channel Preferences Modal */}
-      <Modal visible={prefsOpen} transparent animationType="slide" onRequestClose={() => setPrefsOpen(false)}>
+      <Modal visible={prefsState.open} transparent animationType="slide" onRequestClose={closePreferences}>
         <View style={styles.backdrop}>
           <View style={[styles.modalCard, { backgroundColor: palette.surface }]}>
             <View style={[styles.modalHead, { flexDirection: rowDir }]}>
               <Text style={[styles.modalTitle, { color: palette.text }]}>
                 {ar ? 'تفضيلات قنوات الإشعارات' : 'Notification Channels'}
               </Text>
-              <Pressable onPress={() => setPrefsOpen(false)} style={styles.closeBtn}>
+              <Pressable
+                onPress={closePreferences}
+                disabled={savingPrefs}
+                style={[styles.closeBtn, savingPrefs && styles.disabledControl]}
+                accessibilityRole="button"
+                accessibilityLabel={ar ? 'إغلاق' : 'Close'}
+                accessibilityState={{ disabled: savingPrefs }}
+              >
                 <X size={20} color={palette.textSecondary} />
               </Pressable>
             </View>
-            {(
-              [
-                { key: 'push', ar: 'إشعارات الهاتف (Push)', en: 'Mobile Push Alerts' },
-                { key: 'whatsapp', ar: 'رسائل واتساب', en: 'WhatsApp Messages' },
-                { key: 'email', ar: 'البريد الإلكتروني', en: 'Email Notifications' },
-                { key: 'inApp', ar: 'التنبيهات داخل التطبيق', en: 'In-App Alerts' },
-              ] as const
-            ).map((row) => (
-              <View key={row.key} style={[styles.prefRow, { flexDirection: rowDir, borderColor: palette.border }]}>
-                <Text style={[styles.title, { color: palette.text }]}>{ar ? row.ar : row.en}</Text>
-                <Switch
-                  value={prefs[row.key]}
-                  onValueChange={(val) => setPrefs((p) => ({ ...p, [row.key]: val }))}
-                  trackColor={{ false: palette.border, true: colors.emerald }}
-                  thumbColor={colors.white}
+            <ScrollView style={styles.modalScroll} showsVerticalScrollIndicator={false} contentContainerStyle={styles.modalScrollContent}>
+              {prefsState.status === 'loading' ? (
+                <View
+                  style={[
+                    styles.prefsNotice,
+                    { flexDirection: rowDir, backgroundColor: palette.surfaceAlt, borderColor: palette.border },
+                  ]}
+                >
+                  <ActivityIndicator size="small" color={palette.emerald} />
+                  <Text style={[styles.prefsNoticeText, { textAlign: align, color: palette.textSecondary }]}>
+                    {ar ? 'جارٍ تحميل تفضيلاتك الحالية...' : 'Loading your current preferences...'}
+                  </Text>
+                </View>
+              ) : null}
+              {prefsState.status === 'error' ? (
+                <StateView
+                  mode="error"
+                  title={ar ? 'تعذر تحميل تفضيلات الإشعارات' : 'Could not load notification preferences'}
+                  description={prefsState.error || t.common.errorGeneric}
+                  actionLabel={t.common.retry}
+                  onAction={retryPreferences}
                 />
-              </View>
-            ))}
+              ) : null}
+              {(
+                [
+                  { key: 'email', ar: 'البريد الإلكتروني', en: 'Email' },
+                  { key: 'push', ar: 'الإشعارات الفورية (Push)', en: 'Push Notifications' },
+                  { key: 'telegram', ar: 'رسائل تيليجرام (Telegram)', en: 'Telegram' },
+                  { key: 'sms', ar: 'الرسائل النصية (SMS)', en: 'SMS' },
+                ] as const
+              ).map((row) => (
+                <View key={row.key} style={[styles.prefRow, { flexDirection: rowDir, borderColor: palette.border }]}>
+                  <Text style={[styles.title, { color: palette.text }]}>{ar ? row.ar : row.en}</Text>
+                  <Switch
+                    value={prefsState.values[row.key]}
+                    onValueChange={(val) => setPreference(row.key, val)}
+                    disabled={savingPrefs}
+                    trackColor={{ false: palette.border, true: colors.emerald }}
+                    thumbColor={colors.white}
+                  />
+                </View>
+              ))}
+              {prefsState.status !== 'ready' ? (
+                <Text style={[styles.prefsHint, { textAlign: align, color: palette.textTertiary }]}>
+                  {prefsState.status === 'error'
+                    ? ar
+                      ? 'أعد المحاولة لتحميل تفضيلاتك الحقيقية قبل الحفظ.'
+                      : 'Retry loading your real preferences before saving.'
+                    : ar
+                      ? 'لن يتوفر الحفظ حتى تُحمّل تفضيلاتك الحالية.'
+                      : 'Saving is enabled once your current preferences finish loading.'}
+                </Text>
+              ) : null}
+            </ScrollView>
             <PrimaryButton
               label={t.common.save}
               loading={savingPrefs}
+              disabled={prefsState.status !== 'ready'}
               onPress={() => void savePreferences()}
             />
           </View>
@@ -415,7 +537,20 @@ const styles = StyleSheet.create({
     borderTopRightRadius: radius.xl,
     padding: spacing.xl,
     gap: spacing.md,
+    maxHeight: '90%',
   },
+  modalScroll: { flexShrink: 1 },
+  modalScrollContent: { gap: spacing.md },
+  prefsNotice: {
+    alignItems: 'center',
+    gap: spacing.sm,
+    padding: spacing.md,
+    borderRadius: radius.md,
+    borderWidth: 1,
+  },
+  prefsNoticeText: { flex: 1, fontSize: 12, fontFamily: fonts.medium, lineHeight: 18 },
+  prefsHint: { fontSize: 11, fontFamily: fonts.regular, lineHeight: 17 },
+  disabledControl: { opacity: 0.4 },
   modalHead: { alignItems: 'center', justifyContent: 'space-between' },
   modalTitle: { fontSize: 16, fontFamily: fonts.extraBold },
   closeBtn: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },

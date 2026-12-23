@@ -313,6 +313,7 @@ export default function StudentDashboard() {
   const mediaRecorderRef = useRef(null);
   const audioChunksRef = useRef([]);
   const timerIntervalRef = useRef(null);
+  const rsvpInFlightRef = useRef(false);
 
   const load = useCallback(async () => {
     try {
@@ -767,7 +768,8 @@ export default function StudentDashboard() {
   };
 
   const handleStudentRsvp = async (sessionId, status, reason = '') => {
-    if (!sessionId || submittingRsvp) return;
+    if (!sessionId || rsvpInFlightRef.current) return;
+    rsvpInFlightRef.current = true;
     setSubmittingRsvp(true);
     try {
       const res = await api.post(`/api/sessions/${sessionId}/rsvp`, {
@@ -783,6 +785,7 @@ export default function StudentDashboard() {
     } catch (err) {
       toast.error(err.message || errT.rsvpFailed || 'Failed to update RSVP');
     } finally {
+      rsvpInFlightRef.current = false;
       setSubmittingRsvp(false);
     }
   };
@@ -2040,14 +2043,18 @@ export default function StudentDashboard() {
                                   {ov.confirmedBadge || '✓ Confirmed'}
                                 </span>
                               ) : nextAttendance?.status !== 'excused' && nextJoinWindow?.phase === 'early' ? (
-                                <button
-                                  type="button"
-                                  disabled={submittingRsvp}
-                                  onClick={() => handleStudentRsvp(nextActiveSession._id, 'confirmed')}
-                                  className="min-h-[44px] inline-flex items-center rounded-lg bg-[var(--wn-emerald)] hover:bg-[var(--wn-emerald-hover)] px-3.5 py-2 text-xs font-bold text-[var(--wn-text-inverse)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wn-focus)] disabled:opacity-50"
-                                >
-                                  {ov.confirmAttendance || 'Confirm attendance'}
-                                </button>
+                                <>
+                                  {/* eslint-disable react-hooks/refs -- the ref is read inside the click handler, never during render */}
+                                  <button
+                                    type="button"
+                                    disabled={submittingRsvp}
+                                    onClick={() => handleStudentRsvp(nextActiveSession._id, 'confirmed')}
+                                    className="min-h-[44px] inline-flex items-center rounded-lg bg-[var(--wn-emerald)] hover:bg-[var(--wn-emerald-hover)] px-3.5 py-2 text-xs font-bold text-[var(--wn-text-inverse)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wn-focus)] disabled:opacity-50"
+                                  >
+                                    {ov.confirmAttendance || 'Confirm attendance'}
+                                  </button>
+                                  {/* eslint-enable react-hooks/refs */}
+                                </>
                               ) : null}
                             </div>
                           )}

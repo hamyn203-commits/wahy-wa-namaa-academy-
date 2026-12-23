@@ -94,7 +94,7 @@ GroupCircleSchema.index({ status: 1 });
 GroupCircleSchema.index({ track: 1, level: 1, gender: 1 });
 GroupCircleSchema.index({ teacher: 1 });
 
-GroupCircleSchema.pre('save', function(next) {
+GroupCircleSchema.pre('save', function prepareCircleBeforeSave() {
   if (!this.code) {
     const prefix = (this.gender || 'G').charAt(0).toUpperCase();
     const randomSuffix = Math.floor(1000 + Math.random() * 9000);
@@ -103,7 +103,6 @@ GroupCircleSchema.pre('save', function(next) {
   if (['active', 'full'].includes(this.status) && this.students && this.students.length >= this.capacity) {
     this.status = 'full';
   }
-  next();
 });
 
 module.exports = mongoose.model('GroupCircle', GroupCircleSchema);

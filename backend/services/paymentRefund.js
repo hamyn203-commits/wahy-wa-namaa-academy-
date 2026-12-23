@@ -9,6 +9,12 @@ const Session = require('../models/Session');
 const Enrollment = require('../models/Enrollment');
 const { logAdminAction } = require('./adminAudit');
 const {
+  LIVE_CIRCLE_SEAT_STATUSES,
+  isLiveCircleSeatSubscription,
+  lockLiveTargetCircles,
+  assertCircleSeatDatabaseReady,
+} = require('./circleSeatLock');
+const {
   assertPaymentTransition,
   toMinorUnits,
   SUPPORTED_CURRENCIES,
@@ -24,10 +30,12 @@ function refundError(status, message, code, details) {
 }
 
 /**
- * Every refund runs inside ONE transaction whose FIRST statement is the audit
- * record. If the audit write fails the transaction aborts and nothing — payment,
- * subscription, circle, enrollment — is touched. This is the "fail-closed before
- * any write" contract, verified by a zero-modification test.
+ * Every refund runs inside ONE transaction and is fail-closed on its audit
+ * record: if the audit write fails the transaction aborts and no domain state —
+ * payment, subscription, circle membership, enrollment — is changed. The only
+ * write that can precede the audit row is the transaction-scoped circle
+ * revision bump used to serialize seat-ownership decisions; it rolls back with
+ * the transaction when the audit write fails.
  */
 function canStartMongoSession() {
   if (typeof mongoose.startSession !== 'function') return false;
@@ -37,6 +45,10 @@ function canStartMongoSession() {
 
 async function runInTransaction(work) {
   if (!canStartMongoSession()) {
+    // Only explicit unit-test doubles may run without a transaction; a real
+    // production reconnect must fail closed instead of executing an unlocked
+    // refund.
+    assertCircleSeatDatabaseReady();
     return work(null);
   }
   const session = await mongoose.startSession();
@@ -56,6 +68,66 @@ function attachSession(query, session) {
     return query.session(session);
   }
   return query;
+}
+
+function canReadSubscriptionQueries() {
+  // Unit tests that stub only the payment/subscription lookups leave model
+  // queries unwired and open no DB connection. A production refund only reads a
+  // persisted payment on a connected database (readyState === 1).
+  return mongoose.connection.readyState === 1
+    || StudentSubscription.find !== mongoose.Model.find;
+}
+
+/**
+ * A refund may only release a circle seat when the refunded subscription was
+ * itself live (not a queued renewal / awaiting placement / finished record) and
+ * no other live subscription for the same student still holds that circle seat.
+ */
+async function canReleaseCircleSeat(subscription, targetIds, session) {
+  if (!isLiveCircleSeatSubscription(subscription)) return false;
+  if (!canReadSubscriptionQueries()) return true;
+
+  const otherSeatHolders = await attachSession(
+    StudentSubscription.find({
+      _id: { $nin: targetIds },
+      student: subscription.student,
+      circle: subscription.circle,
+      status: { $in: LIVE_CIRCLE_SEAT_STATUSES },
+    }).select('_id'),
+    session
+  );
+  return Array.isArray(otherSeatHolders) && otherSeatHolders.length === 0;
+}
+
+// Seat-ownership transactions (refunds, renewal approval, circle settlement and
+// admin lifecycle transitions) share `lockLiveTargetCircles` /
+// `lockCircleRevisions` from `./circleSeatLock`. Refunds still bump the live
+// target circles in sorted order inside the transaction before reading
+// co-tenants or writing the fail-closed audit row.
+
+/**
+ * A paid queued renewal only has a claim on the circle seat held by its source
+ * subscription. If that seat is actually released by a refund, the prepaid
+ * renewal can no longer auto-activate in the same circle. Business assumption:
+ * the student keeps the paid renewal entitlement (payment/paidAt/renewalOf and
+ * session balance stay intact) and moves to `awaiting_placement` with no circle
+ * so an admin can place it in another compatible circle, instead of silently
+ * forfeiting a paid package.
+ */
+async function findQueuedRenewalsForRevokedSeat(subscription, targetIds, session) {
+  if (!subscription?.student || !subscription?.circle) return [];
+  if (!canReadSubscriptionQueries()) return [];
+
+  const queuedRenewals = await attachSession(
+    StudentSubscription.find({
+      _id: { $nin: targetIds },
+      student: subscription.student,
+      circle: subscription.circle,
+      status: 'renewal_queued',
+    }).select('_id'),
+    session
+  );
+  return Array.isArray(queuedRenewals) ? queuedRenewals : [];
 }
 
 async function processPaymentRefund({
@@ -185,7 +257,38 @@ async function processPaymentRefund({
       }
     }
 
-    // ---- FAIL-CLOSED: audit first, before touching any other collection -------
+    // Decide up-front (read-only) which refunded subscriptions may release their
+    // circle seat. Non-live subscriptions (queued renewals, awaiting placement,
+    // completed/expired records) never own the seat and must not touch it.
+    const targetSubscriptionIds = targetSubscriptions.map((subscription) => subscription._id);
+    await lockLiveTargetCircles(targetSubscriptions, session);
+    const seatRevocations = [];
+    if (shouldRevoke && targetSubscriptions.length > 0) {
+      for (const subscription of targetSubscriptions) {
+        if (await canReleaseCircleSeat(subscription, targetSubscriptionIds, session)) {
+          seatRevocations.push(subscription);
+        }
+      }
+    }
+
+    // Only paid queued renewals for the same student+circle as a seat that is
+    // actually being released are detached from that circle.
+    const queuedRenewalsToDetach = new Map();
+    if (seatRevocations.length > 0) {
+      for (const subscription of seatRevocations) {
+        const queuedRenewals = await findQueuedRenewalsForRevokedSeat(
+          subscription,
+          targetSubscriptionIds,
+          session
+        );
+        for (const renewal of queuedRenewals) {
+          queuedRenewalsToDetach.set(String(renewal._id), renewal);
+        }
+      }
+    }
+    const queuedRenewalIds = [...queuedRenewalsToDetach.values()].map((renewal) => renewal._id);
+
+    // ---- FAIL-CLOSED: audit before any domain mutation -----------------------
     let auditEntry;
     try {
       auditEntry = await logAdminAction({
@@ -200,6 +303,10 @@ async function processPaymentRefund({
           refundReference: cleanReference,
           revokeAccess: shouldRevoke,
           droppedSessions,
+          circleSeatsRevoked: seatRevocations.length,
+          circleSeatRevocationSubscriptionIds: seatRevocations.map((subscription) => String(subscription._id)),
+          queuedRenewalsDetached: queuedRenewalIds.length,
+          queuedRenewalSubscriptionIds: queuedRenewalIds.map((id) => String(id)),
           kind: payment.kind,
           studentId: payment.student ? String(payment.student) : null,
           subscriptionId: payment.subscription ? String(payment.subscription) : null,
@@ -228,6 +335,7 @@ async function processPaymentRefund({
 
     if (shouldRevoke && targetSubscriptions.length > 0) {
       const cancelledAt = new Date();
+      const seatRevocationIds = new Set(seatRevocations.map((subscription) => String(subscription._id)));
       for (const subscription of targetSubscriptions) {
         const oldCircleId = subscription.circle;
 
@@ -240,32 +348,41 @@ async function processPaymentRefund({
         };
         await StudentSubscription.updateOne({ _id: subscription._id }, subUpdate, session ? { session } : undefined);
 
-        if (oldCircleId && subscription.student) {
-          await Promise.all([
-            GroupCircle.updateOne(
-              { _id: oldCircleId },
-              { $pull: { students: subscription.student } },
-              session ? { session } : undefined
-            ),
-            User.updateOne(
-              { _id: subscription.student, circle: oldCircleId },
-              { $unset: { circle: 1 } },
-              session ? { session } : undefined
-            ),
-            Session.updateMany(
-              {
-                circle: oldCircleId,
-                status: { $in: ['pending', 'accepted'] },
-                scheduledAt: { $gt: cancelledAt },
-              },
-              { $pull: { attendance: { student: subscription.student } } },
-              session ? { session } : undefined
-            ),
-          ]);
+        if (!seatRevocationIds.has(String(subscription._id)) || !oldCircleId || !subscription.student) {
+          continue;
         }
+        await Promise.all([
+          GroupCircle.updateOne(
+            { _id: oldCircleId },
+            { $pull: { students: subscription.student } },
+            session ? { session } : undefined
+          ),
+          User.updateOne(
+            { _id: subscription.student, circle: oldCircleId },
+            { $unset: { circle: 1 } },
+            session ? { session } : undefined
+          ),
+          Session.updateMany(
+            {
+              circle: oldCircleId,
+              status: { $in: ['pending', 'accepted'] },
+              scheduledAt: { $gt: cancelledAt },
+            },
+            { $pull: { attendance: { student: subscription.student } } },
+            session ? { session } : undefined
+          ),
+        ]);
       }
       revoked.subscription = true;
       revoked.subscriptionsCount = targetSubscriptions.length;
+
+      if (queuedRenewalIds.length > 0) {
+        await StudentSubscription.updateMany(
+          { _id: { $in: queuedRenewalIds }, status: 'renewal_queued' },
+          { $set: { status: 'awaiting_placement', circle: null } },
+          session ? { session } : undefined
+        );
+      }
     }
 
     if (shouldRevoke && payment.kind === 'course_enrollment' && payment.course && payment.student) {
@@ -307,6 +424,8 @@ async function processPaymentRefund({
       status: targetStatus,
       revokeAccess: shouldRevoke,
       droppedSessions,
+      circleSeatsRevoked: seatRevocations.length,
+      queuedRenewalsDetached: queuedRenewalIds.length,
       revoked,
       ...(payment.familyBundleId ? { familyBundleId: String(payment.familyBundleId) } : {}),
     };

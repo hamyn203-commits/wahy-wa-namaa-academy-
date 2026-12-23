@@ -95,19 +95,22 @@ async function applyPaymobTransaction({
   }
 
   if (effectiveClassification === 'succeeded') {
-    if (payment.status !== 'succeeded' && payment.status !== 'partially_refunded' && payment.status !== 'refunded') {
-      if (payment.status === 'created') {
-        assertPaymentTransition('created', 'pending');
-        payment.status = 'pending';
-      }
-      assertPaymentTransition(payment.status, 'succeeded');
-      payment.status = 'succeeded';
-      payment.settledAt = new Date();
-      payment.failedAt = undefined;
-      payment.providerTransactionId = String(transactionId);
-      payment.failureCode = undefined;
-      await payment.save({ session });
+    // Already-settled references (including refunded ones) are reconciliation
+    // no-ops; never re-run enrollment, which would revive refunded access.
+    if (['succeeded', 'partially_refunded', 'refunded'].includes(payment.status)) {
+      return { payment, enrollment: null, enrollmentCreated: false, changed: false, reason: payment.status === 'refunded' ? 'ALREADY_REFUNDED' : 'ALREADY_SETTLED' };
     }
+    if (payment.status === 'created') {
+      assertPaymentTransition('created', 'pending');
+      payment.status = 'pending';
+    }
+    assertPaymentTransition(payment.status, 'succeeded');
+    payment.status = 'succeeded';
+    payment.settledAt = new Date();
+    payment.failedAt = undefined;
+    payment.providerTransactionId = String(transactionId);
+    payment.failureCode = undefined;
+    await payment.save({ session });
 
     const fulfillment = await createEnrollmentForSettledPayment(payment, session);
     return {
@@ -119,13 +122,27 @@ async function applyPaymobTransaction({
   }
 
   if (effectiveClassification === 'failed') {
+    if (payment.status === 'failed') {
+      return {
+        payment,
+        enrollment: null,
+        enrollmentCreated: false,
+        changed: false,
+        reason: 'ALREADY_FAILED',
+      };
+    }
     if (
-      payment.status === 'failed'
-      || payment.status === 'succeeded'
+      payment.status === 'succeeded'
       || payment.status === 'partially_refunded'
       || payment.status === 'refunded'
     ) {
-      return { payment, enrollment: null, enrollmentCreated: false, changed: false };
+      return {
+        payment,
+        enrollment: null,
+        enrollmentCreated: false,
+        changed: false,
+        reason: payment.status === 'refunded' ? 'ALREADY_REFUNDED' : 'ALREADY_SETTLED',
+      };
     }
     assertPaymentTransition(payment.status, 'failed');
     payment.status = 'failed';
@@ -138,7 +155,7 @@ async function applyPaymobTransaction({
 
   if (effectiveClassification === 'cancelled') {
     if (payment.status === 'cancelled') {
-      return { payment, enrollment: null, enrollmentCreated: false, changed: false };
+      return { payment, enrollment: null, enrollmentCreated: false, changed: false, reason: 'ALREADY_CANCELLED' };
     }
     if (payment.status === 'created') {
       assertPaymentTransition('created', 'pending');
@@ -154,7 +171,7 @@ async function applyPaymobTransaction({
 
   if (effectiveClassification === 'refunded') {
     if (payment.status === 'refunded') {
-      return { payment, enrollment: null, enrollmentCreated: false, changed: false };
+      return { payment, enrollment: null, enrollmentCreated: false, changed: false, reason: 'ALREADY_REFUNDED' };
     }
 
     const totalPaidMinor = Math.max(0, Number(payment.amountMinor || 0));
@@ -324,15 +341,24 @@ async function processPaymobWebhook({
         throw txErr;
       }
 
-      event.status = classification === 'pending' || classification === 'ignored'
-        ? 'ignored'
-        : 'processed';
+      const nonEffectiveClassification = classification === 'pending' || classification === 'ignored';
+      if (nonEffectiveClassification) {
+        event.status = 'ignored';
+      } else if (applied.changed) {
+        event.status = 'processed';
+        event.failureCode = undefined;
+      } else {
+        event.status = 'ignored';
+        event.failureCode = applied.reason || 'NO_STATE_CHANGE';
+      }
       event.processedAt = new Date();
       await event.save({ session });
 
       result = {
         accepted: true,
         processed: event.status === 'processed',
+        noop: !nonEffectiveClassification && !applied.changed,
+        ...(event.failureCode ? { reason: event.failureCode } : {}),
         paymentId: String(payment._id),
         paymentStatus: payment.status,
         enrollmentCreated: applied.enrollmentCreated,

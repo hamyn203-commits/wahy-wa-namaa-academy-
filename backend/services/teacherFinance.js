@@ -6,6 +6,7 @@ const { logAdminAction } = require('./adminAudit');
 
 const MIN_PAYOUT_EGP = 100;
 const MIN_PAYOUT_USD = 10;
+const PAYOUT_IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$/;
 
 const inProcessTeacherLocks = new Map();
 
@@ -15,6 +16,83 @@ function createFinanceError(status, publicMessage, code) {
   err.publicMessage = publicMessage;
   if (code) err.code = code;
   return err;
+}
+
+function validatePayoutIdempotencyKey(raw) {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== 'string') {
+    throw createFinanceError(400, 'مفتاح إعادة المحاولة غير صالح', 'INVALID_IDEMPOTENCY_KEY');
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (!PAYOUT_IDEMPOTENCY_KEY_PATTERN.test(trimmed)) {
+    throw createFinanceError(
+      400,
+      'مفتاح إعادة المحاولة يجب أن يتكون من 8 إلى 128 محرفاً (أحرف إنجليزية وأرقام و . _ : -)',
+      'INVALID_IDEMPOTENCY_KEY'
+    );
+  }
+  return trimmed;
+}
+
+/**
+ * Payout request idempotency contract:
+ * - `Idempotency-Key` request header and/or `idempotencyKey` JSON body field.
+ * - 8..128 URL-safe characters: letters, digits, `.`, `_`, `:`, `-`.
+ * - Header wins only when equal; conflicting header/body values are rejected.
+ */
+function resolvePayoutIdempotencyKey({ headers, body } = {}) {
+  const safeHeaders = headers && typeof headers === 'object' ? headers : {};
+  const headerRaw = safeHeaders['idempotency-key'] ?? safeHeaders['Idempotency-Key'];
+  const headerKey = validatePayoutIdempotencyKey(Array.isArray(headerRaw) ? headerRaw[0] : headerRaw);
+  const bodyKey = validatePayoutIdempotencyKey(body && typeof body === 'object' ? body.idempotencyKey : undefined);
+  if (headerKey && bodyKey && headerKey !== bodyKey) {
+    throw createFinanceError(
+      400,
+      'مفتاح إعادة المحاولة في الترويسة لا يطابق المفتاح المرسل في الطلب',
+      'IDEMPOTENCY_KEY_MISMATCH'
+    );
+  }
+  return headerKey || bodyKey;
+}
+
+function markIdempotentReplay(document) {
+  if (document && typeof document === 'object') {
+    if (!document.$locals) document.$locals = {};
+    document.$locals.idempotentReplay = true;
+  }
+  return document;
+}
+
+function isPayoutIdempotencyConflict(error) {
+  const keyPattern = error?.keyPattern && typeof error.keyPattern === 'object' ? error.keyPattern : {};
+  const keyValue = error?.keyValue && typeof error.keyValue === 'object' ? error.keyValue : {};
+  return Boolean(
+    keyPattern.payoutIdempotencyKey !== undefined
+    || keyValue.payoutIdempotencyKey !== undefined
+    || /payoutIdempotencyKey/.test(String(error?.message || ''))
+  );
+}
+
+function findPayoutByIdempotencyKey(teacherId, idempotencyKey, dbSession = null) {
+  if (!idempotencyKey) return Promise.resolve(null);
+  const query = TeacherLedger.findOne({
+    teacher: teacherId,
+    type: 'payout',
+    payoutIdempotencyKey: idempotencyKey,
+  });
+  return attachSession(query, dbSession);
+}
+
+async function resolveExistingIdempotentPayout(teacherId, idempotencyKey) {
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const existing = await findPayoutByIdempotencyKey(teacherId, idempotencyKey);
+    if (existing) return markIdempotentReplay(existing);
+    if (attempt < 4) {
+      await new Promise((resolve) => setTimeout(resolve, 10 * (attempt + 1)));
+    }
+  }
+  return null;
 }
 
 function toMinor(amount) {
@@ -494,7 +572,9 @@ async function requestTeacherPayout({
   payoutMethod,
   payoutDetails,
   notes = '',
+  idempotencyKey,
 }) {
+  const cleanIdempotencyKey = validatePayoutIdempotencyKey(idempotencyKey);
   const { numAmount, curr, cleanDetails, cleanNotes } = validateAndNormalizePayoutInput({
     amount,
     currency,
@@ -505,9 +585,19 @@ async function requestTeacherPayout({
 
   await ensureLegacyOpeningEntries(teacherId);
 
+  if (cleanIdempotencyKey) {
+    const existingByKey = await findPayoutByIdempotencyKey(teacherId, cleanIdempotencyKey);
+    if (existingByKey) return markIdempotentReplay(existingByKey);
+  }
+
   try {
     return await withInProcessTeacherLock(teacherId, () =>
       runWithOptionalMongoTransaction(async (dbSession) => {
+        if (cleanIdempotencyKey) {
+          const existingByKey = await findPayoutByIdempotencyKey(teacherId, cleanIdempotencyKey, dbSession);
+          if (existingByKey) return markIdempotentReplay(existingByKey);
+        }
+
         if (dbSession && typeof Teacher.updateOne === 'function') {
           await Teacher.updateOne(
             { _id: teacherId },
@@ -555,6 +645,7 @@ async function requestTeacherPayout({
           status: 'pending',
           notes: cleanNotes,
           description: `طلب سحب أرباح بقيمة ${numAmount} ${curr} عبر ${payoutMethod}`,
+          ...(cleanIdempotencyKey ? { payoutIdempotencyKey: cleanIdempotencyKey } : {}),
         };
 
         const created = await TeacherLedger.create(
@@ -566,6 +657,15 @@ async function requestTeacherPayout({
     );
   } catch (error) {
     if (error?.code === 11000) {
+      if (cleanIdempotencyKey && isPayoutIdempotencyConflict(error)) {
+        const existingByKey = await resolveExistingIdempotentPayout(teacherId, cleanIdempotencyKey);
+        if (existingByKey) return existingByKey;
+        throw createFinanceError(
+          409,
+          'تعذر تأكيد طلب السحب السابق لنفس مفتاح إعادة المحاولة — يرجى إعادة المحاولة',
+          'PAYOUT_IDEMPOTENCY_RETRY'
+        );
+      }
       throw createFinanceError(
         409,
         'لديك طلب سحب قيد المراجعة بالفعل لهذه العملة',
@@ -987,6 +1087,9 @@ module.exports = {
   toMinor,
   fromMinor,
   createFinanceError,
+  normalizePayoutIdempotencyKey: validatePayoutIdempotencyKey,
+  resolvePayoutIdempotencyKey,
+  PAYOUT_IDEMPOTENCY_KEY_PATTERN,
   validateAndNormalizePayoutInput,
   validateHttpsReceiptUrl,
   withInProcessTeacherLock,

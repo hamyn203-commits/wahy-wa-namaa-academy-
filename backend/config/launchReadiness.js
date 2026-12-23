@@ -32,8 +32,14 @@ function getRequiredFeatures(mode) {
     .map((value) => value.trim().toLowerCase())
     .filter(Boolean);
 
+  // Public launch always requires the documented baseline. An explicit list may
+  // only add requirements; it can never narrow the public gate.
+  if (mode === 'public') {
+    return [...new Set([...DEFAULT_PUBLIC_FEATURES, ...explicit])];
+  }
+
   if (explicit.length > 0) return [...new Set(explicit)];
-  return mode === 'public' ? DEFAULT_PUBLIC_FEATURES : ['email'];
+  return ['email'];
 }
 
 function getFeatureProofs() {

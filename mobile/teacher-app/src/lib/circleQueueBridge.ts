@@ -1,44 +1,21 @@
 import { swrCache } from './cache';
+import {
+  CircleQueueEvalEntry as StoreCircleQueueEvalEntry,
+  CircleQueueDraftRecord as StoreCircleQueueDraftRecord,
+  buildCircleQueueDraftRecord as buildStoreCircleQueueDraftRecord,
+  createCircleQueueDraftStore,
+} from './circleQueueDraftStore';
 
-export interface CircleQueueEvalEntry {
-  studentId: string;
-  name: string;
-  done: boolean;
-  skipped?: boolean;
-  memorization: number;
-  tajweed: number;
-  surah: string;
-  note: string;
-}
+export type CircleQueueEvalEntry = StoreCircleQueueEvalEntry;
+export type CircleQueueDraftRecord = StoreCircleQueueDraftRecord;
+export const buildCircleQueueDraftRecord = buildStoreCircleQueueDraftRecord;
+export { createCircleQueueDraftStore } from './circleQueueDraftStore';
+export type { CircleQueueDraftStorage } from './circleQueueDraftStore';
 
-export interface CircleQueueDraft {
-  circleId: string;
-  updatedAt: number;
-  entries: CircleQueueEvalEntry[];
-}
+const defaultStore = createCircleQueueDraftStore(swrCache);
 
-const MAX_AGE_MS = 6 * 60 * 60 * 1000;
-
-function draftKey(circleId: string): string {
-  return `circle_queue_draft_${circleId}`;
-}
-
-export async function saveCircleQueueDraft(circleId: string, entries: CircleQueueEvalEntry[]): Promise<void> {
-  if (!circleId) return;
-  const payload: CircleQueueDraft = {
-    circleId,
-    updatedAt: Date.now(),
-    entries,
-  };
-  await swrCache.set(draftKey(circleId), payload);
-}
-
-export async function loadCircleQueueDraft(circleId: string): Promise<CircleQueueDraft | null> {
-  if (!circleId) return null;
-  return swrCache.get<CircleQueueDraft>(draftKey(circleId), MAX_AGE_MS);
-}
-
-export async function clearCircleQueueDraft(circleId: string): Promise<void> {
-  if (!circleId) return;
-  await swrCache.clear(draftKey(circleId));
-}
+export const saveCircleQueueDraftEntry = defaultStore.saveCircleQueueDraftEntry;
+export const saveCircleQueueDraft = defaultStore.saveCircleQueueDraft;
+export const loadCircleQueueDraftRawMap = defaultStore.loadCircleQueueDraftRawMap;
+export const clearCircleQueueDraft = defaultStore.clearCircleQueueDraft;
+export const flushCircleQueueDraftWrites = defaultStore.flushCircleQueueDraftWrites;

@@ -4,6 +4,10 @@ import { useI18n } from '../../i18n';
 import { inspectMessage } from './ChatSafetyFilter';
 import { resolveIntlLocale } from '../../lib/locale';
 import useModalFocusTrap from './useModalFocusTrap';
+import {
+  classroomActionErrorMessage,
+  normalizeClassroomActionError,
+} from './classroomActionError';
 
 const DEFAULT_TEACHER_CHIPS_EN = [
   'MashaAllah, blessed recitation 🌟',
@@ -47,7 +51,11 @@ export default function ClassroomChatDrawer({
   const [errorMsg, setErrorMsg] = useState('');
   const [editingPin, setEditingPin] = useState(false);
   const [pinDraft, setPinDraft] = useState(pinnedNotice || '');
+  const [pinSaving, setPinSaving] = useState(false);
+  const [pinError, setPinError] = useState('');
+  const [pinCanRetry, setPinCanRetry] = useState(false);
   const bottomRef = useRef(null);
+  const roomLabels = t.live?.room || {};
 
   useEffect(() => {
     setPinDraft(pinnedNotice || '');
@@ -91,10 +99,9 @@ export default function ClassroomChatDrawer({
     }
   };
 
-  const handleSavePin = async (e) => {
-    e.preventDefault();
-    if (!isHost) return;
-    const cleanPin = pinDraft.trim();
+  const savePinnedNotice = async (rawValue) => {
+    if (!isHost || pinSaving) return;
+    const cleanPin = String(rawValue ?? '').trim();
     if (cleanPin) {
       const check = inspectMessage(cleanPin);
       if (!check.isSafe) {
@@ -102,8 +109,34 @@ export default function ClassroomChatDrawer({
         return;
       }
     }
-    await onUpdatePinnedNotice?.(cleanPin);
-    setEditingPin(false);
+    setPinSaving(true);
+    setPinError('');
+    setPinCanRetry(false);
+    try {
+      const result = await onUpdatePinnedNotice?.(cleanPin);
+      if (result && result.ok === false) {
+        const info = normalizeClassroomActionError(result.error || {}, 'Could not save the pinned notice.');
+        setPinCanRetry(info.autoRetryable !== false && !info.statusUnknown);
+        setPinError(
+          classroomActionErrorMessage(info, roomLabels, roomLabels.actionFailed || 'Could not save the pinned notice.')
+        );
+        return;
+      }
+      setEditingPin(false);
+    } catch (error) {
+      const info = normalizeClassroomActionError(error, 'Could not save the pinned notice.');
+      setPinCanRetry(info.autoRetryable !== false && !info.statusUnknown);
+      setPinError(
+        classroomActionErrorMessage(info, roomLabels, roomLabels.actionFailed || 'Could not save the pinned notice.')
+      );
+    } finally {
+      setPinSaving(false);
+    }
+  };
+
+  const handleSavePin = async (e) => {
+    e.preventDefault();
+    await savePinnedNotice(pinDraft);
   };
 
   const teacherChips = Array.isArray(cd.teacherQuickChips) && cd.teacherQuickChips.length > 0
@@ -160,32 +193,55 @@ export default function ClassroomChatDrawer({
 
       {/* Host pin notice form */}
       {isHost && editingPin && (
-        <form onSubmit={handleSavePin} className="p-2.5 bg-[var(--wn-gold-soft)] border-b border-[var(--wn-border)] flex gap-1.5">
-          <input
-            type="text"
-            value={pinDraft}
-            onChange={(e) => setPinDraft(e.target.value)}
-            placeholder={cd.pinPlaceholder || 'e.g., Today’s passage: Surah Al-Mulk 1–15...'}
-            className="flex-1 min-h-[40px] px-2.5 rounded-lg border border-[var(--wn-border)] bg-[var(--wn-surface)] text-xs text-[var(--wn-text-primary)]"
-          />
-          <button
-            type="submit"
-            className="min-h-[40px] px-3 rounded-lg bg-[var(--wn-emerald)] text-[var(--wn-white)] text-xs font-bold cursor-pointer"
-          >
-            {cd.pinSaveBtn || 'Pin'}
-          </button>
-          {pinnedNotice && (
-            <button
-              type="button"
-              onClick={() => {
-                setPinDraft('');
-                onUpdatePinnedNotice?.('');
-                setEditingPin(false);
+        <form onSubmit={handleSavePin} className="p-2.5 bg-[var(--wn-gold-soft)] border-b border-[var(--wn-border)] space-y-1.5">
+          <div className="flex gap-1.5">
+            <input
+              type="text"
+              value={pinDraft}
+              onChange={(e) => {
+                setPinDraft(e.target.value);
+                if (pinError) setPinError('');
               }}
-              className="min-h-[40px] px-2.5 rounded-lg bg-[var(--wn-surface)] border border-[var(--wn-border)] text-xs font-bold text-[var(--wn-text-danger)] cursor-pointer"
+              disabled={pinSaving}
+              placeholder={cd.pinPlaceholder || 'e.g., Today’s passage: Surah Al-Mulk 1–15...'}
+              className="flex-1 min-h-[40px] px-2.5 rounded-lg border border-[var(--wn-border)] bg-[var(--wn-surface)] text-xs text-[var(--wn-text-primary)]"
+            />
+            <button
+              type="submit"
+              disabled={pinSaving}
+              className="min-h-[40px] px-3 rounded-lg bg-[var(--wn-emerald)] text-[var(--wn-white)] text-xs font-bold cursor-pointer disabled:opacity-50"
             >
-              {cd.pinClearBtn || 'Clear'}
+              {pinSaving ? (t.common?.submitting || 'Saving…') : (cd.pinSaveBtn || 'Pin')}
             </button>
+            {pinnedNotice && (
+              <button
+                type="button"
+                disabled={pinSaving}
+                onClick={() => savePinnedNotice('')}
+                className="min-h-[40px] px-2.5 rounded-lg bg-[var(--wn-surface)] border border-[var(--wn-border)] text-xs font-bold text-[var(--wn-text-danger)] cursor-pointer disabled:opacity-50"
+              >
+                {cd.pinClearBtn || 'Clear'}
+              </button>
+            )}
+          </div>
+          {pinError && (
+            <div
+              role="alert"
+              data-testid="chat-pin-error"
+              className="rounded-lg border border-[var(--wn-status-danger-border)] bg-[var(--wn-status-danger-bg)] px-2.5 py-1.5 text-[11px] font-bold text-[var(--wn-status-danger-text)] flex flex-wrap items-center gap-2"
+            >
+              <span>{pinError}</span>
+              {pinCanRetry && (
+                <button
+                  type="button"
+                  onClick={() => savePinnedNotice(pinDraft)}
+                  disabled={pinSaving}
+                  className="min-h-[32px] px-2 rounded-md border border-[var(--wn-border)] bg-[var(--wn-surface)] text-[var(--wn-text-primary)] cursor-pointer disabled:opacity-50"
+                >
+                  {t.common?.retry || 'Retry'}
+                </button>
+              )}
+            </div>
           )}
         </form>
       )}

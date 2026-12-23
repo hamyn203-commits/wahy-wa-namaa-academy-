@@ -2,6 +2,16 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { API_BASE_URL } from '../../config';
 import { getAccessToken, refreshAccessToken } from '../../lib/authSession';
 import api from '../../lib/api';
+import { normalizeClassroomActionError } from './classroomActionError';
+
+function toClassroomActionError(error, fallbackMessage) {
+  const info = normalizeClassroomActionError(error, fallbackMessage);
+  return Object.assign(new Error(info.message), info);
+}
+
+function unconfirmedUpdateError(message) {
+  return Object.assign(new Error(message), { status: 502, code: 'UNCONFIRMED_STATE_UPDATE' });
+}
 
 const INITIAL_CLASSROOM_STATE = {
   mushaf: {
@@ -101,8 +111,64 @@ const INITIAL_CLASSROOM_STATE = {
     mutedStudentIds: [],
     removedStudentIds: [],
   },
+  workflow: {
+    profileKey: 'private',
+    activeStepId: 'opening',
+    completedStepIds: [],
+    stepStartedAtMs: 0,
+  },
   updatedAtMs: 0,
 };
+
+const SAFE_PUBLIC_MUSHAF_KEYS = [
+  'page',
+  'surahNumber',
+  'ayahKey',
+  'wordIndex',
+  'wordText',
+  'spotlightWord',
+  'displayMode',
+  'hifzVeilMode',
+  'allowIndependent',
+];
+const VALID_PUBLIC_STAGE_TABS = new Set(['mushaf', 'whiteboard', 'tajweed', 'game']);
+
+function extractOptimisticBroadcast(patch) {
+  if (!patch || typeof patch !== 'object') return null;
+  let publicMushaf = null;
+  let publicWorkflow = null;
+  let publicStageTab = '';
+
+  if (patch.mushaf && typeof patch.mushaf === 'object') {
+    const picked = {};
+    for (const key of SAFE_PUBLIC_MUSHAF_KEYS) {
+      if (patch.mushaf[key] !== undefined) {
+        picked[key] = patch.mushaf[key];
+      }
+    }
+    if (Object.keys(picked).length > 0) {
+      publicMushaf = picked;
+    }
+  }
+
+  if (patch.workflow && typeof patch.workflow === 'object') {
+    const requestedStep = String(patch.workflow.setStepId || patch.workflow.activeStepId || '').trim();
+    if (requestedStep) {
+      publicWorkflow = { activeStepId: requestedStep };
+    }
+  }
+
+  if (
+    patch.controls &&
+    typeof patch.controls === 'object' &&
+    VALID_PUBLIC_STAGE_TABS.has(patch.controls.activeStageTab)
+  ) {
+    publicStageTab = patch.controls.activeStageTab;
+  }
+
+  if (!publicMushaf && !publicWorkflow && !publicStageTab) return null;
+  return { publicMushaf, publicWorkflow, publicStageTab };
+}
 
 /**
  * محرك المزامنة المزدوج للغرفة المباشرة (LiveKit DataChannel + REST State Sync)
@@ -159,41 +225,44 @@ export default function useClassroomSync({
   const [syncedSessionContext, setSyncedSessionContext] = useState(null);
   const [syncedPermissions, setSyncedPermissions] = useState(null);
   const latestVersionRef = useRef(initialServerState?.updatedAtMs || 0);
+  const lastFastSyncTsRef = useRef(0);
+  const confirmedStateRef = useRef(initialServerState || INITIAL_CLASSROOM_STATE);
 
-  const applyIncomingState = useCallback((incoming, force = false) => {
+  const applyIncomingState = useCallback((incoming) => {
     if (!incoming || typeof incoming !== 'object') return;
+    const incomingTs = Number(incoming.updatedAtMs) || 0;
+    if (incomingTs > 0 && incomingTs < latestVersionRef.current) {
+      return;
+    }
     if (incoming.controls?.sessionEnded) {
       setSessionEnded(true);
     }
     if (!isHost && incoming.capabilities?.isRemoved) {
       setRemovedFromRoom(true);
     }
-    const incomingTs = Number(incoming.updatedAtMs) || 0;
-    if (!force && incomingTs > 0 && incomingTs < latestVersionRef.current) {
-      return;
-    }
     if (incomingTs > latestVersionRef.current) {
       latestVersionRef.current = incomingTs;
     }
-    setClassroomState((prev) => {
-      const next = {
-        ...prev,
-        ...incoming,
-        mushaf: { ...prev.mushaf, ...(incoming.mushaf || {}) },
-        tajweedLab: { ...prev.tajweedLab, ...(incoming.tajweedLab || {}) },
-        activeGame: { ...prev.activeGame, ...(incoming.activeGame || {}) },
-        engagement: { ...prev.engagement, ...(incoming.engagement || {}) },
-        whiteboard: { ...prev.whiteboard, ...(incoming.whiteboard || {}) },
-        circleQueue: { ...prev.circleQueue, ...(incoming.circleQueue || {}) },
-        chat: { ...prev.chat, ...(incoming.chat || {}) },
-        controls: { ...prev.controls, ...(incoming.controls || {}) },
-        moderation: { ...(prev.moderation || {}), ...(incoming.moderation || {}) },
-      };
-      if (!isHost) {
-        delete next.hostSignals;
-      }
-      return next;
-    });
+    const confirmed = confirmedStateRef.current;
+    const next = {
+      ...confirmed,
+      ...incoming,
+      mushaf: { ...confirmed.mushaf, ...(incoming.mushaf || {}) },
+      tajweedLab: { ...confirmed.tajweedLab, ...(incoming.tajweedLab || {}) },
+      activeGame: { ...confirmed.activeGame, ...(incoming.activeGame || {}) },
+      engagement: { ...confirmed.engagement, ...(incoming.engagement || {}) },
+      whiteboard: { ...confirmed.whiteboard, ...(incoming.whiteboard || {}) },
+      circleQueue: { ...confirmed.circleQueue, ...(incoming.circleQueue || {}) },
+      chat: { ...confirmed.chat, ...(incoming.chat || {}) },
+      controls: { ...confirmed.controls, ...(incoming.controls || {}) },
+      moderation: { ...(confirmed.moderation || {}), ...(incoming.moderation || {}) },
+      workflow: { ...(confirmed.workflow || {}), ...(incoming.workflow || {}) },
+    };
+    if (!isHost) {
+      delete next.hostSignals;
+    }
+    confirmedStateRef.current = next;
+    setClassroomState(next);
   }, [isHost]);
 
   const fetchServerState = useCallback(async (force = false) => {
@@ -238,104 +307,117 @@ export default function useClassroomSync({
     let cancelled = false;
     let currentAbort = null;
     let reconnectTimer = null;
+    let authRefreshAttempts = 0;
+    let refreshedToken = '';
 
     const connectStream = async () => {
       if (cancelled) return;
-      const controller = new AbortController();
-      currentAbort = controller;
+      let shouldReconnect = true;
 
       try {
-        let token = cleanAuthOverride || getAccessToken();
-        if (!token) {
-          try {
-            token = await refreshAccessToken();
-          } catch {
-            token = null;
-          }
-        }
-        if (cancelled) return;
-
-        const baseUrl = String(API_BASE_URL || '').replace(/\/$/, '');
-        const url = `${baseUrl}/api/live/sessions/${encodeURIComponent(roomId)}/stream${stateQuery}`;
-        const headers = { Accept: 'text/event-stream' };
-        if (token) headers.Authorization = `Bearer ${token}`;
-        if (effectiveAsStudent) headers['X-Child-Participant'] = effectiveAsStudent;
-        if (cleanInvite) headers['X-Room-Invite'] = cleanInvite;
-
-        const res = await fetch(url, {
-          method: 'GET',
-          headers,
-          credentials: 'include',
-          cache: 'no-store',
-          signal: controller.signal,
-        });
-
-        if (!res.ok || !res.body) {
-          setSseConnected(false);
-          if (res.status === 401 && !cancelled) {
+        while (!cancelled) {
+          const controller = new AbortController();
+          currentAbort = controller;
+          let token = cleanAuthOverride || refreshedToken || getAccessToken();
+          if (!token) {
+            authRefreshAttempts += 1;
             try {
-              await refreshAccessToken();
+              token = await refreshAccessToken();
+              if (token) refreshedToken = token;
             } catch {
-              // fallback to next cycle
+              token = null;
             }
-            if (!cancelled) {
-              reconnectTimer = setTimeout(connectStream, 400);
+          }
+          if (cancelled) return;
+
+          const baseUrl = String(API_BASE_URL || '').replace(/\/$/, '');
+          const url = `${baseUrl}/api/live/sessions/${encodeURIComponent(roomId)}/stream${stateQuery}`;
+          const headers = { Accept: 'text/event-stream' };
+          if (token) headers.Authorization = `Bearer ${token}`;
+          if (effectiveAsStudent) headers['X-Child-Participant'] = effectiveAsStudent;
+          if (cleanInvite) headers['X-Room-Invite'] = cleanInvite;
+
+          const res = await fetch(url, {
+            method: 'GET',
+            headers,
+            credentials: 'include',
+            cache: 'no-store',
+            signal: controller.signal,
+          });
+
+          if (!res.ok || !res.body) {
+            setSseConnected(false);
+            if (res.status === 401 && !cleanAuthOverride && authRefreshAttempts < 1) {
+              authRefreshAttempts += 1;
+              try {
+                const nextToken = await refreshAccessToken();
+                if (cancelled) return;
+                if (nextToken) {
+                  refreshedToken = nextToken;
+                  continue;
+                }
+              } catch {
+                // Refresh failed: stop reconnecting with an expired session.
+              }
             }
+            shouldReconnect = ![401, 403, 404].includes(res.status);
             return;
           }
-          if (!cancelled && res.status !== 403 && res.status !== 404) {
-            reconnectTimer = setTimeout(connectStream, 3500);
-          }
-          return;
-        }
 
-        setSseConnected(true);
-        setSyncConnected(true);
+          // A live stream confirms auth; allow one refresh on a future expiry.
+          authRefreshAttempts = 0;
+          refreshedToken = '';
+          setSseConnected(true);
+          setSyncConnected(true);
 
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = '';
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = '';
 
-        while (!cancelled) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const blocks = buffer.split('\n\n');
-          buffer = blocks.pop() || '';
+          while (!cancelled) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            const blocks = buffer.split('\n\n');
+            buffer = blocks.pop() || '';
 
-          for (const block of blocks) {
-            const lines = block.split('\n');
-            for (const line of lines) {
-              if (line.startsWith('data:')) {
-                const rawJson = line.slice(5).trim();
-                if (!rawJson) continue;
-                try {
-                  const parsed = JSON.parse(rawJson);
-                  if (parsed?.sessionContext) {
-                    setSyncedSessionContext(parsed.sessionContext);
+            for (const block of blocks) {
+              const lines = block.split('\n');
+              for (const line of lines) {
+                if (line.startsWith('data:')) {
+                  const rawJson = line.slice(5).trim();
+                  if (!rawJson) continue;
+                  try {
+                    const parsed = JSON.parse(rawJson);
+                    if (parsed?.sessionContext) {
+                      setSyncedSessionContext(parsed.sessionContext);
+                    }
+                    if (parsed?.permissions) {
+                      setSyncedPermissions(parsed.permissions);
+                    }
+                    if (parsed?.sessionEnded || parsed?.classroomState?.controls?.sessionEnded) {
+                      setSessionEnded(true);
+                    }
+                    if (parsed?.classroomState) {
+                      applyIncomingState(parsed.classroomState, false);
+                    }
+                  } catch {
+                    // ignore malformed frame
                   }
-                  if (parsed?.permissions) {
-                    setSyncedPermissions(parsed.permissions);
-                  }
-                  if (parsed?.sessionEnded || parsed?.classroomState?.controls?.sessionEnded) {
-                    setSessionEnded(true);
-                  }
-                  if (parsed?.classroomState) {
-                    applyIncomingState(parsed.classroomState, false);
-                  }
-                } catch {
-                  // ignore malformed frame
                 }
               }
             }
           }
+          break;
         }
       } catch {
         // aborted or disconnected
       } finally {
         if (!cancelled) {
           setSseConnected(false);
-          reconnectTimer = setTimeout(connectStream, 2500);
+          if (shouldReconnect) {
+            reconnectTimer = setTimeout(connectStream, 2500);
+          }
         }
       }
     };
@@ -384,11 +466,27 @@ export default function useClassroomSync({
           }
           if (msg.nudge === 'REFRESH_STATE') {
             fetchServerState(true);
-          } else if (fromHost && msg.publicMushaf && !isHost) {
-            setClassroomState((prev) => ({
-              ...prev,
-              mushaf: { ...prev.mushaf, ...msg.publicMushaf },
-            }));
+          }
+          if (fromHost && !isHost) {
+            const packetTs = Number(msg.ts) || 0;
+            const matchesCanonical = Number.isFinite(msg.baseVersion)
+              ? msg.baseVersion >= latestVersionRef.current
+              : packetTs > latestVersionRef.current;
+            if (Number.isFinite(packetTs) && packetTs > lastFastSyncTsRef.current && matchesCanonical) {
+              lastFastSyncTsRef.current = packetTs;
+              if (msg.publicMushaf || msg.publicWorkflow || msg.publicStageTab) {
+                setClassroomState((prev) => ({
+                  ...prev,
+                  ...(msg.publicMushaf ? { mushaf: { ...prev.mushaf, ...msg.publicMushaf } } : {}),
+                  ...(msg.publicWorkflow
+                    ? { workflow: { ...(prev.workflow || {}), ...msg.publicWorkflow } }
+                    : {}),
+                  ...(msg.publicStageTab
+                    ? { controls: { ...prev.controls, activeStageTab: msg.publicStageTab } }
+                    : {}),
+                }));
+              }
+            }
           }
         }
       } catch {
@@ -436,40 +534,98 @@ export default function useClassroomSync({
   }, [room, localParticipant]);
 
   const updateClassroomState = useCallback(async (patch) => {
-    if (!effectiveCanHostMutate || !roomId) return null;
+    if (!effectiveCanHostMutate || !roomId) {
+      return {
+        ok: false,
+        error: {
+          status: 403,
+          code: 'CLASSROOM_MUTATION_NOT_ALLOWED',
+          retryable: false,
+          isNetwork: false,
+          message: 'Not allowed to update classroom state.',
+        },
+        classroomState: confirmedStateRef.current,
+      };
+    }
+    const fastSync = extractOptimisticBroadcast(patch);
+    const packetTs = fastSync ? Math.max(Date.now(), lastFastSyncTsRef.current + 1) : 0;
+    if (fastSync) {
+      lastFastSyncTsRef.current = packetTs;
+      setClassroomState((prev) => ({
+        ...prev,
+        ...(fastSync.publicMushaf ? { mushaf: { ...prev.mushaf, ...fastSync.publicMushaf } } : {}),
+        ...(fastSync.publicWorkflow
+          ? { workflow: { ...(prev.workflow || {}), ...fastSync.publicWorkflow } }
+          : {}),
+        ...(fastSync.publicStageTab
+          ? { controls: { ...prev.controls, activeStageTab: fastSync.publicStageTab } }
+          : {}),
+      }));
+      // Instant (<80ms) public-safe projection over LiveKit DataChannel; never leaks game answers, chat, or student boards
+      publishRealtimePacket({
+        type: 'CLASSROOM_SYNC',
+        ts: packetTs,
+        baseVersion: latestVersionRef.current,
+        ...(fastSync.publicMushaf ? { publicMushaf: fastSync.publicMushaf } : {}),
+        ...(fastSync.publicWorkflow ? { publicWorkflow: fastSync.publicWorkflow } : {}),
+        ...(fastSync.publicStageTab ? { publicStageTab: fastSync.publicStageTab } : {}),
+      });
+    }
     try {
       const res = await api.patch(
         `/api/live/sessions/${encodeURIComponent(roomId)}/state${stateQuery}`,
         patch,
         buildReqOpts()
       );
-      if (res?.classroomState) {
-        applyIncomingState(res.classroomState, true);
-        // Never broadcast raw host state over WebRTC DataChannel (protects game answers, private chat & student boards)
-        publishRealtimePacket({ type: 'CLASSROOM_SYNC', nudge: 'REFRESH_STATE' });
+      if (!res?.classroomState) {
+        throw unconfirmedUpdateError('Server did not confirm the classroom state update.');
       }
-      return res?.classroomState || null;
-    } catch {
-      return null;
+      applyIncomingState(res.classroomState);
+      // Never broadcast raw host state over WebRTC DataChannel (protects game answers, private chat & student boards)
+      publishRealtimePacket({ type: 'CLASSROOM_SYNC', nudge: 'REFRESH_STATE' });
+      return { ok: true, classroomState: res.classroomState, updatedAtMs: res.classroomState.updatedAtMs };
+    } catch (error) {
+      const failure = normalizeClassroomActionError(error, 'Could not update classroom state.');
+      if (fastSync) {
+        if (lastFastSyncTsRef.current === packetTs) {
+          setClassroomState(confirmedStateRef.current);
+        }
+        publishRealtimePacket({ type: 'CLASSROOM_SYNC', nudge: 'REFRESH_STATE' });
+        await fetchServerState(false);
+      } else if (failure.status === 409) {
+        // Room state moved underneath us: reconcile before offering a retry.
+        await fetchServerState(false);
+      }
+      return { ok: false, error: failure, classroomState: confirmedStateRef.current };
     }
-  }, [effectiveCanHostMutate, roomId, stateQuery, buildReqOpts, applyIncomingState, publishRealtimePacket]);
+  }, [effectiveCanHostMutate, roomId, stateQuery, buildReqOpts, applyIncomingState, publishRealtimePacket, fetchServerState]);
 
   const submitGameAnswer = useCallback(async (answer) => {
     if (!effectiveCanActAsLearner || !roomId) return null;
     const actionHeaders = {};
     if (effectiveAsStudent) actionHeaders['X-Child-Participant'] = effectiveAsStudent;
     if (sharedIdsParam) actionHeaders['X-Shared-Children'] = sharedIdsParam;
-    const res = await api.post(
-      `/api/live/sessions/${encodeURIComponent(roomId)}/game-answer${stateQuery}`,
-      { answer },
-      buildReqOpts(actionHeaders)
-    );
-    if (res?.classroomState) {
-      applyIncomingState(res.classroomState, true);
+    let res;
+    try {
+      res = await api.post(
+        `/api/live/sessions/${encodeURIComponent(roomId)}/game-answer${stateQuery}`,
+        { answer },
+        buildReqOpts(actionHeaders)
+      );
+    } catch (error) {
+      if (Number(error?.status) === 409 && error?.code !== 'SESSION_ENDED') {
+        // Already answered (or another canonical conflict): refresh the round so the UI mirrors the server.
+        await fetchServerState(true);
+      }
+      throw error;
     }
+    if (!res?.classroomState || !res?.submission) {
+      throw unconfirmedUpdateError('Server did not confirm the game answer.');
+    }
+    applyIncomingState(res.classroomState, true);
     publishRealtimePacket({ type: 'CLASSROOM_SYNC', nudge: 'REFRESH_STATE' });
-    return res?.submission || null;
-  }, [effectiveCanActAsLearner, roomId, applyIncomingState, publishRealtimePacket, stateQuery, effectiveAsStudent, sharedIdsParam, buildReqOpts]);
+    return res.submission;
+  }, [effectiveCanActAsLearner, roomId, applyIncomingState, publishRealtimePacket, stateQuery, effectiveAsStudent, sharedIdsParam, buildReqOpts, fetchServerState]);
 
   const ringListenerBell = useCallback(async (page, ayahKey) => {
     if (!effectiveCanActAsLearner || !roomId) return null;
@@ -481,11 +637,12 @@ export default function useClassroomSync({
       { page, ayahKey },
       buildReqOpts(actionHeaders)
     );
-    if (res?.classroomState) {
-      applyIncomingState(res.classroomState, true);
+    if (!res?.classroomState || !res?.alert) {
+      throw unconfirmedUpdateError('Server did not confirm the listener alert.');
     }
+    applyIncomingState(res.classroomState, true);
     publishRealtimePacket({ type: 'CLASSROOM_SYNC', nudge: 'REFRESH_STATE' });
-    return res?.alert || null;
+    return res.alert;
   }, [effectiveCanActAsLearner, roomId, applyIncomingState, publishRealtimePacket, stateQuery, effectiveAsStudent, sharedIdsParam, buildReqOpts]);
 
   const submitWhiteboardStudentAction = useCallback(async (actionPayload) => {
@@ -498,11 +655,12 @@ export default function useClassroomSync({
       actionPayload,
       buildReqOpts(actionHeaders)
     );
-    if (res?.classroomState) {
-      applyIncomingState(res.classroomState, true);
+    if (!res?.classroomState) {
+      throw unconfirmedUpdateError('Server did not confirm the whiteboard action.');
     }
+    applyIncomingState(res.classroomState, true);
     publishRealtimePacket({ type: 'CLASSROOM_SYNC', nudge: 'REFRESH_STATE' });
-    return res?.classroomState || null;
+    return res.classroomState;
   }, [effectiveCanActAsLearner, roomId, applyIncomingState, publishRealtimePacket, stateQuery, effectiveAsStudent, sharedIdsParam, buildReqOpts]);
 
   const submitStudentPointer = useCallback(async (pointerPayload) => {
@@ -515,11 +673,12 @@ export default function useClassroomSync({
       pointerPayload,
       buildReqOpts(actionHeaders)
     );
-    if (res?.classroomState) {
-      applyIncomingState(res.classroomState, true);
+    if (!res?.classroomState) {
+      throw unconfirmedUpdateError('Server did not confirm the student pointer.');
     }
+    applyIncomingState(res.classroomState, true);
     publishRealtimePacket({ type: 'CLASSROOM_SYNC', nudge: 'REFRESH_STATE' });
-    return res?.classroomState || null;
+    return res.classroomState;
   }, [effectiveCanActAsLearner, roomId, applyIncomingState, publishRealtimePacket, stateQuery, effectiveAsStudent, sharedIdsParam, buildReqOpts]);
 
   const toggleStudentHandRaise = useCallback(async (raised) => {
@@ -532,11 +691,12 @@ export default function useClassroomSync({
       { raised: Boolean(raised) },
       buildReqOpts(actionHeaders)
     );
-    if (res?.classroomState) {
-      applyIncomingState(res.classroomState, true);
+    if (!res?.classroomState) {
+      throw unconfirmedUpdateError('Server did not confirm the hand-raise update.');
     }
+    applyIncomingState(res.classroomState, true);
     publishRealtimePacket({ type: 'CLASSROOM_SYNC', nudge: 'REFRESH_STATE' });
-    return res || null;
+    return res;
   }, [effectiveCanActAsLearner, roomId, applyIncomingState, publishRealtimePacket, stateQuery, effectiveAsStudent, sharedIdsParam, buildReqOpts]);
 
   const sendClassroomChatMessage = useCallback(async ({ text, replyToStudentId = '' }) => {
@@ -549,18 +709,32 @@ export default function useClassroomSync({
       { text, replyToStudentId },
       buildReqOpts(actionHeaders)
     );
-    if (res?.classroomState) {
-      applyIncomingState(res.classroomState, true);
+    if (!res?.classroomState || !res?.messageItem) {
+      throw unconfirmedUpdateError('Server did not confirm the chat message.');
     }
+    applyIncomingState(res.classroomState, true);
     publishRealtimePacket({ type: 'CLASSROOM_SYNC', nudge: 'REFRESH_STATE' });
-    return res?.messageItem || null;
+    return res.messageItem;
   }, [isObserver, roomId, applyIncomingState, publishRealtimePacket, stateQuery, effectiveAsStudent, sharedIdsParam, buildReqOpts]);
 
-  const pinStudentMistake = useCallback(async ({ surahNumber, surahName, ayahNumber, wordText, type, note = '', studentId = '', studentName = '' }) => {
-    if (!effectiveCanHostMutate) return null;
+  const pinStudentMistake = useCallback(async ({ surahNumber, surahName, ayahNumber, wordText, type, note = '', studentId = '', studentName = '', annotationId: existingAnnotationId = '' }) => {
+    if (!effectiveCanHostMutate) {
+      return {
+        ok: false,
+        error: {
+          status: 403,
+          code: 'CLASSROOM_MUTATION_NOT_ALLOWED',
+          retryable: false,
+          isNetwork: false,
+          message: 'Not allowed to pin notes.',
+        },
+        annotationId: '',
+      };
+    }
     const targetSid = studentId || effectiveStudentUserId;
-    let annotationId = '';
-    if (!isTrainingRoom && targetSid) {
+    let annotationId = String(existingAnnotationId || '');
+    let annotationError = null;
+    if (!isTrainingRoom && targetSid && !annotationId) {
       try {
         const saved = await api.post(
           `/api/mushaf-progress/student/${encodeURIComponent(targetSid)}/annotations`,
@@ -569,11 +743,12 @@ export default function useClassroomSync({
         );
         annotationId = String(saved?.annotation?._id || '');
         refreshStudentMemory();
-      } catch {
-        // Still pin inside live room even if student scope save fails
+      } catch (error) {
+        // Keep the in-room pin resilient, but report the failed student-log save truthfully.
+        annotationError = normalizeClassroomActionError(error, 'Could not save the note in the student log.');
       }
     }
-    await updateClassroomState({
+    const result = await updateClassroomState({
       pinnedMistake: {
         surahNumber,
         surahName,
@@ -586,11 +761,30 @@ export default function useClassroomSync({
         annotationId,
       },
     });
-    return annotationId;
+    if (!result?.ok) {
+      const error = toClassroomActionError(result?.error || {}, 'Could not save the note.');
+      error.annotationId = annotationId;
+      throw error;
+    }
+    if (annotationError) {
+      return { ok: false, error: annotationError, annotationId, partial: true };
+    }
+    return { ok: true, annotationId };
   }, [effectiveCanHostMutate, isTrainingRoom, effectiveStudentUserId, updateClassroomState, refreshStudentMemory]);
 
   const undoOrResolveMistake = useCallback(async ({ mistakeId = '', annotationId = '', studentId = '' }) => {
-    if (!effectiveCanHostMutate) return;
+    if (!effectiveCanHostMutate) {
+      return {
+        ok: false,
+        error: {
+          status: 403,
+          code: 'CLASSROOM_MUTATION_NOT_ALLOWED',
+          retryable: false,
+          isNetwork: false,
+          message: 'Not allowed to resolve notes.',
+        },
+      };
+    }
     const targetSid = studentId || effectiveStudentUserId;
     if (!isTrainingRoom && targetSid && annotationId) {
       try {
@@ -600,27 +794,26 @@ export default function useClassroomSync({
           { auth: true }
         );
         refreshStudentMemory();
-      } catch {
-        // ignore
+      } catch (error) {
+        throw toClassroomActionError(error, 'Could not update the student log note.');
       }
     }
     if (mistakeId || annotationId) {
-      await updateClassroomState({
+      const result = await updateClassroomState({
         removeMistakeId: mistakeId || annotationId,
         resolvedAnnotation: Boolean(annotationId),
       });
+      if (!result?.ok) {
+        throw toClassroomActionError(result?.error || {}, 'Could not resolve the note.');
+      }
     }
+    return { ok: true };
   }, [effectiveCanHostMutate, isTrainingRoom, effectiveStudentUserId, updateClassroomState, refreshStudentMemory]);
 
   const endClassroomForAll = useCallback(async () => {
     if (!effectiveCanHostMutate || !roomId) return false;
-    publishRealtimePacket({
-      type: 'CLASSROOM_SYNC',
-      roomEnded: true,
-    });
     try {
       await api.post(`/api/live/sessions/${encodeURIComponent(roomId)}/end${stateQuery}`, {}, buildReqOpts());
-      return true;
     } catch {
       try {
         await api.patch(
@@ -628,41 +821,54 @@ export default function useClassroomSync({
           { isLive: false, endSession: true },
           buildReqOpts()
         );
-        return true;
       } catch {
         return false;
       }
     }
+    publishRealtimePacket({ type: 'CLASSROOM_SYNC', roomEnded: true });
+    return true;
   }, [effectiveCanHostMutate, roomId, stateQuery, buildReqOpts, publishRealtimePacket]);
 
   const muteClassroomStudent = useCallback(async (studentId, muted = true) => {
-    if (!effectiveCanHostMutate || !roomId || !studentId) return null;
+    if (!effectiveCanHostMutate || !roomId || !studentId) {
+      throw toClassroomActionError(
+        { status: 403, code: 'CLASSROOM_MUTATION_NOT_ALLOWED' },
+        'Not allowed to update student audio state.'
+      );
+    }
     const cleanId = String(studentId).replace(/^student:/, '').trim();
     const res = await api.post(
       `/api/live/sessions/${encodeURIComponent(roomId)}/participants/${encodeURIComponent(cleanId)}/mute${stateQuery}`,
       { muted: Boolean(muted) },
       buildReqOpts()
     );
-    if (res?.classroomState) {
-      applyIncomingState(res.classroomState, true);
-      publishRealtimePacket({ type: 'CLASSROOM_SYNC', nudge: 'REFRESH_STATE' });
+    if (!res?.classroomState) {
+      throw unconfirmedUpdateError('Server did not confirm the student audio update.');
     }
-    return res || null;
+    applyIncomingState(res.classroomState, true);
+    publishRealtimePacket({ type: 'CLASSROOM_SYNC', nudge: 'REFRESH_STATE' });
+    return res;
   }, [effectiveCanHostMutate, roomId, stateQuery, buildReqOpts, applyIncomingState, publishRealtimePacket]);
 
   const removeClassroomStudent = useCallback(async (studentId, restore = false) => {
-    if (!effectiveCanHostMutate || !roomId || !studentId) return null;
+    if (!effectiveCanHostMutate || !roomId || !studentId) {
+      throw toClassroomActionError(
+        { status: 403, code: 'CLASSROOM_MUTATION_NOT_ALLOWED' },
+        'Not allowed to update circle membership.'
+      );
+    }
     const cleanId = String(studentId).replace(/^student:/, '').trim();
     const res = await api.post(
       `/api/live/sessions/${encodeURIComponent(roomId)}/participants/${encodeURIComponent(cleanId)}/remove${stateQuery}`,
       { restore: Boolean(restore) },
       buildReqOpts()
     );
-    if (res?.classroomState) {
-      applyIncomingState(res.classroomState, true);
-      publishRealtimePacket({ type: 'CLASSROOM_SYNC', nudge: 'REFRESH_STATE' });
+    if (!res?.classroomState) {
+      throw unconfirmedUpdateError('Server did not confirm the membership update.');
     }
-    return res || null;
+    applyIncomingState(res.classroomState, true);
+    publishRealtimePacket({ type: 'CLASSROOM_SYNC', nudge: 'REFRESH_STATE' });
+    return res;
   }, [effectiveCanHostMutate, roomId, stateQuery, buildReqOpts, applyIncomingState, publishRealtimePacket]);
 
   const applyExternalSnapshot = useCallback((snapshot) => {

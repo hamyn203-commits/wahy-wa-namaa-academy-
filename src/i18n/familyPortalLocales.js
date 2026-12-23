@@ -1708,7 +1708,27 @@ export const FAMILY_PORTAL_LOCALES = {
 };
 
 function mergeSection(primary, fallback) {
-  return { ...fallback, ...(primary || {}) };
+  const result = { ...fallback };
+  if (!primary || typeof primary !== 'object') return result;
+  for (const [key, value] of Object.entries(primary)) {
+    if (value === undefined || value === null) continue;
+    if (typeof value === 'string' && value.trim() === '') continue;
+    result[key] = value;
+  }
+  return result;
+}
+
+/**
+ * Build the family copy for a specific active dictionary with the canonical
+ * `active -> en -> ar` merge order. Exported so the fallback order can be
+ * unit-tested with small synthetic dictionaries.
+ */
+export function resolveFamilyPortalCopy(active = {}, en = EN, ar = AR) {
+  const copy = {};
+  for (const section of Object.keys(en)) {
+    copy[section] = mergeSection(active?.[section], mergeSection(en?.[section], ar?.[section]));
+  }
+  return copy;
 }
 
 /**
@@ -1717,18 +1737,6 @@ function mergeSection(primary, fallback) {
  */
 export function getFamilyPortalCopy(locale) {
   const code = String(locale || 'ar').split('-')[0].toLowerCase();
-  const base = FAMILY_PORTAL_LOCALES[code] || EN;
-  const fallback = code === 'ar' ? AR : EN;
-  return {
-    avatars: mergeSection(base.avatars, fallback.avatars),
-    tracks: mergeSection(base.tracks, fallback.tracks),
-    levels: mergeSection(base.levels, fallback.levels),
-    relationships: mergeSection(base.relationships, fallback.relationships),
-    kidAccess: mergeSection(base.kidAccess, fallback.kidAccess),
-    addChild: mergeSection(base.addChild, fallback.addChild),
-    homeworkRecorder: mergeSection(base.homeworkRecorder, fallback.homeworkRecorder),
-    firstChildStep: mergeSection(base.firstChildStep, fallback.firstChildStep),
-    smartBanner: mergeSection(base.smartBanner, fallback.smartBanner),
-    accountSettings: mergeSection(base.accountSettings, fallback.accountSettings),
-  };
+  const active = FAMILY_PORTAL_LOCALES[code] || {};
+  return resolveFamilyPortalCopy(active, EN, AR);
 }

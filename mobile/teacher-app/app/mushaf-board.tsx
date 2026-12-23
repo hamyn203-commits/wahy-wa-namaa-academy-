@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Alert,
   KeyboardAvoidingView,
@@ -99,10 +99,35 @@ export default function TeacherMushafBoardScreen() {
   const [mode, setMode] = useState<'annotations' | 'khatmah'>('annotations');
   const [students, setStudents] = useState<ActiveStudent[]>([]);
   const [loadingStudents, setLoadingStudents] = useState(true);
+  const [studentsError, setStudentsError] = useState('');
   const [loadingProgress, setLoadingProgress] = useState(false);
+  const [progressError, setProgressError] = useState('');
+  const [hasProgressData, setHasProgressData] = useState(false);
   const [selectedStudentId, setSelectedStudentId] = useState(String(params.studentId || ''));
   const [progress, setProgress] = useState<MushafProgressPayload>(buildEmptyProgress);
   const [refreshing, setRefreshing] = useState(false);
+  const mountedRef = useRef(true);
+  const studentsRequestRef = useRef(0);
+  const loadRequestRef = useRef(0);
+  const progressRequestRef = useRef(0);
+  const selectedStudentIdRef = useRef(selectedStudentId);
+  selectedStudentIdRef.current = selectedStudentId;
+  const errorGenericRef = useRef(t.common.errorGeneric);
+  errorGenericRef.current = t.common.errorGeneric;
+
+  // Latest state owner across progress loads and mutations. Any newer load or
+  // mutation invalidates older in-flight responses, so a late response for
+  // student A can never render/cache under the currently selected student B.
+  const beginProgressMutation = (sid: string): number | null => {
+    if (!mountedRef.current || selectedStudentIdRef.current !== sid) return null;
+    const token = progressRequestRef.current + 1;
+    progressRequestRef.current = token;
+    return token;
+  };
+  const isProgressOwner = (sid: string, token: number): boolean =>
+    mountedRef.current
+    && selectedStudentIdRef.current === sid
+    && progressRequestRef.current === token;
 
   // Add Annotation Form
   const [surahNumber, setSurahNumber] = useState(67);
@@ -134,36 +159,69 @@ export default function TeacherMushafBoardScreen() {
   };
 
   // Load students once on mount (do NOT depend on selectedStudentId!)
-  useEffect(() => {
-    let mounted = true;
-    void (async () => {
-      try {
-        const res = await api.get<{ students?: ActiveStudent[] }>('/api/teachers/dashboard/active-students', { auth: true });
-        if (!mounted) return;
-        const list = res.students || [];
-        setStudents(list);
-        setSelectedStudentId((prev) => prev || list[0]?._id || '');
-      } catch {
-        // Handled by empty state / retry
-      } finally {
-        if (mounted) setLoadingStudents(false);
-      }
-    })();
-    return () => {
-      mounted = false;
-    };
+  const loadStudents = useCallback(async () => {
+    const requestId = studentsRequestRef.current + 1;
+    studentsRequestRef.current = requestId;
+    const isCurrent = () => mountedRef.current && studentsRequestRef.current === requestId;
+    setLoadingStudents(true);
+    setStudentsError('');
+    try {
+      const res = await api.get<{ students?: ActiveStudent[] }>('/api/teachers/dashboard/active-students', { auth: true });
+      if (!isCurrent()) return;
+      const list = res.students || [];
+      setStudents(list);
+      setSelectedStudentId((prev) => prev || list[0]?._id || '');
+    } catch (err) {
+      if (!isCurrent()) return;
+      setStudentsError(err instanceof Error && err.message ? err.message : errorGenericRef.current);
+    } finally {
+      if (isCurrent()) setLoadingStudents(false);
+    }
   }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    void loadStudents();
+    return () => {
+      mountedRef.current = false;
+    };
+  }, [loadStudents]);
 
   const loadStudentProgress = useCallback(async (sid: string, isRefresh = false) => {
     if (!sid) return;
-    if (isRefresh) setRefreshing(true);
-    else setLoadingProgress(true);
+    const loadId = loadRequestRef.current + 1;
+    loadRequestRef.current = loadId;
+    const stateToken = progressRequestRef.current + 1;
+    progressRequestRef.current = stateToken;
+    const isLatestForStudent = () =>
+      mountedRef.current
+      && loadRequestRef.current === loadId
+      && selectedStudentIdRef.current === sid;
+    const isStateOwner = () => isLatestForStudent() && progressRequestRef.current === stateToken;
+
+    if (isRefresh) {
+      setRefreshing(true);
+    } else {
+      // A fresh student load must not inherit a stale refresh spinner.
+      setRefreshing(false);
+      setLoadingProgress(true);
+    }
     const cacheKey = `mushaf_board_${sid}`;
-    const cached = await swrCache.get<MushafProgressPayload>(cacheKey);
-    if (cached && !isRefresh) {
-      setProgress(cached);
-    } else if (!isRefresh) {
-      setProgress(buildEmptyProgress());
+    if (!isRefresh) {
+      setProgressError('');
+      const cached = await swrCache.get<MushafProgressPayload>(cacheKey);
+      if (!isLatestForStudent()) return;
+      // Do not let a cache read started before an optimistic mutation overwrite it.
+      if (progressRequestRef.current === stateToken) {
+        if (cached?.khatmahJuz) {
+          setProgress(cached);
+          setHasProgressData(true);
+        } else {
+          // Never render the default "empty" board before a server or cache answer.
+          setProgress(buildEmptyProgress());
+          setHasProgressData(false);
+        }
+      }
     }
 
     try {
@@ -171,17 +229,31 @@ export default function TeacherMushafBoardScreen() {
         `/api/mushaf-progress/student/${encodeURIComponent(sid)}`,
         { auth: true }
       );
+      if (!isStateOwner()) return;
       if (res?.khatmahJuz) {
         setProgress(res);
+        setHasProgressData(true);
+        setProgressError('');
         void swrCache.set(cacheKey, res);
+      } else {
+        setProgressError(errorGenericRef.current);
       }
     } catch (err) {
+      if (!isStateOwner()) return;
+      const message = err instanceof Error && err.message ? err.message : errorGenericRef.current;
       if (isRefresh) {
-        Alert.alert(t.common.errorTitle, err instanceof Error ? err.message : t.common.errorGeneric);
+        Alert.alert(t.common.errorTitle, message);
+      } else {
+        // Cached/loaded rows remain visible; the inline error + Retry explains the failure.
+        setProgressError(message);
       }
     } finally {
-      setRefreshing(false);
-      setLoadingProgress(false);
+      // Loading flags belong to the latest load for the selected student; a
+      // mutation bumping the state token must not leave pull-to-refresh stuck.
+      if (isLatestForStudent()) {
+        setRefreshing(false);
+        setLoadingProgress(false);
+      }
     }
   }, [t.common.errorGeneric, t.common.errorTitle]);
 
@@ -192,7 +264,8 @@ export default function TeacherMushafBoardScreen() {
   }, [selectedStudentId, loadStudentProgress]);
 
   const handleAddAnnotation = async () => {
-    if (!selectedStudentId || saving) return;
+    const sid = selectedStudentId;
+    if (!sid || saving) return;
     const rawAyah = Number.parseInt(normalizeDigits(ayahNumber).trim(), 10);
     if (!Number.isInteger(rawAyah) || rawAyah < 1 || rawAyah > currentSurahMeta.ayahs) {
       Alert.alert(
@@ -204,12 +277,14 @@ export default function TeacherMushafBoardScreen() {
       return;
     }
 
+    const token = beginProgressMutation(sid);
+    if (token === null) return;
     setSaving(true);
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
 
     try {
       const res = await api.post<MushafProgressPayload>(
-        `/api/mushaf-progress/student/${encodeURIComponent(selectedStudentId)}/annotations`,
+        `/api/mushaf-progress/student/${encodeURIComponent(sid)}/annotations`,
         {
           surahNumber,
           surahName,
@@ -220,25 +295,33 @@ export default function TeacherMushafBoardScreen() {
         },
         { auth: true }
       );
+      if (!isProgressOwner(sid, token)) return;
       if (res?.khatmahJuz) {
         setProgress(res);
-        void swrCache.set(`mushaf_board_${selectedStudentId}`, res);
+        setProgressError('');
+        setHasProgressData(true);
+        void swrCache.set(`mushaf_board_${sid}`, res);
       }
+      // Only clear the composer when it still belongs to the student who submitted it.
       setWordText('');
       setNote('');
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
     } catch (err) {
+      if (!mountedRef.current || selectedStudentIdRef.current !== sid) return;
       Alert.alert(
         t.common.errorTitle,
         err instanceof Error ? err.message : (locale === 'ar' ? 'تعذر حفظ علامة التصحيح على الخادم.' : 'Failed to save correction.')
       );
     } finally {
-      setSaving(false);
+      if (mountedRef.current) setSaving(false);
     }
   };
 
   const toggleResolve = async (item: AnnotationItem) => {
-    if (!selectedStudentId) return;
+    const sid = selectedStudentId;
+    if (!sid) return;
+    const token = beginProgressMutation(sid);
+    if (token === null) return;
     const prevSnapshot = progress;
     const nextResolved = !item.resolved;
     void Haptics.selectionAsync().catch(() => {});
@@ -257,36 +340,48 @@ export default function TeacherMushafBoardScreen() {
 
     try {
       const res = await api.patch<MushafProgressPayload>(
-        `/api/mushaf-progress/student/${encodeURIComponent(selectedStudentId)}/annotations/${encodeURIComponent(item._id)}`,
+        `/api/mushaf-progress/student/${encodeURIComponent(sid)}/annotations/${encodeURIComponent(item._id)}`,
         { resolved: nextResolved },
         { auth: true }
       );
+      if (!isProgressOwner(sid, token)) return;
       if (res?.khatmahJuz) {
         setProgress(res);
-        void swrCache.set(`mushaf_board_${selectedStudentId}`, res);
+        setProgressError('');
+        setHasProgressData(true);
+        void swrCache.set(`mushaf_board_${sid}`, res);
       } else {
-        void swrCache.set(`mushaf_board_${selectedStudentId}`, nextState);
+        setProgressError('');
+        setHasProgressData(true);
+        void swrCache.set(`mushaf_board_${sid}`, nextState);
       }
     } catch (err) {
       if (offlineQueue.isRetryableNetworkError(err)) {
         await offlineQueue.enqueue({
           method: 'PATCH',
-          path: `/api/mushaf-progress/student/${encodeURIComponent(selectedStudentId)}/annotations/${encodeURIComponent(item._id)}`,
+          path: `/api/mushaf-progress/student/${encodeURIComponent(sid)}/annotations/${encodeURIComponent(item._id)}`,
           body: { resolved: nextResolved },
-          dedupeKey: `ann:${selectedStudentId}:${item._id}`,
+          dedupeKey: `ann:${sid}:${item._id}`,
           labelAr: `حالة ملاحظة ${item.surahName || ''}`,
           labelEn: `Annotation resolve`,
         });
-        void swrCache.set(`mushaf_board_${selectedStudentId}`, nextState);
+        if (isProgressOwner(sid, token)) {
+          setHasProgressData(true);
+          void swrCache.set(`mushaf_board_${sid}`, nextState);
+        }
         return;
       }
+      if (!isProgressOwner(sid, token)) return;
       setProgress(prevSnapshot);
       Alert.alert(t.common.errorTitle, err instanceof Error ? err.message : t.common.errorGeneric);
     }
   };
 
   const cycleJuzStatus = async (juz: JuzItem) => {
-    if (!selectedStudentId) return;
+    const sid = selectedStudentId;
+    if (!sid) return;
+    const token = beginProgressMutation(sid);
+    if (token === null) return;
     const prevSnapshot = progress;
     const currentIdx = JUZ_CYCLE.indexOf(juz.status);
     const nextStatus = JUZ_CYCLE[(currentIdx + 1) % JUZ_CYCLE.length];
@@ -311,29 +406,38 @@ export default function TeacherMushafBoardScreen() {
 
     try {
       const res = await api.put<MushafProgressPayload>(
-        `/api/mushaf-progress/student/${encodeURIComponent(selectedStudentId)}/khatmah/${juz.juzNumber}`,
+        `/api/mushaf-progress/student/${encodeURIComponent(sid)}/khatmah/${juz.juzNumber}`,
         { status: nextStatus },
         { auth: true }
       );
+      if (!isProgressOwner(sid, token)) return;
       if (res?.khatmahJuz) {
         setProgress(res);
-        void swrCache.set(`mushaf_board_${selectedStudentId}`, res);
+        setProgressError('');
+        setHasProgressData(true);
+        void swrCache.set(`mushaf_board_${sid}`, res);
       } else {
-        void swrCache.set(`mushaf_board_${selectedStudentId}`, nextState);
+        setProgressError('');
+        setHasProgressData(true);
+        void swrCache.set(`mushaf_board_${sid}`, nextState);
       }
     } catch (err) {
       if (offlineQueue.isRetryableNetworkError(err)) {
         await offlineQueue.enqueue({
           method: 'PUT',
-          path: `/api/mushaf-progress/student/${encodeURIComponent(selectedStudentId)}/khatmah/${juz.juzNumber}`,
+          path: `/api/mushaf-progress/student/${encodeURIComponent(sid)}/khatmah/${juz.juzNumber}`,
           body: { status: nextStatus },
-          dedupeKey: `khatmah:${selectedStudentId}:${juz.juzNumber}`,
+          dedupeKey: `khatmah:${sid}:${juz.juzNumber}`,
           labelAr: `حالة الجزء ${juz.juzNumber}`,
           labelEn: `Juz ${juz.juzNumber} status`,
         });
-        void swrCache.set(`mushaf_board_${selectedStudentId}`, nextState);
+        if (isProgressOwner(sid, token)) {
+          setHasProgressData(true);
+          void swrCache.set(`mushaf_board_${sid}`, nextState);
+        }
         return;
       }
+      if (!isProgressOwner(sid, token)) return;
       setProgress(prevSnapshot);
       Alert.alert(t.common.errorTitle, err instanceof Error ? err.message : t.common.errorGeneric);
     }
@@ -434,6 +538,14 @@ export default function TeacherMushafBoardScreen() {
               <SkeletonCard lines={2} />
               <SkeletonCard lines={3} />
             </>
+          ) : studentsError && students.length === 0 && !selectedStudentId ? (
+            <StateView
+              mode="error"
+              title={isRTL ? 'تعذر تحميل قائمة الطلاب' : 'Could not load students'}
+              description={studentsError}
+              actionLabel={t.common.retry}
+              onAction={() => void loadStudents()}
+            />
           ) : students.length === 0 && !selectedStudentId ? (
             <StateView
               mode="empty"
@@ -442,6 +554,15 @@ export default function TeacherMushafBoardScreen() {
             />
           ) : (
             <>
+              {studentsError && students.length === 0 ? (
+                <StateView
+                  mode="error"
+                  title={isRTL ? 'تعذر تحميل قائمة الطلاب' : 'Could not load students'}
+                  description={studentsError}
+                  actionLabel={t.common.retry}
+                  onAction={() => void loadStudents()}
+                />
+              ) : null}
               {/* Student selector */}
               {students.length > 0 ? (
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={[styles.chipRow, { flexDirection: rowDir }]}>
@@ -469,6 +590,7 @@ export default function TeacherMushafBoardScreen() {
               ) : null}
 
               {/* Mode Toggle */}
+              {loadingProgress || (progressError && !hasProgressData) ? null : (
               <View style={[styles.segBar, { flexDirection: rowDir, backgroundColor: palette.surface, borderColor: palette.border }]}>
                 <Pressable
                   onPress={() => setMode('annotations')}
@@ -487,9 +609,27 @@ export default function TeacherMushafBoardScreen() {
                   </Text>
                 </Pressable>
               </View>
+              )}
 
+              {progressError && hasProgressData ? (
+                <StateView
+                  mode="error"
+                  title={isRTL ? 'تعذر تحديث سجل المصحف' : 'Could not refresh mushaf progress'}
+                  description={`${progressError} ${isRTL ? '— تُعرض آخر بيانات محفوظة.' : '— showing the last saved data.'}`}
+                  actionLabel={t.common.retry}
+                  onAction={() => void loadStudentProgress(selectedStudentId, false)}
+                />
+              ) : null}
               {loadingProgress ? (
                 <SkeletonCard lines={3} />
+              ) : progressError && !hasProgressData ? (
+                <StateView
+                  mode="error"
+                  title={isRTL ? 'تعذر تحميل سجل المصحف' : 'Could not load mushaf progress'}
+                  description={progressError}
+                  actionLabel={t.common.retry}
+                  onAction={() => void loadStudentProgress(selectedStudentId, false)}
+                />
               ) : mode === 'annotations' ? (
                 <>
                   {/* Quick Add Color-Coded Correction */}

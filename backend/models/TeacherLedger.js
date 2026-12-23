@@ -20,6 +20,14 @@ const TeacherLedgerSchema = new mongoose.Schema({
     sparse: true,
     index: true,
   },
+  // Client-supplied payout request idempotency key. Scoped to the teacher by
+  // the partial unique index below; regular ledger rows leave it unset.
+  payoutIdempotencyKey: {
+    type: String,
+    trim: true,
+    maxlength: 128,
+    match: /^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$/,
+  },
   amount: {
     type: Number,
     required: [true, 'Amount is required'],
@@ -101,6 +109,17 @@ TeacherLedgerSchema.index(
     partialFilterExpression: {
       type: 'payout',
       status: { $in: ['pending', 'processing'] },
+    },
+  }
+);
+TeacherLedgerSchema.index(
+  { teacher: 1, payoutIdempotencyKey: 1 },
+  {
+    name: 'teacher_payout_idempotency_unique',
+    unique: true,
+    partialFilterExpression: {
+      type: 'payout',
+      payoutIdempotencyKey: { $type: 'string' },
     },
   }
 );

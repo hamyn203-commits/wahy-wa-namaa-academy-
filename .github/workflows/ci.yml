@@ -48,6 +48,14 @@ jobs:
       - name: Teacher upload recovery tests
         run: node --test scripts/teacher-upload-queue.test.mjs
 
+      - name: i18n parity and fallback order
+        run: node scripts/i18n-parity.test.mjs
+
+      - name: Classroom unit tests
+        env:
+          NODE_OPTIONS: --experimental-vm-modules
+        run: node --test src/pages/LiveRoom/*.test.mjs src/components/classroom/*.test.mjs
+
       - name: Build
         run: npm run build --ignore-scripts
 
@@ -106,6 +114,26 @@ jobs:
       - name: Stage-2 transaction rollback and concurrency proof
         run: node backend/scripts/check-stage2-transactions.cjs
 
+      - name: Refund seat ownership concurrency proof
+        env:
+          RS0_TEST_MONGODB_URI: mongodb://127.0.0.1:27017/wahy_refund_seat_test_ci?replicaSet=rs0&directConnection=true
+        run: node backend/tests/paymentRefundSeatOwnership.rs0.cjs
+
+      - name: Renewal approval/refund seat race proof
+        env:
+          RS0_TEST_MONGODB_URI: mongodb://127.0.0.1:27017/wahy_renewal_race_test_ci?replicaSet=rs0&directConnection=true
+        run: node backend/tests/renewalApprovalRefundSeatRace.rs0.cjs
+
+      - name: Report delivery admin workflow proof
+        env:
+          RS0_TEST_MONGODB_URI: mongodb://127.0.0.1:27017/wahy_us025_delivery_test_ci_${{ github.run_id }}_${{ github.run_attempt }}?replicaSet=rs0&directConnection=true
+        run: node backend/tests/sessionReportDeliveryAdmin.rs0.cjs
+
+      - name: Finance transactions concurrency proof
+        env:
+          RS0_TEST_MONGODB_URI: mongodb://127.0.0.1:27017/wahy_us021_finance_test_ci_${{ github.run_id }}_${{ github.run_attempt }}?replicaSet=rs0&directConnection=true
+        run: node backend/tests/financeTransactions.rs0.cjs
+
       - name: Upload Playwright report
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
@@ -151,3 +179,36 @@ jobs:
       - name: Integration test gate
         working-directory: backend
         run: npm test
+
+  mobile:
+    name: Mobile — teacher and student app checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install teacher app
+        working-directory: mobile/teacher-app
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Teacher app typecheck and tests
+        working-directory: mobile/teacher-app
+        run: |
+          npm run typecheck
+          npm test
+
+      - name: Install student app
+        working-directory: mobile/student-app
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Student app typecheck and tests
+        working-directory: mobile/student-app
+        run: |
+          npm run typecheck
+          npm test

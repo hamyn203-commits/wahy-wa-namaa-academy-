@@ -30,9 +30,9 @@ import {
 import { useI18n } from '../../src/i18n/I18nProvider';
 import { useTheme } from '../../src/context/ThemeContext';
 import { api } from '../../src/lib/api';
-import { normalizeArabicSearch } from '../../src/lib/contracts';
+import { normalizeArabicSearch, pickPreferredCircleQueueSession } from '../../src/lib/contracts';
 import { formatDateTime, toLocalDateTimeInput } from '../../src/lib/formatters';
-import { ActiveStudent, TeacherCircle } from '../../src/types/teacher';
+import { ActiveStudent, TeacherCircle, TeacherSession } from '../../src/types/teacher';
 import { DateTimePickerModal } from '../../src/components/DateTimePickerModal';
 import { RecurringSeriesModal } from '../../src/components/RecurringSeriesModal';
 import { IslamicHero } from '../../src/components/IslamicHero';
@@ -59,6 +59,7 @@ export default function TeacherStudentsScreen() {
   const [students, setStudents] = useState<ActiveStudent[]>([]);
   const [circles, setCircles] = useState<TeacherCircle[]>([]);
   const [openingChatKey, setOpeningChatKey] = useState('');
+  const [openingQueueKey, setOpeningQueueKey] = useState('');
   const loadedOnceRef = useRef(false);
 
   // Schedule Group Circle Session modal
@@ -336,7 +337,44 @@ export default function TeacherStudentsScreen() {
             <PrimaryButton
               label={isRTL ? '⏱️ طابور التسميع' : '⏱️ Recitation Queue'}
               variant="gold"
-              onPress={() => router.push({ pathname: '/circle-queue', params: { circleId: item._id } })}
+              loading={openingQueueKey === item._id}
+              disabled={Boolean(openingQueueKey)}
+              onPress={() => {
+                if (openingQueueKey) return;
+                setOpeningQueueKey(item._id);
+                void (async () => {
+                  try {
+                    const res = await api.get<{ sessions?: TeacherSession[] }>(
+                      '/api/sessions/my-sessions?status=accepted&limit=50',
+                      { auth: true }
+                    );
+                    const preferredSession = pickPreferredCircleQueueSession(
+                      res.sessions || [],
+                      item._id
+                    );
+                    if (!preferredSession) {
+                      Alert.alert(
+                        locale === 'ar' ? 'لا توجد حصة جماعية مقبولة' : 'No accepted group session',
+                        locale === 'ar'
+                          ? 'طابور التسميع يُربط بحصة محددة. اقبل الحصة أولاً ثم افتح الطابور.'
+                          : 'The recitation queue is bound to a specific session. Accept the session first, then open the queue.'
+                      );
+                      return;
+                    }
+                    router.push({
+                      pathname: '/circle-queue',
+                      params: { circleId: item._id, sessionId: preferredSession._id },
+                    });
+                  } catch (err) {
+                    Alert.alert(
+                      t.common.errorTitle,
+                      err instanceof Error ? err.message : t.common.errorGeneric
+                    );
+                  } finally {
+                    setOpeningQueueKey('');
+                  }
+                })();
+              }}
               style={styles.flex}
             />
             <PrimaryButton
@@ -354,7 +392,7 @@ export default function TeacherStudentsScreen() {
         </View>
       );
     },
-    [align, isDark, isRTL, palette, rowDir, router, t.students.assignTask, t.students.circleStudentsCount, t.students.scheduleCircleSession]
+    [align, isDark, isRTL, locale, openingQueueKey, palette, rowDir, router, t.common.errorGeneric, t.common.errorTitle, t.students.assignTask, t.students.circleStudentsCount, t.students.scheduleCircleSession]
   );
 
   return (

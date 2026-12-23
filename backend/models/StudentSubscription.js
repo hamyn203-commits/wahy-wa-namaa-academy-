@@ -166,7 +166,7 @@ StudentSubscriptionSchema.index(
   }
 );
 
-StudentSubscriptionSchema.pre('validate', function(next) {
+StudentSubscriptionSchema.pre('validate', function validateSessionCounts() {
   if (this.sessionsUsed > this.sessionCount) {
     this.invalidate('sessionsUsed', 'Used sessions cannot exceed the package size');
   }
@@ -176,7 +176,6 @@ StudentSubscriptionSchema.pre('validate', function(next) {
   if ((this.sessionsUsed + this.sessionsRemaining) > this.sessionCount) {
     this.invalidate('sessionsRemaining', 'Used and remaining sessions exceed the package size');
   }
-  next();
 });
 
 module.exports = mongoose.model('StudentSubscription', StudentSubscriptionSchema);

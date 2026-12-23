@@ -70,6 +70,13 @@ const {
 const { circleStatusForCount, operationalCapacity } = require('../services/subscriptionCircleLifecycle');
 const { getPlan } = require('../config/subscriptionPlans');
 const { logAdminAction } = require('../services/adminAudit');
+const {
+  LIVE_CIRCLE_SEAT_STATUSES,
+  lockCircleRevisions,
+  isStudentSeatedInCircle,
+  releaseCircleSeatForSubscription,
+  isSeatLockTestDouble,
+} = require('../services/circleSeatLock');
 const { notifyUser, notifyGuardiansForStudent } = require('../utils/notify');
 const {
   isActivePlan,
@@ -2235,6 +2242,99 @@ function serializeLifecycleSnapshot(sub) {
   };
 }
 
+function lifecycleTransitionError(status, code, message) {
+  const error = new Error(message);
+  error.status = status;
+  error.code = code;
+  error.lifecycleReject = { status, code, message };
+  return error;
+}
+
+/**
+ * Apply an admin lifecycle action to a freshly read subscription document.
+ * `seatedInCircle` is the real circle-ownership check read under the circle
+ * revision lock. When it is false, `subscription.circle` is only a stale copied
+ * reference: transitions that would (re)enter a live circle status park the
+ * subscription in `awaiting_placement` and clear the reference so no refund
+ * co-tenancy check, settlement or later lifecycle call can treat it as a seat
+ * holder. Returns an `error` descriptor for rejected transitions without
+ * mutating the document.
+ */
+function applyLifecycleTransition(subscription, { action, requestedSessions, now, seatedInCircle }) {
+  let forfeitedSessions = 0;
+  let addedSessions = 0;
+  let oldCircleId = null;
+  const liveSeatHolder = LIVE_CIRCLE_SEAT_STATUSES.includes(String(subscription.status || ''));
+
+  if (action === 'pause') {
+    if (subscription.status !== 'active' && subscription.status !== 'placed') {
+      return { error: {
+        status: 409,
+        code: 'SUBSCRIPTION_NOT_PAUSABLE',
+        message: 'لا يمكن تجميد اشتراك في حالته الحالية',
+      } };
+    }
+    subscription.status = 'paused';
+    // US-026 review fix: `paused` counts as a live circle seat holder. A stale
+    // or unverifiable circle reference must not become a phantom co-tenant that
+    // blocks refunds/release — keep the pause but drop the unowned circle.
+    if (!subscription.circle || !seatedInCircle) {
+      subscription.circle = null;
+    }
+  } else if (action === 'resume') {
+    if (subscription.status !== 'paused') {
+      return { error: {
+        status: 409,
+        code: 'SUBSCRIPTION_NOT_PAUSED',
+        message: 'لا يمكن استئناف اشتراك غير مجمّد',
+      } };
+    }
+    if (subscription.circle && seatedInCircle) {
+      subscription.status = 'active';
+    } else {
+      subscription.status = 'awaiting_placement';
+      subscription.circle = null;
+    }
+  } else if (action === 'extend_sessions') {
+    const requested = Number(requestedSessions);
+    if (!Number.isInteger(requested) || requested < 1 || requested > 24) {
+      return { error: {
+        status: 400,
+        code: 'INVALID_EXTENSION_AMOUNT',
+        message: 'عدد الحصص التعويضية يجب أن يكون رقماً بين 1 و24',
+      } };
+    }
+    addedSessions = requested;
+    subscription.sessionCount = Number(subscription.sessionCount || 0) + requested;
+    subscription.sessionsRemaining = Number(subscription.sessionsRemaining || 0) + requested;
+    // Free compensation sessions: the price snapshot is intentionally untouched.
+    if (['completed', 'expired'].includes(subscription.status) && subscription.sessionsRemaining > 0) {
+      if (subscription.circle && seatedInCircle) {
+        subscription.status = 'active';
+      } else {
+        subscription.status = 'awaiting_placement';
+        subscription.circle = null;
+      }
+      subscription.completedAt = undefined;
+    }
+  } else {
+    if (['cancelled', 'expired'].includes(subscription.status)) {
+      return { error: {
+        status: 409,
+        code: 'SUBSCRIPTION_TERMINAL_STATE',
+        message: 'الاشتراك ملغى أو منتهٍ بالفعل',
+      } };
+    }
+    forfeitedSessions = Number(subscription.sessionsRemaining || 0);
+    oldCircleId = subscription.circle;
+    subscription.status = 'cancelled';
+    subscription.circle = null;
+    subscription.cancelledAt = now;
+  }
+
+  return { forfeitedSessions, addedSessions, oldCircleId, liveSeatHolder };
+}
+
 router.patch('/admin/:id/lifecycle', protect, authorize('admin'), async (req, res) => {
   try {
     if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
@@ -2257,67 +2357,42 @@ router.patch('/admin/:id/lifecycle', protect, authorize('admin'), async (req, re
       });
     }
 
-    const subscription = await StudentSubscription.findById(req.params.id);
-    if (!subscription) {
-      return res.status(404).json({ error: 'الاشتراك غير موجود', code: 'SUBSCRIPTION_NOT_FOUND' });
+    const canTransact = mongoose.connection.readyState === 1 && typeof mongoose.startSession === 'function';
+    if (!canTransact && !isSeatLockTestDouble()) {
+      // Production/reconnect guard: never fall through to the unlocked legacy
+      // path or buffer a query while the database is not ready.
+      return res.status(503).json({
+        error: 'قاعدة البيانات غير جاهزة لتنفيذ عملية على الاشتراك؛ حاول مرة أخرى',
+        code: 'DATABASE_NOT_READY',
+      });
     }
 
-    const before = serializeLifecycleSnapshot(subscription);
     const now = new Date();
-    let forfeitedSessions = 0;
-    let addedSessions = 0;
 
-    let oldCircleId = null;
-    if (action === 'pause') {
-      if (subscription.status !== 'active' && subscription.status !== 'placed') {
-        return res.status(409).json({
-          error: 'لا يمكن تجميد اشتراك في حالته الحالية',
-          code: 'SUBSCRIPTION_NOT_PAUSABLE',
-        });
-      }
-      subscription.status = 'paused';
-    } else if (action === 'resume') {
-      if (subscription.status !== 'paused') {
-        return res.status(409).json({
-          error: 'لا يمكن استئناف اشتراك غير مجمّد',
-          code: 'SUBSCRIPTION_NOT_PAUSED',
-        });
-      }
-      subscription.status = subscription.circle ? 'active' : 'awaiting_placement';
-    } else if (action === 'extend_sessions') {
-      const requested = Number(req.body?.sessions);
-      if (!Number.isInteger(requested) || requested < 1 || requested > 24) {
-        return res.status(400).json({
-          error: 'عدد الحصص التعويضية يجب أن يكون رقماً بين 1 و24',
-          code: 'INVALID_EXTENSION_AMOUNT',
-        });
-      }
-      addedSessions = requested;
-      subscription.sessionCount = Number(subscription.sessionCount || 0) + requested;
-      subscription.sessionsRemaining = Number(subscription.sessionsRemaining || 0) + requested;
-      // Free compensation sessions: the price snapshot is intentionally untouched.
-      if (['completed', 'expired'].includes(subscription.status) && subscription.sessionsRemaining > 0) {
-        subscription.status = subscription.circle ? 'active' : 'awaiting_placement';
-        subscription.completedAt = undefined;
-      }
-    } else {
-      if (['cancelled', 'expired'].includes(subscription.status)) {
-        return res.status(409).json({
-          error: 'الاشتراك ملغى أو منتهٍ بالفعل',
-          code: 'SUBSCRIPTION_TERMINAL_STATE',
-        });
-      }
-      forfeitedSessions = Number(subscription.sessionsRemaining || 0);
-      oldCircleId = subscription.circle;
-      subscription.status = 'cancelled';
-      subscription.circle = null;
-      subscription.cancelledAt = now;
-    }
-
-    const after = serializeLifecycleSnapshot(subscription);
-
-    const runUpdate = async (session) => {
+    const runLifecycle = async (subscription, session, validateSeat) => {
       const opts = session ? { session } : undefined;
+      const before = serializeLifecycleSnapshot(subscription);
+
+      // US-026: take the shared circle revision lock inside the transaction
+      // BEFORE deciding whether this transition may activate, retain or release
+      // the circle seat. When connected, membership is read after the lock so a
+      // concurrent refund of a source/co-tenant serializes on the circle
+      // document (WriteConflict -> withTransaction retries with a fresh
+      // snapshot and re-reads the subscription too).
+      await lockCircleRevisions([subscription.circle], session);
+      const seatedInCircle = validateSeat && subscription.circle
+        ? await isStudentSeatedInCircle(subscription.circle, subscription.student, session)
+        : true;
+      const applied = applyLifecycleTransition(subscription, {
+        action,
+        requestedSessions: req.body?.sessions,
+        now,
+        seatedInCircle,
+      });
+      if (applied.error) {
+        throw lifecycleTransitionError(applied.error.status, applied.error.code, applied.error.message);
+      }
+      const after = serializeLifecycleSnapshot(subscription);
 
       // Fail-closed FIRST: write the audit record before mutating subscription/circle state.
       let auditEntry;
@@ -2331,8 +2406,8 @@ router.patch('/admin/:id/lifecycle', protect, authorize('admin'), async (req, re
           metadata: {
             action,
             studentId: String(subscription.student || ''),
-            forfeitedSessions,
-            addedSessions,
+            forfeitedSessions: applied.forfeitedSessions,
+            addedSessions: applied.addedSessions,
             billed: action === 'extend_sessions' ? false : undefined,
           },
           before,
@@ -2363,42 +2438,88 @@ router.patch('/admin/:id/lifecycle', protect, authorize('admin'), async (req, re
 
       await StudentSubscription.updateOne({ _id: subscription._id }, update, opts);
 
-      if (action === 'cancel' && oldCircleId) {
+      if (action === 'cancel' && applied.oldCircleId) {
         const studentId = subscription.student;
-        await Promise.all([
-          GroupCircle.updateOne({ _id: oldCircleId }, { $pull: { students: studentId } }, opts),
-          User.updateOne({ _id: studentId, circle: oldCircleId }, { $unset: { circle: 1 } }, opts),
-          Session.updateMany(
-            { circle: oldCircleId, status: { $in: ['pending', 'accepted'] }, scheduledAt: { $gt: now } },
-            { $pull: { attendance: { student: studentId } } },
-            opts
-          ),
-        ]);
+        if (session) {
+          // US-026: do not evict a seat still held by another live subscription
+          // for the same student+circle (e.g. an active renewal that settlement
+          // just activated). Only a live cancelled holder that is the last live
+          // holder releases the roster/User.circle/attendance projections, and
+          // then detaches its paid queued renewals exactly like a refund.
+          await releaseCircleSeatForSubscription({
+            circleId: applied.oldCircleId,
+            studentId,
+            subscriptionId: subscription._id,
+            wasLiveSeatHolder: applied.liveSeatHolder,
+            session,
+          });
+        } else {
+          // Non-transactional mock/unit path: previous unconditional detach.
+          await Promise.all([
+            GroupCircle.updateOne({ _id: applied.oldCircleId }, { $pull: { students: studentId } }, opts),
+            User.updateOne({ _id: studentId, circle: applied.oldCircleId }, { $unset: { circle: 1 } }, opts),
+            Session.updateMany(
+              { circle: applied.oldCircleId, status: { $in: ['pending', 'accepted'] }, scheduledAt: { $gt: now } },
+              { $pull: { attendance: { student: studentId } } },
+              opts
+            ),
+          ]);
+        }
       }
+      return {
+        success: true,
+        action,
+        subscriptionId: String(subscription._id),
+        before,
+        after,
+        forfeitedSessions: applied.forfeitedSessions,
+        addedSessions: applied.addedSessions,
+        billed: action === 'extend_sessions' ? false : null,
+      };
     };
 
-    const canTransact = mongoose.connection.readyState === 1 && typeof mongoose.startSession === 'function';
     if (canTransact) {
       const session = await mongoose.startSession();
+      let body = null;
       try {
-        await session.withTransaction(() => runUpdate(session));
+        await session.withTransaction(async () => {
+          const subscription = await StudentSubscription.findById(req.params.id).session(session);
+          if (!subscription) {
+            throw lifecycleTransitionError(404, 'SUBSCRIPTION_NOT_FOUND', 'الاشتراك غير موجود');
+          }
+          body = await runLifecycle(subscription, session, true);
+        });
+      } catch (error) {
+        if (error?.lifecycleReject) {
+          return res.status(error.lifecycleReject.status).json({
+            error: error.lifecycleReject.message,
+            code: error.lifecycleReject.code,
+          });
+        }
+        throw error;
       } finally {
         await session.endSession();
       }
-    } else {
-      await runUpdate(null);
+      return res.json(body);
     }
 
-    return res.json({
-      success: true,
-      action,
-      subscriptionId: String(subscription._id),
-      before,
-      after,
-      forfeitedSessions,
-      addedSessions,
-      billed: action === 'extend_sessions' ? false : null,
-    });
+    const subscription = await StudentSubscription.findById(req.params.id);
+    if (!subscription) {
+      return res.status(404).json({ error: 'الاشتراك غير موجود', code: 'SUBSCRIPTION_NOT_FOUND' });
+    }
+    try {
+      // No connection/session (mock mode, model-stubbed unit tests): legacy
+      // decision path; locking and membership verification need a real session.
+      return res.json(await runLifecycle(subscription, null, false));
+    } catch (error) {
+      if (error?.lifecycleReject) {
+        return res.status(error.lifecycleReject.status).json({
+          error: error.lifecycleReject.message,
+          code: error.lifecycleReject.code,
+        });
+      }
+      throw error;
+    }
   } catch (error) {
     const status = error?.code === 'AUDIT_LOG_REQUIRED' ? 500 : (error?.status || 400);
     return res.status(status).json({
@@ -2524,4 +2645,3 @@ router.get('/:id', protect, authorize('student', 'guardian', 'admin'), async (re
 });
 
 module.exports = router;
-

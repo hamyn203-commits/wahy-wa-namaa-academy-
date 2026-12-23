@@ -318,6 +318,9 @@ async function main() {
   }
 
   await mongoose.connect(uri);
+  // Prove the self-heal runs before Session.init(): persistent databases may
+  // still carry the legacy index with the same name but a narrower old filter.
+  await Session.ensureRegularSessionUniqueIndex?.();
   await Promise.all([
     User.init(),
     Teacher.init(),
@@ -330,6 +333,22 @@ async function main() {
     TeacherLedger.init(),
   ]);
   const setName = await assertReplicaSet();
+
+  // A one-off regular session must stay unique per student/teacher through a
+  // REAL partial index. Partial-index filters cannot express $exists:false;
+  // seriesId:null covers both null and missing values and excludes recurring
+  // series occurrences (which carry an ObjectId seriesId).
+  const sessionIndexes = await Session.collection.indexes();
+  const activeRegularIndex = sessionIndexes.find(
+    (index) => index.name === 'student_teacher_regular_active_unique'
+  );
+  assert.ok(activeRegularIndex?.unique, 'regular one-off session unique index must exist');
+  assert.equal(
+    activeRegularIndex.partialFilterExpression?.seriesId,
+    null,
+    'regular one-off session unique index must stay scoped away from recurring series'
+  );
+  console.log('✓ scenario 0 — regular one-off session unique partial index exists on ' + setName);
 
   // Fresh slice of the test database for this run.
   await Promise.all([
