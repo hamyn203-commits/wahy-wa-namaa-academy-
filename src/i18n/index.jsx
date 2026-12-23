@@ -1,6 +1,9 @@
 import { createContext, useContext, useState, useEffect, useMemo, useCallback } from 'react';
 import ar from './ar.js';
+import { deepFallback, mergeTwoDicts } from './fallback.js';
 import { detectBrowserLocale, isValidLocale, RTL_LOCALES } from '../lib/locale';
+
+export { deepFallback, mergeTwoDicts };
 
 const I18nContext = createContext();
 
@@ -43,33 +46,6 @@ function loadLocaleDictionary(localeCode) {
   return inflightLoads.get(localeCode);
 }
 
-function isPlainObject(value) {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
-}
-
-function mergeTwoDicts(primary, secondary) {
-  if (!isPlainObject(secondary)) {
-    return primary !== undefined ? primary : secondary;
-  }
-  const result = { ...secondary };
-  if (!isPlainObject(primary)) {
-    return result;
-  }
-  for (const [key, value] of Object.entries(primary)) {
-    if (isPlainObject(value) && isPlainObject(secondary[key])) {
-      result[key] = mergeTwoDicts(value, secondary[key]);
-    } else if (value !== undefined && value !== '') {
-      result[key] = value;
-    }
-  }
-  return result;
-}
-
-export function deepFallback(activeDict, fallbackEn = loadedDictionaries.en || ar, fallbackAr = ar) {
-  const baseWithAr = mergeTwoDicts(fallbackEn, fallbackAr);
-  return mergeTwoDicts(activeDict, baseWithAr);
-}
-
 export function I18nProvider({ children }) {
   const [locale, setLocale] = useState(() => {
     const saved = typeof window !== 'undefined' ? window.localStorage?.getItem('locale') : null;
@@ -86,22 +62,28 @@ export function I18nProvider({ children }) {
   }, [locale]);
 
   useEffect(() => {
-    const cached = loadedDictionaries[locale];
-    if (cached) {
-      setDictionaries((prev) => (prev[locale] === cached ? prev : { ...prev, [locale]: cached }));
-      return undefined;
-    }
-
     let cancelled = false;
-    loadLocaleDictionary(locale)
-      .then((dict) => {
-        if (!cancelled && dict) {
-          setDictionaries((prev) => (prev[locale] === dict ? prev : { ...prev, [locale]: dict }));
-        }
-      })
-      .catch(() => {
-        // Keep synchronous base dictionary (`ar`) active if dynamic locale chunk fails to load.
-      });
+    const ensureLoaded = (code) => {
+      const cached = loadedDictionaries[code];
+      if (cached) {
+        setDictionaries((prev) => (prev[code] === cached ? prev : { ...prev, [code]: cached }));
+        return;
+      }
+      loadLocaleDictionary(code)
+        .then((dict) => {
+          if (!cancelled && dict) {
+            setDictionaries((prev) => (prev[code] === dict ? prev : { ...prev, [code]: dict }));
+          }
+        })
+        .catch(() => {
+          // Keep the synchronous base dictionary (`ar`) active if a dynamic locale chunk fails to load.
+        });
+    };
+
+    ensureLoaded(locale);
+    // English is the first fallback for every locale (active -> en -> ar), so it must
+    // be available even when the user never selects English directly.
+    if (locale !== 'en') ensureLoaded('en');
 
     return () => {
       cancelled = true;
@@ -113,9 +95,8 @@ export function I18nProvider({ children }) {
 
   const t = useMemo(() => {
     const fallbackEn = dictionaries.en || ar;
-    if (locale === 'ar') return mergeTwoDicts(ar, fallbackEn);
-    const active = dictionaries[locale] || (!isRTL ? fallbackEn : ar);
-    if (isRTL) return deepFallback(active, ar, fallbackEn);
+    const active = dictionaries[locale] || (locale === 'ar' || isRTL ? ar : fallbackEn);
+    // Single canonical order for RTL and LTR alike: active -> English -> Arabic.
     return deepFallback(active, fallbackEn, ar);
   }, [locale, isRTL, dictionaries]);
 

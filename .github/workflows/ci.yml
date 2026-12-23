@@ -48,6 +48,9 @@ jobs:
       - name: Teacher upload recovery tests
         run: node --test scripts/teacher-upload-queue.test.mjs
 
+      - name: i18n parity and fallback order
+        run: node scripts/i18n-parity.test.mjs
+
       - name: Classroom unit tests
         env:
           NODE_OPTIONS: --experimental-vm-modules
