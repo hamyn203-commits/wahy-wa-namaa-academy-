@@ -14,9 +14,12 @@ credentials, OTP codes, tokens, raw inbox addresses, or personal data.
   and requiredFeatures were `['email','manual-payment','livekit']`. The owner then confirmed
   manual payment; `MANUAL_PAYMENT_E2E_VERIFIED=true` was set via Vercel API (run
   `51541349537`). LiveKit Cloud acceptance passed later that day (22/22) and
-  `LIVEKIT_E2E_VERIFIED=true` was set via Vercel API (run `51557044014`, HTTP 201). After
-  this docs PR's API redeploy, all three required features are `e2eVerified: true` and the
-  public gate is expected to return HTTP 200 `ready: true` with `blockers: []`.
+  `LIVEKIT_E2E_VERIFIED=true` was set via Vercel API (run `51557044014`, HTTP 201).
+  PR #221 then merged at `2826a973` (master CI `51559659769` success); after its API
+  redeploy `/api/launch-readiness` returned HTTP 200 `ready: true` with all three required
+  features `e2eVerified: true` and `blockers: []`. `/api/readiness` returned HTTP 200
+  `ready: true`, and the manual **Launch Readiness** workflow passed on `2826a97` (run
+  `51560945694`).
 - Policy update (owner decision, 2026-12-23): WhatsApp is **optional** for public launch and
   will not be configured with a provider key. Manual payment acceptance will be performed by
   the owner directly. The public gate therefore requires email, manual-payment and livekit.

@@ -167,8 +167,11 @@ These are launch blockers, not code-health blockers.
   (`adb devices` empty) during the closure work, and prior Redmi Note 8 screen-load QA could
   not exercise taps because MIUI blocked `INJECT_EVENTS`. This is tracked separately from the
   three service evidence flags.
-- **Gate:** after the LiveKit-flag docs PR redeploys the API, `/api/launch-readiness` is
-  expected to return HTTP 200 `ready: true` with `blockers: []` and `/api/readiness` HTTP 200.
-  The manual **Launch Readiness** workflow must pass after that deploy; other unchecked
-  operational items above remain separately tracked and are not implied to be verified by
-  this update.
+- **Gate verified:** after PR #221 merged at `2826a973` (master CI `51559659769` success) and
+  its API redeploy, `/api/launch-readiness` returned HTTP 200 `ready: true` with
+  `requiredFeatures: ['email','manual-payment','livekit']`, all three `e2eVerified: true`
+  and `blockers: []`; `/api/readiness` returned HTTP 200 `ready: true`. The manual
+  **Launch Readiness** workflow passed on `2826a97` (run `51560945694`).
+- **Public launch service gate: GO (2026-12-24).** Real Android-device interactive acceptance
+  remains a separate pending task and is not claimed by this GO; other unchecked operational
+  items above remain separately tracked and are not implied to be verified by this update.
