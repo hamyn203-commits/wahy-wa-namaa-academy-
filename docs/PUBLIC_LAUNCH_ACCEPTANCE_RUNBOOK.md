@@ -24,6 +24,10 @@ and `blockers: []`. Required features:
 Production readiness is healthy: `/api/readiness` 200 with `ready: true`,
 `databaseConnected: true`, and `missingConfiguration: []`. Do not confuse the two gates.
 
+Verified after PR #221 (merge `2826a973`, master CI `51559659769` success): launch gate 200
+`ready: true`, `blockers: []`; readiness 200 `ready: true`. Manual **Launch Readiness**
+workflow passed on `2826a97` (run `51560945694`).
+
 Local `.env` inspection (key names only, values never copied) shows LiveKit keys are empty
 placeholders, and no Resend/SMTP/WhatsApp/Twilio credentials exist locally. On 2026-12-24
 Vercel access was restored via a new 90-day token created through the owner-verified

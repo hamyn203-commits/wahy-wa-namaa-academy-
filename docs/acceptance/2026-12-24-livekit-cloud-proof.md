@@ -66,7 +66,9 @@ run `51557044014` returned create HTTP 201 and verified final value `true`; the 
 workflow branch was removed. The docs commit that records this proof triggers the API
 redeploy needed to expose the flag in `/api/launch-readiness`.
 
-Post-deploy verification: `/api/readiness` remains HTTP 200 `ready: true`, and
-`/api/launch-readiness` is expected to return HTTP 200 `ready: true` with
-`requiredFeatures: ['email','manual-payment','livekit']` and `blockers: []` because email and
-manual-payment flags were already live and verified.
+Post-deploy verification (after PR #221 merged at `2826a973`, master CI run `51559659769`
+success): `/api/readiness` returned HTTP 200 `ready: true`; `/api/launch-readiness`
+returned HTTP 200 `ready: true` with
+`requiredFeatures: ['email','manual-payment','livekit']` and `blockers: []`. All three
+required features reported `e2eVerified: true`. The manual GitHub **Launch Readiness**
+workflow also passed on `2826a97` (run `51560945694`).
