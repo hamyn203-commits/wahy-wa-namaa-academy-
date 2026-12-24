@@ -175,23 +175,34 @@ and were not the basis for the flag on their own.
 
 ## 5. Real Android device and teacher app
 
-Current status: no device connected (`adb devices` empty). Round 4 preview OTA (group
-`c3e93a97-eecf-42fa-8e9b-053a91f4119f`) loaded major teacher screens over deep links on a
-Redmi Note 8, but MIUI blocked `adb shell input tap` (`INJECT_EVENTS`) and a real LiveKit call
-was not verified.
+Current status: **PASSED on a physical Redmi Note 8 / Android 11 on 2026-12-24** using the
+owner-provided DroidPod MCP server and real Accessibility/coordinate taps. Full write-up:
+`docs/acceptance/2026-12-24-android-device-acceptance.md`; sanitized summary:
+`docs/acceptance/evidence/android-device-2026-12-24-summary.json`.
 
-To finish interactive acceptance the owner should connect and unlock the phone and either
-enable **USB debugging (Security settings)** so tap input is allowed or authorize a supported
-UI automation driver. Re-run Home, Sessions/Messages, join window, retry states, wallet,
-mushaf, circle-queue, and a real LiveKit call; record device model/Android version, flows,
-screenshots (no personal data), and crashes. No flags should be set from screen-load-only QA.
+Exercised: Home; Sessions (completed/requests/upcoming refresh); join-window entry; Messages
+and circle chat; Students and profile; Assignments; Wallet (EGP below minimum disabled,
+USD switch); Mushaf correction and 30-juz Khatma map; circle live recitation queue linked
+to a session; leave confirmation. **Real LiveKit call:** the phone teacher published its
+real camera/microphone to production LiveKit Cloud; a PC Chromium student joined the same
+room and received thousands of video frames plus audio from the phone, while the phone
+rendered the student's video tile and current-reciter state after the teacher granted the
+turn. A stale-state retry banner appeared once during a concurrent toggle and cleared after
+retry; the adaptive weak-network hint appeared while media continued; no crash.
+
+The temporary session was cancelled via the admin endpoint after evidence capture so no test
+session remains or consumes student credit. PC student media was synthetic; direct WebView
+WebRTC stats were not available via DroidPod (device proof is rendered media tiles/camera
+preview plus PC receiver stats). Remaining More-menu entries were visible but not opened in
+this pass. No flags are set from screen-load-only QA.
 
 ## 6. Close and verify
 
 Current closure (2026-12-24): email, manual payment and LiveKit have recorded evidence and
-their flags are live in Vercel Production; WhatsApp is optional and not a gate. Final
-production verification after the LiveKit flag redeploy and the manual GitHub **Launch
-Readiness** workflow remain the closing checks:
+their flags are live in Vercel Production; the physical Android interactive pass is complete;
+WhatsApp is optional and not a gate. Production verification after the LiveKit flag redeploy
+returned both gates HTTP 200, and the manual **Launch Readiness** workflow passed on final
+master `b36a534` (run `51573654250`). The closing checks below are recorded as completed:
 
 1. Set the flags in Vercel (API project) and redeploy production.
 2. `GET https://api.wahywanamaa.com/api/launch-readiness` must return 200 `ready: true` with

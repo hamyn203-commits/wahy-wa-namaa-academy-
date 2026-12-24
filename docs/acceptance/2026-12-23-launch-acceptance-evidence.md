@@ -145,21 +145,54 @@ credentials, OTP codes, tokens, raw inbox addresses, or personal data.
 - No real message was sent. `WHATSAPP_E2E_VERIFIED` remains false. A free-form text send may
   also require an approved Meta template outside the 24-hour customer-service window.
 
-## Device — unavailable
+## Android real device — interactive acceptance PASSED (2026-12-24)
 
-- `adb devices` returned no connected devices during this closure work. Prior round-4
-  preview OTA QA verified screen loading over deep links on a Redmi Note 8, but interactive
-  taps were blocked by MIUI (`INJECT_EVENTS`) and a real LiveKit call was not verified.
-- Device-specific interactive acceptance remains pending.
+- A physical **Redmi Note 8 / Android 11 (SDK 30)** was connected through the owner-provided
+  **DroidPod 0.14.0 MCP** server (OAuth device flow + owner phone pairing code; token kept
+  only in OS temp storage and deleted afterward). The production teacher app
+  `com.wahywanamaa.teacher` was driven with real Accessibility/coordinate taps and
+  screenshots, not screen-load-only QA.
+- Flows passed: Home; Sessions (completed 2, requests 0, upcoming refreshed to 1 after
+  admin-created test session); join-window entry; Messages and circle conversation;
+  Students + student profile; Assignments; Wallet (EGP 75 below 100 EGP minimum, withdraw
+  disabled; USD switch worked with $10 minimum); Mushaf correction + Khatamah map (30 juz);
+  circle live recitation queue linked to the session; leave confirmation dialog.
+- **Real LiveKit call:** the teacher app on the phone published real camera/microphone to
+  production LiveKit Cloud while a PC Chromium student joined the same room. The student PC
+  received 3696 inbound decoded video frames plus an audio stream from the phone camera/mic
+  and sent 5634 outbound video frames plus audio over ~190 s; the phone displayed the
+  remote student video tile and teacher camera preview. After the teacher tapped
+  "بدء الدور تسميع حسام", the phone showed the student as "القارئ الآن" with a 04:00 timer.
+  No app crash occurred.
+- Observations: a concurrent room-state update during a media toggle surfaced the app's
+  retry banner ("تغيّرت حالة الغرفة قبل تنفيذ الإجراء…"); re-reading and retrying the
+  toggles succeeded and the banner cleared. The adaptive weak-network hint appeared while
+  media continued. No blocking defect.
+- Cleanup: temporary session `6b2d09a9b9e251175e588353` was cancelled through the admin
+  session-control endpoint (HTTP 200, status cancelled); student credit was not consumed.
+- Detailed write-up: `docs/acceptance/2026-12-24-android-device-acceptance.md`; sanitized
+  summary: `docs/acceptance/evidence/android-device-2026-12-24-summary.json`. Raw screenshots
+  remain untracked in `reports/acceptance/device/` because they include live camera preview.
+- Scope limits: PC student used Chromium synthetic camera/microphone; direct WebRTC stats
+  inside the Android WebView were unavailable via DroidPod (device proof is rendered media
+  tiles/camera preview plus PC receiver stats). Remaining More-menu entries were visible but
+  not opened in this pass; no claim is made for those unexercised entries, long-session
+  stability or carrier-network quality.
 
 ## Blocking owner actions
 
-1. Reconnect/unlock the Android device with UI automation input allowed for interactive QA.
+None remaining for the public-launch acceptance objective. WhatsApp is optional by owner
+decision; email, manual payment and LiveKit have recorded real evidence and live flags; the
+physical Android interactive pass is complete as recorded above.
 
-WhatsApp is not a blocking action: the owner has declined to add a WhatsApp provider key.
-Email, manual payment and LiveKit are no longer blocking actions: real delivery,
-owner-confirmed acceptance and production Cloud acceptance evidence exist and all three
-flags are live in Vercel Production.
+## CI flake hardening — 2026-12-24
+
+- CI run `51569810067` (PR #223) failed once in the Playwright job's "Renewal approval/refund
+  seat race proof" with `E11000 duplicate key ... groupcircles index: code_1` for random
+  code `CIR-M-8078` while creating test circles. Rerunning the failed job passed all four
+  jobs. The race test's `createCircle` factory now assigns deterministic unique
+  `CIR-M-####` codes (sequence-based within its disposable database), eliminating that
+  collision flake; this is included in the follow-up test PR.
 
 ## Readiness DB reconnect hardening — 2026-12-24
 
