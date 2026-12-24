@@ -1,0 +1,132 @@
+{
+  "schema": "android-device-acceptance/v1",
+  "capturedAt": "2026-12-24T14:30:00+02:00",
+  "device": {
+    "model": "Redmi Note 8",
+    "android": "11",
+    "sdk": 30,
+    "screen": "1080x2340",
+    "accessibilityEnabled": true,
+    "droidpodVersion": "0.14.0",
+    "transport": "DroidPod MCP over Tailscale funnel, OAuth 2.0 device flow (token held only in OS temp dir)"
+  },
+  "app": {
+    "teacherPackage": "com.wahywanamaa.teacher",
+    "teacherAppName": "معلم وحي ونماء",
+    "loggedInAs": "owner-provided production teacher test account",
+    "testedVia": ["DroidPod MCP accessibility actions", "DroidPod MCP coordinate gestures", "DroidPod screenshots", "real phone camera/microphone"]
+  },
+  "flows": [
+    {
+      "name": "Home / dashboard",
+      "status": "passed",
+      "observations": [
+        "Teacher app opened and loaded the home screen with the teacher greeting, upcoming-session card, follow-up radar, completed-sessions stat (2), rating (5.0), available balance (75 EGP), and quick tools.",
+        "No crash or blank screen; initial launch tree was briefly empty during splash then loaded within ~2 seconds."
+      ]
+    },
+    {
+      "name": "Sessions and join window",
+      "status": "passed",
+      "observations": [
+        "Sessions tab loaded completed count 2, requests 0, and empty requests state.",
+        "After admin created an owner-authorized temporary group_circle session for 2026-12-24 14:07 Africa/Cairo, refreshing the tab showed upcoming count 1.",
+        "Upcoming card showed the circle name, session time, duration 60 minutes, student attendance options, and enabled 'دخول القاعة' button inside the join window.",
+        "Tapping 'دخول القاعة' opened the in-app LiveRoom WebView and the session countdown."
+      ]
+    },
+    {
+      "name": "LiveKit real-device call",
+      "status": "passed",
+      "observations": [
+        "Teacher app on the phone opened the production LiveRoom for the temporary session via DroidPod taps.",
+        "Real phone camera and microphone toggles were enabled on the phone; the teacher video tile showed a live camera preview and the student tile later showed the remote participant's video.",
+        "A PC Chromium student joined the same production room using the real production login and token endpoints (POST /api/live/token 200) and connected to wss://wahy-wa-namaa-academy-kw2tijek.livekit.cloud/rtc/v1.",
+        "PC receiver WebRTC stats observed 3696 decoded inbound video frames and an inbound audio stream from the phone camera/mic, and 5634 encoded outbound video frames plus an outbound audio stream from the PC student over about 190 seconds.",
+        "The teacher phone displayed the student as reciting after the teacher tapped 'بدء الدور تسميع حسام'; the student tile was labelled 'القارئ الآن' with a 04:00 timer, while the teacher camera and microphone remained enabled.",
+        "A room-state-change warning banner appeared when a toggle coincided with a concurrent state update; after re-reading the screen and enabling camera/mic again, media and turn flow succeeded and the banner cleared. No app crash occurred.",
+        "The phone briefly surfaced the app's adaptive 'الشبكة ضعيفة — فعّل وضع الصوت الصافي' hint on the mobile network; call media continued in both directions."
+      ],
+      "studentPcEvidence": {
+        "status": "two-way-media-observed",
+        "inboundVideoFrames": 3696,
+        "outboundVideoFrames": 5634,
+        "inboundAudioStreams": 1,
+        "outboundAudioStreams": 1,
+        "cameraPressed": true,
+        "microphonePressed": true,
+        "secondsHeld": 190,
+        "cloudWebSocketOrigin": "wss://wahy-wa-namaa-academy-kw2tijek.livekit.cloud",
+        "cloudWebSocketPath": "/rtc/v1",
+        "mediaDifference": "PC student used Chromium synthetic camera/microphone; the phone teacher used real device camera and microphone"
+      }
+    },
+    {
+      "name": "Messages / circle chat",
+      "status": "passed",
+      "observations": [
+        "Messages tab loaded the teacher chat centre with search, filters, and three conversation rows.",
+        "Opened the circle conversation; it loaded the message history, private-teacher recitation marker, quick-reply templates, attachment/verse controls and composer."
+      ]
+    },
+    {
+      "name": "Students and student profile",
+      "status": "passed",
+      "observations": [
+        "Students tab loaded circles count 1 and students count 1 after refresh; the student row showed one completed session and schedule/message actions.",
+        "Opened the student profile: progress stats, Quran plan steps, weakness radar percentages, and weekly-report share action rendered; no crash."
+      ]
+    },
+    {
+      "name": "Assignments",
+      "status": "passed",
+      "observations": [
+        "Assignments tab loaded search, status filters (all, approved, late, submitting, awaiting review), new-assignment action, and the empty-state message 'لا توجد واجبات في هذا القسم'."
+      ]
+    },
+    {
+      "name": "Wallet and payout gating",
+      "status": "passed",
+      "observations": [
+        "Wallet screen opened and displayed available EGP balance 75, total earnings 75, withdrawn 0, under-review 0, monthly goal 50/5000, and the minimum-withdraw notice.",
+        "The withdraw button was disabled because the available balance is below the 100 EGP minimum.",
+        "Switching to USD re-rendered amounts in dollars and changed the minimum notice to 10 USD; the withdraw button remained disabled."
+      ]
+    },
+    {
+      "name": "Mushaf correction and Khatma map",
+      "status": "passed",
+      "observations": [
+        "Mushaf correction screen opened with student selector, existing six marks, surah/juz selectors, correction entry fields, and existing mark record.",
+        "Switched to 'خريطة الختمة (0/30)': the interactive map rendered all 30 juz buttons and progress 0%; no changes were saved."
+      ]
+    },
+    {
+      "name": "Circle live recitation queue",
+      "status": "passed",
+      "observations": [
+        "Queue screen loaded circle and session selector; selecting the temporary session linked the queue and showed the student, current turn timer 04:00, 'ابدأ التسميع' action, and quick-evaluation controls.",
+        "No data was mutated in the queue during acceptance."
+      ]
+    },
+    {
+      "name": "Leave flow and cleanup",
+      "status": "passed",
+      "observations": [
+        "Tapping 'خروج' opened the confirmation dialog 'مغادرة مؤقتة للقاعة؟' with temporary-leave, end-for-all, and stay actions; choosing temporary leave returned to the Sessions tab.",
+        "Temporary production test session was cancelled through the admin session-control endpoint after evidence capture (HTTP 200, status cancelled), so no test session remains pending/upcoming and student credit was not consumed."
+      ]
+    }
+  ],
+  "cleanup": {
+    "sessionCancelled": true,
+    "droidpodScreenLease": "not_held at release call"
+  },
+  "limits": [
+    "The device test used the owner's real production teacher account; owner provided the DroidPod phone pairing code and approved the OAuth device flow in the browser.",
+    "The PC student participant used Chromium synthetic camera/microphone. Real phone camera and microphone publishing was observed through the phone UI tiles and the PC receiver's WebRTC inbound frame/audio counters.",
+    "Direct WebRTC getStats() inside the Android WebView was not available through DroidPod; the device-side media proof is UI tiles/camera preview plus remote receiver stats.",
+    "Remaining More-menu entries (AI assistant, achievement card, weekly schedule, messages to students, stats, evaluations, notifications) were visible but not opened in this pass.",
+    "No test-session data was left active; test session was cancelled through admin API."
+  ]
+}

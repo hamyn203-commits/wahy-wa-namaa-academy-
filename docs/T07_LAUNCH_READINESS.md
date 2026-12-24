@@ -163,15 +163,25 @@ These are launch blockers, not code-health blockers.
 - **WhatsApp:** optional by owner decision (2026-12-23); not a public-launch blocker.
 - **Custom domain:** production uses `https://wahywanamaa.com` and
   `https://api.wahywanamaa.com`.
-- **Real Android device interactive acceptance:** still pending; no device was connected
-  (`adb devices` empty) during the closure work, and prior Redmi Note 8 screen-load QA could
-  not exercise taps because MIUI blocked `INJECT_EVENTS`. This is tracked separately from the
-  three service evidence flags.
-- **Gate verified:** after PR #221 merged at `2826a973` (master CI `51559659769` success) and
-  its API redeploy, `/api/launch-readiness` returned HTTP 200 `ready: true` with
-  `requiredFeatures: ['email','manual-payment','livekit']`, all three `e2eVerified: true`
-  and `blockers: []`; `/api/readiness` returned HTTP 200 `ready: true`. The manual
-  **Launch Readiness** workflow passed on `2826a97` (run `51560945694`).
-- **Public launch service gate: GO (2026-12-24).** Real Android-device interactive acceptance
-  remains a separate pending task and is not claimed by this GO; other unchecked operational
-  items above remain separately tracked and are not implied to be verified by this update.
+- **Real Android device interactive acceptance: PASSED (2026-12-24).** Physical Redmi Note 8
+  / Android 11 controlled through the owner-provided DroidPod MCP server with real taps:
+  Home, Sessions/join window, Messages/circle chat, Students/profile, Assignments, Wallet
+  gating and USD switch, Mushaf/Khatma map, circle recitation queue and leave flow.
+  **Real LiveKit call** from the phone's real camera/microphone to a PC Chromium student via
+  production LiveKit Cloud; the phone rendered the student tile and granted the recitation
+  turn ("القارئ الآن", timer), while the PC received 3696 video frames plus audio from the
+  phone and sent 5634 video frames plus audio. Evidence:
+  `docs/acceptance/2026-12-24-android-device-acceptance.md`; temporary test session cancelled
+  through admin after capture. Limits: PC side synthetic media; remaining More-menu entries
+  not opened; no direct WebView WebRTC stats.
+- **Gate verified and stabilized:** after PR #221 merged at `2826a973` (master CI
+  `51559659769` success) and its API redeploy, `/api/launch-readiness` returned HTTP 200
+  `ready: true` with `requiredFeatures: ['email','manual-payment','livekit']`, all three
+  `e2eVerified: true` and `blockers: []`; `/api/readiness` returned HTTP 200 `ready: true`.
+  After the PR #223 DB reconnect fix (`b36a534`, CI `51571698981`), 20/20 post-deploy gate
+  probes and the first request after a 75-second idle period returned 200 (readiness 200);
+  the final manual **Launch Readiness** workflow passed on `b36a534` (run `51573654250`).
+- **Public launch acceptance: GO (2026-12-24).** The three service evidence flags are live
+  and verified in production, and the physical Android interactive acceptance passed with
+  its evidence recorded. Other operational checklist items above remain separately tracked
+  and are not implied to be verified by this update.
