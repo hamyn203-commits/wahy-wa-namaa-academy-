@@ -1,6 +1,7 @@
 import { useI18n } from '../../i18n';
 import './approved-homepage.css';
 import './homepage-enhancements.css';
+import './v3-architectural.css';
 import GlobalHeader from '../../components/GlobalHeader';
 import GlobalFooter from '../../components/GlobalFooter';
 import SEOHead from '../../components/SEOHead';
@@ -9,6 +10,8 @@ import { LOCALE_BRAND } from '../../seo/brand';
 import HomepageMotionController from './HomepageMotionController';
 
 import HeroSection from './sections/HeroSection';
+import GlobalImpactSection from './sections/GlobalImpactSection';
+import DivisionPortalsSection from './sections/DivisionPortalsSection';
 import ProgramsSection from './sections/ProgramsSection';
 import WhyWahyNamaaSection from './sections/WhyWahyNamaaSection';
 import ImmersiveLearningSection from './sections/ImmersiveLearningSection';
@@ -54,6 +57,8 @@ export default function NewLandingPage() {
       <HomepageMotionController />
       <main className="wn-approved-home" id="main-content" tabIndex={-1}>
         <HeroSection />
+        <GlobalImpactSection />
+        <DivisionPortalsSection />
         <ProgramsSection />
         <WhyWahyNamaaSection />
         <AlAzharHeritageSection />

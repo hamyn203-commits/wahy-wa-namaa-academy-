@@ -1,6 +1,8 @@
+import { useMemo } from 'react';
 import { useI18n } from '../../../i18n';
 import { useMarket } from '../../../context/MarketProvider';
 import { formatRegionalMoney } from '../../../lib/regionalPricing';
+import { formatImpactCount, getCommunityImpactMetrics } from '../../../lib/communityCounters';
 import {
   BookOpen,
   GraduationCap,
@@ -27,11 +29,18 @@ export default function HeroSection() {
   const ArrowIcon = isRTL ? ArrowLeft : ArrowRight;
   const copy = pickLocale(HERO_COPY, locale, isRTL);
   const startingPrice = formatRegionalMoney(
-    regionalPricing?.minPriceMinor ?? 1000,
+    regionalPricing?.minPriceMinor ?? 1900,
     regionalPricing?.currency || 'EGP',
     locale
   );
   const ctaPrimaryLabel = locale === 'ar' ? 'ابدأ رحلتك الآن' : copy.ctaStart;
+  const impact = useMemo(() => getCommunityImpactMetrics(), []);
+  const teachersCountStr = formatImpactCount(impact.teachers);
+  const subscribersCountStr = formatImpactCount(impact.subscribers);
+  const ribbonText = isRTL
+    ? `انضم إلى ${subscribersCountStr} مشتركاً حول العالم يتعلمون مع ${teachersCountStr} معلماً ومعلمة مجازين • حصة التقييم الأولى مجانية`
+    : `Join ${subscribersCountStr} active learners worldwide with ${teachersCountStr} certified Quran teachers • Free assessment session`;
+  const ribbonCta = isRTL ? 'احجز مجاناً' : 'Book free trial';
 
   const trustItems = copy.trust.map((item, idx) => ({
     icon: TRUST_ICONS[idx] || GraduationCap,
@@ -59,7 +68,23 @@ export default function HeroSection() {
   ];
 
   return (
-    <section aria-labelledby="wn-heading-hero" className="wn-approved-hero">
+    <>
+      <div className="wn-v3-ribbon" role="region" aria-label={isRTL ? 'إحصاءات الأكاديمية العالمية' : 'Global academy highlights'}>
+        <div className="page-container wn-v3-ribbon__inner">
+          <Sparkles size={14} className="wn-v3-ribbon__icon" aria-hidden="true" />
+          <span>{ribbonText}</span>
+          <LocalizedLink
+            to="/free-trial"
+            locale={locale}
+            onMouseEnter={() => prefetchRoute('/free-trial')}
+            className="wn-v3-ribbon__cta"
+          >
+            <span>{ribbonCta}</span>
+            <ArrowIcon size={12} aria-hidden="true" />
+          </LocalizedLink>
+        </div>
+      </div>
+      <section aria-labelledby="wn-heading-hero" className="wn-approved-hero">
       <div className="wn-approved-hero__pattern" aria-hidden="true" />
 
       <div className="page-container wn-approved-hero__layout">
@@ -130,7 +155,7 @@ export default function HeroSection() {
           </div>
         </div>
 
-        <div className="wn-approved-hero__visual">
+        <div className="wn-approved-hero__visual wn-v3-hero-arch">
           <picture>
             <source
               type="image/webp"
@@ -157,7 +182,9 @@ export default function HeroSection() {
           </aside>
 
           <div className="wn-hero-lens-bar">
-            <span className="wn-hero-lens-bar__dot" aria-hidden="true" />
+            <span className="wn-v3-hero-wave" aria-hidden="true">
+              <i /><i /><i /><i /><i /><i /><i />
+            </span>
             <div>
               <strong>{copy.lensReciteBadge}</strong>
               <span>{copy.lensReciteDetail}</span>
@@ -178,5 +205,6 @@ export default function HeroSection() {
         </div>
       </div>
     </section>
+    </>
   );
 }

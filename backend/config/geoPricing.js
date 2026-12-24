@@ -65,43 +65,43 @@ const REGIONAL_TIERS = Object.freeze({
     currency: 'USD',
     label: Object.freeze({ ar: 'دول الخليج العربي', en: 'Gulf Region (GCC)' }),
     pricesMinor: Object.freeze({
-      focused: 250,            // Starts at $2.50 (≈ 9.4 SAR)
-      mini: 350,               // Starts at $3.50 (≈ 13.1 SAR)
-      private: 375,            // Starts at $3.75 (≈ 14 SAR)
-      private_intensive: 700,  // Starts at $7.00 (≈ 26 SAR)
-      community: 150,
-      group: 250,
+      focused: 400,            // Starts at $4.00 (≈ 15 SAR on 24-pack)
+      mini: 600,               // Starts at $6.00 (≈ 22.5 SAR on 24-pack)
+      private: 750,            // Starts at $7.50 (≈ 28 SAR on 24-pack)
+      private_intensive: 1300, // Starts at $13.00 (≈ 49 SAR on 24-pack)
+      community: 250,
+      group: 350,
     }),
     basePricesMinor: Object.freeze({
-      focused: 325,
-      mini: 450,
-      private: 550,
-      private_intensive: 1000,
-      community: 150,
-      group: 250,
+      focused: 500,
+      mini: 750,
+      private: 950,
+      private_intensive: 1600,
+      community: 250,
+      group: 350,
     }),
     packPricesMinor: Object.freeze({
       focused: Object.freeze({
-        8: 325,   // $26/mo (≈ 98 SAR)
-        12: 275,  // $33/mo (≈ 124 SAR — Save 15%)
-        24: 250,  // $60 (≈ 225 SAR — Save 23%)
+        8: 500,   // $40/mo (≈ 150 SAR)
+        12: 450,  // $54/mo (≈ 203 SAR — Save 10%)
+        24: 400,  // $96 (≈ 360 SAR — Save 20%)
       }),
       mini: Object.freeze({
-        8: 450,   // $36/mo (≈ 135 SAR)
-        12: 400,  // $48/mo (≈ 180 SAR — Save 11%)
-        24: 350,  // $84 (≈ 315 SAR — Save 22%)
+        8: 750,   // $60/mo (≈ 225 SAR)
+        12: 675,  // $81/mo (≈ 304 SAR — Save 10%)
+        24: 600,  // $144 (≈ 540 SAR — Save 20%)
       }),
       private: Object.freeze({
-        4: 550,   // $22
-        8: 475,   // $38/mo (≈ 143 SAR — Save 14%)
-        12: 425,  // $51/mo (≈ 191 SAR — Save 23%)
-        24: 375,  // $90 (≈ 338 SAR — Save 32%)
+        4: 950,   // $38 (≈ 143 SAR)
+        8: 875,   // $70/mo (≈ 263 SAR — Save 8%)
+        12: 800,  // $96/mo (≈ 360 SAR — Save 16%)
+        24: 750,  // $180 (≈ 675 SAR — Save 21%)
       }),
       private_intensive: Object.freeze({
-        4: 1000,  // $40
-        8: 900,   // $72/mo (≈ 270 SAR — Save 10%)
-        12: 800,  // $96/mo (≈ 360 SAR — Save 20%)
-        24: 700,  // $168 (≈ 630 SAR — Save 30%)
+        4: 1600,  // $64 (≈ 240 SAR)
+        8: 1500,  // $120/mo (≈ 450 SAR — Save 6%)
+        12: 1400, // $168/mo (≈ 630 SAR — Save 13%)
+        24: 1300, // $312 (≈ 1170 SAR — Save 19%)
       }),
     }),
   }),
@@ -110,88 +110,88 @@ const REGIONAL_TIERS = Object.freeze({
     currency: 'USD',
     label: Object.freeze({ ar: 'أوروبا وأمريكا وأستراليا', en: 'North America, Europe & Australia' }),
     pricesMinor: Object.freeze({
-      focused: 275,            // Starts at $2.75
-      mini: 425,               // Starts at $4.25
-      private: 400,            // Starts at $4.00
-      private_intensive: 800,  // Starts at $8.00
-      community: 200,
-      group: 300,
+      focused: 450,            // Starts at $4.50
+      mini: 700,               // Starts at $7.00
+      private: 850,            // Starts at $8.50
+      private_intensive: 1500, // Starts at $15.00
+      community: 300,
+      group: 400,
     }),
     basePricesMinor: Object.freeze({
-      focused: 375,
-      mini: 550,
-      private: 650,
-      private_intensive: 1200,
-      community: 200,
-      group: 300,
+      focused: 600,
+      mini: 850,
+      private: 1100,
+      private_intensive: 1900,
+      community: 300,
+      group: 400,
     }),
     packPricesMinor: Object.freeze({
       focused: Object.freeze({
-        8: 375,   // $30/mo
-        12: 325,  // $39/mo (Save 13%)
-        24: 275,  // $66 (Save 27%)
+        8: 600,   // $48/mo
+        12: 500,  // $60/mo (Save 17%)
+        24: 450,  // $108 (Save 25%)
       }),
       mini: Object.freeze({
-        8: 550,   // $44/mo
-        12: 475,  // $57/mo (Save 14%)
-        24: 425,  // $102 (Save 23%)
+        8: 850,   // $68/mo
+        12: 775,  // $93/mo (Save 9%)
+        24: 700,  // $168 (Save 18%)
       }),
       private: Object.freeze({
-        4: 650,   // $26
-        8: 525,   // $42/mo (Save 19%)
-        12: 475,  // $57/mo (Save 27%)
-        24: 400,  // $96 (Save 38%)
+        4: 1100,  // $44
+        8: 1000,  // $80/mo (Save 9%)
+        12: 900,  // $108/mo (Save 18%)
+        24: 850,  // $204 (Save 23%)
       }),
       private_intensive: Object.freeze({
-        4: 1200,  // $48
-        8: 1000,  // $80/mo (Save 17%)
-        12: 900,   // $108/mo (Save 25%)
-        24: 800,   // $192 (Save 33%)
+        4: 1900,  // $76
+        8: 1750,  // $140/mo (Save 8%)
+        12: 1650, // $198/mo (Save 13%)
+        24: 1500, // $360 (Save 21%)
       }),
     }),
   }),
   INTL: Object.freeze({
     region: 'INTL',
     currency: 'USD',
-    label: Object.freeze({ ar: 'الدولي', en: 'International' }),
+    label: Object.freeze({ ar: 'الدولي (تركيا وآسيا وباقي العالم)', en: 'International (Turkey, SEA & Rest of World)' }),
     pricesMinor: Object.freeze({
-      focused: 175,            // Starts at $1.75
-      mini: 275,               // Starts at $2.75
-      private: 300,            // Starts at $3.00
-      private_intensive: 550,  // Starts at $5.50
-      community: 100,
-      group: 150,
+      focused: 200,            // Starts at $2.00
+      mini: 325,               // Starts at $3.25
+      private: 400,            // Starts at $4.00
+      private_intensive: 750,  // Starts at $7.50
+      community: 150,
+      group: 200,
     }),
     basePricesMinor: Object.freeze({
-      focused: 225,
-      mini: 350,
-      private: 450,
-      private_intensive: 800,
-      community: 100,
-      group: 150,
+      focused: 275,
+      mini: 400,
+      private: 550,
+      private_intensive: 950,
+      community: 150,
+      group: 200,
     }),
     packPricesMinor: Object.freeze({
       focused: Object.freeze({
-        8: 225,   // $18/mo
-        12: 200,  // $24/mo (Save 11%)
-        24: 175,  // $42 (Save 22%)
+        8: 275,   // $22/mo
+        12: 225,  // $27/mo (Save 18%)
+        24: 200,  // $48 (Save 27%)
       }),
       mini: Object.freeze({
-        8: 350,   // $28/mo
-        12: 300,  // $36/mo (Save 14%)
-        24: 275,  // $66 (Save 21%)
+        8: 400,   // $32/mo
+        12: 350,  // $42/mo (Save 13%)
+        24: 325,  // $78 (Save 19%)
       }),
       private: Object.freeze({
-        4: 450,   // $18
-        8: 375,   // $30/mo (Save 17%)
-        12: 325,  // $39/mo (Save 28%)
-        24: 300,  // $72 (Save 33%)
+        4: 550,   // $22
+        8: 500,   // $40/mo (Save 9%)
+        12: 450,  // $54/mo (Save 18%)
+        24: 400,  // $96 (Save 27%)
       }),
       private_intensive: Object.freeze({
-        4: 800,   // $32
-        8: 700,   // $56/mo (Save 13%)
-        12: 625,  // $75/mo (Save 22%)
-        24: 550,  // $132 (Save 31%)
+        4: 950,   // $38
+        8: 875,   // $70/mo (Save 8%)
+        12: 800,  // $96/mo (Save 16%)
+        24: 750,  // $180 (Save 21%)
       }),
     }),
   }),

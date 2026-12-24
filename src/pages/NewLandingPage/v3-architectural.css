@@ -1,0 +1,472 @@
+/* ==========================================================================
+   Wahy Wa Namaa — V3 Architectural Homepage Redesign Styles
+   Strictly token-driven (brand.css): zero raw hex, zero rgba(), zero px radii.
+   Logical bidirectional CSS for RTL (ar, ur, ku) and LTR (en, fr, de, tr, id, ms).
+   ========================================================================== */
+
+/* ── 1. Royal Global Promo Ribbon ───────────────────────────────────────── */
+.wn-v3-ribbon {
+  background: linear-gradient(
+    115deg,
+    var(--wn-emerald-dark) 0%,
+    var(--wn-emerald-deep) 100%
+  );
+  border-bottom: 1px solid color-mix(in srgb, var(--wn-gold) 42%, transparent);
+  color: var(--wn-text-inverse);
+  padding-block: 0.65rem;
+}
+
+.wn-v3-ribbon__inner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem 0.85rem;
+  text-align: center;
+  font-size: var(--wn-text-xs);
+  font-weight: 700;
+}
+
+.wn-v3-ribbon__icon {
+  color: var(--wn-gold);
+  flex-shrink: 0;
+}
+
+.wn-v3-ribbon__count {
+  color: var(--wn-gold);
+  font-weight: 800;
+}
+
+.wn-v3-ribbon__cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding-block: 0.25rem;
+  padding-inline: 0.75rem;
+  border-radius: var(--wn-radius-pill);
+  border: 1px solid color-mix(in srgb, var(--wn-gold) 60%, transparent);
+  background: color-mix(in srgb, var(--wn-gold) 16%, transparent);
+  color: var(--wn-gold);
+  font-size: var(--wn-text-2xs);
+  font-weight: 800;
+  text-decoration: none;
+  transition: background-color var(--wn-dur-fast) var(--wn-ease), transform var(--wn-dur-fast) var(--wn-ease);
+}
+
+.wn-v3-ribbon__cta:hover {
+  background: var(--wn-gold);
+  color: var(--wn-emerald-deep);
+  transform: translateY(-1px);
+}
+
+/* ── 2. Hero V3 Architectural Mihrab Arch & Waveform Polish ─────────────── */
+.wn-approved-hero__visual.wn-v3-hero-arch {
+  border-radius: var(--wn-radius-arch);
+  border: 2px solid color-mix(in srgb, var(--wn-gold) 72%, var(--wn-border-strong));
+  box-shadow: var(--wn-shadow-lg), var(--wn-shadow-gold);
+}
+
+.wn-v3-hero-wave {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+  height: 1.45rem;
+  flex-shrink: 0;
+}
+
+.wn-v3-hero-wave > i {
+  display: block;
+  width: 0.18rem;
+  border-radius: var(--wn-radius-pill);
+  background: var(--wn-emerald);
+}
+
+.wn-v3-hero-wave > i:nth-child(odd) {
+  height: 0.65rem;
+  background: var(--wn-teal);
+}
+
+.wn-v3-hero-wave > i:nth-child(3n) {
+  height: 1.25rem;
+  background: var(--wn-gold);
+}
+
+.wn-v3-hero-wave > i:nth-child(2n) {
+  height: 1.05rem;
+}
+
+/* ── 3. Royal Global Impact & Live Growing Counters Band ────────────────── */
+.wn-v3-global-impact {
+  position: relative;
+  overflow: clip;
+  padding-block: var(--wn-section-y);
+  background: linear-gradient(
+    130deg,
+    var(--wn-emerald-dark) 0%,
+    var(--wn-emerald-deep) 65%,
+    var(--wn-surface-dark) 100%
+  );
+  border-block: 1px solid color-mix(in srgb, var(--wn-gold) 45%, transparent);
+  color: var(--wn-text-inverse);
+}
+
+.wn-v3-global-impact__pattern {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(
+      circle at 18% 20%,
+      color-mix(in srgb, var(--wn-gold) 14%, transparent),
+      transparent 44%
+    ),
+    radial-gradient(
+      circle at 82% 78%,
+      color-mix(in srgb, var(--wn-teal) 14%, transparent),
+      transparent 46%
+    );
+}
+
+.wn-v3-global-impact__head {
+  max-width: 50rem;
+  margin-inline: auto;
+  text-align: center;
+  display: grid;
+  justify-items: center;
+  gap: var(--wn-space-3);
+  margin-block-end: var(--wn-space-7);
+}
+
+.wn-v3-global-impact__eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding-block: 0.4rem;
+  padding-inline: 1rem;
+  border-radius: var(--wn-radius-pill);
+  border: 1px solid color-mix(in srgb, var(--wn-gold) 55%, transparent);
+  background: color-mix(in srgb, var(--wn-emerald-deep) 80%, transparent);
+  color: var(--wn-gold);
+  font-size: var(--wn-text-xs);
+  font-weight: 700;
+}
+
+.wn-v3-global-impact__head h2 {
+  font-family: var(--wn-font-display);
+  font-size: var(--wn-text-3xl);
+  line-height: 1.24;
+  color: var(--wn-text-inverse);
+  margin: 0;
+}
+
+.wn-v3-global-impact__head p {
+  font-size: var(--wn-text-md);
+  line-height: 1.75;
+  color: var(--wn-mint);
+  margin: 0;
+}
+
+.wn-v3-global-impact__grid {
+  display: grid;
+  grid-template-columns: repeat(1, minmax(0, 1fr));
+  gap: var(--wn-space-4);
+}
+
+@media (min-width: 640px) {
+  .wn-v3-global-impact__grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 1024px) {
+  .wn-v3-global-impact__grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+.wn-v3-impact-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--wn-space-2);
+  padding: var(--wn-space-5);
+  border-radius: var(--wn-radius-lg);
+  border: 1px solid color-mix(in srgb, var(--wn-teal) 28%, transparent);
+  background: color-mix(in srgb, var(--wn-emerald-deep) 74%, var(--wn-emerald-dark));
+  transition: transform var(--wn-dur-fast) var(--wn-ease), border-color var(--wn-dur-fast) var(--wn-ease);
+}
+
+.wn-v3-impact-card:hover {
+  transform: translateY(-2px);
+  border-color: color-mix(in srgb, var(--wn-gold) 70%, transparent);
+}
+
+.wn-v3-impact-card--featured {
+  border-color: color-mix(in srgb, var(--wn-gold) 78%, transparent);
+  background: color-mix(in srgb, var(--wn-emerald) 30%, var(--wn-emerald-deep));
+  box-shadow: var(--wn-shadow-gold);
+}
+
+.wn-v3-impact-card__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--wn-space-2);
+  margin-block-end: var(--wn-space-1);
+}
+
+.wn-v3-impact-card__icon {
+  width: 2.5rem;
+  height: 2.5rem;
+  border-radius: var(--wn-radius-pill);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--wn-gold) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--wn-gold) 45%, transparent);
+  color: var(--wn-gold);
+}
+
+.wn-v3-impact-card__growth {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding-block: 0.25rem;
+  padding-inline: 0.65rem;
+  border-radius: var(--wn-radius-pill);
+  border: 1px solid color-mix(in srgb, var(--wn-gold) 50%, transparent);
+  background: color-mix(in srgb, var(--wn-emerald-deep) 85%, transparent);
+  color: var(--wn-gold);
+  font-size: var(--wn-text-2xs);
+  font-weight: 700;
+}
+
+.wn-v3-impact-card__num {
+  font-family: var(--wn-font-ui);
+  font-size: clamp(2.15rem, 3.4vw, 2.75rem);
+  font-weight: 800;
+  line-height: 1.1;
+  color: var(--wn-text-inverse);
+  text-align: start;
+}
+
+.wn-v3-impact-card--featured .wn-v3-impact-card__num {
+  color: var(--wn-gold);
+}
+
+.wn-v3-impact-card__title {
+  font-size: var(--wn-text-md);
+  font-weight: 700;
+  color: var(--wn-text-inverse);
+  margin: 0;
+}
+
+.wn-v3-impact-card__desc {
+  font-size: var(--wn-text-xs);
+  line-height: 1.65;
+  color: var(--wn-mint);
+  margin: 0;
+}
+
+.wn-v3-global-impact__regions {
+  margin-block-start: var(--wn-space-6);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--wn-space-2);
+}
+
+.wn-v3-global-impact__region-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding-block: 0.45rem;
+  padding-inline: 0.95rem;
+  border-radius: var(--wn-radius-pill);
+  border: 1px solid color-mix(in srgb, var(--wn-gold) 35%, transparent);
+  background: color-mix(in srgb, var(--wn-emerald-deep) 85%, transparent);
+  color: var(--wn-text-inverse);
+  font-size: var(--wn-text-xs);
+  font-weight: 600;
+}
+
+.wn-v3-global-impact__region-pill > svg {
+  color: var(--wn-gold);
+  flex-shrink: 0;
+}
+
+/* ── 4. Dual-Division Architectural Portals ─────────────────────────────── */
+.wn-v3-portals {
+  padding-block: var(--wn-section-y);
+  background: var(--wn-surface-canvas);
+  border-bottom: 1px solid var(--wn-border);
+}
+
+.wn-v3-portals__grid {
+  display: grid;
+  grid-template-columns: repeat(1, minmax(0, 1fr));
+  gap: var(--wn-space-6);
+}
+
+@media (min-width: 900px) {
+  .wn-v3-portals__grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.wn-v3-portal-card {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: var(--wn-radius-xl);
+  border: 1px solid var(--wn-border-mint);
+  background: var(--wn-surface);
+  box-shadow: var(--wn-shadow-md);
+  transition: transform var(--wn-dur) var(--wn-ease), box-shadow var(--wn-dur) var(--wn-ease);
+}
+
+.wn-v3-portal-card:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--wn-shadow-lg);
+}
+
+.wn-v3-portal-card--women {
+  border-color: color-mix(in srgb, var(--wn-women-border) 65%, var(--wn-border));
+}
+
+.wn-v3-portal-card__media {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  background: var(--wn-surface-sunken);
+}
+
+.wn-v3-portal-card__media img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  transition: transform var(--wn-dur-slow) var(--wn-ease);
+}
+
+.wn-v3-portal-card:hover .wn-v3-portal-card__media img {
+  transform: scale(1.03);
+}
+
+.wn-v3-portal-card__scrim {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    180deg,
+    transparent 55%,
+    color-mix(in srgb, var(--wn-emerald-deep) 24%, transparent) 100%
+  );
+}
+
+.wn-v3-portal-card__body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--wn-space-3);
+  padding: var(--wn-space-6);
+}
+
+.wn-v3-portal-card__badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding-block: 0.35rem;
+  padding-inline: 0.9rem;
+  border-radius: var(--wn-radius-pill);
+  font-size: var(--wn-text-xs);
+  font-weight: 700;
+}
+
+.wn-v3-portal-card__badge--men {
+  background: var(--wn-emerald-soft);
+  border: 1px solid var(--wn-border-mint);
+  color: var(--wn-badge-emerald-text);
+}
+
+.wn-v3-portal-card__badge--women {
+  background: var(--wn-women-soft);
+  border: 1px solid color-mix(in srgb, var(--wn-women-border) 55%, transparent);
+  color: var(--wn-women-accent);
+}
+
+.wn-v3-portal-card__body h3 {
+  font-family: var(--wn-font-display);
+  font-size: var(--wn-text-2xl);
+  line-height: 1.25;
+  color: var(--wn-heading);
+  margin: 0;
+}
+
+.wn-v3-portal-card--women .wn-v3-portal-card__body h3 {
+  color: var(--wn-women-accent);
+}
+
+.wn-v3-portal-card__body p {
+  color: var(--wn-text-secondary);
+  font-size: var(--wn-text-base);
+  line-height: 1.75;
+  margin: 0;
+}
+
+.wn-v3-portal-card__list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  color: var(--wn-text-accent);
+  font-size: var(--wn-text-xs);
+  font-weight: 700;
+}
+
+.wn-v3-portal-card--women .wn-v3-portal-card__list {
+  color: var(--wn-women-accent);
+}
+
+.wn-v3-portal-card__list > li {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.wn-v3-portal-card__list > li::before {
+  content: '•';
+  color: var(--wn-gold);
+}
+
+.wn-v3-btn-women {
+  background: var(--wn-women-accent);
+  color: var(--wn-text-inverse);
+  border: 1px solid var(--wn-women-accent);
+}
+
+.wn-v3-btn-women:hover {
+  background: color-mix(in srgb, var(--wn-women-accent) 88%, var(--wn-emerald-deep));
+  color: var(--wn-text-inverse);
+}
+
+[data-theme='dark'] .wn-v3-btn-women {
+  background: var(--wn-women-border);
+  border-color: var(--wn-women-border);
+  color: var(--wn-text-inverse);
+}
+
+[data-theme='dark'] .wn-approved-hero__title strong {
+  color: var(--wn-gold);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wn-v3-portal-card,
+  .wn-v3-portal-card__media img,
+  .wn-v3-impact-card,
+  .wn-v3-ribbon__cta {
+    transition: none;
+  }
+}

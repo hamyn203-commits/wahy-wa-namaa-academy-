@@ -90,7 +90,7 @@ const PLAN_DEFS = [
     studentsEn: '3–5 students',
     image: '/images/plans/men-focused.jpg?v=2',
     imageWomen: '/images/plans/women-focused.jpg?v=2',
-    badgeAr: 'تبدأ من 19 ج • 3–5 طلاب',
+    badgeAr: 'مركّزة • 3–5 طلاب',
     badgeEn: 'Focused • 3–5 learners',
     tone: 'mint',
     durationAr: '45 دقيقة',
@@ -98,7 +98,7 @@ const PLAN_DEFS = [
     featuresAr: [
       'مجموعة صغيرة مركّزة من 3 إلى 5 طلاب فقط',
       'مدة ثابتة 45 دقيقة تضمن تسميعاً وافراً لكل طالب',
-      'خصم باقات يصل إلى 24% (19 ج لباقة 24 حصة و20 ج لـ 12 حصة)',
+      'توفير تصاعدي تلقائي عند اختيار باقة 12 أو 24 حصة شهرية',
     ],
     featuresEn: [
       'Small focused circle of only 3 to 5 learners',
@@ -236,7 +236,7 @@ const LEGACY_RENEWAL_DEFS = {
 const PLANS_COPY = {
   ar: {
     pageTitle: 'خطط الاشتراك والأسعار | أكاديمية وحي ونماء',
-    pageDesc: 'باقات فردية خاصة (30 و60 دقيقة)، حلقات إخوة وثنائية، وحلقات جماعية مركّزة (3–5 طلاب) تبدأ من 19 جنيه للحصة مع خصم باقات يصل إلى 29%.',
+    pageDesc: 'باقات فردية خاصة (30 و60 دقيقة)، حلقات إخوة وثنائية، وحلقات جماعية مركّزة (3–5 طلاب) بتسعير إقليمي عادل وخصم تصاعدي على الباقات.',
     home: 'الرئيسية',
     breadcrumb: 'خطط الاشتراك',
     kicker: 'باقات مدروسة تبدأ معك فوراً',
