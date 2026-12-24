@@ -1,0 +1,488 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>وحي ونماء — تصور إعادة تصميم الحلقة</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: #021711; color: #f8eed9; font-family: "Segoe UI", Tahoma, Arial, sans-serif; }
+  body { min-height: 100vh; }
+  .board { padding: 28px; display: flex; flex-direction: column; gap: 22px; }
+  .board-head { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; }
+  .board-head h1 { margin: 0; font-size: 24px; font-weight: 800; letter-spacing: -.2px; }
+  .board-head p { margin: 0; font-size: 13px; color: #9bb8a9; }
+  .frames { display: flex; gap: 22px; align-items: flex-start; flex-wrap: wrap; direction: ltr; }
+  .frame-label { width: 400px; direction: rtl; margin-top: 8px; font-size: 12px; color: #9bb8a9; display: flex; justify-content: space-between; }
+  .frame-label b { color: #f1c471; font-size: 12px; }
+  .phone-wrap { direction: ltr; }
+  .phone {
+    width: 400px; height: 860px; background: var(--bg); border-radius: 32px; overflow: hidden;
+    position: relative; display: flex; flex-direction: column; direction: rtl; color: var(--cream);
+    box-shadow: 0 20px 50px rgba(0,0,0,.45), 0 0 0 1px rgba(248,238,217,.10);
+    --bg: #052a20; --panel: #0a3a2b; --panel-2: #0e4635; --panel-3: #13533e;
+    --cream: #f8eed9; --muted: #9bb8a9; --soft: #c9d8ce; --line: rgba(248,238,217,.14);
+    --gold: #f1c471; --gold-2: #e4ad52; --ink: #072c21; --red: #e47d61; --mint: #84d8b5;
+    background-image: radial-gradient(420px 260px at 20% 0%, rgba(241,196,113,.11), transparent 70%), radial-gradient(420px 320px at 100% 45%, rgba(132,216,181,.08), transparent 70%);
+  }
+  .phone::before { content: ""; position: absolute; inset: 0; pointer-events: none; background: linear-gradient(180deg, rgba(255,255,255,.025), transparent 28%); border-radius: inherit; }
+  .icon { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+  .icon-sm { width: 14px; height: 14px; }
+  .topbar { padding: 18px 18px 8px; display: flex; align-items: center; justify-content: space-between; gap: 10px; position: relative; z-index: 1; }
+  .session { display: flex; align-items: center; gap: 9px; min-width: 0; }
+  .live-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--mint); box-shadow: 0 0 0 4px rgba(132,216,181,.11); flex: none; }
+  .session b { display: block; font-size: 12.5px; font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 190px; }
+  .session span { display: block; font-size: 10.5px; color: var(--muted); margin-top: 2px; }
+  .clock { direction: ltr; font-weight: 800; font-size: 13px; letter-spacing: .5px; background: rgba(248,238,217,.08); border: 1px solid var(--line); padding: 6px 10px; border-radius: 999px; white-space: nowrap; }
+  .steps { padding: 8px 18px 12px; position: relative; z-index: 1; }
+  .step-meta { display: flex; align-items: center; justify-content: space-between; margin-bottom: 9px; }
+  .step-meta small { color: var(--gold); font-size: 11px; font-weight: 800; letter-spacing: .2px; }
+  .step-meta strong { font-size: 23px; font-weight: 900; letter-spacing: -.3px; }
+  .segments { display: flex; gap: 6px; }
+  .segments i { height: 5px; border-radius: 99px; flex: 1; background: rgba(248,238,217,.12); }
+  .segments i.done { background: rgba(241,196,113,.62); }
+  .segments i.current { background: var(--gold); box-shadow: 0 0 0 1px rgba(241,196,113,.22), 0 0 16px rgba(241,196,113,.16); }
+  .workspace { flex: 1; min-height: 0; padding: 4px 18px 12px; overflow-y: auto; position: relative; z-index: 1; scrollbar-width: none; }
+  .workspace::-webkit-scrollbar { display: none; }
+  .sub { color: var(--muted); font-size: 12px; line-height: 1.55; margin: 0 0 12px; }
+  .card { background: linear-gradient(160deg, rgba(19,83,62,.88), rgba(9,54,41,.92)); border: 1px solid var(--line); border-radius: 19px; padding: 14px; box-shadow: 0 10px 26px rgba(0,0,0,.12); }
+  .card + .card { margin-top: 10px; }
+  .eyebrow { color: var(--muted); font-size: 10.5px; font-weight: 700; display: flex; align-items: center; gap: 6px; margin-bottom: 7px; }
+  .eyebrow .dot { width: 5px; height: 5px; border-radius: 50%; background: var(--gold); }
+  .hero-opening { background: linear-gradient(145deg, #125340 0%, #0a3d2d 58%, #0b3327 100%); position: relative; overflow: hidden; min-height: 168px; padding: 17px; }
+  .hero-opening::after { content: ""; position: absolute; left: -28px; bottom: -44px; width: 190px; height: 190px; border-radius: 50%; border: 1px solid rgba(241,196,113,.17); box-shadow: 0 0 0 24px rgba(241,196,113,.035), 0 0 0 52px rgba(241,196,113,.025); pointer-events: none; }
+  .hero-opening .hero-kicker { font-size: 11px; color: var(--gold); font-weight: 800; margin-bottom: 8px; }
+  .hero-opening h2 { margin: 0 0 5px; font-size: 27px; font-weight: 900; letter-spacing: -.5px; }
+  .hero-opening p { margin: 0; color: var(--soft); font-size: 12px; }
+  .range-pill { display: inline-flex; align-items: center; gap: 5px; border: 1px solid rgba(241,196,113,.35); color: var(--gold); background: rgba(241,196,113,.08); font-size: 11px; font-weight: 700; border-radius: 999px; padding: 6px 10px; margin-top: 13px; }
+  .resume-card { margin-top: 12px; }
+  .resume-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .resume-top h3 { margin: 0; font-size: 15px; font-weight: 900; }
+  .tag { display: inline-flex; align-items: center; gap: 4px; border-radius: 999px; padding: 4px 8px; font-size: 10px; font-weight: 800; background: rgba(248,238,217,.08); color: var(--soft); white-space: nowrap; }
+  .resume-main { margin: 11px 0 10px; padding: 10px 11px; background: rgba(2,23,17,.28); border: 1px solid rgba(248,238,217,.08); border-radius: 13px; }
+  .resume-main b { font-size: 13px; display: block; margin-bottom: 4px; }
+  .resume-main span { color: var(--muted); font-size: 11px; line-height: 1.6; display: block; }
+  .btn-row { display: flex; flex-wrap: wrap; gap: 7px; align-items: center; }
+  .btn { border: 1px solid transparent; border-radius: 12px; padding: 10px 13px; font: inherit; font-size: 12px; font-weight: 800; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 6px; white-space: nowrap; }
+  .btn-gold { background: var(--gold); color: var(--ink); box-shadow: 0 7px 18px rgba(241,196,113,.18); }
+  .btn-soft { background: rgba(248,238,217,.08); color: var(--cream); border-color: var(--line); }
+  .btn-line { background: transparent; color: var(--gold); border-color: rgba(241,196,113,.33); }
+  .btn-danger { background: rgba(228,125,97,.12); color: #ffc4b3; border-color: rgba(228,125,97,.3); }
+  .btn-dashed { width: 100%; border: 1px dashed rgba(241,196,113,.45); color: var(--gold); background: rgba(241,196,113,.045); padding: 11px 12px; margin-top: 10px; }
+  .btn-xs { padding: 7px 10px; border-radius: 10px; font-size: 10.5px; }
+  .section-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 15px 2px 8px; }
+  .section-title h3 { margin: 0; font-size: 13px; font-weight: 900; }
+  .section-title span { color: var(--muted); font-size: 10.5px; }
+
+  /* turns */
+  .reciter-card { padding: 15px; background: linear-gradient(145deg, #12533f 0%, #0a3b2b 72%); position: relative; overflow: hidden; }
+  .reciter-card::before { content: ""; position: absolute; width: 190px; height: 190px; border-radius: 50%; border: 1px solid rgba(241,196,113,.14); left: -70px; top: -80px; box-shadow: 0 0 0 30px rgba(241,196,113,.025); }
+  .reciter-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; position: relative; z-index: 1; }
+  .badge-live { display: inline-flex; align-items: center; gap: 5px; background: rgba(241,196,113,.14); color: var(--gold); border: 1px solid rgba(241,196,113,.28); border-radius: 999px; padding: 5px 9px; font-size: 10px; font-weight: 800; }
+  .badge-live i { width: 5px; height: 5px; border-radius: 50%; background: var(--gold); }
+  .reciter-main { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-top: 16px; position: relative; z-index: 1; }
+  .reciter-id { display: flex; align-items: center; gap: 11px; min-width: 0; }
+  .video-tile { width: 66px; height: 76px; border-radius: 17px; background: linear-gradient(140deg, #c69468 0%, #8e644a 46%, #5f483a 100%); border: 1px solid rgba(248,238,217,.25); position: relative; overflow: hidden; flex: none; display: flex; align-items: flex-end; justify-content: center; color: #f8eed9; font-size: 26px; font-weight: 900; padding-bottom: 8px; }
+  .video-tile::after { content: ""; position: absolute; inset: 0; background: linear-gradient(180deg, transparent 42%, rgba(2,20,14,.5)); }
+  .video-tile span { position: relative; z-index: 1; }
+  .video-tile .cam-flag { position: absolute; top: 5px; right: 5px; z-index: 2; background: rgba(2,23,17,.6); border-radius: 7px; padding: 3px; display: flex; color: var(--cream); }
+  .reciter-id b { font-size: 17px; font-weight: 900; display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .reciter-id span { color: var(--muted); font-size: 10.5px; display: block; margin-top: 3px; }
+  .timer-ring { width: 108px; height: 108px; flex: none; border-radius: 50%; background: conic-gradient(var(--gold) 0 47%, rgba(248,238,217,.12) 47% 100%); display: grid; place-items: center; position: relative; }
+  .timer-ring::before { content: ""; position: absolute; inset: 7px; border-radius: 50%; background: #0b3a2b; }
+  .timer-ring .time { position: relative; z-index: 1; text-align: center; direction: ltr; }
+  .timer-ring b { font-size: 23px; font-weight: 900; letter-spacing: .4px; display: block; }
+  .timer-ring small { font-size: 9px; color: var(--muted); display: block; margin-top: 1px; }
+  .reciter-actions { display: flex; gap: 6px; margin-top: 14px; position: relative; z-index: 1; flex-wrap: wrap; }
+  .queue-card { margin-top: 11px; padding: 12px 13px; }
+  .queue-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
+  .queue-head b { font-size: 12.5px; }
+  .queue-head small { color: var(--muted); font-size: 10px; }
+  .q-row { display: flex; align-items: center; gap: 9px; padding: 8px 0; border-bottom: 1px solid rgba(248,238,217,.07); }
+  .q-row:last-child { border-bottom: 0; padding-bottom: 0; }
+  .avatar { width: 29px; height: 29px; border-radius: 50%; background: rgba(248,238,217,.09); border: 1px solid rgba(248,238,217,.13); display: grid; place-items: center; font-size: 12px; font-weight: 900; color: var(--gold); flex: none; }
+  .avatar.up { background: rgba(241,196,113,.16); border-color: rgba(241,196,113,.32); }
+  .q-info { flex: 1; min-width: 0; }
+  .q-info b { font-size: 11.5px; display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .q-info span { font-size: 10px; color: var(--muted); display: block; margin-top: 2px; }
+  .q-time { color: var(--muted); font-size: 10px; direction: ltr; }
+  .hand { color: var(--gold); background: rgba(241,196,113,.1); border: 1px solid rgba(241,196,113,.25); border-radius: 8px; font-size: 10px; padding: 4px 6px; white-space: nowrap; font-weight: 800; }
+  .toggle-row { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
+
+  /* coaching */
+  .focus-card { padding: 14px; overflow: hidden; position: relative; }
+  .focus-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .type-red { background: rgba(228,125,97,.14); color: #ffc4b3; border-color: rgba(228,125,97,.3); }
+  .type-amber { background: rgba(241,196,113,.12); color: var(--gold); border-color: rgba(241,196,113,.28); }
+  .type-green { background: rgba(132,216,181,.11); color: var(--mint); border-color: rgba(132,216,181,.26); }
+  .focus-word { margin: 15px 0 6px; text-align: center; }
+  .focus-word b { font-size: 28px; font-weight: 900; display: inline-block; padding: 2px 14px 5px; border-bottom: 3px solid var(--red); letter-spacing: .3px; }
+  .focus-meta { text-align: center; color: var(--muted); font-size: 11px; margin-bottom: 12px; }
+  .focus-note { background: rgba(2,23,17,.3); border: 1px solid rgba(248,238,217,.08); border-radius: 11px; padding: 9px 10px; font-size: 11.5px; color: var(--soft); line-height: 1.6; margin-bottom: 11px; }
+  .note-card { padding: 11px 12px; border-radius: 15px; background: rgba(10,58,43,.8); border: 1px solid rgba(248,238,217,.10); margin-top: 8px; display: flex; gap: 10px; align-items: flex-start; }
+  .note-bar { width: 4px; align-self: stretch; border-radius: 99px; background: var(--red); flex: none; margin-top: 2px; }
+  .note-bar.amber { background: var(--gold); }
+  .note-bar.green { background: var(--mint); }
+  .note-main { flex: 1; min-width: 0; }
+  .note-title { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 4px; }
+  .note-title b { font-size: 12.5px; font-weight: 900; }
+  .note-main p { margin: 0; color: var(--muted); font-size: 10.5px; line-height: 1.55; }
+  .note-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; }
+  .note-foot span { color: var(--muted); font-size: 10px; }
+  .done-check { color: var(--mint); font-size: 10px; font-weight: 800; white-space: nowrap; }
+
+  /* challenge */
+  .stats-row { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+  .stat-pill { flex: 1; min-width: 88px; background: rgba(248,238,217,.055); border: 1px solid var(--line); border-radius: 11px; padding: 8px 9px; text-align: center; }
+  .stat-pill b { display: block; font-size: 12.5px; font-weight: 900; direction: ltr; }
+  .stat-pill span { display: block; color: var(--muted); font-size: 9.5px; margin-top: 2px; }
+  .prompt-card { padding: 15px 14px; }
+  .prompt-kicker { color: var(--gold); font-size: 10.5px; font-weight: 800; margin-bottom: 9px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .prompt-kicker span { color: var(--muted); font-weight: 600; }
+  .verse { text-align: center; font-size: 21px; line-height: 1.9; font-weight: 700; padding: 9px 4px 12px; letter-spacing: .2px; }
+  .verse .blank { display: inline-block; min-width: 82px; border-bottom: 2px dashed rgba(241,196,113,.6); color: var(--gold); font-size: 15px; vertical-align: middle; }
+  .options { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 2px; }
+  .option { border: 1px solid var(--line); background: rgba(2,23,17,.28); border-radius: 12px; padding: 12px 10px; text-align: center; font-size: 15px; font-weight: 800; }
+  .option.selected { border-color: var(--gold); background: rgba(241,196,113,.10); color: var(--gold); }
+  .option small { display: block; font-size: 9px; font-weight: 600; color: var(--muted); margin-top: 2px; }
+  .board-row { display: flex; align-items: center; gap: 6px; margin-top: 11px; }
+  .score-pill { flex: 1; display: flex; align-items: center; justify-content: space-between; gap: 5px; border: 1px solid var(--line); background: rgba(248,238,217,.04); border-radius: 10px; padding: 7px 8px; font-size: 10px; }
+  .score-pill b { color: var(--gold); }
+  .score-pill span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .game-tools { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 11px; }
+
+  /* harvest */
+  .summary-row { display: flex; gap: 6px; margin-bottom: 11px; }
+  .sum-pill { flex: 1; background: rgba(248,238,217,.055); border: 1px solid var(--line); border-radius: 11px; text-align: center; padding: 8px 4px; }
+  .sum-pill b { display: block; font-size: 12px; font-weight: 900; }
+  .sum-pill span { display: block; color: var(--muted); font-size: 9.5px; margin-top: 2px; }
+  .harvest-card { padding: 13px; }
+  .h-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+  .h-person { display: flex; align-items: center; gap: 8px; }
+  .h-person b { font-size: 13px; display: block; }
+  .h-person span { font-size: 10px; color: var(--muted); display: block; margin-top: 2px; }
+  .seg-att { display: flex; background: rgba(2,23,17,.32); border: 1px solid var(--line); border-radius: 10px; padding: 3px; gap: 2px; }
+  .seg-att span { padding: 5px 7px; border-radius: 7px; font-size: 9.5px; color: var(--muted); white-space: nowrap; }
+  .seg-att span.on { background: rgba(132,216,181,.16); color: var(--mint); font-weight: 800; }
+  .stars-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 9px; }
+  .stars-row label { color: var(--soft); font-size: 10.5px; }
+  .stars { color: var(--gold); font-size: 13px; letter-spacing: 2px; direction: ltr; }
+  .field { margin-top: 9px; }
+  .field label { display: block; color: var(--muted); font-size: 9.5px; margin-bottom: 4px; }
+  .input { border: 1px solid var(--line); background: rgba(2,23,17,.28); border-radius: 10px; padding: 8px 9px; font-size: 11px; color: var(--cream); display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+  .input span { color: var(--muted); font-size: 9.5px; white-space: nowrap; }
+  .h-note { color: var(--muted); font-size: 10px; line-height: 1.6; margin: 9px 2px 0; }
+  .student-strip { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 12px; background: rgba(248,238,217,.035); margin-top: 8px; font-size: 11px; }
+  .student-strip span { color: var(--muted); font-size: 10px; }
+
+  .footer { padding: 10px 18px 15px; border-top: 1px solid rgba(248,238,217,.10); background: linear-gradient(180deg, rgba(5,42,32,0), rgba(4,32,24,.72) 28%); position: relative; z-index: 2; }
+  .cta { width: 100%; padding: 12px 14px; border-radius: 14px; font-size: 13.5px; }
+  .essential { display: flex; align-items: center; justify-content: space-between; margin-top: 9px; gap: 8px; }
+  .media-group { display: flex; gap: 7px; align-items: center; }
+  .round { width: 38px; height: 38px; border-radius: 50%; display: grid; place-items: center; background: rgba(248,238,217,.075); color: var(--cream); border: 1px solid var(--line); padding: 0; cursor: pointer; }
+  .round.on { background: rgba(132,216,181,.13); border-color: rgba(132,216,181,.28); color: var(--mint); }
+  .round.off { background: rgba(2,23,17,.32); color: #b6c7bd; }
+  .leave { border: 0; background: transparent; color: var(--muted); font: inherit; font-size: 11px; font-weight: 700; display: inline-flex; align-items: center; gap: 5px; padding: 8px 3px; cursor: pointer; }
+  .essential-note { font-size: 10px; color: var(--muted); display: flex; align-items: center; gap: 5px; }
+  .toast-slot { height: 0; }
+  .inline-status { font-size: 10px; color: var(--muted); display: flex; align-items: center; gap: 5px; margin: 7px 2px 0; }
+  .inline-status i { width: 5px; height: 5px; border-radius: 50%; background: var(--mint); flex: none; }
+  .muted { color: var(--muted); }
+  .spacer-6 { height: 6px; }
+</style>
+</head>
+<body>
+<svg style="display:none" aria-hidden="true">
+  <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="2.5" width="6" height="11" rx="3"/><path d="M5.5 10.5a6.5 6.5 0 0 0 13 0M12 17v4.5M8.5 21.5h7"/></symbol>
+  <symbol id="i-mic-off" viewBox="0 0 24 24"><path d="M9 9v1.5a3 3 0 0 0 6 0V6a3 3 0 0 0-5.3-1.8M5.5 10.5a6.5 6.5 0 0 0 10.2 5.4M12 17v4.5M8.5 21.5h7M3 3l18 18"/></symbol>
+  <symbol id="i-cam" viewBox="0 0 24 24"><rect x="3" y="6.5" width="12" height="11" rx="2.5"/><path d="M15 10.2l5.5-2.7v9L15 13.8"/></symbol>
+  <symbol id="i-cam-off" viewBox="0 0 24 24"><path d="M3 3l18 18M15 10.2l5.5-2.7v9l-3.2-1.6M15 8v7a2.5 2.5 0 0 1-2.5 2.5h-7A2.5 2.5 0 0 1 3 15V8a2.5 2.5 0 0 1 2.5-2.5H12A2.5 2.5 0 0 1 15 8z"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M4.5 12h15M13.5 6l6 6-6 6"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.2 4.2L19 6.8"/></symbol>
+  <symbol id="i-book" viewBox="0 0 24 24"><path d="M3.5 5.5c3-1.1 5.8-.6 8.5 1.3v12c-2.7-1.9-5.5-2.4-8.5-1.3zM12 6.8c2.7-1.9 5.5-2.4 8.5-1.3v12c-3-1.1-5.8-.6-8.5 1.3"/></symbol>
+  <symbol id="i-volume" viewBox="0 0 24 24"><path d="M4 9.5h3l4.5-3.7v12.4L7 14.5H4zM15 8.3a5 5 0 0 1 0 7.4M17.8 5.7a9 9 0 0 1 0 12.6"/></symbol>
+  <symbol id="i-hand" viewBox="0 0 24 24"><path d="M8 12.5V6.3a1.5 1.5 0 0 1 3 0v4.2-6a1.5 1.5 0 0 1 3 0v6-4.2a1.5 1.5 0 0 1 3 0v8.3a6.5 6.5 0 0 1-6.5 6.5h-.6a5.8 5.8 0 0 1-4.7-2.4L4 15.2a1.6 1.6 0 0 1 2.6-1.9L8 14.5"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2.2"/><path d="M8 10.5V7.8a4 4 0 0 1 8 0v2.7M12 14v3"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.2V12l3.2 2"/></symbol>
+  <symbol id="i-star" viewBox="0 0 24 24"><path d="M12 3.4l2.6 5.4 5.9.8-4.3 4.2 1 5.9-5.2-2.8-5.2 2.8 1-5.9L3.5 9.6l5.9-.8z"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l10-6.5z"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol>
+  <symbol id="i-exit" viewBox="0 0 24 24"><path d="M10 5H5.5v14H10M9 12h11M15.5 7.5L20 12l-4.5 4.5"/></symbol>
+  <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
+</svg>
+<main class="board" id="board">
+  <header class="board-head">
+    <h1>إعادة تصميم الحلقة — خمس شاشات لخمس خطوات</h1>
+    <p>تصور أولي للنقاش قبل ربط Figma • الحلقة الجماعية • واجهة المعلم على الهاتف • RTL</p>
+  </header>
+  <div class="frames">
+
+    <!-- ===================== 1. OPENING ===================== -->
+    <div class="phone-wrap">
+      <section class="phone" id="opening" data-stage="opening">
+        <header class="topbar">
+          <div class="session"><span class="live-dot"></span><div><b>الحلقة الاقتصادية الكبرى</b><span>مع أ. حسام أمين</span></div></div>
+          <div class="clock">44:10</div>
+        </header>
+        <nav class="steps" aria-label="خطوات الحلقة">
+          <div class="step-meta"><small>الخطوة ١ من ٥</small><strong>الاستفتاح والورد</strong></div>
+          <div class="segments"><i class="current"></i><i></i><i></i><i></i><i></i></div>
+        </nav>
+        <div class="workspace">
+          <p class="sub">نفتتح الحلقة بهدوء، ونبدأ من حيث توقفنا آخر مرة.</p>
+          <div class="card hero-opening">
+            <div class="hero-kicker">ورد اليوم • الجزء ٢٩</div>
+            <h2>سورة الملك</h2>
+            <p>من الآية ١ إلى الآية ١٢ • قراءة وتثبيت</p>
+            <div class="range-pill"><svg class="icon icon-sm"><use href="#i-book"/></svg> صفحة ٥٦٢</div>
+          </div>
+          <div class="card resume-card">
+            <div class="resume-top"><h3>آخر موقف</h3><span class="tag">من الحصة السابقة</span></div>
+            <div class="resume-main">
+              <b>سورة الملك • صفحة ٥٦٢</b>
+              <span>الواجب السابق: إتقان الآيات ١–٦<br/>لديك ٢ ملاحظات مفتوحة من التصحيح</span>
+            </div>
+            <div class="btn-row">
+              <button class="btn btn-gold" type="button">متابعة من آخر موقف</button>
+              <button class="btn btn-soft" type="button"><svg class="icon icon-sm"><use href="#i-book"/></svg> فتح الورد</button>
+            </div>
+          </div>
+          <div class="section-title"><h3>أدوات البداية</h3><span>ابدأ بهدوء</span></div>
+          <div class="btn-row">
+            <button class="btn btn-soft btn-xs" type="button">اختيار السورة</button>
+            <button class="btn btn-soft btn-xs" type="button"><svg class="icon icon-sm"><use href="#i-volume"/></svg> تلاوة الشيخ</button>
+            <button class="btn btn-soft btn-xs" type="button">فتح المصحف</button>
+          </div>
+          <div class="inline-status"><i></i> جديد: تحديد المقطع الجديد أصبح متاحًا حسب مستوى الطالب</div>
+        </div>
+        <footer class="footer">
+          <button class="btn btn-gold cta" type="button">ابدأ أدوار الحلقة <svg class="icon icon-sm" style="transform:rotate(180deg)"><use href="#i-arrow"/></svg></button>
+          <div class="essential">
+            <div class="media-group">
+              <button class="round on" aria-label="الميكروفون"><svg class="icon"><use href="#i-mic"/></svg></button>
+              <button class="round on" aria-label="الكاميرا"><svg class="icon"><use href="#i-cam"/></svg></button>
+            </div>
+            <button class="leave" type="button"><svg class="icon icon-sm"><use href="#i-exit"/></svg> خروج</button>
+          </div>
+        </footer>
+      </section>
+      <div class="frame-label"><b>١ · الاستفتاح والورد</b><span>متابعة + فتح الورد + بدء الأدوار</span></div>
+    </div>
+
+    <!-- ===================== 2. CIRCLE TURNS ===================== -->
+    <div class="phone-wrap">
+      <section class="phone" id="turns" data-stage="circle_turns">
+        <header class="topbar">
+          <div class="session"><span class="live-dot"></span><div><b>الحلقة الاقتصادية الكبرى</b><span>مع أ. حسام أمين</span></div></div>
+          <div class="clock">44:10</div>
+        </header>
+        <nav class="steps" aria-label="خطوات الحلقة">
+          <div class="step-meta"><small>الخطوة ٢ من ٥</small><strong>أدوار الحلقة</strong></div>
+          <div class="segments"><i class="done"></i><i class="current"></i><i></i><i></i><i></i></div>
+        </nav>
+        <div class="workspace">
+          <div class="card reciter-card">
+            <div class="reciter-top">
+              <span class="badge-live"><i></i> القارئ الآن</span>
+              <span class="tag">الدور ١ من ٥</span>
+            </div>
+            <div class="reciter-main">
+              <div class="reciter-id">
+                <div class="video-tile"><span class="cam-flag"><svg class="icon icon-sm"><use href="#i-cam"/></svg></span><span>ح</span></div>
+                <div><b>حسام أمين</b><span>سورة الملك • الآية ٣</span></div>
+              </div>
+              <div class="timer-ring"><div class="time"><b>03:42</b><small>من ٠٤:٠٠</small></div></div>
+            </div>
+            <div class="reciter-actions">
+              <button class="btn btn-gold btn-xs" type="button"><svg class="icon icon-sm"><use href="#i-check"/></svg> إنهاء الدور</button>
+              <button class="btn btn-soft btn-xs" type="button"><svg class="icon icon-sm"><use href="#i-pause"/></svg> إيقاف المؤقت</button>
+              <button class="btn btn-soft btn-xs" type="button">+١ د</button>
+            </div>
+          </div>
+          <div class="card queue-card">
+            <div class="queue-head"><b>طابور الانتظار <span class="muted">(٤)</span></b><button class="btn btn-line btn-xs" type="button">الدور التالي</button></div>
+            <div class="q-row"><div class="avatar up">ي</div><div class="q-info"><b>يوسف محمود</b><span>رفع يده • جاهز للدور</span></div><span class="hand">✋ مرفوعة</span></div>
+            <div class="q-row"><div class="avatar">ع</div><div class="q-info"><b>عبدالرحمن علي</b><span>بالدور ٣</span></div><span class="q-time">—</span></div>
+            <div class="q-row"><div class="avatar">م</div><div class="q-info"><b>معاذ حسن</b><span>بالدور ٤</span></div><span class="q-time">—</span></div>
+            <div class="q-row"><div class="avatar">أ</div><div class="q-info"><b>أنس إبراهيم</b><span>بالدور ٥</span></div><span class="q-time">—</span></div>
+          </div>
+          <div class="toggle-row">
+            <button class="btn btn-soft btn-xs" type="button"><svg class="icon icon-sm"><use href="#i-mic"/></svg> المايك للقارئ فقط</button>
+            <button class="btn btn-soft btn-xs" type="button"><svg class="icon icon-sm"><use href="#i-lock"/></svg> قفل الغرفة</button>
+          </div>
+          <div class="inline-status"><i></i> الإعدادات النشطة: إجابات الطلاب مقفولة الآن</div>
+        </div>
+        <footer class="footer">
+          <button class="btn btn-gold cta" type="button">إلى التصحيح الجماعي <svg class="icon icon-sm" style="transform:rotate(180deg)"><use href="#i-arrow"/></svg></button>
+          <div class="essential">
+            <div class="media-group">
+              <button class="round on" aria-label="الميكروفون"><svg class="icon"><use href="#i-mic"/></svg></button>
+              <button class="round on" aria-label="الكاميرا"><svg class="icon"><use href="#i-cam"/></svg></button>
+            </div>
+            <button class="leave" type="button"><svg class="icon icon-sm"><use href="#i-exit"/></svg> خروج</button>
+          </div>
+        </footer>
+      </section>
+      <div class="frame-label"><b>٢ · أدوار الحلقة</b><span>القارئ + المؤقت + الطابور</span></div>
+    </div>
+
+    <!-- ===================== 3. GROUP COACHING ===================== -->
+    <div class="phone-wrap">
+      <section class="phone" id="coaching" data-stage="group_coaching">
+        <header class="topbar">
+          <div class="session"><span class="live-dot"></span><div><b>الحلقة الاقتصادية الكبرى</b><span>مع أ. حسام أمين</span></div></div>
+          <div class="clock">44:10</div>
+        </header>
+        <nav class="steps" aria-label="خطوات الحلقة">
+          <div class="step-meta"><small>الخطوة ٣ من ٥</small><strong>تصحيح جماعي</strong></div>
+          <div class="segments"><i class="done"></i><i class="done"></i><i class="current"></i><i></i><i></i></div>
+        </nav>
+        <div class="workspace">
+          <p class="sub">٣ مواضع من تسميع اليوم • نوضّحها معًا في دقيقتين.</p>
+          <div class="card focus-card">
+            <div class="focus-top">
+              <span class="tag type-red">خطأ حفظ</span>
+              <span class="tag">حسام أمين • الملك</span>
+            </div>
+            <div class="focus-word"><b>وَيُقِيمُونَ</b></div>
+            <div class="focus-meta">سورة البقرة • الآية ٣ • الصفحة ١</div>
+            <div class="focus-note">مدّ زائد في «وَيُقِيمُونَ» — ننبّه الطالب إلى القصر والتمييز بين المدود.</div>
+            <div class="btn-row">
+              <button class="btn btn-gold btn-xs" type="button"><svg class="icon icon-sm"><use href="#i-check"/></svg> تم التصحيح</button>
+              <button class="btn btn-soft btn-xs" type="button"><svg class="icon icon-sm"><use href="#i-book"/></svg> فتح المصحف على الموضع</button>
+              <button class="btn btn-soft btn-xs" type="button">أرسل للسبورة</button>
+            </div>
+          </div>
+          <button class="btn btn-dashed" type="button">＋ أضف موضع تصحيح من المصحف</button>
+          <div class="section-title"><h3>مواضع الجلسة</h3><span>٣ مفتوحة</span></div>
+          <div class="note-card">
+            <div class="note-bar amber"></div>
+            <div class="note-main">
+              <div class="note-title"><b>«مِن تَفَاوُتٍ»</b><span class="tag type-amber">تجويد</span></div>
+              <p>يوسف محمود • الملك ٣ • الغنة ناقصة في النون والميم المشددتين.</p>
+              <div class="note-foot"><span>ملاحظة صوتية • قبل دقيقتين</span><button class="btn btn-soft btn-xs" type="button">تم التصحيح</button></div>
+            </div>
+          </div>
+          <div class="note-card">
+            <div class="note-bar green"></div>
+            <div class="note-main">
+              <div class="note-title"><b>«نُسَبِّحُ»</b><span class="tag type-green">تشكيل</span></div>
+              <p>معاذ حسن • الملك ٥ • فتح الباء وتشديدها موضع المراجعة.</p>
+              <div class="note-foot"><span>ملاحظة كتابية • قبل ٤ دقائق</span><button class="btn btn-soft btn-xs" type="button">تم التصحيح</button></div>
+            </div>
+          </div>
+        </div>
+        <footer class="footer">
+          <button class="btn btn-gold cta" type="button">ابدأ مسابقة الحلقة <svg class="icon icon-sm" style="transform:rotate(180deg)"><use href="#i-arrow"/></svg></button>
+          <div class="essential">
+            <div class="media-group">
+              <button class="round on" aria-label="الميكروفون"><svg class="icon"><use href="#i-mic"/></svg></button>
+              <button class="round on" aria-label="الكاميرا"><svg class="icon"><use href="#i-cam"/></svg></button>
+            </div>
+            <button class="leave" type="button"><svg class="icon icon-sm"><use href="#i-exit"/></svg> خروج</button>
+          </div>
+        </footer>
+      </section>
+      <div class="frame-label"><b>٣ · تصحيح جماعي</b><span>لوحة التصحيح + إضافة/حل الملاحظات</span></div>
+    </div>
+
+    <!-- ===================== 4. CIRCLE CHALLENGE ===================== -->
+    <div class="phone-wrap">
+      <section class="phone" id="challenge" data-stage="circle_challenge">
+        <header class="topbar">
+          <div class="session"><span class="live-dot"></span><div><b>الحلقة الاقتصادية الكبرى</b><span>مع أ. حسام أمين</span></div></div>
+          <div class="clock">44:10</div>
+        </header>
+        <nav class="steps" aria-label="خطوات الحلقة">
+          <div class="step-meta"><small>الخطوة ٤ من ٥</small><strong>مسابقة الحلقة</strong></div>
+          <div class="segments"><i class="done"></i><i class="done"></i><i class="done"></i><i class="current"></i><i></i></div>
+        </nav>
+        <div class="workspace">
+          <p class="sub">جولة سريعة على الآيات التي قرأناها اليوم.</p>
+          <div class="stats-row">
+            <div class="stat-pill"><b>00:18</b><span>الوقت المتبقي</span></div>
+            <div class="stat-pill"><b>٤ / ٦</b><span>من أجابوا</span></div>
+            <div class="stat-pill"><b>١٨ ⭐</b><span>نجوم الجلسة</span></div>
+          </div>
+          <div class="card prompt-card">
+            <div class="prompt-kicker"><span>الجولة ٢ من ٣ • الكلمة المفقودة</span><span>الملك ١</span></div>
+            <div class="verse">تَبَارَكَ الَّذِي بِيَدِهِ <span class="blank">؟</span> وَهُوَ عَلَىٰ كُلِّ شَيْءٍ قَدِيرٌ</div>
+            <div class="options">
+              <div class="option selected">الْمُلْكُ<small>اختيار الطالب</small></div>
+              <div class="option">الْأَمْرُ<small>—</small></div>
+              <div class="option">الْحُكْمُ<small>—</small></div>
+              <div class="option">الْفُلْكُ<small>—</small></div>
+            </div>
+            <div class="game-tools">
+              <button class="btn btn-gold btn-xs" type="button">كشف الإجابة</button>
+              <button class="btn btn-soft btn-xs" type="button"><svg class="icon icon-sm"><use href="#i-play"/></svg> جولة جديدة</button>
+            </div>
+          </div>
+          <div class="section-title"><h3>المتصدرون الآن</h3><span>نجوم فردية</span></div>
+          <div class="board-row">
+            <div class="score-pill"><span>🥇 يوسف</span><b>٧ ⭐</b></div>
+            <div class="score-pill"><span>🥈 حسام</span><b>٦ ⭐</b></div>
+            <div class="score-pill"><span>🥉 أنس</span><b>٥ ⭐</b></div>
+          </div>
+        </div>
+        <footer class="footer">
+          <button class="btn btn-gold cta" type="button">كشف الإجابة <svg class="icon icon-sm" style="transform:rotate(180deg)"><use href="#i-arrow"/></svg></button>
+          <div class="essential">
+            <div class="media-group">
+              <button class="round on" aria-label="الميكروفون"><svg class="icon"><use href="#i-mic"/></svg></button>
+              <button class="round on" aria-label="الكاميرا"><svg class="icon"><use href="#i-cam"/></svg></button>
+            </div>
+            <button class="leave" type="button"><svg class="icon icon-sm"><use href="#i-exit"/></svg> خروج</button>
+          </div>
+        </footer>
+      </section>
+      <div class="frame-label"><b>٤ · مسابقة الحلقة</b><span>ساحة المسابقة + النتائج + النجوم</span></div>
+    </div>
+
+    <!-- ===================== 5. HARVEST ===================== -->
+    <div class="phone-wrap">
+      <section class="phone" id="harvest" data-stage="harvest">
+        <header class="topbar">
+          <div class="session"><span class="live-dot"></span><div><b>الحلقة الاقتصادية الكبرى</b><span>مع أ. حسام أمين</span></div></div>
+          <div class="clock">44:10</div>
+        </header>
+        <nav class="steps" aria-label="خطوات الحلقة">
+          <div class="step-meta"><small>الخطوة ٥ من ٥</small><strong>حصاد الحصة</strong></div>
+          <div class="segments"><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i><i class="current"></i></div>
+        </nav>
+        <div class="workspace">
+          <p class="sub">راجع الحضور وأكمل التقرير قبل إغلاق الحلقة.</p>
+          <div class="summary-row">
+            <div class="sum-pill"><b>صفحتان</b><span>تمت قراءتهما</span></div>
+            <div class="sum-pill"><b>١٨ ⭐</b><span>نجوم الجلسة</span></div>
+            <div class="sum-pill"><b>٣</b><span>ملاحظات</span></div>
+          </div>
+          <div class="card harvest-card">
+            <div class="h-head">
+              <div class="h-person"><div class="avatar">ح</div><div><b>حسام أمين</b><span>حاضر • ٥٤ دقيقة</span></div></div>
+              <div class="seg-att"><span class="on">حاضر</span><span>غائب</span></div>
+            </div>
+            <div class="stars-row"><label>الحفظ والإتقان</label><span class="stars">★★★★★</span></div>
+            <div class="stars-row"><label>التجويد والأداء</label><span class="stars">★★★★☆</span></div>
+            <div class="field"><label>واجب الحصة القادمة</label><div class="input">إتقان الآيات ١–٦ من سورة الملك <span>تعديل</span></div></div>
+            <div class="field"><label>ملاحظة الحلقة</label><div class="input">أداء جيد، مع التركيز على المدود <span>＋</span></div></div>
+          </div>
+          <div class="student-strip"><span>يوسف محمود • حاضر • بانتظار التقييم</span><button class="btn btn-soft btn-xs" type="button">فتح</button></div>
+          <div class="h-note">سيصل التقرير إلى ولي الأمر بعد الاعتماد. الحقول محفوظة تلقائيًا.</div>
+        </div>
+        <footer class="footer">
+          <div class="btn-row" style="margin-bottom:8px;justify-content:space-between">
+            <button class="btn btn-soft btn-xs" type="button">البقاء في الغرفة</button>
+            <button class="btn btn-line btn-xs" type="button">تخطي وإنهاء</button>
+          </div>
+          <button class="btn btn-gold cta" type="button">اعتماد الحصاد وإنهاء الحصة</button>
+        </footer>
+      </section>
+      <div class="frame-label"><b>٥ · حصاد الحصة</b><span>صفحة الحصاد + الاعتماد والإرسال</span></div>
+    </div>
+
+  </div>
+</main>
+</body>
+</html>
