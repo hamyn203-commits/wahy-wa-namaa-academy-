@@ -145,3 +145,30 @@ At creation of T07:
 - The academy still uses the Vercel hostname instead of a custom public domain.
 
 These are launch blockers, not code-health blockers.
+
+## Closure update — 2026-12-24
+
+- **Email:** real OTP delivery to two external inboxes passed; production provider and
+  `EMAIL_E2E_VERIFIED=true` are live. Evidence:
+  `docs/acceptance/2026-12-23-launch-acceptance-evidence.md`.
+- **Manual payment:** owner tested the real flow and confirmed "الدفع اليدوي تمام" on
+  2026-12-24; `MANUAL_PAYMENT_E2E_VERIFIED=true` is live and the production gate reports
+  `manual-payment.e2eVerified: true`.
+- **LiveKit:** production LiveKit Cloud two-participant acceptance passed **22/22** on
+  2026-12-24 (teacher and student via real UI, production token issuance, bidirectional
+  video/audio RTP over `wss://wahy-wa-namaa-academy-kw2tijek.livekit.cloud/rtc/v1`,
+  including the recitation-turn grant flow). `LIVEKIT_E2E_VERIFIED=true` is live. Evidence:
+  `docs/acceptance/2026-12-24-livekit-cloud-proof.md` and
+  `docs/acceptance/evidence/livekit-cloud-2026-12-24-*`.
+- **WhatsApp:** optional by owner decision (2026-12-23); not a public-launch blocker.
+- **Custom domain:** production uses `https://wahywanamaa.com` and
+  `https://api.wahywanamaa.com`.
+- **Real Android device interactive acceptance:** still pending; no device was connected
+  (`adb devices` empty) during the closure work, and prior Redmi Note 8 screen-load QA could
+  not exercise taps because MIUI blocked `INJECT_EVENTS`. This is tracked separately from the
+  three service evidence flags.
+- **Gate:** after the LiveKit-flag docs PR redeploys the API, `/api/launch-readiness` is
+  expected to return HTTP 200 `ready: true` with `blockers: []` and `/api/readiness` HTTP 200.
+  The manual **Launch Readiness** workflow must pass after that deploy; other unchecked
+  operational items above remain separately tracked and are not implied to be verified by
+  this update.

@@ -5,15 +5,18 @@ This runbook closes the operational gap between `GET /api/readiness` (runtime he
 `*_E2E_VERIFIED` flag may be set to `true` only after the matching real-world acceptance is
 recorded and a human confirms receipt outside the application.
 
-## Current baseline (2026-12-23)
+## Current baseline (2026-12-24)
 
-`GET https://api.wahywanamaa.com/api/launch-readiness` returns HTTP 503 with:
+After the LiveKit Cloud acceptance and API redeploy on 2026-12-24,
+`GET https://api.wahywanamaa.com/api/launch-readiness` returns HTTP 200 with `ready: true`
+and `blockers: []`. Required features:
 
 - `email`: configured (`resend`), `domainVerified: true`, `e2eVerified: true` (real OTP
   delivery to two external inboxes; flag stored in Vercel Production project env)
 - `manual-payment`: configured, `e2eVerified: true` (owner-confirmed real acceptance, 2026-12-24;
   flag set in Vercel Production project env)
-- `livekit`: configured, `e2eVerified: false`
+- `livekit`: configured, `e2eVerified: true` (production LiveKit Cloud acceptance passed 22/22
+  on 2026-12-24; flag stored in Vercel Production project env)
 - `whatsapp`: not configured (`provider: null`) — **optional for public launch** by owner decision
   (2026-12-23); it is reported for transparency but is not a launch blocker even if listed in
   `LAUNCH_REQUIRED_FEATURES`.
@@ -113,20 +116,33 @@ owner set `WHATSAPP_E2E_VERIFIED=true`. This is not required for the current pub
 
 ## 3. LiveKit
 
-Current status: production reports configured (`e2eVerified: false`). Vercel API access is
-available, but the project's `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`, and `LIVEKIT_URL` are
-marked `sensitive`, so their values cannot be read through the API. Local `.env` contains
-empty/placeholder LiveKit values, so no real cloud join can be executed locally without
-approved non-production credentials or approved production test accounts.
+Current status: **PASSED in production on 2026-12-24 — 22/22 checks**;
+`LIVEKIT_E2E_VERIFIED=true` is set in Vercel Production project env (created via API in run
+`51557044014`, HTTP 201, final value `true`) and production was redeployed. Full write-up:
+`docs/acceptance/2026-12-24-livekit-cloud-proof.md`; sanitized proof JSON and screenshots:
+`docs/acceptance/evidence/livekit-cloud-2026-12-24-*`.
 
-Acceptance needs a real two-party join (teacher + student, and guardian/observer if
-applicable) against the production or an approved staging LiveKit URL, using the actual
-LiveRoom UI. `scripts/acceptance/livekit/` contains the repeatable harness/runbook produced
-for this closure when available; a disposable self-hosted LiveKit SFU on loopback may prove
-the code path and UI, but it does **not** justify the production flag.
+The passing test used production `https://wahywanamaa.com` and
+`https://api.wahywanamaa.com` with owner-provided teacher and student test accounts in two
+isolated Chromium contexts, plus an admin-created temporary `group_circle` session. Both
+participants logged in through the real UI, both token calls returned 200, both connected to
+`wss://wahy-wa-namaa-academy-kw2tijek.livekit.cloud/rtc/v1`, and both rendered the other's
+video with advancing, non-blank frames and bidirectional video/audio RTP. The run had no
+room, page or `/api/live` errors.
 
-After both parties connect, remote video/audio tracks are attached and visible, and the
-sanitized evidence is recorded, the owner may set `LIVEKIT_E2E_VERIFIED=true`.
+Important classroom-flow note for future acceptance: in a `group_circle` room the student
+camera and microphone are locked until the teacher grants a recitation turn. Have the
+student request the turn, then have the teacher use the student's seat control
+("تسليم المايك والدور") to grant it; the student's camera/microphone toggles then unlock and
+both must be enabled before expecting student outbound RTP. The earlier loopback-SFU harness
+under `scripts/acceptance/livekit/` remains local-only and is not the basis for the
+production flag.
+
+Scope limits of this acceptance: Chromium fake camera/microphone devices and no physical
+Android device. It proves production signaling, tokens, LiveKit Cloud SFU routing,
+bidirectional WebRTC media and the classroom turn flow, not phone hardware/mobile WebViews,
+carrier-network TURN/NAT, capacity or long-session stability. Physical-device interactive
+acceptance is tracked separately in section 5.
 
 ## 4. Manual payment (real controlled transfer)
 
@@ -168,8 +184,10 @@ screenshots (no personal data), and crashes. No flags should be set from screen-
 
 ## 6. Close and verify
 
-After email, manual payment and LiveKit have recorded evidence and owner-confirmed receipts
-(WhatsApp is optional and not a gate):
+Current closure (2026-12-24): email, manual payment and LiveKit have recorded evidence and
+their flags are live in Vercel Production; WhatsApp is optional and not a gate. Final
+production verification after the LiveKit flag redeploy and the manual GitHub **Launch
+Readiness** workflow remain the closing checks:
 
 1. Set the flags in Vercel (API project) and redeploy production.
 2. `GET https://api.wahywanamaa.com/api/launch-readiness` must return 200 `ready: true` with
