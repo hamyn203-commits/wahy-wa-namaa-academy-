@@ -63,42 +63,48 @@ test('quoteSubscription enforces progressive integer minor-unit pricing per regi
   assert.equal(egPriv12.pricePerSessionMinor, 6900);
   assert.equal(egPriv12.totalAmountMinor, 82800);
 
-  // Saudi Arabia (GCC) -> USD: focused 12 = $2.75 ($33); private 8 = $4.75 ($38 ≈ 143 SAR); intensive 8 = $9.00 ($72)
+  // Saudi Arabia (GCC) -> USD: focused 12 = $4.50 ($54); private 12 = $8.00 ($96 ≈ 360 SAR); intensive 8 = $15.00 ($120)
   const saFocused = quoteSubscription({ planKey: 'focused', sessionCount: 12, countryCode: 'SA' });
   assert.equal(saFocused.currency, 'USD');
   assert.equal(saFocused.region, 'GCC');
-  assert.equal(saFocused.pricePerSessionMinor, 275);
-  assert.equal(saFocused.totalAmountMinor, 3300);
+  assert.equal(saFocused.pricePerSessionMinor, 450);
+  assert.equal(saFocused.totalAmountMinor, 5400);
 
-  const saPrivate = quoteSubscription({ planKey: 'private', sessionCount: 8, countryCode: 'SA' });
-  assert.equal(saPrivate.pricePerSessionMinor, 475);
-  assert.equal(saPrivate.totalAmountMinor, 3800);
+  const saPrivate = quoteSubscription({ planKey: 'private', sessionCount: 12, countryCode: 'SA' });
+  assert.equal(saPrivate.pricePerSessionMinor, 800);
+  assert.equal(saPrivate.totalAmountMinor, 9600);
 
   const saIntensive = quoteSubscription({ planKey: 'private_intensive', sessionCount: 8, countryCode: 'SA' });
-  assert.equal(saIntensive.pricePerSessionMinor, 900);
-  assert.equal(saIntensive.totalAmountMinor, 7200);
+  assert.equal(saIntensive.pricePerSessionMinor, 1500);
+  assert.equal(saIntensive.totalAmountMinor, 12000);
 
-  // USA (WEST) -> USD: focused 12 = $3.25 ($39); private 8 = $5.25 ($42); intensive 8 = $10.00 ($80)
+  // USA / Europe (WEST) -> USD: focused 12 = $5.00 ($60); private 12 = $9.00 ($108); intensive 8 = $17.50 ($140)
   const usFocused = quoteSubscription({ planKey: 'focused', sessionCount: 12, countryCode: 'US' });
   assert.equal(usFocused.currency, 'USD');
   assert.equal(usFocused.region, 'WEST');
-  assert.equal(usFocused.pricePerSessionMinor, 325);
-  assert.equal(usFocused.totalAmountMinor, 3900);
+  assert.equal(usFocused.pricePerSessionMinor, 500);
+  assert.equal(usFocused.totalAmountMinor, 6000);
 
-  const usPrivate = quoteSubscription({ planKey: 'private', sessionCount: 8, countryCode: 'US' });
-  assert.equal(usPrivate.pricePerSessionMinor, 525);
-  assert.equal(usPrivate.totalAmountMinor, 4200);
+  const usPrivate = quoteSubscription({ planKey: 'private', sessionCount: 12, countryCode: 'US' });
+  assert.equal(usPrivate.pricePerSessionMinor, 900);
+  assert.equal(usPrivate.totalAmountMinor, 10800);
 
   const usIntensive = quoteSubscription({ planKey: 'private_intensive', sessionCount: 8, countryCode: 'US' });
-  assert.equal(usIntensive.pricePerSessionMinor, 1000);
-  assert.equal(usIntensive.totalAmountMinor, 8000);
+  assert.equal(usIntensive.pricePerSessionMinor, 1750);
+  assert.equal(usIntensive.totalAmountMinor, 14000);
 
-  // Turkey (INTL) -> USD: focused 12 = $2.00 ($24)
+  // Turkey / Malaysia / Indonesia (INTL) -> USD: focused 12 = $2.25 ($27); private 12 = $4.50 ($54)
   const trFocused = quoteSubscription({ planKey: 'focused', sessionCount: 12, countryCode: 'TR' });
   assert.equal(trFocused.currency, 'USD');
   assert.equal(trFocused.region, 'INTL');
-  assert.equal(trFocused.pricePerSessionMinor, 200);
-  assert.equal(trFocused.totalAmountMinor, 2400);
+  assert.equal(trFocused.pricePerSessionMinor, 225);
+  assert.equal(trFocused.totalAmountMinor, 2700);
+
+  const myPrivate = quoteSubscription({ planKey: 'private', sessionCount: 12, countryCode: 'MY' });
+  assert.equal(myPrivate.currency, 'USD');
+  assert.equal(myPrivate.region, 'INTL');
+  assert.equal(myPrivate.pricePerSessionMinor, 450);
+  assert.equal(myPrivate.totalAmountMinor, 5400);
 });
 
 test('Production detectCountryFromRequest ignores client query/mock spoofing and trusts only edge IP headers', () => {
@@ -148,8 +154,8 @@ test('GET /api/subscriptions/plans returns dynamic regional pricing with Vary & 
   assert.equal(saRes.status, 200);
   assert.equal(saData.currency, 'USD');
   assert.equal(saData.region, 'GCC');
-  assert.equal(saData.plans[0].pricePerSessionMinor, 250);
-  assert.equal(saData.plans[0].basePricePerSessionMinor, 325);
+  assert.equal(saData.plans[0].pricePerSessionMinor, 400);
+  assert.equal(saData.plans[0].basePricePerSessionMinor, 500);
   assert.equal(saData.localCurrencyHint.code, 'SAR');
 
   const usRes = await fetch(`${baseUrl}/api/subscriptions/plans`, {
@@ -159,8 +165,8 @@ test('GET /api/subscriptions/plans returns dynamic regional pricing with Vary & 
   assert.equal(usRes.status, 200);
   assert.equal(usData.currency, 'USD');
   assert.equal(usData.region, 'WEST');
-  assert.equal(usData.plans[0].pricePerSessionMinor, 275);
-  assert.equal(usData.plans[0].basePricePerSessionMinor, 375);
+  assert.equal(usData.plans[0].pricePerSessionMinor, 450);
+  assert.equal(usData.plans[0].basePricePerSessionMinor, 600);
   assert.equal(usData.localCurrencyHint, null);
 
   const defaultCatalog = publicPlanCatalog();
