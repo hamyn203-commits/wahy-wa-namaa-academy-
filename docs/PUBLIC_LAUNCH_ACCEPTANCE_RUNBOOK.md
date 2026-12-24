@@ -11,7 +11,8 @@ recorded and a human confirms receipt outside the application.
 
 - `email`: configured (`resend`), `domainVerified: true`, `e2eVerified: true` (real OTP
   delivery to two external inboxes; flag stored in Vercel Production project env)
-- `manual-payment`: configured, `e2eVerified: false`
+- `manual-payment`: configured, `e2eVerified: true` (owner-confirmed real acceptance, 2026-12-24;
+  flag set in Vercel Production project env)
 - `livekit`: configured, `e2eVerified: false`
 - `whatsapp`: not configured (`provider: null`) — **optional for public launch** by owner decision
   (2026-12-23); it is reported for transparency but is not a launch blocker even if listed in
@@ -129,8 +130,12 @@ sanitized evidence is recorded, the owner may set `LIVEKIT_E2E_VERIFIED=true`.
 
 ## 4. Manual payment (real controlled transfer)
 
-Current status: production configured (`e2eVerified: false`). No real money may be moved by
-an agent without explicit owner authorization; local mock/QA destinations do not qualify.
+Current status: **owner-confirmed acceptance completed on 2026-12-24**; the owner tested the
+manual-payment cycle directly and confirmed "الدفع اليدوي تمام". `MANUAL_PAYMENT_E2E_VERIFIED=true`
+was then set in Vercel Production project env via Vercel API (GitHub Actions run `51541349537`,
+PATCH HTTP 200, final value `true`). The transfer details and private proof are owner-held and
+are not stored in the repository. No real money is moved by an agent; local mock/QA
+destinations never qualify.
 
 Required production acceptance (T07.2d):
 
@@ -144,10 +149,9 @@ Required production acceptance (T07.2d):
 4. Keep evidence: transfer reference (redacted as needed), student/payment IDs, pending →
    approved statuses, enrollment count = 1, audit entry, no raw receipt image in shared logs.
 
-Only after this real cycle is recorded may the owner set
-`MANUAL_PAYMENT_E2E_VERIFIED=true`. See `reports/acceptance/manual-payment/` for the local
-code-path proof and owner checklist when present; a local isolated-DB proof is useful code
-evidence but never authorizes the production flag.
+The owner confirmed this real cycle on 2026-12-24. See `reports/acceptance/manual-payment/`
+for the local code-path proof; local isolated-DB tests (11/11) remain useful code evidence
+and were not the basis for the flag on their own.
 
 ## 5. Real Android device and teacher app
 

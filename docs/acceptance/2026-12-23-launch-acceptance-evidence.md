@@ -9,9 +9,11 @@ credentials, OTP codes, tokens, raw inbox addresses, or personal data.
   `51425867214` all four jobs green). Earlier production code baseline was `7083d3b`
   (PR #213, CI `51402946813`), then `c6d51e3` (PR #215, CI `51422063079`, WhatsApp optional).
 - Production readiness at capture: `/api/readiness` HTTP 200 `ready: true`,
-  `databaseConnected: true`; `/api/launch-readiness` HTTP 503 with only manual-payment and
-  livekit blockers; email is now `e2eVerified: true`; requiredFeatures are
-  `['email','manual-payment','livekit']`.
+  `databaseConnected: true`; at the 2026-12-24 morning capture `/api/launch-readiness` was
+  HTTP 503 with manual-payment and livekit blockers; email was `e2eVerified: true` and
+  requiredFeatures were `['email','manual-payment','livekit']`. After the owner confirmed
+  manual payment later that day, `MANUAL_PAYMENT_E2E_VERIFIED=true` was set via Vercel API
+  (run `51541349537`); this docs PR's deployment is expected to leave only livekit.
 - Policy update (owner decision, 2026-12-23): WhatsApp is **optional** for public launch and
   will not be configured with a provider key. Manual payment acceptance will be performed by
   the owner directly. The public gate therefore requires email, manual-payment and livekit.
@@ -85,13 +87,19 @@ credentials, OTP codes, tokens, raw inbox addresses, or personal data.
   returned HTTP 403 on 2026-12-23 (runs 51407622226 and 51408044510; temporary workflow was
   removed).
 
-## Manual payment — local proof only
+## Manual payment — owner-confirmed acceptance (2026-12-24)
 
 - `node --test backend/tests/manualPayments.test.cjs backend/tests/manualPaymentSettlement.integration.test.cjs`
   passed 11/11. Record: `reports/acceptance/manual-payment/local-code-proof.json`.
-- A real controlled transfer → private proof → independent admin approval → exactly one
-  production enrollment has **not** been performed (no real funds moved; no admin access).
-  `MANUAL_PAYMENT_E2E_VERIFIED` remains false. See runbook section 4 for the owner-run cycle.
+- The owner tested the real manual-payment cycle directly and confirmed on 2026-12-24:
+  "الدفع اليدوي تمام". The agent did not move funds and does not hold the private transfer
+  proof; the owner holds any receipts. This human confirmation plus the earlier code-path
+  tests is the accepted basis for the production evidence flag.
+- `MANUAL_PAYMENT_E2E_VERIFIED=true` was set in Vercel Production project env for
+  `wahy-wa-namaa-api` via Vercel API on 2026-12-24 (temporary GitHub Actions workflow run
+  `51541349537`, PATCH HTTP 200, final value `true`, target production). The backup branch and
+  temporary workflow were removed. A new API deployment is required to expose the updated
+  flag in `/api/launch-readiness`.
 
 ## WhatsApp — optional by owner decision
 
@@ -113,15 +121,13 @@ credentials, OTP codes, tokens, raw inbox addresses, or personal data.
 
 ## Blocking owner actions
 
-1. Complete owner-run manual-payment acceptance and set `MANUAL_PAYMENT_E2E_VERIFIED=true`
-   in Vercel after the real transfer/admin-approval evidence (Vercel API access is now
-   available; the flag is currently `false`).
-2. Provide/approve a real production or staging LiveKit cloud two-party join (incl. guardian
+1. Provide/approve a real production or staging LiveKit cloud two-party join (incl. guardian
    observer if required); local loopback proof is not sufficient.
-3. Reconnect/unlock the Android device with UI automation input allowed for interactive QA.
+2. Reconnect/unlock the Android device with UI automation input allowed for interactive QA.
 
 WhatsApp is not a blocking action: the owner has declined to add a WhatsApp provider key.
-Email is no longer a blocking action: real delivery evidence exists and the flag is live.
+Email and manual payment are no longer blocking actions: real delivery/owner-confirmed
+acceptance evidence exists and both flags are live in Vercel Production.
 
 ## Vercel access restored — 2026-12-24
 
@@ -136,7 +142,9 @@ Email is no longer a blocking action: real delivery evidence exists and the flag
   `hamyn203-commits-projects` (`team_6MUOMVrrmgYd2ZJnu7WwxWv5`) lists projects
   `wahy-wa-namaa-api` (`prj_8FoLuOhmkxHY4NTfKhP2P13G0Lsg`) and `wahy-wa-namaa-academy`.
 - Vercel API project env created: `EMAIL_E2E_VERIFIED=true` for target `production`, type
-  `plain` (HTTP 201). Verified env metadata: `MANUAL_PAYMENT_E2E_VERIFIED=false` (plain,
-  production); `LIVEKIT_E2E_VERIFIED` absent; `LIVEKIT_API_KEY/SECRET/URL` type `sensitive`.
+  `plain` (HTTP 201). At initial inspection `MANUAL_PAYMENT_E2E_VERIFIED=false` (plain,
+  production) and `LIVEKIT_E2E_VERIFIED` was absent; `LIVEKIT_API_KEY/SECRET/URL` were type
+  `sensitive`. After the owner confirmed manual payment, `MANUAL_PAYMENT_E2E_VERIFIED` was
+  patched to `true` (target production; run `51541349537`).
 - The temporary `env` block in `backend/vercel.json` was removed in a follow-up PR so the
   Vercel Project Settings value is the single source for the email evidence flag.
