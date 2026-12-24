@@ -161,6 +161,26 @@ Email, manual payment and LiveKit are no longer blocking actions: real delivery,
 owner-confirmed acceptance and production Cloud acceptance evidence exist and all three
 flags are live in Vercel Production.
 
+## Readiness DB reconnect hardening — 2026-12-24
+
+- During final gate verification, `/api/launch-readiness` intermittently returned HTTP 503
+  `DATABASE_NOT_CONNECTED` for a single request even though `/api/readiness` returned 200
+  and the next request recovered. Vercel request logs showed 3 of 60 launch-readiness
+  requests returned 503 on the same deployment; the corresponding runtime logs contained no
+  MongoDB connection error, only the normal morgan request record.
+- Root cause: `backend/config/database.js` kept `connectionPromise` as a **fulfilled**
+  promise after a successful initial connect. If the connection later dropped, `connectDB()`
+  skipped calling `mongoose.connect()` (because the old resolved promise was still stored),
+  awaited it and returned `false`, producing a false `DATABASE_NOT_CONNECTED` readiness
+  result instead of reconnecting.
+- Fix: clear `connectionPromise` when the in-flight attempt settles, while concurrent
+  callers still share one in-flight attempt. Regression coverage:
+  `backend/tests/databaseConnection.test.cjs` (connection drop triggers a fresh attempt,
+  concurrent callers dedupe, a settled success does not suppress a later reconnect);
+  backend suite passed 612/612.
+- The fix is deployed via its code PR; post-deploy verification is tracked in Timeline and
+  the launch-readiness gate must remain HTTP 200 `ready: true` with `blockers: []`.
+
 ## Vercel access restored — 2026-12-24
 
 - On the owner's instruction, the agent used the signed-in Chrome window to open Vercel
