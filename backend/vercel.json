@@ -2,9 +2,6 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
   "installCommand": "npm ci --omit=dev --ignore-scripts",
-  "env": {
-    "EMAIL_E2E_VERIFIED": "true"
-  },
   "functions": {
     "api/index.js": {
       "maxDuration": 60
