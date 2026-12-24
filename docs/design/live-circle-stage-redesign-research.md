@@ -1,6 +1,8 @@
 # Live circle redesign — stage-specific screens
 
 Status: **research brief / design discussion draft** (2026-12-24). No production UI is changed yet.
+Preliminary mobile visuals are in `docs/design/live-circle-wireframes.html`
+(open in a browser; discussion wireframes only until Figma is linked).
 Scope of the first pass: the five-step **group-focused circle** flow (`group_focused`);
 the same workspace families can then be mapped to other room profiles.
 
@@ -178,10 +180,12 @@ workspaces with host-controlled, resumable navigation**:
   compact correction form (word/ayah/type/note) or enters verse-selection mode.
 - **Host buttons:** «أضف موضع تصحيح» (enter verse/word selection), «ثبّت على مصحف
   الطالب» (save mark), «تم التصحيح» (resolve/remove mark), «افتح المصحف على الموضع»,
-  and optionally «اطلب إعادة» (returns to the learner's turn/raises their hand; to be
-  confirmed as a small workflow action). Student sees only their own marks and the
-  corresponding verse, with «فهمت الملاحظة» / «أعد المحاولة» as learner-facing status;
-  never peers' notes or names.
+  and «أرسل للسبورة» / «كبّر الكلمة» (existing whiteboard teleport / spotlight word).
+  «اطلب إعادة» (returns to the learner's turn/raises their hand) is proposed and would
+  need to be wired as a small workflow action. Student sees only their own marks and the
+  corresponding verse, with «فهمت الملاحظة» as learner-facing status; never peers' notes
+  or names. Mistake types in the existing backend are حفظ (`memorization`), تجويد
+  (`tajweed`) and تشكيل (`tashkeel`).
 - **Reuse:** `mushaf.pinnedMistakes`, `pinStudentMistake`, resolve/remove handlers,
   `SyncedMushaf` correction form behaviour (extract into a reusable panel),
   `onTeleportToWhiteboard` as a secondary action. Current privacy filtering must remain.
@@ -191,11 +195,12 @@ workspaces with host-controlled, resumable navigation**:
 
 *Job:* a short, focused reinforcement game that makes the lesson memorable.
 
-- **Workspace:** a game-show surface instead of a buried tab: pre-round setup (mode:
-  ترتيب آية / أكمل الكلمة / الآية التالية, level, timer) → live prompt with large options
-  and countdown → reveal with correct answer and explanation → compact leaderboard/stars
-  from `engagement.studentStars` and round submissions. Host controls are in the stage;
-  no Mushaf edit chrome on top.
+- **Workspace:** a game-show surface instead of a buried tab: pre-round setup (one of the
+  six existing modes, level, timer) → live prompt with large options and countdown →
+  reveal with correct answer and explanation → compact leaderboard/stars from
+  `engagement.studentStars` and round submissions. Host controls are in the stage;
+  no Mushaf edit chrome on top. The six existing modes are: رتّب كلمات الآية، الكلمة
+  المفقودة، اكتشف الكلمة الدخيلة، سلسلة الآيات، صائد أحكام التجويد، سباق المتشابهات.
 - **Host buttons:** «ابدأ التحدي»، «تحدي من الصفحة الحالية» (if current page data exists),
   «كشف الإجابة»، «جولة جديدة»، «إعادة الضبط»، «إنهاء المسابقة». Student: answer options
   (existing `submitGameAnswer`), result after reveal, stars earned.
@@ -210,13 +215,18 @@ workspaces with host-controlled, resumable navigation**:
 *Job:* close the lesson with an accurate, low-effort summary and next assignment.
 
 - **Workspace:** a full harvest page, not a modal: session summary header (visited pages,
-  stars, correction counts, attendance), per-student cards with attendance chips and
-  scores/notes/homework, and a clear save/send status. One student → one simplified card;
-  group → a scannable list. After the report is saved, show the locked summary and the
-  send/end result in place, with retry if needed.
-- **Host buttons:** «اعتماد الحضور» (per-student حاضر/غائب/معذور), «حفظ الحصاد»،
-  «إنهاء الحصة وإرسال التقرير»، and a secondary «تخطي وإنهاء» only where the existing flow
-  allows it. Student: read-only summary, homework and attendance after submission.
+  stars, correction counts, attendance), per-student cards with the existing attendance
+  toggle and scores/homework, a group summary note, and an auto-saved status. One student
+  → one simplified card; group → a scannable list. After the report is saved, show the
+  locked summary and the send/end result in place, with retry if needed.
+- **Host buttons (as currently implemented):** per-student attendance toggle «حاضر /
+  غائب» (the current harvest card has two states; the earlier session-card
+  «معذور» option is separate), حفظ and تجويد star scores for attending learners,
+  «الواجب القادم» per learner, «ملاحظة الحلقة» group summary, «اعتماد الحصاد وإنهاء
+  الحصة» (submit), «البقاء في الغرفة», «تخطي وإنهاء» (end & evaluate later), and
+  «إعادة محاولة التقارير وإنهاء الحصة» when reports fail. Headers show auto-save,
+  saved-only, or pending-report status; edits lock after saving. Student: read-only
+  summary, homework and attendance after submission.
 - **Reuse:** `InRoomHarvestCard` fields, persistence, saved/locked states and retry logic;
   refactor presentation from `role="dialog"` overlay into the stage workspace while
   preserving every save/idempotency/safety behaviour and its existing tests.
@@ -283,8 +293,332 @@ For each of the five stages, create/refresh:
    mappings above and can receive bespoke polish after the first pass.
 4. **Host navigation:** steps remain freely jumpable by the host (not a locked wizard),
    so a live teacher can adapt; primary CTA is still a single descriptive forward action.
+5. **“Quran recordings” and “added sheikhs”:** current room has three static qari options
+   and no in-room audio recording. Confirm whether the owner means listening/repeating the
+   three sheikhs, recording learner recitations inside the room, or both. If recording is
+   in scope, define consent, retention, storage and playback before drawing a record
+   button; if adding sheikhs is in scope, define the approved sheikh list and audio source.
 
-## 9. Sources
+## 10. Deep room audit — the layers inside the room
+
+The room is not one toolbar; it is **four stacked navigation/control layers** that all
+compete for the same screen:
+
+1. **Native mobile wrapper.** `mobile/teacher-app/app/live/[roomId].tsx` has its own top
+   bar: live badge + session clock chip + step pill + observer chip, and buttons for
+   `ملخص التحضير` (pre-class brief), `إنهاء` (end for all, when allowed) and `خروج`
+   (temporary leave). It also shows a listener-bell alert strip and status feedback bar.
+   The student wrapper `mobile/student-app/app/live/[roomId].tsx` has a live title,
+   synced step label, stars chip, board-open pill, listener bell (`يقظ`) and leave, plus
+   native game-answer controls and a post-session rating screen. `isEmbeddedMobile` hides
+   some web end/leave controls because the wrapper already owns them.
+2. **Web workflow bar (`ClassroomWorkflowBar`).** Room-lock/pointer chips; mobile
+   previous/current-step/«الخطوة التالية»; desktop five step pills; audio-first, video
+   minimize, «المصحف», «الأدوات», «الأدوار/الطلاب»; learner chat; first-step resume
+   ribbon; optional sibling pills.
+3. **Two worlds + a hidden sub-stage layer.** Web LiveRoom renders either the **stream
+   sanctuary** (`SyncedMushaf` displayMode `stream`) or the **Samarkand manuscript**
+   (`displayMode` `manuscript`, with gilded marginalia and a separate Compass modal).
+   Independently, `activeTab` switches the visible sub-stage to `mushaf`, `whiteboard`,
+   `games`, `circle` or `video` inside a `wn-substage-shell`. The five-step workflow is a
+   **third, independent** navigation axis on top of these.
+4. **Overlays and drawers.** `ClassroomActionDrawer` (Mushaf / Tools / Circle menus),
+   `ClassroomChatDrawer`, `TeacherPermissionsModal`, `TajweedMakharijModal`,
+   `InRoomHarvestCard` (dialog), `LiveEncouragementOverlay` (praise badges, listener
+   alerts, opening/closing dua modal), plus native post-session rating.
+
+This explains why the phone looked crowded: a step change only changes a label while all
+four layers remain. A teacher can reach the same action from two or three different
+places, and none of the step screens owns the action.
+
+### Duplicate entry points found
+
+| Action | Where it appears today |
+|--------|------------------------|
+| Timer pause / +1m / finish turn | Mushaf marginalia, `CrescentHalaqahDock`, `CircleTurnManager`, Action Drawer Circle section |
+| Give/start a student's turn | Dock student seats, Action Drawer Circle rows, `CircleTurnManager` start button, Mushaf past-note row (`startReciter`) |
+| Mark a mistake | Mushaf word gloss stamps (حفظ/تجويد/تشكيل + subtags), word popover, `InRoomHarvestCard` auto-summary |
+| Chat | Workflow-bar learner chat, Dock chat seat/capsule, Mushaf mobile dock, substage/shell chat |
+| Permissions | Dock Sheikh seat, Action Drawer Circle section, `TeacherPermissionsModal` (the actual settings) |
+| Qari audio | Mushaf quick button/footer, Action Drawer Tools section, Compass modal |
+| End/leave | Native wrapper top bar, Dock (desktop), Mushaf mobile dock, substage header, Compass modal |
+| Whiteboard / games | Action Drawer Tools section, `ClassroomCompassModal` stage cards, Mushaf mobile dock (board), games modal/popover |
+
+## 11. Complete control inventory (web room + native wrappers)
+
+### 11.1 `ClassroomWorkflowBar`
+
+- Room state chips: locked-room icon, student-pointer allowed (non-host), guardian/observer
+  indicator in the dock.
+- Host navigation: mobile previous icon, current step badge (`1/5` + label), generic
+  «الخطوة التالية» or «حصاد الحصة» on last step; desktop full five-step pills, completed
+  steps checked; tapping any pill jumps to that step; host only.
+- Resume ribbon on step 1: last surah/page, last homework, open-mistakes count, actions to
+  jump to last position or dismiss (host only).
+- Quick controls: audio-first toggle (also warns with weak-network text), video
+  show/minimize (if media and not audio-first), Mushaf menu, Tools menu (host), Circle /
+  Siblings / Student menu (host), learner chat with unread badge.
+- Plan chips: plan label (private, intensive, family, focused, trial, training), session
+  elapsed time, stars; sibling pills only for `family_mini` with ≥2 learners.
+- No step-specific CTA or step-specific action set today.
+
+### 11.2 `SyncedMushaf` (both stream and manuscript worlds)
+
+- Reading/navigation: surah/juz/page index (114 surahs, 30 juz, 604 pages), next/previous
+  page and next/previous verse, select/highlight a word, word magnifier/spotlight, reading
+  veil modes (`none`, `heads`, `alternating`, `full`), independent browsing lock for
+  learners, font size, theme tone, page zoom/fullscreen where available.
+- Teacher correction: select a word → stamp **حفظ / تجويد / تشكيل** mistake, optional
+  tajweed subtag note, custom note; send verse/word to whiteboard (`Board breakdown`);
+  mark a pinned or previous note as mastered/resolved; teacher can see current-session
+  notes plus deduped open notes from earlier sessions (`studentOpenMistakes` from
+  `GET /api/mushaf-progress/student/:id`).
+- Learner helping: raise hand/request turn (depending on permissions), silently ring the
+  «جرس المستمع اليقظ» (listener bell) to notify the teacher, pointer on a word when the
+  teacher allows it, request turn from the marginalia/turn drawer; follow teacher veil/mode
+  or read independently if allowed.
+- Recitation HUD in manuscript marginalia: live reciter rosette, countdown, «يتلو الآن» /
+  «دورك الآن», supervising teacher, total stars; teacher shortcuts there duplicate
+  pause/+1m/finish turn.
+- «حاشية» (marginalia) sections: current recitation rosette; precision gloss + correction
+  stamps + send to whiteboard + magnifier; «Recorded Recitation Notes» list (text notes
+  only — see §13) with mastered action; mobile bottom dock (raise hand / margin drawer /
+  board / chat / end or leave).
+- Qari quick action: button labelled «الحصري» (see §12 for hard-coded-label findings) and
+  footer «إسماع الشيخ الحصري (آية N)»; plays/stops current ayah; repeat-after-qari toast.
+- Student-facing notes are filtered server-side: a learner sees only their own marked
+  words, observers only their observed children; peer names are stripped.
+
+### 11.3 `CrescentHalaqahDock` (the crescent bottom dock)
+
+- Teacher seat: opens `TeacherPermissionsModal`; learner seat cards show current reciter,
+  waiting rank, minutes spent, mic/turn state.
+- Host queue shortcuts: tap student seat to give mic/turn (`startReciter`), tap active
+  seat to mark the recitation complete, «التالي في الطابور» (`nextInQueue`); waiting count.
+- Learner social actions: raise/lower hand, listener bell, open chat (unread badge).
+- Media capsule: mic and camera `TrackToggle` (or a locked button showing
+  reciter-only/locked state and explaining why), host-only **screen share** on wider
+  layouts, mute/unmute active reciter on server, guardian-watching chip, room-locked chip,
+  permissions shortcut, chat, end/leave on desktop (hidden when embedded).
+- Host timer actions when there is an active reciter: pause/resume, +1m, mute reciter.
+
+### 11.4 `ClassroomActionDrawer` (three mutually exclusive menus)
+
+- **Mushaf & reading comfort:** display style (Living Ayah Stream / Samarkand Manuscript),
+  surah-juz-page index, toggle independent browsing for learners, font size
+  (normal/large/x-large), theme (auto/parchment/night), audio-first mode, local qari volume
+  (100% / 40% / mute).
+- **Teaching tools (host):** Quran whiteboard, Live Challenge Arena (shows live badge if a
+  game is active), full Video Stage; Tajweed Lab chips (madd/ghunnah metronome, makharij
+  mirror, Noorani Qaida slate); Hifz veil modes; synced «master qari» select, play current
+  ayah, repeat 3×, repeat pause, stop; five instant-praise badges; opening/closing ritual
+  shortcuts in the compass variant.
+- **Circle & turns (host):** family sibling switcher or circle roster (up to six rows;
+  start/finish a learner's turn), «Next turn», «Full Turn Manager», reciter-only mic toggle;
+  for private sessions a student word-pointer toggle; shared quick actions: chat,
+  permissions, harvest/complete.
+- Error handling: pending state, inline error, optional retry; no auto-replay after 409 or
+  unknown outcomes; drawer remains open on failure for explicit re-apply.
+
+### 11.5 `ClassroomCompassModal` (manuscript-world command center)
+
+- Stage cards: stream Mushaf, manuscript Mushaf, whiteboard, games, circle, video; surah
+  index; Tajweed Lab; permissions.
+- Veil modes, independent browsing, qari select/play/repeat/pause/stop, five praise
+  badges, opening/closing ritual, font size, tone, qari volume, audio-first, and
+  end/leave actions.
+- It duplicates many Action Drawer controls and is only reachable from the manuscript
+  world — a maintenance and consistency risk for the redesign.
+
+### 11.6 `TeacherPermissionsModal`
+
+- Room lock/unlock; «follow teacher tab» lock/free toggle; learner mic policy (open /
+  reciter-only / locked all); learner camera policy (open / reciter-only / locked all);
+  chat mode (teacher only / everyone / locked); allow student word pointer; allow hand
+  raises; per-student mute/unmute and remove/restore (with badges for muted/removed).
+
+### 11.7 `ClassroomChatDrawer`
+
+- Text messages only: teacher-editable pinned notice, quick replies (teacher/student
+  chips such as audio-clear and recitation prompts), message history, input, send; input
+  disabled when chat mode is locked. **No voice notes, attachments or recordings** in the
+  live-room chat; those exist in the separate Messenger.
+
+### 11.8 `LiveEncouragementOverlay`
+
+- Five instant praise badges with stars (MashaAllah, masterful tajweed, solid hifz,
+  excellent madd/ghunnah, excellence star); floating badge animation.
+- Attentive-listener alerts from learner bell: host can click a student chip to award a
+  star or clear all alerts; non-host alerts are redacted to their own.
+- Opening/closing dua ritual dialog (session rituals: opening, closing) with close and
+  «Amen — begin/close/follow» actions; the host can trigger the ritual from the tools.
+
+### 11.9 `CircleTurnManager` (full turn manager, also embedded in sub-stage)
+
+- Room lock, reciter-only mic toggle, learner hand raise/lower.
+- Current reciter, countdown ring, turn presets (2/3/4/5 minutes), pause/resume, reset
+  timer, end current turn & mark completed, next in queue.
+- Queue list of waiting learners, completed and reciting badges, online/offline status,
+  roster with start/finish actions; absent students handled via roster.
+
+### 11.10 `LiveQuranGameArena`
+
+- Six modes (`classroomGamesData.js`): رتّب كلمات الآية، الكلمة المفقودة، اكتشف الكلمة
+  الدخيلة، سلسلة الآيات، صائد أحكام التجويد، سباق المتشابهات.
+- Levels: all / beginner (Juz Amma) / intermediate (Tabarak) / advanced (long surahs);
+  duration presets; launch round, reveal answer, new challenge/reset; page-based quick
+  generators for order, missing word and next verse from the open Mushaf page.
+- Student answers; round submissions capped at 25; first correct earns 3 stars, later
+  correct 2, wrong 0; `activeGame.submissions`; engagement `studentStars` / `totalStars`.
+  No team model in backend (confirmed).
+
+### 11.11 `SmartQuranWhiteboard`
+
+- Three modes: verse/tajweed analysis board; kids tracing and phonetic syllable cards;
+  individual student mini-boards.
+- Board permissions: teacher-only, allow student writing, delegate a student, per-student
+  boards, freeze/unfreeze student boards, showcase a student's board, clear all student
+  boards.
+- Tools: pen/stamps/eraser, undo, clear, custom word/verse display, show/hide tashkeel,
+  split syllable cards / merge word, compare mutashabihat, choose tracing letter, save
+  current board as PNG.
+- Review controls: award mastered (+2 stars), request retry, close student board.
+
+### 11.12 `TajweedMakharijModal` (synced Tajweed Lab)
+
+- Tabs: madd/ghunnah metronome (2/4/5/6 counts; tahqeeq/tadweer/hadr tempo; start/stop
+  pulse), makharij mirror (five articulation zones and 28-letter drill), Noorani Qaida
+  slate (letter + haraka selection). Teacher updates appear on learners' screens live.
+
+### 11.13 `InRoomHarvestCard`
+
+- Host-only save/approve flow with star pickers (1–5) for memorization and tajweed,
+  per-student attendance toggle حاضر/غائب, homework, group summary note, surah/ayah range
+  for single/trial modes, trial level/track recommendations, draft auto-save, locked
+  state after save, report delivery, «البقاء في الغرفة», «تخطي وإنهاء», submit/approve,
+  retry reports & end, and explicit saved-only/pending-report messages. Lazy-loaded with
+  a loading state. These safety/idempotency behaviours must survive moving it into a
+  stage workspace.
+
+### 11.14 Role matrix (current)
+
+| Capability | Host teacher | Student | Guardian observer |
+|------------|--------------|---------|-------------------|
+| Step navigation and forward CTA | ✓ | — | — |
+| Give/next/finish turn, timer controls, mute reciter, room lock | ✓ | — | — |
+| Raise hand, listener bell, request turn | — | ✓ (when allowed) | — |
+| Mushaf navigation / display / veil | ✓ | follows teacher unless allowed | follows; watch-only |
+| Add/resolve correction notes | ✓ | own notes read-only | observed child only |
+| Qari select/play/repeat/stop | ✓ | receives synced audio, follows visuals | receives |
+| Chat | reads/sends per chatMode, pins notice | only if chatMode allows | read-only/hidden per policy |
+| Challenge launch/reveal/reset | ✓ | answers / sees result | watch-only |
+| Whiteboard editing | ✓ | only when delegated/mini-boards allowed | watch-only |
+| Harvest/report | ✓ | read-only after completion | sees permitted reports |
+| Mic/camera/screen share | ✓ (screen share wider layouts) | only if policy allows | locked |
+
+## 12. Quran audio, reciters and “the added sheikhs”
+
+- The only reciter list is the static `QARI_OPTIONS` in
+  `src/components/classroom/classroomGamesData.js`:
+  **الشيخ الحصري (المصحف المعلّم)** (`Husary_Muallim_128kbps`), **الشيخ محمد صديق المنشاوي**
+  (`Minshawy_Murattal_128kbps`) and **الشيخ مشاري العفاسي** (`Alafasy_128kbps`).
+  There is no admin/database-managed sheikh directory, no upload/add-sheikh screen and no
+  per-teacher preferred sheikh setting in the current repository.
+- Playback is ayah-by-ayah from EveryAyah:
+  `https://everyayah.com/data/{reciter}/{surah3}{ayah3}.mp3`. Each client downloads/plays
+  the mp3 locally; there is no server-side audio proxy, playlist or caching layer here.
+  Adding a new sheikh requires a code change (options + nine-locale labels), a valid
+  EveryAyah folder and checking availability/CORS/quality; it is not a configuration-only
+  action.
+- Synced state is `classroomState.mushaf.qariAudio`: `{reciter, surah, ayah, repeat,
+  pauseAfterEach, playing, nonce}`. Backend allows repeat 1–5, pauseBetween repeats
+  waits roughly 3–8.5 s (clamped to the ayah duration) and shows a repeat prompt; host UI
+  exposes play current ayah, repeat 3×, repeat pause, stop. Local volume options are
+  100% / 40% / mute. Only the host can trigger play/stop; all clients follow from the
+  synced state.
+- **Found defects/labels to fix in the redesign:** the quick button and footer always say
+  «الحصري» (`husaryShortBtn`, `playHusaryFooterBtn`), and the repeat toast always names
+  «الشيخ الحصري» (`repeatAfterQariToast`) even if Minshawi or Alafasy is selected. Also
+  `selectedReciter` is local initial state (`Husary_...`) and is not visibly re-hydrated
+  from the synced `qariAudio.reciter` on join; verify before shipping so the selector
+  reflects the actual sheikh.
+- **Design placement:** reciter choice + listen/repeat is a teaching/modeling tool, not a
+  global toolbar fixture. Proposal: surface it contextually in **الاستفتاح/التهيئة**
+  (listen to today's ayah before recitation) and **التصحيح الجماعي** (listen then repeat
+  the correct model); label every action with the current sheikh's name. Keep it behind
+  the secondary sheet in turns if needed; never leave a stale «الحصري» label.
+
+## 13. What “Quran recordings” means in this codebase
+
+There is **no in-room audio/video recording feature** today:
+
+- `LiveRoom.jsx`, `backend/routes/live.js`, `classroomStateService.js` and mobile live
+  wrappers contain no recording/egress start, stop, storage or playback flow. LiveKit
+  recording/egress is not wired for these rooms.
+- `backend/models/Session.js` has a `recordingUrl` field, and `StudentDashboard` has a
+  recordings tab that will show a session's `recordingUrl` if one exists, but no live
+  route writes it; users normally see the empty state «لا تسجيلات بعد / لا تسجيل متاح».
+- In the live room, the «Recorded Recitation Notes» section of the Mushaf marginalia is
+  **textual**: current `pinnedMistakes` plus past open annotations from
+  `/api/mushaf-progress/student/:id` (surah/ayah/word/type/note/student/time). It shows no
+  audio play button.
+- Real audio recording exists elsewhere, outside the live room:
+  - Student homework: direct recitation recording and submit from the student mobile app
+    (`تسجيل تلاوة الواجب`) and StudentDashboard's recitation tools; voice notes in
+    `AcademyMessenger` (`MessengerComposer` with `MediaRecorder`).
+  - Teacher feedback: `VoiceFeedbackRecorder` in the teacher mobile app (short voice note
+    for feedback, max ~60 s) and teacher profile media recordings (`audioRecordings`).
+  - `ClassroomChatDrawer` is text-only; it does not accept voice notes or attachments.
+
+Implication: if the owner's phrase «تسجيلات القرآن» means **hearing the three sheikhs**
+(mushaf audio), that exists and should be surfaced in the right stage. If it means
+**recording student recitations inside the live circle**, that is a new feature requiring
+consent/privacy rules, mic capture and storage, retention, permissions, admin/guardian
+visibility, playback UI and tests. Do not draw a fake record button as if it already
+works; decide the scope explicitly.
+
+## 14. Additional risks and design findings from the deep audit
+
+1. **Too many navigation paradigms:** 5-step workflow vs Mushaf display world vs sub-stage
+   tabs vs drawers. A user can be on step 3 but in `whiteboard` sub-stage, inside a menu,
+   in manuscript world, with a modal above it. The redesign should make `activeStepId`
+   own the main workspace and collapse rare tabs into contextual tools.
+2. **Mobile/web duplication:** the native wrapper already shows a step pill, clock, end
+   and leave; the web workflow bar adds another complete header below it. Embedded mode
+   must not render a second header/duplicate exit controls; coordinate native labels with
+   the five stage workspaces.
+3. **Control reachability vs discoverability:** host actions like starting a specific
+   student's turn live in seats, roster rows, the Mushaf past-note list and the drawer;
+   learners' main action (raise hand) appears in three places. Dedicated stages should
+   centralize each action without removing accessibility shortcuts.
+4. **State/observability:** `activeStepId`, `completedStepIds`, `stepStartedAtMs` already
+   persist and host jump is server-validated. No server schema change is needed for
+   routing the five screens. Timer, queue, game, pinned mistakes, stars and harvest state
+   are already synced.
+5. **Declarative labels:** replace generic next labels with step-specific labels in all
+   nine locale dictionaries, plus narrator strings for the chosen sheikh and any new
+   stage empty states.
+6. **Do not claim built-in recitation recording:** see §13; if required, scope separately.
+
+## 15. Updated screen composition after the deep audit
+
+The five stage screens keep the same direction, with these concrete placements:
+
+| Stage | Owns in the workspace | Moves to secondary «المزيد» |
+|-------|-----------------------|------------------------------|
+| 1. الاستفتاح والورد | Resume card, surah/page opening, opening dua (optional), qari listen/repeat with current-sheikh name, primary «ابدأ أدوار الحلقة» | Mushaf display/font/tone, whiteboard, settings |
+| 2. أدوار الحلقة | Active reciter hero + video tile, countdown ring, queue, hand raises, room lock, reciter-only mic, +1m/pause/finish, next-turn | Qari modeling, chat, rare display settings |
+| 3. تصحيح جماعي | Session correction board, selected word/verse, add stamp/note, resolve, open in Mushaf, spotlight/whiteboard teleport, qari model for the correction | Full whiteboard editor, Tajweed Lab, display settings |
+| 4. مسابقة الحلقة | Full game arena: 6 modes, level/timer, page-generated rounds, launch/reveal/reset, submissions, leaderboard/stars | Chat, Mushaf/display settings, whiteboard |
+| 5. حصاد الحصة | Full harvest form and saved/locked state; present/absent, Hifz/Tajweed stars, homework, group note; approve & end, stay, skip/end later, retry reports | Rare tools hidden while closing; native end is superseded by this screen |
+
+Universal shell for all stages: compact step/progress header + a single essential media
+cluster (mic, camera, host screen share on supported widths, leave/end) + one inline
+status slot. On embedded mobile, rely on native wrapper for leave/end and step pill to
+avoid duplicate chrome; keep the web stage header minimal. This is the biggest structural
+change needed to deliver the owner's instruction.
+
+## 16. Sources
 
 - Nielsen Norman Group, *Progressive Disclosure* — https://www.nngroup.com/articles/progressive-disclosure/
 - Nielsen Norman Group, *Wizards: Definition and Design Recommendations* —
@@ -294,3 +628,11 @@ For each of the five stages, create/refresh:
   `CrescentHalaqahDock.jsx`, `CircleTurnManager.jsx`, `LiveQuranGameArena.jsx`,
   `InRoomHarvestCard.jsx`, `SyncedMushaf.jsx`.
 - Real-device acceptance observations: `docs/acceptance/2026-12-24-android-device-acceptance.md`.
+- Deep room audit (2026-12-24): `ClassroomActionDrawer.jsx`, `ClassroomCompassModal.jsx`,
+  `ClassroomChatDrawer.jsx`, `TeacherPermissionsModal.jsx`, `LiveEncouragementOverlay.jsx`,
+  `CircleTurnManager.jsx`, `LiveQuranGameArena.jsx`, `SmartQuranWhiteboard.jsx`,
+  `TajweedMakharijModal.jsx`, `InRoomHarvestCard.jsx`, `HalaqahVideoStage.jsx`,
+  `CrescentHalaqahDock.jsx`, `classroomGamesData.js`, `src/i18n/ar.js` live keys,
+  `mobile/teacher-app/app/live/[roomId].tsx`, `mobile/student-app/app/live/[roomId].tsx`,
+  `backend/models/Session.js`, `backend/models/Teacher.js`, `mobile/teacher-app/src/components/VoiceFeedbackRecorder.tsx`,
+  `src/components/messenger/MessengerComposer.jsx`.
