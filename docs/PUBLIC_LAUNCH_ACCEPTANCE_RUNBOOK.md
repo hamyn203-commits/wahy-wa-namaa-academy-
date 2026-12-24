@@ -10,7 +10,7 @@ recorded and a human confirms receipt outside the application.
 `GET https://api.wahywanamaa.com/api/launch-readiness` returns HTTP 503 with:
 
 - `email`: configured (`resend`), `domainVerified: true`, `e2eVerified: true` (real OTP
-  delivery to two external inboxes; flag applied through `backend/vercel.json` on 2026-12-23)
+  delivery to two external inboxes; flag stored in Vercel Production project env)
 - `manual-payment`: configured, `e2eVerified: false`
 - `livekit`: configured, `e2eVerified: false`
 - `whatsapp`: not configured (`provider: null`) — **optional for public launch** by owner decision
@@ -21,9 +21,10 @@ Production readiness is healthy: `/api/readiness` 200 with `ready: true`,
 `databaseConnected: true`, and `missingConfiguration: []`. Do not confuse the two gates.
 
 Local `.env` inspection (key names only, values never copied) shows LiveKit keys are empty
-placeholders, and no Resend/SMTP/WhatsApp/Twilio credentials exist locally. Vercel project
-environment variables are not accessible from this workspace (the repository `VERCEL_TOKEN`
-secret returns 403), so manual-payment/livekit flags still require owner Vercel access.
+placeholders, and no Resend/SMTP/WhatsApp/Twilio credentials exist locally. On 2026-12-24
+Vercel access was restored via a new 90-day token created through the owner-verified
+browser flow and stored as the `VERCEL_TOKEN` GitHub secret. Vercel API access now works;
+LiveKit credentials are marked `sensitive` and are not readable through the API.
 
 ## Evidence and flag policy
 
@@ -49,12 +50,13 @@ Mail inboxes, both arrived, and `POST /api/auth/verify-code` returned HTTP 200 w
 `reports/acceptance/email-real/otp-delivery-evidence.json` and summarized in
 `docs/acceptance/2026-12-23-launch-acceptance-evidence.md`; repeatable script:
 `ACCEPTANCE_ALLOW_PRODUCTION_EMAIL=1 node scripts/acceptance/external/email-otp-production-acceptance.mjs`
-(it refuses to send without the explicit opt-in). **`EMAIL_E2E_VERIFIED=true` is now live**:
-it was applied through the backend deployment config `backend/vercel.json` (PR #216, merge
-`a7159c3`, master CI `51425867214` green) because the repository `VERCEL_TOKEN` secret returns
-403. Production `/api/launch-readiness` reports `features.email.e2eVerified: true` and no
-email blocker as of 2026-12-23. If the owner prefers dashboard control, set the same variable
-in Vercel Project Settings; note project settings may override deployment config.
+(it refuses to send without the explicit opt-in). **`EMAIL_E2E_VERIFIED=true` is live and
+is now stored in Vercel Project Settings for Production.** It was initially applied through
+backend deployment config `backend/vercel.json` (PR #216, merge `a7159c3`, master CI
+`51425867214` green) when `VERCEL_TOKEN` was unavailable, then added to the Vercel project
+env on 2026-12-24 after access was restored; the temporary config env block was removed so
+Project Settings is the single source. Production `/api/launch-readiness` reports
+`features.email.e2eVerified: true` and no email blocker.
 
 An earlier independent DNS check found only a google-site-verification TXT on
 `wahywanamaa.com`, DMARC `p=none`, no visible `resend._domainkey.wahywanamaa.com` record, and
@@ -110,9 +112,11 @@ owner set `WHATSAPP_E2E_VERIFIED=true`. This is not required for the current pub
 
 ## 3. LiveKit
 
-Current status: production reports configured (`e2eVerified: false`) but Vercel credentials
-are unavailable in this workspace. Local `.env` contains empty/placeholder LiveKit values, so
-no real cloud join can be executed locally without approved non-production credentials.
+Current status: production reports configured (`e2eVerified: false`). Vercel API access is
+available, but the project's `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`, and `LIVEKIT_URL` are
+marked `sensitive`, so their values cannot be read through the API. Local `.env` contains
+empty/placeholder LiveKit values, so no real cloud join can be executed locally without
+approved non-production credentials or approved production test accounts.
 
 Acceptance needs a real two-party join (teacher + student, and guardian/observer if
 applicable) against the production or an approved staging LiveKit URL, using the actual

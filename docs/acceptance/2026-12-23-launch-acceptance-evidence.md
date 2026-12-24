@@ -34,10 +34,12 @@ credentials, OTP codes, tokens, raw inbox addresses, or personal data.
   and real delivery through the configured production provider. DNS records (SPF/DKIM) still
   had no visible apex/send-subdomain records in an independent check earlier that day; review
   them in Resend for deliverability, but actual delivery was proven.
-- **Flag status — APPLIED AND VERIFIED:** `EMAIL_E2E_VERIFIED=true` was applied through
-  `backend/vercel.json` `env` (PR #216, merge `a7159c3`, master CI `51425867214` success)
-  because Vercel project access was unavailable (repo `VERCEL_TOKEN` returned 403).
-  Production `/api/launch-readiness` now reports `features.email.e2eVerified: true` and no
+- **Flag status — APPLIED AND VERIFIED:** `EMAIL_E2E_VERIFIED=true` was initially applied
+  through `backend/vercel.json` `env` (PR #216, merge `a7159c3`, master CI `51425867214`
+  success) when `VERCEL_TOKEN` was unavailable. On 2026-12-24 Vercel access was restored,
+  the flag was added to the API project's Production environment in Vercel Project Settings,
+  and the temporary config `env` block was removed so Project Settings is the single source.
+  Production `/api/launch-readiness` reports `features.email.e2eVerified: true` and no
   email blocker. The flag is backed by the two-inbox OTP evidence above.
 
 ## First-user audit — local isolated preview (2026-12-23)
@@ -75,10 +77,13 @@ credentials, OTP codes, tokens, raw inbox addresses, or personal data.
 - Local proof limitations: loopback SFU + dev keys + fake media only. It does **not** verify
   LiveKit Cloud credentials, TURN/NAT/firewalls, real devices, mobile WebViews, capacity, or
   long sessions, and does **not** justify `LIVEKIT_E2E_VERIFIED=true`.
-- Production cloud acceptance still needs approved Vercel/LiveKit credentials or a real
-  cloud join; Vercel API access attempts from GitHub Actions with the repository
-  `VERCEL_TOKEN` secret returned HTTP 403 on 2026-12-23 (run IDs 51407622226 and 51408044510,
-  temporary workflow removed).
+- Production cloud acceptance still needs a real cloud join. Vercel access was restored on
+  2026-12-24 (see below), but the project's `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`, and
+  `LIVEKIT_URL` are `sensitive` env vars whose values are not readable through the Vercel
+  API, so an approved test session/accounts or non-Production credentials are still needed.
+  Historical context: earlier GitHub Actions attempts with the old `VERCEL_TOKEN` secret
+  returned HTTP 403 on 2026-12-23 (runs 51407622226 and 51408044510; temporary workflow was
+  removed).
 
 ## Manual payment — local proof only
 
@@ -109,11 +114,29 @@ credentials, OTP codes, tokens, raw inbox addresses, or personal data.
 ## Blocking owner actions
 
 1. Complete owner-run manual-payment acceptance and set `MANUAL_PAYMENT_E2E_VERIFIED=true`
-   in Vercel after the real transfer/admin-approval evidence (valid Vercel access required;
-   the current `VERCEL_TOKEN` secret is rejected with 403).
+   in Vercel after the real transfer/admin-approval evidence (Vercel API access is now
+   available; the flag is currently `false`).
 2. Provide/approve a real production or staging LiveKit cloud two-party join (incl. guardian
    observer if required); local loopback proof is not sufficient.
 3. Reconnect/unlock the Android device with UI automation input allowed for interactive QA.
 
 WhatsApp is not a blocking action: the owner has declined to add a WhatsApp provider key.
 Email is no longer a blocking action: real delivery evidence exists and the flag is live.
+
+## Vercel access restored — 2026-12-24
+
+- On the owner's instruction, the agent used the signed-in Chrome window to open Vercel
+  and create a new access token. Vercel requested additional account verification; the owner
+  completed it. Token name `dsh-launch-acceptance-2026-12-24`, scope
+  `hamyn203-commits' projects`, expiration 90 days. The token value was copied to the
+  clipboard, stored only as the GitHub Actions secret `VERCEL_TOKEN` (updated
+  2026-12-24T07:03:35Z), and the clipboard was cleared. No token is stored in the repo or in
+  this record.
+- Vercel API verification: `GET /v2/user` HTTP 200 for `hamyn203-commits`; team
+  `hamyn203-commits-projects` (`team_6MUOMVrrmgYd2ZJnu7WwxWv5`) lists projects
+  `wahy-wa-namaa-api` (`prj_8FoLuOhmkxHY4NTfKhP2P13G0Lsg`) and `wahy-wa-namaa-academy`.
+- Vercel API project env created: `EMAIL_E2E_VERIFIED=true` for target `production`, type
+  `plain` (HTTP 201). Verified env metadata: `MANUAL_PAYMENT_E2E_VERIFIED=false` (plain,
+  production); `LIVEKIT_E2E_VERIFIED` absent; `LIVEKIT_API_KEY/SECRET/URL` type `sensitive`.
+- The temporary `env` block in `backend/vercel.json` was removed in a follow-up PR so the
+  Vercel Project Settings value is the single source for the email evidence flag.
