@@ -23,6 +23,12 @@ export default function QuranChatWidget() {
   ), [t]);
 
   const [open, setOpen] = useState(false);
+  useEffect(() => {
+    const showChat = () => setOpen(true);
+    window.addEventListener('wn:open-chat', showChat);
+    return () => window.removeEventListener('wn:open-chat', showChat);
+  }, []);
+
   const [messages, setMessages] = useState(() => [
     {
       id: 1,

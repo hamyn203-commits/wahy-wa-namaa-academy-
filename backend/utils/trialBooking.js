@@ -1,6 +1,8 @@
 'use strict';
 
 const crypto = require('crypto');
+const { PLANS, isSessionPack, isSection } = require('../config/subscriptionPlans');
+const { normalizeCountryCode } = require('../config/geoPricing');
 
 const DIAL_CODES = Object.freeze({
   EG: '+20',
@@ -61,6 +63,68 @@ function teacherIsIjazahCertified(teacher) {
 
 function clip(value, max) {
   return String(value || '').trim().slice(0, max);
+}
+
+// The visitor's learning goal and the internal placement category are different.
+// A request for assessment has no placement until a teacher recommends one.
+const GOALS = {
+  assessment: [null, 'تحديد المستوى'],
+  memorization: ['memorization', 'الحفظ والمراجعة'],
+  tajweed: ['tajweed_ijazah', 'التلاوة والتجويد'],
+  ijaza: ['tajweed_ijazah', 'الإجازة بالسند'],
+  foundation: ['kids_foundation', 'تأسيس القراءة'],
+  tajweed_ijazah: ['tajweed_ijazah', 'التجويد والإجازة'],
+};
+
+function resolveTrialIntent(body = {}) {
+  const raw = String(body.preferredTrack || body.track || 'memorization').trim();
+  const goal = raw === 'ijazah' ? 'ijaza' : raw === 'kids_foundation' ? 'foundation' : raw;
+  if (!Object.hasOwn(GOALS, goal)) return { error: 'يرجى اختيار هدف تعلّم متاح' };
+  const [preferredTrack, label] = GOALS[goal];
+  const fields = { learningGoal: goal, preferredTrack };
+  const summary = [];
+  if (['assessment', 'tajweed', 'ijaza', 'foundation'].includes(goal)) summary.push('الهدف المطلوب — ' + label);
+
+  // These are preferences for the coordinator. They never book a slot or set a payable price.
+  const teacher = String(body.teacherPreference || '').trim();
+  if (teacher) {
+    if (!/^[a-zA-Z0-9_-]{1,80}$/.test(teacher)) return { error: 'يرجى مراجعة المعلّم المفضّل' };
+    fields.teacherPreference = teacher;
+    summary.push('تفضيل معلّم بانتظار التحقق — ' + teacher);
+  }
+  const id = String(body.interestedPlanId || '').trim();
+  const sessions = body.interestedSessionCount;
+  const learners = body.interestedLearners;
+  if (id || sessions != null || learners != null || body.interestedCountryCode || body.interestedSection) {
+    if (!Object.hasOwn(PLANS, id)) return { error: 'يرجى اختيار باقة متاحة' };
+    fields.interestedPlanId = id;
+    if (sessions != null) {
+      if (!isSessionPack(sessions, PLANS[id])) return { error: 'عدد الحصص غير متاح للباقة' };
+      fields.interestedSessionCount = Number(sessions);
+    }
+    if (learners != null) {
+      if (![1, 2, 3].includes(Number(learners))) return { error: 'راجع عدد المتعلمين' };
+      fields.interestedLearners = Number(learners);
+    }
+    if (body.interestedCountryCode) {
+      const code = normalizeCountryCode(body.interestedCountryCode);
+      if (!code) return { error: 'راجع بلد التسعير' };
+      fields.interestedCountryCode = code;
+    }
+    if (body.interestedSection) {
+      if (!isSection(body.interestedSection)) return { error: 'راجع قسم الباقة' };
+      fields.interestedSection = String(body.interestedSection).trim();
+    }
+    summary.push([
+      'اهتمام بالباقة — ' + PLANS[id].name.ar,
+      sessions != null && fields.interestedSessionCount + ' حصة',
+      learners != null && 'عدد المتعلمين للتقدير فقط ' + fields.interestedLearners,
+      fields.interestedCountryCode,
+      fields.interestedSection === 'ladies' ? 'السيدات' : fields.interestedSection && 'الرجال والأطفال',
+    ].filter(Boolean).join(' · '));
+  }
+  fields.notes = [clip(body.notes, 1500), ...summary].filter(Boolean).join('\n');
+  return { fields };
 }
 
 function resolveTrialBookingFields(body = {}) {
@@ -132,5 +196,6 @@ module.exports = {
   isHoneypotTriggered,
   dialCodeForCountry,
   teacherIsIjazahCertified,
+  resolveTrialIntent,
   resolveTrialBookingFields,
 };

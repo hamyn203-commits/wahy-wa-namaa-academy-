@@ -25,7 +25,6 @@ export function readMetaBrowserIds() {
 
 export function initMetaPixel() {
   if (!PIXEL_ID || !canUseDom() || window.fbq) return;
-  /* eslint-disable */
   !(function (f, b, e, v, n, t, s) {
     if (f.fbq) return;
     n = f.fbq = function () {
@@ -42,7 +41,6 @@ export function initMetaPixel() {
     s = b.getElementsByTagName(e)[0];
     s.parentNode.insertBefore(t, s);
   })(window, document, 'script', 'https://connect.facebook.net/en_US/fbevents.js');
-  /* eslint-enable */
   window.fbq('init', PIXEL_ID);
   window.fbq('track', 'PageView');
 }

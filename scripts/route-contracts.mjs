@@ -605,13 +605,15 @@ const azharHeritageSection = read('src/pages/NewLandingPage/sections/AlAzharHeri
 const calculatorSection = read('src/pages/NewLandingPage/sections/PricingCalculatorSection.jsx');
 const coursesPage = read('src/pages/Courses/index.jsx');
 
-assert.match(heroSection, /ابدأ رحلتك الآن/);
-assert.match(heroSection, /\/start\?section=men/);
-assert.match(heroSection, /\/start\?section=women/);
-assert.match(programsSection, /\/plans\?program=kids/);
-assert.match(programsSection, /\/plans\?program=hifz/);
-assert.match(programsSection, /\/plans\?program=tajweed/);
-assert.match(programsSection, /\/plans\?program=ijazah/);
+assert.match(heroSection, /to="\/free-trial"/);
+assert.match(heroSection, /href="#pricing-calculator"/);
+assert.match(heroSection, /href="#teachers"/);
+for (const audience of ['men', 'women', 'kids', 'gift']) {
+  assert.ok(heroSection.includes('/free-trial?audience=' + audience));
+}
+for (const target of ['audience=kids&program=foundation', 'program=memorization', 'program=tajweed', 'program=ijaza']) {
+  assert.ok(programsSection.includes('/free-trial?' + target));
+}
 assert.match(coursesPage, /searchParams\.get\(['"]track['"]\)/);
 assert.match(showcaseSection, /studioMode/);
 assert.match(showcaseSection, /activeMilestone/);
@@ -619,7 +621,9 @@ assert.match(showcaseSection, /classroomRole/);
 assert.match(teachersSection, /TeacherAvatar/);
 assert.match(teachersSection, /prefetchTeacherBundle/);
 assert.doesNotMatch(azharHeritageSection, /--athar-/);
-assert.match(calculatorSection, /\/plans\?section=/);
+assert.ok(calculatorSection.includes('/plans?${params}'));
+assert.ok(calculatorSection.includes('/free-trial?${params}'));
+assert.match(calculatorSection, /new URLSearchParams\(\{ plan, sessions, country: countryCode, section, learners \}\)/);
 assert.match(plansPage, /searchParams\.get\(['"]section['"]\)/);
 assert.match(plansPage, /searchParams\.get\(['"]sessions['"]\)/);
 assert.match(plansPage, /searchParams\.get\(['"]plan['"]\)/);

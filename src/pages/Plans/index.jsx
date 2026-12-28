@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft, ArrowRight, BadgeCheck, BookOpenCheck, Check, Clock3,
   Crown, Globe, Heart, MessageCircle, ShieldCheck, Sparkles, Users, UserRound, Video, X
@@ -44,15 +44,15 @@ const PROGRAM_CONTEXT = {
     recommendedPlan: 'private',
     titleAr: 'تحفيظ القرآن وتأسيس الأطفال',
     titleEn: 'Quran Memorization & Kids Foundation',
-    noteAr: 'رشّحنا لك «الباقة الفردية المركّزة (30 دقيقة)» لأنها أنسب لتركيز الطفل وتبدأ فوراً، ويمكنك اختيار حلقة الإخوة (2–3 طلاب) أو الحلقة الجماعية المركّزة (3–5 طلاب) بحرية.',
-    noteEn: 'We highlighted the 30-minute Private 1-on-1 Plan for focused child attention and immediate start — or choose Siblings/Dual or Focused Group below.',
+    noteAr: 'رشّحنا لك «الباقة الفردية المركّزة (30 دقيقة)» لتركيز المعلّم مع الطفل، ويمكنك اختيار حلقة الإخوة (2–3 طلاب) أو الحلقة الجماعية المركّزة (3–5 طلاب) بحرية.',
+    noteEn: 'We highlighted the 30-minute Private 1-on-1 Plan for individual attention — or choose Siblings/Dual or Focused Group below.',
   },
   hifz: {
     recommendedPlan: 'private',
     titleAr: 'الحفظ والمراجعة المتقنة',
     titleEn: 'Mastered Hifz & Revision',
-    noteAr: 'رشّحنا لك «الباقة الفردية المركّزة (1-on-1)» لبداية فورية وتسميع متقن، كما يمكنك اختيار الحلقة الجماعية المركّزة (3–5 طلاب) أو الفردية المكثّفة (60 دقيقة).',
-    noteEn: 'We highlighted the Focused Private 1-on-1 Plan for immediate start and dedicated revision — or choose any other plan below.',
+    noteAr: 'رشّحنا لك «الباقة الفردية المركّزة (1-on-1)» لتخصيص الحصّة لقراءتك، كما يمكنك اختيار الحلقة الجماعية المركّزة (3–5 طلاب) أو الفردية المكثّفة (60 دقيقة).',
+    noteEn: 'We highlighted the Focused Private 1-on-1 Plan for dedicated revision — or choose any other plan below.',
   },
   tajweed: {
     recommendedPlan: 'private',
@@ -98,12 +98,12 @@ const PLAN_DEFS = [
     featuresAr: [
       'مجموعة صغيرة مركّزة من 3 إلى 5 طلاب فقط',
       'مدة ثابتة 45 دقيقة تضمن تسميعاً وافراً لكل طالب',
-      'توفير تصاعدي تلقائي عند اختيار باقة 12 أو 24 حصة شهرية',
+      'يبدأ التسكين بعد اكتمال مجموعة مناسبة للعمر والمستوى',
     ],
     featuresEn: [
       'Small focused circle of only 3 to 5 learners',
       'Fixed 45-minute live session with generous recitation time',
-      'Progressive pack savings on 12 & 24 monthly sessions',
+      'Placement depends on a group matched by age and level',
     ],
   },
   {
@@ -118,19 +118,19 @@ const PLAN_DEFS = [
     studentsEn: '2–3 students (siblings or dual)',
     image: '/images/plans/men-mini.jpg?v=2',
     imageWomen: '/images/plans/women-mini.jpg?v=2',
-    badgeAr: 'مثالية للإخوة • بدون انتظار',
-    badgeEn: 'Siblings & Dual • Fast start',
+    badgeAr: 'حلقة ثنائية أو ثلاثية',
+    badgeEn: 'Pairs or groups of three',
     tone: 'gold',
     durationAr: '45 دقيقة',
     durationEn: '45 minutes',
     featuresAr: [
       'مثالية لأخوين أو 3 إخوة في حلقة عائلية واحدة',
-      'تبدأ فوراً للإخوة بدون انتظار اكتمال مجموعة',
-      'اهتمام شبه فردي 45 دقيقة وتوفير حتى 22% للباقات الأكبر',
+      'نراجع التوافق في العمر والمستوى والموعد قبل جمع الإخوة',
+      '45 دقيقة للحلقة، والسعر المعروض لكل متعلّم',
     ],
     featuresEn: [
       'Ideal for 2 or 3 siblings together with one tutor',
-      'Starts immediately for siblings with zero waiting',
+      'Shared sessions depend on age, level and schedule',
       'Near-individual coaching • 45 minutes per session',
     ],
   },
@@ -146,21 +146,21 @@ const PLAN_DEFS = [
     studentsEn: '1 student (1-on-1)',
     image: '/images/plans/men-private.jpg?v=2',
     imageWomen: '/images/plans/women-private.jpg?v=2',
-    badgeAr: 'الأكثر طلبًا • يبدأ فوراً',
-    badgeEn: 'Most popular • Instant start',
+    badgeAr: 'مع المعلّم بمفردك',
+    badgeEn: 'One-to-one instruction',
     tone: 'emerald',
     featured: true,
     durationAr: '30 دقيقة',
     durationEn: '30 minutes',
     featuresAr: [
       'معلم أو معلمة مخصصة للطالب وحده (1-on-1)',
-      'بداية فورية ومرونة كاملة في اختيار المواعيد',
-      '30 دقيقة مركّزة مع توفير يصل إلى 29% على الباقات الكبيرة',
+      'تختار وقتًا مناسبًا ونراجع توافر المعلّم',
+      '30 دقيقة للقراءة والتصحيح والمراجعة',
     ],
     featuresEn: [
       'Dedicated 1-on-1 tutor with undivided attention',
-      'Immediate start & flexible personal scheduling',
-      'Focused 30-minute session with up to 38% pack savings',
+      'Request a time and we check tutor availability',
+      '30 minutes of guided recitation and revision',
     ],
   },
   {
@@ -183,12 +183,12 @@ const PLAN_DEFS = [
     featuresAr: [
       'ساعة كاملة فردية خالصة (60 دقيقة 1-on-1)',
       'مخصصة للختم والمراجعة الكبيرة والإجازة بالسند',
-      'خطة فردية مخصصة مع كبار المعلمين وتوفير حتى 27%',
+      'يعتمد قبول مسار الإجازة على تقييم المعلّم',
     ],
     featuresEn: [
       'Full 60-minute 1-on-1 private session',
       'Designed for intensive revision, Khatmah & Sanad Ijazah',
-      'Personalized curriculum with certified scholars',
+      'Entry to the Ijazah track requires a teacher assessment',
     ],
   },
 ];
@@ -239,11 +239,11 @@ const PLANS_COPY = {
     pageDesc: 'باقات فردية خاصة (30 و60 دقيقة)، حلقات إخوة وثنائية، وحلقات جماعية مركّزة (3–5 طلاب) بتسعير إقليمي عادل وخصم تصاعدي على الباقات.',
     home: 'الرئيسية',
     breadcrumb: 'خطط الاشتراك',
-    kicker: 'باقات مدروسة تبدأ معك فوراً',
+    kicker: 'قارن بين الباقات',
     heroTitle: 'ابدأ رحلتك القرآنية بحلقات مركّزة وحصص فردية متقنة',
     heroDesc: 'اختر بين الخصوصية الفردية الكاملة (1-on-1)، أو حلقة الإخوة العائلية، أو المجموعة المركّزة الصغيرة (3 إلى 5 طلاب فقط).',
     proof1: 'معلمون ومعلمات معتمدون',
-    proof2: 'تبدأ الفردية والإخوة فوراً بدون انتظار',
+    proof2: 'نؤكد المواعيد حسب التوافر',
     proof3: 'مدة حصة ثابتة ومحددة بدقة',
     startAt: 'تبدأ من',
     currencyLong: 'جنيه',
@@ -255,12 +255,12 @@ const PLANS_COPY = {
     womenTitle: 'قسم السيدات',
     womenDesc: 'معلمات متخصصات وبيئة مريحة',
     sessionsAria: 'عدد الحصص في الباقة',
-    sessionsLabel: 'عدد الحصص شهرياً',
+    sessionsLabel: 'عدد حصص الباقة',
     sessionsWord: 'حصص',
     sessionWordSingle: 'حصة',
     catalogKicker: '4 باقات واضحة ومتوازنة',
     catalogTitle: 'اختر مستوى الخصوصية والمدة الأنسب لك أو لطفلك',
-    catalogDesc: 'الحصص الفردية وحلقات الإخوة تبدأ فوراً. الحلقات الجماعية المركّزة (3–5 طلاب) متاحة باشتراك 8 أو 12 أو 24 حصة لضمان الاستقرار.',
+    catalogDesc: 'أسعار الباقات لكل متعلّم. تبدأ الحلقات الجماعية والثنائية من 8 حصص، ويمكنك اختيار 4 حصص في الباقتين الفرديتين.',
     durationLabel: 'مدة الحصة:',
     fromWord: 'من ',
     perSessionUnit: '/ الحصة',
@@ -286,9 +286,9 @@ const PLANS_COPY = {
     breadcrumb: 'Plans & Pricing',
     kicker: 'Clear plans built for real progress',
     heroTitle: 'Focused 1-on-1 & small-circle Quran plans',
-    heroDesc: 'Choose dedicated 1-on-1 private coaching, an immediate siblings circle, or a small focused circle of 3 to 5 learners.',
+    heroDesc: 'Choose dedicated 1-on-1 private coaching, a siblings circle, or a small focused circle of 3 to 5 learners.',
     proof1: 'Approved certified tutors',
-    proof2: 'Instant start on private & sibling plans',
+    proof2: 'Schedules subject to availability',
     proof3: 'Fixed, transparent session durations',
     startAt: 'Starting at',
     currencyLong: 'EGP',
@@ -300,12 +300,12 @@ const PLANS_COPY = {
     womenTitle: 'Women’s section',
     womenDesc: 'Female tutors in a comfortable environment',
     sessionsAria: 'Sessions in package',
-    sessionsLabel: 'Monthly sessions',
+    sessionsLabel: 'Sessions per package',
     sessionsWord: 'sessions',
     sessionWordSingle: 'sessions',
     catalogKicker: '4 clear plans',
-    catalogTitle: 'More focus, faster progress, zero overcrowded rooms',
-    catalogDesc: 'Private 1-on-1 plans offer 4, 8, 12, or 24 sessions. Focused group (3–5) and dual/siblings (2–3) circles use 8, 12, or 24 sessions.',
+    catalogTitle: 'Compare duration and group size',
+    catalogDesc: 'Prices are per learner. Private plans offer 4, 8, 12, or 24 sessions. Focused group (3–5) and dual/siblings (2–3) circles use 8, 12, or 24 sessions.',
     durationLabel: 'Session duration:',
     fromWord: 'from ',
     perSessionUnit: '/ session',
@@ -518,7 +518,6 @@ export default function PlansPage() {
   const { createOfferCatalogSchema, createBreadcrumbSchema } = useSEO();
   const toast = useToast();
   const navigate = useNavigate();
-  const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
   const renewalId = searchParams.get('renew') || '';
   const targetStudentId = searchParams.get('student') || '';
@@ -775,7 +774,9 @@ export default function PlansPage() {
 
   const visiblePlans = renewalSource
     ? plans.filter((plan) => plan.id === renewalSource.planKey)
-    : plans.slice(0, 3);
+    : plans;
+  const requestedLearners = Number(searchParams.get('learners'));
+  const estimateLearners = !isAuthenticated && [2, 3].includes(requestedLearners) ? requestedLearners : 1;
   const miniPlan = plans.find((plan) => plan.id === 'mini') || null;
   const canUseFamilyBundle = isAuthenticated
     && user?.role === 'guardian'
@@ -803,10 +804,14 @@ export default function PlansPage() {
     if (isLoading || selectingPlan) return;
 
     if (!isAuthenticated) {
-      try {
-        window.localStorage.setItem('wn_interested_plan_id', plan.id);
-      } catch { /* storage is optional */ }
-      navigate(localizedPath('/free-trial', locale) + '?plan=' + encodeURIComponent(plan.id));
+      const params = new URLSearchParams({
+        plan: plan.id,
+        sessions: plan.effectiveSessionCount,
+        country: catalog?.countryCode || 'EG',
+        section: audience === 'women' ? 'ladies' : 'men_children',
+        learners: estimateLearners,
+      });
+      navigate(localizedPath('/free-trial', locale) + '?' + params);
       return;
     }
 
@@ -972,12 +977,11 @@ export default function PlansPage() {
                 <small>{copy.startAt}</small>
                 <strong>
                   {billingCurrency === 'USD' ? '$' : ''}
-                  {minDisplayNum || '20'}{' '}
+                  {minDisplayNum}{' '}
                   <em>{currencyLabels.long}</em>
                 </strong>
                 <span>
-                  {copy.perSession}
-                  {minPlan?.priceLocalHint ? ` (${minPlan.priceLocalHint})` : ''}
+                  {copy.perSession} {!renewalSource && (isArabic ? 'ضمن باقة 24 حصة' : 'in a 24-session pack')}
                 </span>
               </div>
             </div>
@@ -1100,7 +1104,7 @@ export default function PlansPage() {
                       className={sessionCount === count ? 'is-active' : ''}
                       onClick={() => setSessionCount(count)}
                     >
-                      <span>{count} {count === 12 ? copy.sessionWordSingle : copy.sessionsWord}</span>
+                      <span>{count} {count > 10 ? copy.sessionWordSingle : copy.sessionsWord}</span>
                       {maxSave > 0 ? (
                         <em className="wn-plans-frequency__save">
                           -{maxSave}%
@@ -1229,11 +1233,14 @@ export default function PlansPage() {
               </div>
             )}
 
-            <div className="wn-plans-grid">
+            <div className="wn-plans-grid" style={visiblePlans.length === 4
+              ? { gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 270px), 1fr))' }
+              : undefined}>
               {visiblePlans.map((plan) => (
                 <article
                   key={plan.id}
                   id={'plan-' + plan.id}
+                  style={visiblePlans.length === 4 ? { gridColumn: 'auto' } : undefined}
                   className={
                     'wn-plan-card is-' + plan.tone
                     + (plan.featured ? ' is-featured' : '')
@@ -1304,13 +1311,19 @@ export default function PlansPage() {
                     ) : null}
 
                     <div className="wn-plan-card__monthly">
-                      <span>{plan.effectiveSessionCount} {plan.effectiveSessionCount === 12 ? copy.sessionWordSingle : copy.sessionsWord} {copy.inPackage}</span>
+                      <span>{plan.effectiveSessionCount} {plan.effectiveSessionCount > 10 ? copy.sessionWordSingle : copy.sessionsWord} {copy.inPackage}</span>
                       <strong>
                         {plan.from ? copy.fromWord : ''}
                         {formatRegionalMoney(plan.packageTotalMinor, billingCurrency, locale)}
                         {plan.packageLocalHint ? <small className="wn-plan-card__monthly-hint"> ({plan.packageLocalHint})</small> : null}
                       </strong>
                     </div>
+                    {estimateLearners > 1 && (
+                      <div className="wn-plan-card__monthly">
+                        <span>{isArabic ? 'تقدير الأسرة' : 'Family estimate'} × {estimateLearners}</span>
+                        <strong>{formatRegionalMoney(plan.packageTotalMinor * estimateLearners, billingCurrency, locale)}</strong>
+                      </div>
+                    )}
                     {plan.totalSavingsMinor > 0 ? (
                       <div className="wn-plan-card__saved-note">
                         {copy.youSavePack
@@ -1341,7 +1354,7 @@ export default function PlansPage() {
                         </>
                       ) : (
                         <>
-                          <span>{renewalSource ? copy.renewBtn : copy.chooseBtn}</span>
+                          <span>{renewalSource ? copy.renewBtn : !isAuthenticated && isArabic ? 'اطلب تجربة لهذه الباقة' : !isAuthenticated && locale === 'en' ? 'Request a trial for this plan' : copy.chooseBtn}</span>
                           <ArrowIcon size={17} aria-hidden="true" />
                         </>
                       )}
@@ -1384,7 +1397,7 @@ export default function PlansPage() {
             </div>
 
             {!renewalSource && (
-              <div className="wn-plans-guarantees" aria-label={isArabic ? 'ضمانات أكاديمية وحي ونماء' : 'Academy guarantees'}>
+              <div className="wn-plans-guarantees" aria-label={isArabic ? 'قبل الاشتراك' : 'Before subscribing'}>
                 <div className="wn-plans-guarantee-item">
                   <ShieldCheck size={20} aria-hidden="true" />
                   <div>
@@ -1395,15 +1408,15 @@ export default function PlansPage() {
                 <div className="wn-plans-guarantee-item">
                   <BadgeCheck size={20} aria-hidden="true" />
                   <div>
-                    <strong>{isArabic ? 'ضمان استبدال المعلم مجاناً' : 'Free tutor switch guarantee'}</strong>
-                    <p>{isArabic ? 'يمكنك طلب تغيير المعلم أو الموعد في أي وقت دون أي رسوم إضافية.' : 'Switch your tutor or schedule anytime at zero extra cost.'}</p>
+                    <strong>{isArabic ? 'تفضيل المعلّم والموعد' : 'Tutor and schedule preferences'}</strong>
+                    <p>{isArabic ? 'يمكنك طلب تغيير المعلّم أو الموعد، ونراجع البدائل المتاحة معك.' : 'Request a different tutor or time and we will check availability.'}</p>
                   </div>
                 </div>
                 <div className="wn-plans-guarantee-item">
                   <BookOpenCheck size={20} aria-hidden="true" />
                   <div>
-                    <strong>{isArabic ? 'بدون رسوم تسجيل أو مصاريف خفية' : 'Zero registration or hidden fees'}</strong>
-                    <p>{isArabic ? 'تدفع قيمة حصصك فقط، ولا تُخصم الحصة عند الاعتذار المسبق.' : 'Pay strictly for your sessions; excused absences are preserved.'}</p>
+                    <strong>{isArabic ? 'تكلفة كل متعلّم' : 'Cost per learner'}</strong>
+                    <p>{isArabic ? 'راجع عدد الحصص والإجمالي لكل متعلّم قبل تأكيد الباقة.' : 'Review the number of sessions and the total per learner before confirming.'}</p>
                   </div>
                 </div>
               </div>
@@ -1453,7 +1466,7 @@ export default function PlansPage() {
                             </strong>
                             {plan.effectiveSessionCount !== sessionCount ? (
                               <div className="wn-plans-compare__hint">
-                                ({plan.effectiveSessionCount} {plan.effectiveSessionCount === 12 ? copy.sessionWordSingle : copy.sessionsWord})
+                                ({plan.effectiveSessionCount} {plan.effectiveSessionCount > 10 ? copy.sessionWordSingle : copy.sessionsWord})
                               </div>
                             ) : null}
                             {plan.packageLocalHint ? <div className="wn-plans-compare__hint">{plan.packageLocalHint}</div> : null}
@@ -1470,11 +1483,11 @@ export default function PlansPage() {
             <div className="wn-plans-note">
               <UserRound size={21} aria-hidden="true" />
               <div>
-                <strong>{isArabic ? 'بداية فورية للفردي والإخوة وتسكين سريع للمجموعات المركّزة' : 'Instant start for Private & Siblings, fast placement for Focused Groups'}</strong>
+                <strong>{isArabic ? 'متى تبدأ الحصص؟' : 'When do classes start?'}</strong>
                 <p>
                   {isArabic
-                    ? `الحصص الفردية وحلقات الإخوة تبدأ مباشرة مع المعلم المختار بدون انتظار. الحلقة الجماعية المركّزة (3 إلى 5 طلاب، تبدأ من ${minFormattedPrice}) تنطلق فور اكتمال 3 طلاب في نفس المستوى.`
-                    : `Private 1-on-1 and Siblings circles start immediately with your chosen tutor. Focused Group circles (3–5 learners, from ${minFormattedPrice}) launch as soon as 3 matched learners enroll.`}
+                    ? `نراجع توافر المعلّم والتوافق بين المتعلّمين قبل تأكيد الموعد. في الحلقة الجماعية يكتمل العدد من 3 إلى 5 متعلّمين وتصل تكلفة الحصة إلى ${minFormattedPrice} للفرد عند اختيار 24 حصة.`
+                    : `We confirm tutor availability and learner compatibility before scheduling. Group circles require 3–5 matched learners. The 24-session group pack costs ${minFormattedPrice} per learner per session.`}
                 </p>
               </div>
             </div>

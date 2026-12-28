@@ -36,7 +36,7 @@ const HEADER_COPY = {
     mainNav: 'التنقل الرئيسي',
     mobileNav: 'قائمة الجوال',
     explorePrograms: 'استكشف البرامج',
-    ctaStart: 'احجز حصتك التجريبية المجانية',
+    ctaStart: 'اطلب حصّة مجانية',
     openMenu: 'فتح القائمة',
     closeMenu: 'إغلاق القائمة',
     jumpLabel: 'انتقال سريع داخل الصفحة',
@@ -265,7 +265,7 @@ function PublicGlobalHeader() {
   const inOnboarding = isOnboardingPath(location.pathname);
 
   const navLinks = [
-    { path: lp('/programs/kids'), label: copy.programs },
+    { path: lp('/') + '#programs', label: copy.programs },
     { path: lp('/teachers'), label: copy.teachers },
     { path: lp('/plans'), label: copy.plans || t.common?.plans },
   ];

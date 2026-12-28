@@ -155,6 +155,12 @@ const TrialRequestSchema = new mongoose.Schema({
     maxlength: 40,
     default: ''
   },
+  learningGoal: { type: String, enum: ['assessment', 'memorization', 'tajweed', 'ijaza', 'foundation', 'tajweed_ijazah'] },
+  teacherPreference: { type: String, maxlength: 80 },
+  interestedSessionCount: { type: Number, enum: [4, 8, 12, 24] },
+  interestedLearners: { type: Number, enum: [1, 2, 3] },
+  interestedCountryCode: { type: String, maxlength: 2 },
+  interestedSection: { type: String, enum: ['ladies', 'men_children'] },
   utmSource: { type: String, trim: true, maxlength: 80, default: '' },
   utmMedium: { type: String, trim: true, maxlength: 60, default: '' },
   utmCampaign: { type: String, trim: true, maxlength: 80, default: '' },

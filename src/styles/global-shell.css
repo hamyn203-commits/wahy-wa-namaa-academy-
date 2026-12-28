@@ -514,3 +514,12 @@
     display: none;
   }
 }
+
+/* The guest bar already provides chat on the home page. Keep form controls clear. */
+@media (max-width: 1023px) {
+  body:has(.wn-welcome, .wn-plans-page):has(.wn-mobile-sticky__inner button) .wn-chat-launcher,
+  body:has(.wn-welcome, .wn-plans-page) .wn-wa-float,
+  body:has(.wn-trial-surface) :is(.wn-wa-float, .wn-chat-launcher) {
+    display: none;
+  }
+}

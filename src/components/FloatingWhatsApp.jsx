@@ -15,7 +15,7 @@ export default function FloatingWhatsApp() {
           ? `السلام عليكم، لدي استفسار حول صفحة ${pageName}`
           : `Assalamu alaikum, I have a question about ${pageName}`,
       })}
-      className="fixed bottom-20 md:bottom-6 start-4 z-40 min-h-[44px] rounded-full border border-[var(--wn-border-strong)] bg-[var(--wn-surface)] px-4 py-2 text-sm font-semibold text-[var(--wn-heading)] shadow-sm"
+      className="wn-wa-float fixed bottom-20 md:bottom-6 start-4 z-40 min-h-[44px] rounded-full border border-[var(--wn-border-strong)] bg-[var(--wn-surface)] px-4 py-2 text-sm font-semibold text-[var(--wn-heading)] shadow-sm"
     >
       {isRTL ? 'لديك استفسار؟ واتساب' : 'Questions? WhatsApp'}
     </button>

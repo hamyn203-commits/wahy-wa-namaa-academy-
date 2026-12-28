@@ -35,6 +35,7 @@ const rateLimit = require('express-rate-limit');
 const {
   isHoneypotTriggered,
   resolveTrialBookingFields,
+  resolveTrialIntent,
   teacherIsIjazahCertified,
 } = require('../utils/trialBooking');
 const { enqueueMetaScheduleEvent } = require('../services/metaCapi');
@@ -357,15 +358,8 @@ async function createTrialRequest(req, res) {
       });
     }
 
-    const incomingTrack = preferredTrack || req.body.track || 'memorization';
-    const trackMap = {
-      'memorization': 'memorization',
-      'ijaza': 'tajweed_ijazah',
-      'tajweed_ijazah': 'tajweed_ijazah',
-      'foundation': 'kids_foundation',
-      'kids_foundation': 'kids_foundation'
-    };
-    const track = trackMap[incomingTrack] || 'memorization';
+    const intent = resolveTrialIntent(req.body);
+    if (intent.error) return res.status(400).json({ error: intent.error, code: 'INVALID_TRIAL_INTENT' });
 
     const validTeacherGenders = ['male', 'female', 'any'];
     const teacherGender = validTeacherGenders.includes(preferredTeacherGender) ? preferredTeacherGender : 'any';
@@ -397,7 +391,10 @@ async function createTrialRequest(req, res) {
         whatsappPhone: cleanWhatsApp,
         age: parsedAge,
         gender,
-        preferredTrack: track,
+        ...intent.fields,
+        enrollmentSection: booking.enrollmentSection,
+        preferredTeacherGender: teacherGender,
+        beneficiaryRelation: booking.beneficiaryRelation,
         preferredTimeSlot,
         preferredDay,
         preferredDate,
@@ -633,7 +630,7 @@ async function createTrialRequest(req, res) {
         email: email ? String(email).toLowerCase().trim() : '',
         age: parsedAge,
         gender,
-        preferredTrack: track,
+        ...intent.fields,
         preferredTeacherGender: chosenTeacher.personalInfo?.gender || teacherGender,
         country: country || 'مصر',
         city: city || 'القاهرة',
@@ -647,12 +644,10 @@ async function createTrialRequest(req, res) {
         studentUser: signedInId && req.user?.role === 'student' ? signedInId : undefined,
         submittedBy: signedInId,
         status: 'scheduled',
-        notes: notes || '',
         beneficiaryRelation: booking.beneficiaryRelation,
         giftRecipientRelation: booking.giftRecipientRelation,
         wantsGiftCard: booking.wantsGiftCard,
         enrollmentSection: booking.enrollmentSection,
-        interestedPlanId: booking.interestedPlanId,
         utmSource: booking.utmSource,
         utmMedium: booking.utmMedium,
         utmCampaign: booking.utmCampaign,
@@ -739,7 +734,7 @@ async function createTrialRequest(req, res) {
       email: email ? String(email).toLowerCase().trim() : '',
       age: parsedAge,
       gender,
-      preferredTrack: track,
+      ...intent.fields,
       preferredTeacherGender: teacherGender,
       country: country || 'مصر',
       city: city || 'القاهرة',
@@ -751,12 +746,10 @@ async function createTrialRequest(req, res) {
       studentUser: signedInId && req.user.role === 'student' ? signedInId : undefined,
       submittedBy: signedInId,
       status: 'pending',
-      notes: notes || '',
       beneficiaryRelation: booking.beneficiaryRelation,
       giftRecipientRelation: booking.giftRecipientRelation,
       wantsGiftCard: booking.wantsGiftCard,
       enrollmentSection: booking.enrollmentSection,
-      interestedPlanId: booking.interestedPlanId,
       utmSource: booking.utmSource,
       utmMedium: booking.utmMedium,
       utmCampaign: booking.utmCampaign,

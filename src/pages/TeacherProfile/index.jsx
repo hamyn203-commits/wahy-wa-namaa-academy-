@@ -36,6 +36,18 @@ import QuickBookingSidebar from './QuickBookingSidebar';
 import '../../styles/public-experience.css';
 import './TeacherProfile.css';
 
+const TUTOR_REQUEST = {
+  ar: ['أطلب هذا المعلّم', 'سنسجّل اختيارك كتفضيل ونتواصل معك لتأكيد المعلّم والموعد.'],
+  en: ['Request this teacher', 'We’ll record your preference and contact you to confirm the teacher and time.'],
+  fr: ['Demander ce professeur', 'Nous noterons votre préférence et vous contacterons pour confirmer le professeur et l’horaire.'],
+  de: ['Diese Lehrkraft anfragen', 'Wir merken deinen Wunsch vor und melden uns, um Lehrkraft und Termin zu bestätigen.'],
+  tr: ['Bu öğretmeni talep et', 'Tercihinizi kaydeder, öğretmeni ve ders saatini onaylamak için sizinle iletişime geçeriz.'],
+  ur: ['اس استاد کی درخواست کریں', 'ہم آپ کی ترجیح درج کرکے استاد اور وقت کی تصدیق کے لیے آپ سے رابطہ کریں گے۔'],
+  id: ['Ajukan guru ini', 'Kami akan mencatat pilihan Anda dan menghubungi Anda untuk mengonfirmasi guru dan jadwal.'],
+  ms: ['Mohon guru ini', 'Kami akan merekodkan pilihan anda dan menghubungi anda untuk mengesahkan guru dan waktu kelas.'],
+  ku: ['داوای ئەم مامۆستایە بکە', 'هەڵبژاردنەکەت تۆمار دەکەین و بۆ پشتڕاستکردنەوەی مامۆستا و کات پەیوەندیت پێوە دەکەین.'],
+};
+
 export default function TeacherProfile() {
   const { id } = useParams();
   const navigate = useNavigate();
@@ -242,6 +254,8 @@ export default function TeacherProfile() {
   }
 
   const name = teacher.user?.name || teacher.personalInfo?.fullName || copy.tutorFallback;
+  const [requestLabel, requestNote] = TUTOR_REQUEST[locale] || TUTOR_REQUEST.en;
+  const requestQuery = new URLSearchParams({ teacherPreference: id, teacherName: name });
   const ratingAverage = Number(teacher.rating?.average ?? teacher.stats?.rating?.average ?? 0);
   const ratingCount = Number(teacher.rating?.count ?? teacher.stats?.rating?.count ?? 0);
   const specializations = Array.isArray(teacher.quranInfo?.specializations) ? teacher.quranInfo.specializations : [];
@@ -402,8 +416,19 @@ export default function TeacherProfile() {
                   )}
                 </div>
 
-                {mediaCount > 0 && (
-                  <div className="pt-1">
+                <div className="flex flex-wrap items-center gap-3 pt-1">
+                  {!isAuthenticated && id && (
+                    <Link
+                      to={localizedPath('/free-trial', locale) + '?' + requestQuery.toString()}
+                      onClick={() => trackIntent('trial_cta', { targetId: 'teacher_preference:' + id })}
+                      aria-describedby="teacher-request-note"
+                      className="inline-flex min-h-[46px] items-center justify-center gap-2 rounded-xl bg-white px-5 py-2 text-sm font-extrabold text-[var(--wn-emerald-dark)] hover:opacity-95 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-white"
+                    >
+                      <GraduationCap size={17} aria-hidden="true" />
+                      {requestLabel}
+                    </Link>
+                  )}
+                  {mediaCount > 0 && (
                     <a
                       href="#teacher-media-showcase"
                       onClick={() => setActiveSection('all')}
@@ -412,7 +437,10 @@ export default function TeacherProfile() {
                       <Play size={14} fill="currentColor" aria-hidden="true" />
                       <span>{copy.watchRecitationJump}</span>
                     </a>
-                  </div>
+                  )}
+                </div>
+                {!isAuthenticated && id && (
+                  <p id="teacher-request-note" className="text-sm leading-7 text-[var(--wn-mint)]">{requestNote}</p>
                 )}
               </div>
             </div>

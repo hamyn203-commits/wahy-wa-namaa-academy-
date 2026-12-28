@@ -1,3 +1,5 @@
+import { useEffect } from 'react';
+import { useLocation } from 'react-router-dom';
 import { useI18n } from '../../i18n';
 import './approved-homepage.css';
 import './homepage-enhancements.css';
@@ -7,7 +9,7 @@ import GlobalFooter from '../../components/GlobalFooter';
 import SEOHead from '../../components/SEOHead';
 import { useSEO } from '../../hooks/useSEO';
 import { LOCALE_BRAND } from '../../seo/brand';
-import HomepageMotionController from './HomepageMotionController';
+import './welcome.css';
 
 import HeroSection from './sections/HeroSection';
 import StudentJourneySection from './sections/StudentJourneySection';
@@ -20,6 +22,13 @@ import CTASection from './sections/CTASection';
 export default function NewLandingPage() {
   const { locale, t } = useI18n();
   const { createWebPageSchema, createOrganizationSchema } = useSEO();
+
+  const { hash } = useLocation();
+  useEffect(() => {
+    if (!hash) return;
+    const section = document.getElementById(hash.slice(1));
+    section?.scrollIntoView({ block: 'start' });
+  }, [hash]);
 
   const cleanSlogan = String(t.common.slogan || '').replace(/[.۔]+$/, '');
   const pageTitle = LOCALE_BRAND[locale]?.homeTitle || `${t.common.appNameFull || t.common.appName} | ${cleanSlogan}`;
@@ -46,13 +55,12 @@ export default function NewLandingPage() {
         }}
       />
       <GlobalHeader />
-      <HomepageMotionController />
       <main className="wn-approved-home" id="main-content" tabIndex={-1}>
         <HeroSection />
-        <StudentJourneySection />
         <ProgramsSection />
-        <TeachersSection />
         <PricingCalculatorSection />
+        <TeachersSection />
+        <StudentJourneySection />
         <FAQHomeSection />
         <CTASection />
       </main>
