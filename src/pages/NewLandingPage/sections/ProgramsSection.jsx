@@ -16,35 +16,35 @@ import { PROGRAMS_COPY, pickLocale } from '../landingI18n';
 const PROGRAM_META = {
   kids: {
     icon: Sparkles,
-    to: '/plans?program=kids&plan=private',
+    to: '/free-trial?audience=kids&program=foundation',
     image: '/images/programs/program-kids.jpg?v=2',
     webp480: '/images/programs/program-kids-480.webp',
     webp800: '/images/programs/program-kids-800.webp',
   },
   hifz: {
     icon: BookOpen,
-    to: '/plans?program=hifz&plan=private',
+    to: '/free-trial?program=memorization',
     image: '/images/programs/program-hifz.jpg?v=2',
     webp480: '/images/programs/program-hifz-480.webp',
     webp800: '/images/programs/program-hifz-800.webp',
   },
   tajweed: {
     icon: Award,
-    to: '/plans?program=tajweed&plan=private',
+    to: '/free-trial?program=tajweed',
     image: '/images/programs/program-tajweed.jpg',
     webp480: '/images/programs/program-tajweed-480.webp',
     webp800: '/images/programs/program-tajweed-800.webp',
   },
   understanding: {
     icon: Languages,
-    to: '/plans?program=understanding&plan=focused',
+    to: '/free-trial?program=tajweed',
     image: '/images/programs/program-understanding.jpg?v=2',
     webp480: '/images/programs/program-understanding-480.webp',
     webp800: '/images/programs/program-understanding-800.webp',
   },
   ijazah: {
     icon: ScrollText,
-    to: '/plans?program=ijazah&plan=private_intensive',
+    to: '/free-trial?program=ijaza',
     image: '/images/programs/program-ijazah.jpg',
     webp480: '/images/programs/program-ijazah-480.webp',
     webp800: '/images/programs/program-ijazah-800.webp',
@@ -56,14 +56,18 @@ export default function ProgramsSection() {
   const ArrowIcon = isRTL ? ArrowLeft : ArrowRight;
   const copy = pickLocale(PROGRAMS_COPY, locale, isRTL);
 
-  const programs = copy.programs.map((item) => ({
-    ...item,
-    icon: PROGRAM_META[item.id]?.icon || BookOpen,
-    to: PROGRAM_META[item.id]?.to || '/courses',
-    image: PROGRAM_META[item.id]?.image || null,
-    webp480: PROGRAM_META[item.id]?.webp480 || null,
-    webp800: PROGRAM_META[item.id]?.webp800 || null,
-  }));
+  const featuredIds = new Set(['hifz', 'tajweed', 'kids', 'ijazah']);
+  const programs = copy.programs
+    .filter((item) => featuredIds.has(item.id))
+    .slice(0, 4)
+    .map((item) => ({
+      ...item,
+      icon: PROGRAM_META[item.id]?.icon || BookOpen,
+      to: PROGRAM_META[item.id]?.to || '/free-trial',
+      image: PROGRAM_META[item.id]?.image || null,
+      webp480: PROGRAM_META[item.id]?.webp480 || null,
+      webp800: PROGRAM_META[item.id]?.webp800 || null,
+    }));
 
   return (
     <section aria-labelledby="wn-heading-programs" className="wn-approved-programs" id="programs">

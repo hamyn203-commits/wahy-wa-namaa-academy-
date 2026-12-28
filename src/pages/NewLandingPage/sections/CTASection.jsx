@@ -26,10 +26,10 @@ export default function CTASection() {
 
           <div className="wn-final-cta__actions">
             <LocalizedLink
-              to="/start"
+              to="/free-trial"
               locale={locale}
-              onClick={() => trackIntent('trial_cta', { targetId: 'final_cta_start' })}
-              onMouseEnter={() => prefetchRoute('/start')}
+              onClick={() => trackIntent('trial_cta', { targetId: 'final_cta_trial' })}
+              onMouseEnter={() => prefetchRoute('/free-trial')}
               className="wn-btn wn-btn--light wn-btn--lg"
             >
               <span>{copy.primary}</span>

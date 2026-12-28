@@ -366,12 +366,19 @@ function sanitizePublicTeacher(doc) {
     };
   }
 
+  const isFemaleTeacher = String(teacher.personalInfo?.gender || '').toLowerCase() === 'female';
+
   if (teacher.media && typeof teacher.media === 'object') {
     const nextMedia = { ...teacher.media };
     for (const key of ['profilePhoto', 'introductionVideo', 'recitationVideo', 'teachingMethodVideo']) {
       if (nextMedia[key] !== undefined) {
         nextMedia[key] = normalizePublicMediaField(nextMedia[key]);
       }
+    }
+    if (isFemaleTeacher) {
+      nextMedia.profilePhoto = '';
+      nextMedia.introductionVideo = '';
+      nextMedia.teachingMethodVideo = '';
     }
     if (Array.isArray(nextMedia.additionalVideos)) {
       nextMedia.additionalVideos = nextMedia.additionalVideos.map(normalizePublicMediaField).filter(Boolean);
@@ -386,7 +393,7 @@ function sanitizePublicTeacher(doc) {
     teacher.user = {
       _id: teacher.user._id,
       name: teacher.user.name,
-      avatar: normalizePublicMediaField(teacher.user.avatar),
+      avatar: isFemaleTeacher ? '' : normalizePublicMediaField(teacher.user.avatar),
       bio: teacher.user.bio,
     };
   }

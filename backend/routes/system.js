@@ -1,12 +1,115 @@
 const { safeErrorMessage } = require('../utils/safeError');
 const express = require('express');
+const mongoose = require('mongoose');
 const router = express.Router();
 const Course = require('../models/Course');
 const Teacher = require('../models/Teacher');
 const User = require('../models/User');
+const Session = require('../models/Session');
+const StudentSubscription = require('../models/StudentSubscription');
 const VideoAsset = require('../models/VideoAsset');
 const Lesson = require('../models/Lesson');
 const { Quiz } = require('../models/Quiz');
+const { detectCountryFromRequest } = require('../config/geoPricing');
+const { dialCodeForCountry } = require('../utils/trialBooking');
+
+const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+
+function toSafeCount(value) {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+}
+
+function countDistinctNonEmpty(values) {
+  if (!Array.isArray(values)) return 0;
+  const normalized = new Set();
+  for (const item of values) {
+    const clean = String(item || '').trim().toLowerCase();
+    if (clean) normalized.add(clean);
+  }
+  return normalized.size;
+}
+
+/**
+ * Public aggregate community counters for the homepage.
+ * Returns only non-negative integer counts (zero PII, zero secrets).
+ */
+router.get('/geo', (req, res) => {
+  const countryCode = detectCountryFromRequest(req) || 'EG';
+  res.set('Cache-Control', 'private, no-store');
+  res.set('Vary', 'x-vercel-ip-country, cf-ipcountry');
+  return res.json({
+    countryCode,
+    dialCode: dialCodeForCountry(countryCode),
+  });
+});
+
+router.get('/community-stats', async (_req, res) => {
+  res.set('Cache-Control', 'public, max-age=30, stale-while-revalidate=60');
+
+  const isDbReady = mongoose.connection.readyState === 1;
+  const isModelStubbed =
+    User.countDocuments !== mongoose.Model.countDocuments
+    || Teacher.countDocuments !== mongoose.Model.countDocuments;
+
+  if (!isDbReady && !isModelStubbed) {
+    return res.json({
+      liveCounts: {
+        teachers: 0,
+        subscribers: 0,
+        sessions: 0,
+        countries: 0,
+        weeklyNewSubscribers: 0,
+      },
+      source: 'fallback',
+      updatedAt: new Date().toISOString(),
+    });
+  }
+
+  try {
+    const weekAgo = new Date(Date.now() - SEVEN_DAYS_MS);
+    const [
+      teachers,
+      subscribers,
+      weeklyNewSubscribers,
+      sessions,
+      teacherCountries,
+      subscriptionCountries,
+    ] = await Promise.all([
+      Teacher.countDocuments({ status: 'approved', isVerified: true }),
+      User.countDocuments({ role: 'student', isActive: { $ne: false } }),
+      User.countDocuments({ role: 'student', isActive: { $ne: false }, createdAt: { $gte: weekAgo } }),
+      Session.countDocuments({ status: 'completed' }),
+      typeof Teacher.distinct === 'function'
+        ? Teacher.distinct('personalInfo.country', { status: 'approved', isVerified: true }).catch(() => [])
+        : Promise.resolve([]),
+      typeof StudentSubscription.distinct === 'function'
+        ? StudentSubscription.distinct('countryCode', {
+          status: { $in: ['active', 'awaiting_placement', 'renewal_queued', 'completed'] },
+        }).catch(() => [])
+        : Promise.resolve([]),
+    ]);
+
+    const countries = countDistinctNonEmpty([
+      ...(Array.isArray(teacherCountries) ? teacherCountries : []),
+      ...(Array.isArray(subscriptionCountries) ? subscriptionCountries : []),
+    ]);
+
+    return res.json({
+      liveCounts: {
+        teachers: toSafeCount(teachers),
+        subscribers: toSafeCount(subscribers),
+        sessions: toSafeCount(sessions),
+        countries: toSafeCount(countries),
+        weeklyNewSubscribers: toSafeCount(weeklyNewSubscribers),
+      },
+      source: 'database',
+      updatedAt: new Date().toISOString(),
+    });
+  } catch (error) {
+    return res.status(500).json({ error: safeErrorMessage(error, 500) });
+  }
+});
 
 const DEMO_COURSES = [
   {

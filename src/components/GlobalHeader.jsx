@@ -36,7 +36,7 @@ const HEADER_COPY = {
     mainNav: 'التنقل الرئيسي',
     mobileNav: 'قائمة الجوال',
     explorePrograms: 'استكشف البرامج',
-    ctaStart: 'ابدأ رحلتك الآن',
+    ctaStart: 'احجز حصتك التجريبية المجانية',
     openMenu: 'فتح القائمة',
     closeMenu: 'إغلاق القائمة',
     jumpLabel: 'انتقال سريع داخل الصفحة',
@@ -60,7 +60,7 @@ const HEADER_COPY = {
     mainNav: 'Main navigation',
     mobileNav: 'Mobile navigation',
     explorePrograms: 'Explore programs',
-    ctaStart: 'Start Your Journey',
+    ctaStart: 'Book a free trial',
     openMenu: 'Open menu',
     closeMenu: 'Close menu',
     jumpLabel: 'Jump to section',
@@ -265,12 +265,9 @@ function PublicGlobalHeader() {
   const inOnboarding = isOnboardingPath(location.pathname);
 
   const navLinks = [
-    { path: lp('/'), label: copy.home || t.common?.home },
-    { path: lp('/courses'), label: copy.programs },
+    { path: lp('/programs/kids'), label: copy.programs },
     { path: lp('/teachers'), label: copy.teachers },
     { path: lp('/plans'), label: copy.plans || t.common?.plans },
-    { path: lp('/about'), label: copy.about || t.common?.about },
-    { path: lp('/contact'), label: copy.contact },
   ];
 
   const mobileNavLinks = [
@@ -340,9 +337,9 @@ function PublicGlobalHeader() {
                 </Link>
                 {!inOnboarding && (
                   <Link
-                    to={lp('/start')}
-                    onMouseEnter={() => prefetchRoute('/start')}
-                    onFocus={() => prefetchRoute('/start')}
+                    to={lp('/free-trial')}
+                    onMouseEnter={() => prefetchRoute('/free-trial')}
+                    onFocus={() => prefetchRoute('/free-trial')}
                     className="wn-approved-header__cta"
                   >
                     <span>{copy.ctaStart || t.hero?.cta1}</span>
@@ -405,8 +402,8 @@ function PublicGlobalHeader() {
 
             {!isAuthenticated && !inOnboarding && (
               <Link
-                to={lp('/start')}
-                onTouchStart={() => prefetchRoute('/start')}
+                to={lp('/free-trial')}
+                onTouchStart={() => prefetchRoute('/free-trial')}
                 onClick={() => setIsMenuOpen(false)}
                 className="wn-btn wn-btn--primary wn-btn--block"
               >

@@ -309,10 +309,10 @@ export default function MobileStickyBar() {
           <GraduationCap size={19} aria-hidden="true" />
         </Link>
         <Link
-          to={lp('/start')}
-          onClick={() => trackIntent('trial_cta', { targetId: 'mobile_sticky_start' })}
-          onTouchStart={() => prefetchRoute('/start')}
-          onMouseEnter={() => prefetchRoute('/start')}
+          to={lp('/free-trial')}
+          onClick={() => trackIntent('trial_cta', { targetId: 'mobile_sticky_trial' })}
+          onTouchStart={() => prefetchRoute('/free-trial')}
+          onMouseEnter={() => prefetchRoute('/free-trial')}
           className="wn-mobile-sticky__primary"
         >
           <Sparkles size={16} aria-hidden="true" />

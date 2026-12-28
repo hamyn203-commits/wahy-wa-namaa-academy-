@@ -129,7 +129,40 @@ const TrialRequestSchema = new mongoose.Schema({
   convertedBy: {
     type: mongoose.Schema.Types.ObjectId,
     ref: 'User'
-  }
+  },
+  beneficiaryRelation: {
+    type: String,
+    enum: ['', 'self_male', 'self_female', 'child', 'parent_gift'],
+    default: ''
+  },
+  giftRecipientRelation: {
+    type: String,
+    enum: ['', 'father', 'mother', 'other'],
+    default: ''
+  },
+  wantsGiftCard: {
+    type: Boolean,
+    default: false
+  },
+  enrollmentSection: {
+    type: String,
+    enum: ['men_children', 'ladies'],
+    default: 'men_children'
+  },
+  interestedPlanId: {
+    type: String,
+    trim: true,
+    maxlength: 40,
+    default: ''
+  },
+  utmSource: { type: String, trim: true, maxlength: 80, default: '' },
+  utmMedium: { type: String, trim: true, maxlength: 60, default: '' },
+  utmCampaign: { type: String, trim: true, maxlength: 80, default: '' },
+  utmContent: { type: String, trim: true, maxlength: 80, default: '' },
+  fbclid: { type: String, trim: true, maxlength: 512, default: '' },
+  ttclid: { type: String, trim: true, maxlength: 512, default: '' },
+  gclid: { type: String, trim: true, maxlength: 512, default: '' },
+  metaEventId: { type: String, trim: true, maxlength: 80, default: '' }
 }, { timestamps: true });
 
 TrialRequestSchema.index({ status: 1 });

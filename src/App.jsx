@@ -17,6 +17,7 @@ const lazyPage = (importer) => lazy(withChunkRetry(importer));
 
 const QuranChatWidget = lazyPage(() => import('./components/QuranChatWidget'));
 const PwaInstallPrompt = lazyPage(() => import('./components/PwaInstallPrompt'));
+const FloatingWhatsApp = lazyPage(() => import('./components/FloatingWhatsApp'));
 
 const LandingPage = lazyPage(() => import('./pages/NewLandingPage'));
 const StudentJourney = lazyPage(() => import('./pages/StudentJourney'));
@@ -197,6 +198,7 @@ function GlobalFloatingWidgets() {
     <>
       <Suspense fallback={null}><QuranChatWidget /></Suspense>
       <Suspense fallback={null}><PwaInstallPrompt /></Suspense>
+      <Suspense fallback={null}><FloatingWhatsApp /></Suspense>
     </>
   );
 }

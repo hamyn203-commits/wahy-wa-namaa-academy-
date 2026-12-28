@@ -32,6 +32,12 @@ const { sessionParticipantWindow } = require('../services/sessionAccess');
 const { requireActiveGuardianProfile } = require('../utils/guardianSafeguarding');
 const GuardianDraft = require('../models/GuardianDraft');
 const rateLimit = require('express-rate-limit');
+const {
+  isHoneypotTriggered,
+  resolveTrialBookingFields,
+  teacherIsIjazahCertified,
+} = require('../utils/trialBooking');
+const { enqueueMetaScheduleEvent } = require('../services/metaCapi');
 
 const publicTrialLimiter = rateLimit({
   windowMs: 60 * 60 * 1000,
@@ -294,23 +300,31 @@ router.post('/draft', trialDraftLimiter, async (req, res) => {
 // @access  Public
 async function createTrialRequest(req, res) {
   try {
+    if (isHoneypotTriggered(req.body)) {
+      return res.status(201).json({
+        success: true,
+        message: 'تم استقبال طلب الحصة التجريبية المجانية بنجاح! سيتواصل معك منسق الأكاديمية عبر الواتساب لتأكيد الموعد.',
+      });
+    }
+
+    const booking = resolveTrialBookingFields(req.body);
     const {
       studentName,
-      guardianName,
       whatsappPhone,
       phone,
       whatsapp,
       email,
-      age,
-      gender,
       preferredTrack,
-      preferredTeacherGender,
       country,
       city,
       notes,
       visitorId,
       sessionId,
     } = req.body;
+    const guardianName = booking.guardianName || req.body.guardianName;
+    const age = booking.age || req.body.age;
+    const gender = booking.gender || req.body.gender;
+    const preferredTeacherGender = booking.preferredTeacherGender || req.body.preferredTeacherGender;
 
     // Strict validation
     if (!studentName || !studentName.trim()) {
@@ -427,6 +441,15 @@ async function createTrialRequest(req, res) {
 
       if (!chosenTeacher) {
         return res.status(404).json({ error: 'المعلم المختار غير موجود أو غير متاح حالياً' });
+      }
+
+      const requestedTrack = preferredTrack || req.body.track || '';
+      if ((requestedTrack === 'ijaza' || requestedTrack === 'tajweed_ijazah' || requestedTrack === 'ijazah')
+        && !teacherIsIjazahCertified(chosenTeacher)) {
+        return res.status(400).json({
+          error: 'جلسة الإجازة تُسند فقط إلى معلم أو معلمة مجازين.',
+          code: 'IJAZAH_TEACHER_REQUIRED',
+        });
       }
 
       const linkedStudentDoc = signedInId && req.user?.role === 'student'
@@ -625,9 +648,31 @@ async function createTrialRequest(req, res) {
         submittedBy: signedInId,
         status: 'scheduled',
         notes: notes || '',
+        beneficiaryRelation: booking.beneficiaryRelation,
+        giftRecipientRelation: booking.giftRecipientRelation,
+        wantsGiftCard: booking.wantsGiftCard,
+        enrollmentSection: booking.enrollmentSection,
+        interestedPlanId: booking.interestedPlanId,
+        utmSource: booking.utmSource,
+        utmMedium: booking.utmMedium,
+        utmCampaign: booking.utmCampaign,
+        utmContent: booking.utmContent,
+        fbclid: booking.fbclid,
+        ttclid: booking.ttclid,
+        gclid: booking.gclid,
+        metaEventId: booking.metaEventId,
       });
 
       await directTrial.save();
+      enqueueMetaScheduleEvent({
+        eventId: booking.metaEventId,
+        phone: cleanWhatsApp,
+        eventSourceUrl: req.body.eventSourceUrl,
+        fbp: booking.fbp,
+        fbc: booking.fbc,
+        clientIp: req.ip,
+        userAgent: req.get('user-agent'),
+      });
 
       try {
         await linkVisitToLead({
@@ -706,10 +751,32 @@ async function createTrialRequest(req, res) {
       studentUser: signedInId && req.user.role === 'student' ? signedInId : undefined,
       submittedBy: signedInId,
       status: 'pending',
-      notes: notes || ''
+      notes: notes || '',
+      beneficiaryRelation: booking.beneficiaryRelation,
+      giftRecipientRelation: booking.giftRecipientRelation,
+      wantsGiftCard: booking.wantsGiftCard,
+      enrollmentSection: booking.enrollmentSection,
+      interestedPlanId: booking.interestedPlanId,
+      utmSource: booking.utmSource,
+      utmMedium: booking.utmMedium,
+      utmCampaign: booking.utmCampaign,
+      utmContent: booking.utmContent,
+      fbclid: booking.fbclid,
+      ttclid: booking.ttclid,
+      gclid: booking.gclid,
+      metaEventId: booking.metaEventId,
     });
 
     await trial.save();
+    enqueueMetaScheduleEvent({
+      eventId: booking.metaEventId,
+      phone: cleanWhatsApp,
+      eventSourceUrl: req.body.eventSourceUrl,
+      fbp: booking.fbp,
+      fbc: booking.fbc,
+      clientIp: req.ip,
+      userAgent: req.get('user-agent'),
+    });
 
     try {
       await linkVisitToLead({

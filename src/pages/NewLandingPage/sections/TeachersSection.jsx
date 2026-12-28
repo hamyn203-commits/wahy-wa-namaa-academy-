@@ -42,7 +42,8 @@ const TeacherCard = memo(function TeacherCard({ teacher, locale, isRTL, copy }) 
   const ArrowIcon = isRTL ? ArrowLeft : ArrowRight;
   const id = teacher?._id || teacher?.id;
   const name = teacher?.user?.name || teacher?.personalInfo?.fullName || copy.approvedScholar;
-  const photo = teacher?.media?.profilePhoto;
+  const isFemaleTeacher = resolveTeacherGender(teacher) === 'female';
+  const photo = isFemaleTeacher ? '' : teacher?.media?.profilePhoto;
   const rating = Number(teacher?.rating?.average || 0);
   const experience = teacher?.quranInfo?.teachingExperience;
   const specialties = (teacher?.quranInfo?.specializations || []).slice(0, 3);

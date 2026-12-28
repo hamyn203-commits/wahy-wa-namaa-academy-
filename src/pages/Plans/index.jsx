@@ -770,12 +770,12 @@ export default function PlansPage() {
   const minFormattedPrice = formatRegionalMoney(minPlan?.minBaseMinor ?? 1900, billingCurrency, locale);
   const minDisplayNum = formatMajorNumber(minPlan?.minBaseMinor ?? 1900);
   const dynamicHeroTitle = isArabic
-    ? `ابدأ رحلتك القرآنية من ${minFormattedPrice} للحصة`
-    : `Start your Quran journey from ${minFormattedPrice} per session`;
+    ? 'جرّب حصة تقييم مجانية أولاً، ثم اختر الباقة الأنسب'
+    : 'Start with a free assessment, then choose the right plan';
 
   const visiblePlans = renewalSource
     ? plans.filter((plan) => plan.id === renewalSource.planKey)
-    : plans;
+    : plans.slice(0, 3);
   const miniPlan = plans.find((plan) => plan.id === 'mini') || null;
   const canUseFamilyBundle = isAuthenticated
     && user?.role === 'guardian'
@@ -803,8 +803,10 @@ export default function PlansPage() {
     if (isLoading || selectingPlan) return;
 
     if (!isAuthenticated) {
-      const returnTo = (location.pathname || localizedPath('/plans', locale)) + (location.search || '');
-      navigate(localizedPath('/login', locale) + '?redirect=' + encodeURIComponent(returnTo));
+      try {
+        window.localStorage.setItem('wn_interested_plan_id', plan.id);
+      } catch { /* storage is optional */ }
+      navigate(localizedPath('/free-trial', locale) + '?plan=' + encodeURIComponent(plan.id));
       return;
     }
 

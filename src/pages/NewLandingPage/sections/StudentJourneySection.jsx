@@ -76,9 +76,9 @@ export default function StudentJourneySection() {
             <span>{currentStage.outcome}</span>
           </div>
           <LocalizedLink
-            to="/start"
+            to="/free-trial"
             locale={locale}
-            onMouseEnter={() => prefetchRoute('/start')}
+            onMouseEnter={() => prefetchRoute('/free-trial')}
             className="wn-btn wn-btn--primary"
           >
             <Sparkles size={16} aria-hidden="true" />

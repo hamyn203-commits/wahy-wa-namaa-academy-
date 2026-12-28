@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Globe,
   GraduationCap,
@@ -9,7 +9,8 @@ import {
 } from 'lucide-react';
 import { useI18n } from '../../../i18n';
 import { pickLocale } from '../landingI18n';
-import { formatImpactCount, getCommunityImpactMetrics } from '../../../lib/communityCounters';
+import { formatImpactCount } from '../../../lib/communityCounters';
+import { useCommunityImpact } from '../../../hooks/useCommunityImpact';
 
 const GLOBAL_IMPACT_COPY = {
   ar: {
@@ -198,7 +199,7 @@ function useCountUp(target, active) {
     return () => window.cancelAnimationFrame(rafId);
   }, [target, active]);
 
-  return display;
+  return active ? display : target;
 }
 
 export default function GlobalImpactSection() {
@@ -207,7 +208,7 @@ export default function GlobalImpactSection() {
   const [inView, setInView] = useState(false);
 
   const copy = pickLocale(GLOBAL_IMPACT_COPY, locale, isRTL);
-  const metrics = useMemo(() => getCommunityImpactMetrics(), []);
+  const metrics = useCommunityImpact();
 
   useEffect(() => {
     const node = sectionRef.current;

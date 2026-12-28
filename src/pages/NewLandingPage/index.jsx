@@ -10,18 +10,10 @@ import { LOCALE_BRAND } from '../../seo/brand';
 import HomepageMotionController from './HomepageMotionController';
 
 import HeroSection from './sections/HeroSection';
-import GlobalImpactSection from './sections/GlobalImpactSection';
-import DivisionPortalsSection from './sections/DivisionPortalsSection';
-import ProgramsSection from './sections/ProgramsSection';
-import WhyWahyNamaaSection from './sections/WhyWahyNamaaSection';
-import ImmersiveLearningSection from './sections/ImmersiveLearningSection';
-import ProductShowcaseSection from './sections/ProductShowcaseSection';
 import StudentJourneySection from './sections/StudentJourneySection';
+import ProgramsSection from './sections/ProgramsSection';
 import TeachersSection from './sections/TeachersSection';
-import AlAzharHeritageSection from './sections/AlAzharHeritageSection';
-import TargetAudiencesSection from './sections/TargetAudiencesSection';
 import PricingCalculatorSection from './sections/PricingCalculatorSection';
-import TrustSignalsSection from './sections/TrustSignalsSection';
 import FAQHomeSection from './sections/FAQHomeSection';
 import CTASection from './sections/CTASection';
 
@@ -57,18 +49,10 @@ export default function NewLandingPage() {
       <HomepageMotionController />
       <main className="wn-approved-home" id="main-content" tabIndex={-1}>
         <HeroSection />
-        <GlobalImpactSection />
-        <DivisionPortalsSection />
-        <ProgramsSection />
-        <WhyWahyNamaaSection />
-        <AlAzharHeritageSection />
-        <ImmersiveLearningSection />
-        <ProductShowcaseSection />
         <StudentJourneySection />
+        <ProgramsSection />
         <TeachersSection />
-        <TargetAudiencesSection />
         <PricingCalculatorSection />
-        <TrustSignalsSection />
         <FAQHomeSection />
         <CTASection />
       </main>

@@ -199,7 +199,7 @@ export default function PricingCalculatorSection() {
   const totalLocalHint = formatLocalEquivalent(totalMinor, billingCurrency, localHint, isRTL);
   const pacingNote = copy.pacing?.[effectiveSessionCount] || '';
 
-  const checkoutTarget = `/plans?section=${encodeURIComponent(section)}&plan=${encodeURIComponent(activePlan.id)}&sessions=${effectiveSessionCount}`;
+  const checkoutTarget = `/free-trial?plan=${encodeURIComponent(activePlan.id)}`;
   const minFormattedPrice = formatRegionalMoney(
     regionalPricing?.minPriceMinor ?? 1900,
     billingCurrency,
@@ -457,7 +457,10 @@ export default function PricingCalculatorSection() {
               <LocalizedLink
                 to={checkoutTarget}
                 locale={locale}
-                onMouseEnter={() => prefetchRoute('/plans')}
+                onClick={() => {
+                  try { window.localStorage.setItem('wn_interested_plan_id', activePlan.id); } catch { /* optional */ }
+                }}
+                onMouseEnter={() => prefetchRoute('/free-trial')}
                 className="wn-btn wn-btn--light wn-btn--lg wn-btn--block"
               >
                 <span>{copy.continueCta}</span>

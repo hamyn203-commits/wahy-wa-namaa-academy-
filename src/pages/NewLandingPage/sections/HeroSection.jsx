@@ -1,8 +1,8 @@
-import { useMemo } from 'react';
 import { useI18n } from '../../../i18n';
 import { useMarket } from '../../../context/MarketProvider';
 import { formatRegionalMoney } from '../../../lib/regionalPricing';
-import { formatImpactCount, getCommunityImpactMetrics } from '../../../lib/communityCounters';
+import { formatImpactCount, shouldShowLiveCommunityCounts } from '../../../lib/communityCounters';
+import { useCommunityImpact } from '../../../hooks/useCommunityImpact';
 import {
   BookOpen,
   GraduationCap,
@@ -10,11 +10,12 @@ import {
   Users,
   ArrowLeft,
   ArrowRight,
-  CirclePlay,
   Sparkles,
   HeartHandshake,
   ShieldCheck,
   CheckCircle2,
+  Baby,
+  Gift,
 } from 'lucide-react';
 import LocalizedLink from '../../../components/LocalizedLink';
 import { prefetchRoute } from '../../../lib/routePrefetch';
@@ -33,13 +34,18 @@ export default function HeroSection() {
     regionalPricing?.currency || 'EGP',
     locale
   );
-  const ctaPrimaryLabel = locale === 'ar' ? 'ابدأ رحلتك الآن' : copy.ctaStart;
-  const impact = useMemo(() => getCommunityImpactMetrics(), []);
+  const ctaPrimaryLabel = locale === 'ar' ? 'احجز حصتك التجريبية المجانية' : 'Book your free trial session';
+  const impact = useCommunityImpact();
+  const showLiveCounts = shouldShowLiveCommunityCounts(impact);
   const teachersCountStr = formatImpactCount(impact.teachers);
   const subscribersCountStr = formatImpactCount(impact.subscribers);
-  const ribbonText = isRTL
-    ? `انضم إلى ${subscribersCountStr} مشتركاً حول العالم يتعلمون مع ${teachersCountStr} معلماً ومعلمة مجازين • حصة التقييم الأولى مجانية`
-    : `Join ${subscribersCountStr} active learners worldwide with ${teachersCountStr} certified Quran teachers • Free assessment session`;
+  const ribbonText = showLiveCounts
+    ? (isRTL
+      ? `انضم إلى ${subscribersCountStr} مشتركاً يتعلمون مع ${teachersCountStr} معلماً ومعلمة معتمدين • حصة التقييم الأولى مجانية`
+      : `Join ${subscribersCountStr} learners with ${teachersCountStr} certified teachers • Free assessment session`)
+    : (isRTL
+      ? 'معلمون ومعلمات معتمدون • حصة تقييم مجانية • خصوصية تامة للسيدات'
+      : 'Certified teachers • Free assessment • Full privacy for women');
   const ribbonCta = isRTL ? 'احجز مجاناً' : 'Book free trial';
 
   const trustItems = copy.trust.map((item, idx) => ({
@@ -51,18 +57,34 @@ export default function HeroSection() {
   const divisionRoutes = [
     {
       id: 'men',
-      to: '/start?section=men',
+      to: '/free-trial?audience=men',
       icon: GraduationCap,
-      title: copy.menTitle,
-      meta: copy.menMeta,
+      title: isRTL ? 'مسار الرجال' : 'Men',
+      meta: isRTL ? 'معلمون رجال' : 'Male teachers',
       variant: 'men',
     },
     {
       id: 'women',
-      to: '/start?section=women',
+      to: '/free-trial?audience=women',
       icon: HeartHandshake,
-      title: copy.womenTitle,
-      meta: copy.womenMeta,
+      title: isRTL ? 'مسار النساء' : 'Women',
+      meta: isRTL ? 'معلمات وخصوصية تامة' : 'Female teachers, full privacy',
+      variant: 'women',
+    },
+    {
+      id: 'kids',
+      to: '/free-trial?audience=kids',
+      icon: Baby,
+      title: isRTL ? 'مسار الأطفال' : 'Children',
+      meta: isRTL ? 'تأسيس وحفظ مناسب للعمر' : 'Age-aware foundation',
+      variant: 'men',
+    },
+    {
+      id: 'gift',
+      to: '/free-trial?audience=gift',
+      icon: Gift,
+      title: isRTL ? 'هدية بر الوالدين' : 'Parents gift',
+      meta: isRTL ? 'إهداء حلقة لوالد أو والدة' : 'Gift a class to a parent',
       variant: 'women',
     },
   ];
@@ -95,28 +117,27 @@ export default function HeroSection() {
           </span>
 
           <h1 id="wn-heading-hero" className="wn-approved-hero__title">
-            <span>{copy.titleTop}</span>
-            <strong>{copy.titleBottom}</strong>
+            <span>{isRTL ? 'تعلّم أنت أو أطفالك' : 'Learn yourself or with your children'}</span>
+            <strong>{isRTL ? 'القرآن الكريم' : 'The Holy Quran'}</strong>
           </h1>
 
-          <p className="wn-approved-hero__lead">{copy.lead}</p>
+          <p className="wn-approved-hero__lead">
+            {isRTL
+              ? 'مع نخبة من المعلمين والمعلمات المعتمدين. احجز حصة تقييم مجانية بدون كلمة مرور.'
+              : 'With certified male and female teachers. Book a free assessment with no password.'}
+          </p>
 
           <div className="wn-approved-hero__actions">
             <LocalizedLink
-              to="/start"
+              to="/free-trial"
               locale={locale}
-              onClick={() => trackIntent('trial_cta', { targetId: 'hero_primary_start' })}
-              onMouseEnter={() => prefetchRoute('/start')}
+              onClick={() => trackIntent('trial_cta', { targetId: 'hero_primary_trial' })}
+              onMouseEnter={() => prefetchRoute('/free-trial')}
               className="wn-btn wn-btn--primary wn-btn--lg"
             >
               <span>{ctaPrimaryLabel}</span>
               <ArrowIcon size={18} className="wn-btn__arrow" aria-hidden="true" />
             </LocalizedLink>
-
-            <a href="#learning-tools" className="wn-btn wn-btn--secondary wn-btn--lg">
-              <CirclePlay size={19} aria-hidden="true" />
-              <span>{copy.ctaPreview}</span>
-            </a>
           </div>
 
           <div className="wn-hero-assurance">
@@ -138,7 +159,7 @@ export default function HeroSection() {
                   key={id}
                   to={to}
                   locale={locale}
-                  onMouseEnter={() => prefetchRoute('/start')}
+                  onMouseEnter={() => prefetchRoute('/free-trial')}
                   className={`wn-hero-division-card wn-hero-division-card--${variant}`}
                 >
                   <span className="wn-hero-division-card__icon" aria-hidden="true">
