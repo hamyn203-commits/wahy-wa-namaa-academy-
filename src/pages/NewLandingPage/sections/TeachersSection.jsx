@@ -105,7 +105,7 @@ const TeacherCard = memo(function TeacherCard({ teacher, copy }) {
   );
 });
 
-export default function TeachersSection() {
+export default function TeachersSection({ trialPath = '/free-trial' }) {
   const { locale, isRTL, t } = useI18n();
   const ArrowIcon = isRTL ? ArrowLeft : ArrowRight;
   const copy = pickLocale(TEACHERS_COPY, locale, isRTL);
@@ -155,10 +155,10 @@ export default function TeachersSection() {
       <div id="faculty" className="page-container">
         <div className="wn-tutor-heading">
           <div>
-            <span className="wn-approved-eyebrow">{copy.eyebrow}</span>
-            <h2 id="wn-heading-faculty" className="wn-home-title">{title}</h2>
+            {teachers.length > 0 && <span className="wn-approved-eyebrow">{copy.eyebrow}</span>}
+            <h2 id="wn-heading-faculty" className="wn-home-title">{status === 'ready' && teachers.length === 0 && locale === 'ar' ? 'نساعدك في اختيار المعلّم' : title}</h2>
           </div>
-          <LocalizedLink
+          {teachers.length > 0 && <LocalizedLink
             to={directoryLink}
             locale={locale}
             onMouseEnter={() => prefetchRoute('/teachers')}
@@ -166,7 +166,7 @@ export default function TeachersSection() {
           >
             <span>{copy.browseAll}</span>
             <ArrowIcon size={17} aria-hidden="true" />
-          </LocalizedLink>
+          </LocalizedLink>}
         </div>
         {teachers.length > 0 && (
           <div className="wn-tutor-filters" role="group" aria-label={copy.filterAria}>
@@ -219,7 +219,7 @@ export default function TeachersSection() {
           <GraduationCap size={30} aria-hidden="true" />
           <p>{description}</p>
           <LocalizedLink
-            to="/free-trial"
+            to={trialPath}
             locale={locale}
             onMouseEnter={() => prefetchRoute('/free-trial')}
             className="wn-btn wn-btn--primary"

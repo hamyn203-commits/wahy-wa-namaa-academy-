@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useReducer } from 'react';
 import { useLocation } from 'react-router-dom';
 import { useI18n } from '../../i18n';
 import './approved-homepage.css';
@@ -10,6 +10,8 @@ import SEOHead from '../../components/SEOHead';
 import { useSEO } from '../../hooks/useSEO';
 import { LOCALE_BRAND } from '../../seo/brand';
 import './welcome.css';
+import { useMarket } from '../../context/MarketProvider';
+import { changeLesson, initialLesson, trialHref } from './homeLesson';
 
 import HeroSection from './sections/HeroSection';
 import StudentJourneySection from './sections/StudentJourneySection';
@@ -22,6 +24,11 @@ import CTASection from './sections/CTASection';
 export default function NewLandingPage() {
   const { locale, t } = useI18n();
   const { createWebPageSchema, createOrganizationSchema } = useSEO();
+
+  const [lesson, dispatch] = useReducer(changeLesson, initialLesson);
+  const { regionalPricing } = useMarket();
+  const trialPath = trialHref(lesson, regionalPricing.countryCode);
+  const choose = (type, value) => dispatch({ type, value });
 
   const { hash } = useLocation();
   useEffect(() => {
@@ -54,17 +61,17 @@ export default function NewLandingPage() {
           schema: homeSchemas,
         }}
       />
-      <GlobalHeader />
+      <GlobalHeader trialPath={trialPath} />
       <main className="wn-approved-home" id="main-content" tabIndex={-1}>
-        <HeroSection />
-        <ProgramsSection />
-        <PricingCalculatorSection />
-        <TeachersSection />
+        <HeroSection audience={lesson.audience} choose={choose} trialPath={trialPath} />
+        <ProgramsSection lesson={lesson} choose={choose} />
+        <PricingCalculatorSection lesson={lesson} choose={choose} />
+        <TeachersSection trialPath={trialPath} />
         <StudentJourneySection />
         <FAQHomeSection />
-        <CTASection />
+        <CTASection trialPath={trialPath} />
       </main>
-      <GlobalFooter />
+      <GlobalFooter trialPath={trialPath} />
     </>
   );
 }

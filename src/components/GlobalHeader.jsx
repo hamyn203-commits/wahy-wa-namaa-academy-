@@ -13,9 +13,9 @@ import { prefetchRoute } from '../lib/routePrefetch';
 import { isOnboardingPath } from '../lib/navigation';
 import { usePublicChromeHidden } from '../lib/publicChrome';
 
-export default function GlobalHeader() {
+export default function GlobalHeader({ trialPath = '/free-trial' }) {
   const hidden = usePublicChromeHidden();
-  return hidden ? null : <PublicGlobalHeader />;
+  return hidden ? null : <PublicGlobalHeader trialPath={trialPath} />;
 }
 
 const HEADER_COPY = {
@@ -237,7 +237,7 @@ const HEADER_COPY = {
   },
 };
 
-function PublicGlobalHeader() {
+function PublicGlobalHeader({ trialPath }) {
   const { t, locale, isRTL } = useI18n();
   const ArrowIcon = isRTL ? ArrowLeft : ArrowRight;
   const { isAuthenticated } = useAuth();
@@ -337,7 +337,7 @@ function PublicGlobalHeader() {
                 </Link>
                 {!inOnboarding && (
                   <Link
-                    to={lp('/free-trial')}
+                    to={lp(trialPath)}
                     onMouseEnter={() => prefetchRoute('/free-trial')}
                     onFocus={() => prefetchRoute('/free-trial')}
                     className="wn-approved-header__cta"
@@ -402,7 +402,7 @@ function PublicGlobalHeader() {
 
             {!isAuthenticated && !inOnboarding && (
               <Link
-                to={lp('/free-trial')}
+                to={lp(trialPath)}
                 onTouchStart={() => prefetchRoute('/free-trial')}
                 onClick={() => setIsMenuOpen(false)}
                 className="wn-btn wn-btn--primary wn-btn--block"

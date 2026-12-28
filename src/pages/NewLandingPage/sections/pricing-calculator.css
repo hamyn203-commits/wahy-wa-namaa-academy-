@@ -87,7 +87,7 @@
   color: white;
 }
 #pricing-calculator :is(.wn-calc-summary__pill,.wn-calc-summary__total span) {
-  color: var(--wn-gold-soft);
+  color: color-mix(in srgb,var(--wn-white) 72%,var(--wn-gold));
 }
 #pricing-calculator .wn-calc-summary__total strong {
   font-size: clamp(1.4rem,2vw,1.9rem);
@@ -98,7 +98,7 @@
   line-height: 1.65;
   text-align: center;
   padding: .75rem;
-  background: var(--wn-gold-soft);
+  background: color-mix(in srgb,var(--wn-white) 72%,var(--wn-gold));
   color: var(--wn-emerald-deep);
 }
 .wn-quote-compare {
@@ -135,7 +135,7 @@
     font-size: var(--wn-text-sm);
   }
 }
-@media (max-width: 400px) {
+@media (max-width: 359px) {
   .wn-quote-plans {
     grid-template-columns: minmax(0,1fr);
   }
@@ -144,3 +144,5 @@
     padding: .3rem;
   }
 }
+
+#pricing-calculator .wn-quote-plans button:only-child { grid-column: 1/-1; }

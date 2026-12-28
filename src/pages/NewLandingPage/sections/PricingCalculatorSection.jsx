@@ -1,10 +1,11 @@
-import { useState } from 'react';
+import { lessonQuery, quoteQuery } from '../homeLesson';
+import { welcomeCopy } from '../welcomeCopy';
 import { ArrowLeft, ArrowRight, Calculator, Check, Clock3, Globe, Users } from 'lucide-react';
 import { useI18n } from '../../../i18n';
 import { useMarket } from '../../../context/MarketProvider';
 import { formatLocalEquivalent, formatRegionalMoney, resolveRegionalPlanPriceMinor } from '../../../lib/regionalPricing';
 import LocalizedLink from '../../../components/LocalizedLink';
-import { handleRovingKeyDown, pickLocale } from '../landingI18n';
+import { PROGRAMS_COPY, handleRovingKeyDown, pickLocale } from '../landingI18n';
 import { CALCULATOR_COPY } from '../landingI18nPart2';
 import './pricing-calculator.css';
 
@@ -74,16 +75,17 @@ function ChoiceGroup({ label, options, value, onChange, className, children }) {
   );
 }
 
-export default function PricingCalculatorSection() {
+export default function PricingCalculatorSection({ lesson, choose }) {
   const { locale, isRTL } = useI18n();
   const { regionalPricing } = useMarket();
   const Arrow = isRTL ? ArrowLeft : ArrowRight;
   const copy = pickLocale(CALCULATOR_COPY, locale, isRTL);
   const family = pickLocale(FAMILY_COPY, locale, isRTL);
-  const [section, setSection] = useState('men_children');
-  const [plan, setPlan] = useState('private');
-  const [sessions, setSessions] = useState(12);
-  const [learners, setLearners] = useState(1);
+  const { section, plan, learners, sessions, program, audience } = lesson;
+  const labels = welcomeCopy[locale] || welcomeCopy.en;
+  const audienceName = labels[audience === 'kids' ? 'children' : audience];
+  const course = pickLocale(PROGRAMS_COPY, locale, isRTL).programs.find(item => item.id === program);
+  const programName = program === 'kids' && locale === 'ar' ? 'تأسيس القراءة' : course?.title;
   const active = PLANS.find((item) => item.id === plan);
   const details = pickLocale(active, locale, isRTL);
   const { currency, countryCode, localCurrencyHint, loaded } = regionalPricing;
@@ -94,13 +96,9 @@ export default function PricingCalculatorSection() {
   const perLearner = rate * sessions;
   const total = perLearner * learners;
   const localHint = formatLocalEquivalent(total, currency, localCurrencyHint, isRTL);
-  const params = new URLSearchParams({ plan, sessions, country: countryCode, section, learners });
-
-  function selectPlan(next) {
-    const { packs } = PLANS.find((item) => item.id === next);
-    setPlan(next);
-    if (!packs.includes(sessions)) setSessions(packs[0]);
-  }
+  const params = quoteQuery(lesson, countryCode);
+  const trial = '/free-trial?' + lessonQuery(lesson);
+  const onlyIntensive = program === 'ijazah';
 
   return (
     <section aria-labelledby="wn-heading-calculator" className="wn-home-section wn-home-section--white" id="pricing-calculator">
@@ -108,19 +106,27 @@ export default function PricingCalculatorSection() {
         <div className="wn-approved-section-heading">
           <span className="wn-approved-eyebrow"><Calculator size={14} aria-hidden="true" />{copy.eyebrow}</span>
           <h2 id="wn-heading-calculator">{FAMILY_COPY[locale]?.title || copy.title}</h2>
-          <p>{family.intro}</p>
+          {program || audience ? (
+            <div className="wn-lesson-summary">
+              <strong>{[audienceName, programName].filter(Boolean).join(' · ')}</strong>
+              {program && <button type="button" onClick={() => choose('program', '')}>
+                {locale === 'ar' ? 'كل الباقات' : family.compare}
+              </button>}
+              <LocalizedLink to={trial} locale={locale}>{locale === 'ar' ? 'جرّب مجانًا قبل اختيار الباقة' : labels.trial}<Arrow size={16} /></LocalizedLink>
+            </div>
+          ) : <p>{family.intro}</p>}
         </div>
         <div className="wn-calc-shell">
           <div className="wn-calc-controls">
             <div className="wn-quote-line">
-              <ChoiceGroup label={copy.sectionAria} className="wn-quote-tabs" options={SECTION_KEYS} value={section} onChange={setSection}>
+              <ChoiceGroup label={copy.sectionAria} className="wn-quote-tabs" options={SECTION_KEYS} value={section} onChange={value => choose('section', value)}>
                 {(key) => key === 'ladies' ? copy.womenTitle : copy.menTitle}
               </ChoiceGroup>
-              <ChoiceGroup label={family.count} className="wn-quote-tabs" options={LEARNER_COUNTS} value={learners} onChange={setLearners}>
+              <ChoiceGroup label={family.count} className="wn-quote-tabs" options={LEARNER_COUNTS} value={learners} onChange={value => choose('learners', value)}>
                 {(count) => count}
               </ChoiceGroup>
             </div>
-            <ChoiceGroup label={copy.planAria} className="wn-quote-plans" options={PLAN_KEYS} value={plan} onChange={selectPlan}>
+            <ChoiceGroup label={copy.planAria} className="wn-quote-plans" options={onlyIntensive ? ['private_intensive'] : PLAN_KEYS} value={plan} onChange={value => choose('plan', value)}>
               {(key, selected) => {
                 const item = PLANS.find((entry) => entry.id === key);
                 const info = pickLocale(item, locale, isRTL);
@@ -139,7 +145,7 @@ export default function PricingCalculatorSection() {
                 );
               }}
             </ChoiceGroup>
-            <ChoiceGroup label={copy.packsAria + ' · ' + family.per} className="wn-quote-tabs" options={active.packs} value={sessions} onChange={setSessions}>
+            <ChoiceGroup label={copy.packsAria + ' · ' + family.per} className="wn-quote-tabs" options={active.packs} value={sessions} onChange={value => choose('sessions', value)}>
               {countText}
             </ChoiceGroup>
           </div>

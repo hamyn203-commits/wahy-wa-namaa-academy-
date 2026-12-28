@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { changeLesson, initialLesson, trialHref, quoteQuery } from '../src/pages/NewLandingPage/homeLesson.js';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -605,14 +606,25 @@ const azharHeritageSection = read('src/pages/NewLandingPage/sections/AlAzharHeri
 const calculatorSection = read('src/pages/NewLandingPage/sections/PricingCalculatorSection.jsx');
 const coursesPage = read('src/pages/Courses/index.jsx');
 
-assert.match(heroSection, /to="\/free-trial"/);
+assert.match(heroSection, /to=\{trialPath\}/);
+assert.equal(trialHref(initialLesson, 'EG'), '/free-trial');
 assert.match(heroSection, /href="#pricing-calculator"/);
 assert.match(heroSection, /href="#teachers"/);
+assert.match(heroSection, /choose\('audience',/);
+assert.match(programsSection, /choose\('program', item.id\)/);
+assert.match(programsSection, /href="#pricing-calculator"/);
 for (const audience of ['men', 'women', 'kids', 'gift']) {
-  assert.ok(heroSection.includes('/free-trial?audience=' + audience));
-}
-for (const target of ['audience=kids&program=foundation', 'program=memorization', 'program=tajweed', 'program=ijaza']) {
-  assert.ok(programsSection.includes('/free-trial?' + target));
+  const who = changeLesson(initialLesson, { type: 'audience', value: audience });
+  assert.equal(trialHref(who, 'EG'), '/free-trial?audience=' + audience);
+  for (const [value, program] of Object.entries({ kids: 'foundation', hifz: 'memorization', tajweed: 'tajweed', ijazah: 'ijaza' })) {
+    const choice = changeLesson(who, { type: 'program', value });
+    assert.equal(trialHref(choice, 'EG'), '/free-trial?audience=' + audience + '&program=' + program);
+    const quote = quoteQuery(choice, 'EG');
+    assert.equal(quote.get('section'), audience === 'women' ? 'ladies' : 'men_children');
+    assert.equal(quote.get('plan'), value === 'ijazah' ? 'private_intensive' : 'private');
+    assert.equal(quote.get('program'), program);
+    assert.equal(quote.get('audience'), audience);
+  }
 }
 assert.match(coursesPage, /searchParams\.get\(['"]track['"]\)/);
 assert.match(showcaseSection, /studioMode/);
@@ -623,7 +635,10 @@ assert.match(teachersSection, /prefetchTeacherBundle/);
 assert.doesNotMatch(azharHeritageSection, /--athar-/);
 assert.ok(calculatorSection.includes('/plans?${params}'));
 assert.ok(calculatorSection.includes('/free-trial?${params}'));
-assert.match(calculatorSection, /new URLSearchParams\(\{ plan, sessions, country: countryCode, section, learners \}\)/);
+assert.match(calculatorSection, /quoteQuery\(lesson, countryCode\)/);
+assert.deepEqual(Object.fromEntries(quoteQuery(initialLesson, 'EG')), {
+  plan: 'private', sessions: '12', country: 'EG', section: 'men_children', learners: '1',
+});
 assert.match(plansPage, /searchParams\.get\(['"]section['"]\)/);
 assert.match(plansPage, /searchParams\.get\(['"]sessions['"]\)/);
 assert.match(plansPage, /searchParams\.get\(['"]plan['"]\)/);

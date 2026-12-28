@@ -82,7 +82,7 @@ function TrialFlow({ searchParams }) {
     preferredPeriod: 'evening',
     age: '',
     preferredTeacherGender: 'any',
-    giftRecipientRelation: 'father',
+    giftRecipientRelation: intent.plan?.section === 'ladies' ? 'mother' : 'father',
     wantsGiftCard: true,
     studentName: '',
     guardianName: '',

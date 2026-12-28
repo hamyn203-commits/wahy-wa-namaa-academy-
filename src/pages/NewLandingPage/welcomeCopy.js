@@ -1,19 +1,19 @@
 // Lead text falls back to the existing translated hero in landingI18n.
 export const welcomeCopy = {
   ar: {
-    eyebrow: 'تعليم القرآن عن بُعد للكبار والأطفال',
-    first: 'اقرأ مع معلّمك', second: 'واعرف ماذا تراجع.',
-    description: 'ابدأ من مستواك في حصّة مجانية. يستمع المعلّم إلى قراءتك، ويشرح لك ما تحتاج إلى تحسينه، ويقترح كيف تواصل.',
-    trial: 'اطلب حصّة مجانية', cost: 'احسب التكلفة', tutor: 'اختر معلّمك', courses: 'استكشف البرامج',
+    eyebrow: 'حصص مباشرة عبر الإنترنت',
+    first: 'تعلّم القرآن الكريم', second: 'مع معلّمٍ يناسبك',
+    description: 'من تعلّم الحروف إلى إتقان التلاوة. جرّب حصّة مجانية لتعرف من أين تبدأ وكيف تواصل.',
+    trial: 'اطلب حصّة مجانية', cost: 'البرامج والأسعار', tutor: 'اختر معلّمك', courses: 'استكشف البرامج',
     try: 'جرّب درسًا قصيرًا', sample: 'تجويد من سورة الشرح', alt: 'أسرة تتدرّب على قراءة القرآن في المنزل',
     choose: 'لمن الحصّة؟', men: 'للرجال', women: 'للسيدات', children: 'لطفلي', gift: 'هدية لوالديّ',
     faculty: 'من المعلّمين المعتمدين', students: 'من حسابات الطلاب النشطة',
   },
   en: {
     eyebrow: 'Live Quran lessons for adults and children',
-    first: 'Read with a teacher.', second: 'Know what to practise.',
+    first: 'Learn the Quran', second: 'at your own pace',
     description: 'Start at your level with a free lesson. Your teacher listens, explains one point to work on and helps you choose your next step.',
-    trial: 'Request a free lesson', cost: 'Calculate cost', tutor: 'Choose a teacher', courses: 'Explore programmes',
+    trial: 'Request a free lesson', cost: 'Courses & pricing', tutor: 'Choose a teacher', courses: 'Explore programmes',
     try: 'Try a mini lesson', sample: 'Tajweed in Surah Ash-Sharh', alt: 'A family practising Quran reading at home',
     choose: 'Who is learning?', men: 'Men', women: 'Women', children: 'My child', gift: 'Gift to a parent',
     faculty: 'approved teachers', students: 'active student accounts',

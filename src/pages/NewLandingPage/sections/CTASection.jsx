@@ -4,7 +4,7 @@ import { trackIntent } from '../../../lib/analytics';
 import { CTA_COPY, pickLocale } from '../landingI18nPart2';
 import { welcomeCopy } from '../welcomeCopy';
 
-export default function CTASection() {
+export default function CTASection({ trialPath = '/free-trial' }) {
   const { locale, isRTL } = useI18n();
   const copy = pickLocale(CTA_COPY, locale, isRTL);
   const titles = { ar: 'محتار من أين تبدأ؟', en: 'Unsure where to begin?' };
@@ -15,7 +15,7 @@ export default function CTASection() {
         <div><h2 id="wn-heading-cta">{titles[locale] || copy.title}</h2>
           <p>{details[locale] || copy.lead}</p></div>
         <div>
-          <LocalizedLink to="/free-trial" locale={locale} onClick={() => trackIntent('trial_cta', { targetId: 'final_cta_trial' })}>
+          <LocalizedLink to={trialPath} locale={locale} onClick={() => trackIntent('trial_cta', { targetId: 'final_cta_trial' })}>
             {welcomeCopy[locale]?.trial || copy.primary}
           </LocalizedLink>
           <LocalizedLink to="/contact" locale={locale}>{copy.secondary}</LocalizedLink>

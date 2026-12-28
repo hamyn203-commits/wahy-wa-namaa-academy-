@@ -521,7 +521,8 @@ export default function PlansPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const renewalId = searchParams.get('renew') || '';
   const targetStudentId = searchParams.get('student') || '';
-  const requestedProgramId = searchParams.get('program') || '';
+  const requestedGoal = searchParams.get('program') || '';
+  const requestedProgramId = ({ memorization: 'hifz', ijaza: 'ijazah' })[requestedGoal] || requestedGoal;
   const activeProgram = PROGRAM_CONTEXT[requestedProgramId] || null;
   const requestedPlanId = searchParams.get('plan') || activeProgram?.recommendedPlan || '';
   const ArrowIcon = isRTL ? ArrowLeft : ArrowRight;
@@ -811,6 +812,14 @@ export default function PlansPage() {
         section: audience === 'women' ? 'ladies' : 'men_children',
         learners: estimateLearners,
       });
+      const who = searchParams.get('audience');
+      if (who === 'gift' || (audience === 'general' && ['kids', 'men'].includes(who)) || (audience === 'women' && who === 'women')) {
+        params.set('audience', who);
+      }
+      if (['tajweed', 'memorization', 'foundation'].includes(requestedGoal)
+        || (requestedGoal === 'ijaza' && plan.id === 'private_intensive')) {
+        params.set('program', requestedGoal);
+      }
       navigate(localizedPath('/free-trial', locale) + '?' + params);
       return;
     }

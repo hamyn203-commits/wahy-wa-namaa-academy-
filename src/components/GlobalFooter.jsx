@@ -105,12 +105,12 @@ const FOOTER_COPY = {
   },
 };
 
-export default function GlobalFooter() {
+export default function GlobalFooter({ trialPath = '/free-trial' }) {
   const hidden = usePublicChromeHidden();
-  return hidden ? null : <PublicGlobalFooter />;
+  return hidden ? null : <PublicGlobalFooter trialPath={trialPath} />;
 }
 
-function PublicGlobalFooter() {
+function PublicGlobalFooter({ trialPath }) {
   const { t, locale, isRTL } = useI18n();
   const { locale: paramLocale } = useParams();
   const activeLocale = paramLocale || locale || DEFAULT_LOCALE;
@@ -141,7 +141,7 @@ function PublicGlobalFooter() {
 
   return (
     <>
-      <MobileStickyBar />
+      <MobileStickyBar trialPath={trialPath} />
       <footer className="wn-approved-footer wn-pattern-geo--gold">
         <div className="page-container relative z-10 py-16">
           <div className="mb-12 flex justify-center">

@@ -1,70 +1,114 @@
 .wn-welcome {
-  background: radial-gradient(ellipse at 8% 20%,var(--wn-gold-soft),transparent 55%),var(--wn-surface-soft);
-  color: var(--wn-heading);
-  padding-block: clamp(2rem,4.4vw,4.2rem) 0;
+  --arch-cream: color-mix(in srgb,var(--wn-white) 72%,var(--wn-gold));
+  --arch-fine: color-mix(in srgb,var(--wn-white) 30%,transparent);
+  position: relative;
+  isolation: isolate;
+  color: var(--wn-white);
+  background: radial-gradient(ellipse at 30% 60%,var(--wn-emerald),transparent 60%),var(--wn-emerald-deep);
+}
+.wn-welcome::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  opacity: .15;
+  background: url('/images/lesson-lattice.svg') center/104px repeat;
+  mask-image: linear-gradient(90deg,black,transparent 32%,transparent 75%,black);
 }
 .wn-welcome__grid {
-  display: grid;
-  grid-template-columns: 1fr 1.05fr;
-  gap: clamp(2rem,6vw,6rem);
-  align-items: center;
+  display:grid;
+  grid-template-columns:minmax(0,1fr) minmax(0,1fr);
+  gap:clamp(2rem,5vw,6rem);
+  align-items:center;
 }
-.wn-welcome__intro {
-  font-size: var(--wn-text-base);
-  font-weight: 700;
-  color: var(--wn-text-gold);
-  display: flex;
-  gap: .75rem;
-  align-items: center;
+.wn-welcome__text {padding-block:clamp(2rem,3.25vw,3.8rem)}
+.wn-welcome__intro,.wn-welcome__actions,.wn-welcome__paths,.wn-welcome__stats {
+  display:flex;align-items:center;flex-wrap:wrap;gap:.65rem;
 }
-.wn-welcome__intro::before {content: ""; width: 2.2rem; height: 2px; background: var(--wn-gold)}
+.wn-welcome__intro {color:var(--arch-cream);font-weight:700}
+.wn-welcome__intro::after {content:"";width:3.5rem;height:1px;background:var(--wn-gold)}
 .wn-welcome h1 {
-  font: 700 clamp(2.4rem,4.8vw,4.6rem)/1.35 var(--wn-font-display);
-  color: var(--wn-heading);
-  margin-block: 1.05rem;
+  font:700 clamp(2.7rem,4.8vw,4.85rem)/1.32 var(--wn-font-display);
+  color:var(--wn-white);
+  margin-block:1rem .75rem;
   text-wrap: balance;
 }
-.wn-welcome h1 strong { display: block; font-weight: inherit; color: var(--wn-link) }
+.wn-welcome h1 strong {display:block;color:var(--wn-gold);font-weight:inherit}
 .wn-welcome__text > p {
-  max-width: 32rem; font-size: clamp(1.04rem,1.4vw,1.28rem); line-height: 1.85;
-  color: var(--wn-text-secondary); margin: 0;
+  max-width:32rem;text-wrap:balance;font-size:clamp(1.04rem,1.32vw,1.22rem);line-height:1.85;
+  color:var(--wn-text-inverse);margin:0;min-block-size:3.7em;
 }
-.wn-welcome__actions,.wn-welcome__quick,.wn-welcome__stats {display:flex;align-items:center;flex-wrap:wrap;gap:.8rem;margin-block-start:1.5rem}
-.wn-welcome__cost,.wn-welcome__quick a,.wn-welcome__paths a,.wn-welcome__lesson,.wn-sample__reset {
-  display:inline-flex;align-items:center;justify-content:center;gap:.55rem;font-weight:700;min-height:2.75rem;
+.wn-welcome__paths {margin-block:1.2rem 1.6rem;gap:.5rem}
+.wn-welcome__paths strong {flex-basis:100%;font-size:var(--wn-text-base);color:var(--arch-cream)}
+.wn-welcome__paths button,.wn-welcome__cost,.wn-welcome__lesson,.wn-sample__reset {
+  display:inline-flex;align-items:center;justify-content:center;gap:.5rem;font-weight:700;min-height:2.75rem;
 }
-.wn-welcome__cost {padding:.65rem 1.1rem;min-height:3.25rem;border:1px solid var(--wn-border-strong);border-radius:var(--wn-radius-md);color:var(--wn-heading);background:var(--wn-surface)}
-.wn-welcome__cost:hover,.wn-welcome__paths a:hover {background:var(--wn-emerald-soft);color:var(--wn-link)}
-.wn-welcome__quick {margin-block-start:.6rem;gap:1.55rem}
-.wn-welcome__quick a {font-size:var(--wn-text-base);gap:.38rem;color:var(--wn-link);text-decoration:underline;text-decoration-color:var(--wn-teal);text-underline-offset:.35rem}
-.wn-welcome__stats {font-size:var(--wn-text-sm);margin-block-start:.5rem}
-.wn-welcome__stats bdi {font-weight:800; color:var(--wn-text-gold)}
-.wn-welcome__scene {
-  position:relative;isolation:isolate;aspect-ratio:1.23;
-  border-start-start-radius:48% 42%;border-start-end-radius:48% 42%;
-  border-end-start-radius:var(--wn-radius-xl);border-end-end-radius:var(--wn-radius-xl);
-  box-shadow:var(--wn-shadow-lg);
+.wn-welcome__paths button {
+  padding:.55rem .85rem; color:var(--wn-white);font-size:var(--wn-text-base);
+  border:1px solid var(--arch-fine);border-radius:var(--wn-radius-md);cursor:pointer;
 }
-.wn-welcome__scene::before {content:"";position:absolute;inset:-.53rem;z-index:-1;border:1px solid var(--wn-gold);border-radius:inherit}
-.wn-welcome__scene::after {content:"";position:absolute;inset-block-start:-.9rem;inset-inline-start:calc(50% - .4rem);width:.8rem;height:.8rem;background:var(--wn-gold);transform:rotate(45deg);box-shadow:0 0 0 .28rem var(--wn-surface-soft)}
-.wn-welcome__scene picture,.wn-welcome__scene img {display:block;width:100%;height:100%;border-radius:inherit}
-.wn-welcome__scene picture {position:absolute;inset:0;overflow:hidden}
-.wn-welcome__scene img {object-fit:cover;object-position:85% 56%}
+.wn-welcome__paths button:hover {border-color:var(--wn-gold)}
+.wn-welcome__paths button[aria-pressed=true] {background:var(--arch-cream);border-color:var(--arch-cream);color:var(--wn-emerald-deep)}
+.wn-welcome__actions .wn-btn,.wn-welcome__cost {padding:.75rem 1.2rem;min-height:3.3rem;border-radius:var(--wn-radius-md);font-size:var(--wn-text-md)}
+.wn-welcome .wn-welcome__actions .wn-btn {background:var(--wn-gold);border:1px solid var(--wn-gold);color:var(--wn-emerald-deep);font-weight:800}
+.wn-welcome .wn-welcome__actions .wn-btn:hover {background:var(--arch-cream)}
+.wn-welcome__cost {border:1px solid var(--arch-fine);color:var(--wn-white)}
+.wn-welcome__cost:hover {background:var(--wn-emerald-dark)}
+.wn-welcome__stats {font-size:var(--wn-text-sm);margin-top:.8rem}
+.wn-welcome__stats bdi {color:var(--wn-gold);font-weight:800}
+.wn-welcome__scene {position:relative;align-self:end;aspect-ratio:1.12;margin-top:2.35rem}
+.wn-arch-defs {position:absolute}
+.wn-arch-border,.wn-arch-border > div,.wn-welcome__scene picture {
+  position:absolute;inset:0;clip-path:url(#wn-arch);background:var(--wn-gold);
+}
+.wn-arch-border > div {inset:3px 2px 0;background:var(--wn-emerald-deep)}
+.wn-welcome__scene picture {inset:12px 9px 0}
+.wn-welcome__scene img {display:block;width:100%;height:100%;object-fit:cover;object-position:82% 60%}
 .wn-welcome__lesson {
-  position:absolute;bottom:5%;inset-inline-end:4%;padding:.77rem 1.1rem;gap:.9rem;
-  background:var(--wn-emerald-deep);color:var(--wn-white);border-radius:var(--wn-radius-lg);
-  box-shadow:var(--wn-shadow-lg);border:1px solid var(--wn-gold);text-align:start;
+  position:absolute;bottom:7%;inset-inline-end:6%;padding:.7rem 1rem;gap:.85rem;cursor:pointer;
+  background:var(--wn-white);color:var(--wn-emerald-deep);border-radius:var(--wn-radius-lg);
+  box-shadow:var(--wn-shadow-lg);text-align:start;
 }
-.wn-welcome__lesson small {display:block;color:var(--wn-gold-soft);font-size:var(--wn-text-xs);font-weight:500}
-.wn-welcome__play {display:grid;place-items:center;background:var(--wn-gold-soft);color:var(--wn-emerald-deep);border-radius:50%;width:2.4rem;height:2.4rem}
-.wn-welcome__lesson:hover .wn-welcome__play {background:var(--wn-gold)}
-.wn-welcome__paths {display:grid;grid-template-columns:1fr repeat(4,1fr);gap:.5rem;align-items:center;border-top:1px solid var(--wn-border);margin-block-start:clamp(2rem,4vw,3.6rem);padding-block:1.2rem}
-.wn-welcome__paths strong {font-size:var(--wn-text-xl)}
-.wn-welcome__paths a {justify-content:flex-start;padding:.6rem .82rem;color:var(--wn-heading);border-radius:var(--wn-radius-sm)}
-.wn-welcome__paths a svg {color:var(--wn-text-gold);flex-shrink:0}
-.wn-welcome__paths a svg:last-child {margin-inline-start:auto;color:var(--wn-link)}
+.wn-welcome__lesson small {display:block;font-size:var(--wn-text-xs);font-weight:500}
+.wn-welcome__play {display:grid;place-items:center;background:var(--wn-emerald);color:var(--wn-white);border-radius:50%;width:2.5rem;height:2.5rem}
+.wn-welcome__lesson:hover .wn-welcome__play {background:var(--wn-emerald-deep)}
+.wn-welcome__bar {background:var(--wn-surface-soft);border-bottom:1px solid var(--wn-border)}
+.wn-welcome__bar nav {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));padding-block:1.05rem}
+.wn-welcome__bar :is(a,button) {min-height:2.8rem;display:flex;align-items:center;gap:.8rem;justify-content:center;color:var(--wn-heading);font-weight:750;font-size:var(--wn-text-md)}
+.wn-welcome__bar nav > * + * {border-inline-start:1px solid var(--wn-border-strong)}
+.wn-welcome__bar :is(a,button) svg:first-child {color:var(--wn-text-gold)}
+.wn-welcome__bar :is(a,button):hover {color:var(--wn-link);text-decoration:underline;text-underline-offset:.35em}
+.wn-welcome :is(a,button):focus-visible,.wn-sample button:focus-visible {outline:3px solid var(--wn-gold);outline-offset:4px}
 .wn-approved-home [id] {scroll-margin-block-start:6rem}
-.wn-welcome :is(a,button):focus-visible,.wn-sample button:focus-visible {outline:3px solid var(--wn-teal-dark);outline-offset:4px}
+@media(max-width:1080px){
+  .wn-welcome__grid {gap:1.25rem}
+  .wn-welcome__scene {aspect-ratio:.93}
+  .wn-welcome__paths button {padding:.5rem;gap:.25rem;font-size:var(--wn-text-sm)}
+  .wn-welcome__actions .wn-btn,.wn-welcome__cost {padding-inline:.75rem;font-size:var(--wn-text-base)}
+}
+@media(max-width:800px){
+  .wn-welcome__grid {grid-template-columns:minmax(0,1fr);gap:0;text-align:center}
+  .wn-welcome__text {padding-block:1.5rem 0}
+  .wn-welcome__intro,.wn-welcome__actions,.wn-welcome__stats {justify-content:center}
+  .wn-welcome__intro {font-size:var(--wn-text-sm)}
+  .wn-welcome__intro::after {display:none}
+  .wn-welcome h1 {font-size:clamp(2.1rem,9.4vw,3.1rem);margin:.6rem 0}
+  .wn-welcome__text > p {margin-inline:auto;line-height:1.65;font-size:var(--wn-text-base);min-block-size:3.3em}
+  .wn-welcome__paths {margin:1rem auto;display:grid;align-items:stretch;grid-template-columns:repeat(4,minmax(0,1fr));max-width:31rem;gap:.4rem}
+  .wn-welcome__paths strong {grid-column:1/-1}
+  .wn-welcome__paths button {flex-direction:column;font-size:var(--wn-text-sm);padding:.5rem .1rem;overflow-wrap:anywhere}
+  .wn-welcome__actions {gap:.55rem}
+  .wn-welcome__actions .wn-btn,.wn-welcome__cost {padding:.5rem .65rem;gap:.38rem;font-size:var(--wn-text-sm);min-height:2.95rem}
+  .wn-welcome__scene {aspect-ratio:1.52;width:min(100%,28rem);justify-self:center;margin-top:1.35rem}
+  .wn-welcome__scene img {object-position:50% 68%}
+  .wn-welcome__scene picture {inset:7px 5px 0}
+  .wn-welcome__lesson {padding:.4rem .6rem;gap:.45rem;border-radius:var(--wn-radius-md);font-size:var(--wn-text-sm)}
+  .wn-welcome__lesson small,.wn-welcome__bar :is(a,button) svg:last-child {display:none}
+  .wn-welcome__play {width:1.8rem;height:1.8rem}
+  .wn-welcome__bar nav {padding-block:.8rem}
+  .wn-welcome__bar :is(a,button) {font-size:var(--wn-text-sm);flex-direction:column;gap:.35rem;text-align:center}
+  dialog.wn-sample {padding:.9rem}
+}
 body:has(.wn-sample[open]) {overflow:hidden}
 dialog.wn-sample {
   position:fixed;inset:0;margin:auto;width:min(31rem,94vw);max-height:92dvh;
@@ -88,32 +132,6 @@ dialog.wn-sample {
 .wn-sample p {line-height:1.75;margin:.9rem auto;color:var(--wn-text-secondary)}
 .wn-sample__card {padding:1.2rem;background:var(--wn-surface-soft);text-align:start;border:1px solid var(--wn-border);border-radius:var(--wn-radius-lg);margin-block:1rem}
 .wn-sample__reset {margin:auto;display:flex;font-size:var(--wn-text-sm)}
-@media(max-width:960px){
-  .wn-welcome__grid {gap:1.7rem}
-  .wn-welcome__actions .wn-btn,.wn-welcome__cost {padding-inline:.8rem;font-size:var(--wn-text-base)}
-  .wn-welcome__paths strong {grid-column:1/-1}
-  .wn-welcome__paths {grid-template-columns:repeat(4,1fr)}
-}
-@media(max-width:767px){
-  .wn-welcome {padding-top:1.5rem}
-  .wn-welcome__grid {grid-template-columns:1fr;text-align:center;gap:1.5rem}
-  .wn-welcome h1 {font-size:clamp(2.15rem,9.4vw,3rem);margin-block:.6rem}
-  .wn-welcome__intro,.wn-welcome__actions,.wn-welcome__quick,.wn-welcome__stats {justify-content:center}
-  .wn-welcome__intro::before {display:none}
-  .wn-welcome__text > p {margin-inline:auto;line-height:1.65;font-size: var(--wn-text-md)}
-  .wn-welcome__actions {gap:.55rem;margin-block-start:1rem}
-  .wn-welcome__actions .wn-btn,.wn-welcome__cost {padding:.55rem .65rem;gap:.35rem;font-size:var(--wn-text-sm);min-height:2.9rem}
-  .wn-welcome__quick {margin-block-start:.25rem}
-  .wn-welcome__scene {aspect-ratio:1.68;width:95%;justify-self:center}
-  .wn-welcome__scene img {object-position:50% 68%}
-  .wn-welcome__lesson {padding:.5rem .68rem;gap:.5rem;border-radius:var(--wn-radius-md);font-size:var(--wn-text-sm)}
-  .wn-welcome__lesson small {display:none}
-  .wn-welcome__play {width:1.8rem;height:1.8rem}
-  .wn-welcome__paths {grid-template-columns:repeat(2,1fr);gap:.25rem;padding-block:1rem;margin-block-start:1.6rem}
-  .wn-welcome__paths strong {font-size:var(--wn-text-lg)}
-  .wn-welcome__paths a {padding:.5rem;font-size:var(--wn-text-base);gap:.4rem}
-  dialog.wn-sample {padding:.9rem}
-}
 
 .wn-course-picks,.wn-next-steps,.wn-closing {padding-block:clamp(2rem,4.4vw,4rem)}
 .wn-course-picks {background:var(--wn-surface)}
@@ -148,4 +166,51 @@ dialog.wn-sample {
 .wn-next-steps li {display:grid;grid-template-columns:auto 1fr;gap:.15rem 1rem;align-items:baseline}
 .wn-next-steps p{grid-column:2}
 .wn-welcome__actions .wn-btn {min-width:0}
+}
+
+.wn-course-picks__card {padding:.65rem;border:1px solid var(--wn-border);background:var(--wn-surface)}
+.wn-course-picks__card:is(:hover,:focus-visible,[aria-current]) {border-color:var(--wn-link);box-shadow:var(--wn-shadow-md)}
+.wn-course-picks__card :is(h3,p,.wn-course-rate,.wn-course-picks__link) {padding-inline:.5rem}
+.wn-course-rate {margin-top:auto;padding-top:.75rem;border-top:1px solid var(--wn-border);display:flex;align-items:baseline;gap:.45rem;flex-wrap:wrap}
+.wn-course-rate bdi {font-weight:800;color:var(--wn-heading);font-size:var(--wn-text-lg)}
+.wn-course-rate small {color:var(--wn-text-secondary);font-size:var(--wn-text-sm)}
+.wn-course-rate + .wn-course-picks__link {margin-top:0}
+.wn-lesson-summary,.wn-lesson-summary a {display:flex;align-items:center;flex-wrap:wrap;justify-content:center;gap:.45rem}
+.wn-lesson-summary strong {color:var(--wn-heading);font-size:var(--wn-text-md)}
+.wn-lesson-summary :is(button,a) {min-height:44px;padding:.55rem .75rem;color:var(--wn-link);font-weight:700;text-decoration:underline;text-underline-offset:.25rem}
+@media(max-width:600px){
+  .wn-course-picks__card {padding:.35rem}
+  .wn-course-picks__card :is(h3,p,.wn-course-rate,.wn-course-picks__link) {padding-inline:.2rem}
+  .wn-course-rate {gap:.12rem;flex-direction:column}
+}
+
+/* Both contact actions are inline on the home page, clear of the quote. */
+body:has(.wn-welcome) :is(.wn-wa-float,.wn-chat-launcher) {display:none}
+.wn-approved-home #teachers {padding-block:clamp(2rem,4.2vw,4rem);background:var(--wn-surface)}
+.wn-approved-home #pricing-calculator {padding-block:clamp(2rem,4.2vw,4rem)}
+.wn-approved-home :is(#teachers,#pricing-calculator) h2,.wn-answers h2 {font:700 clamp(1.7rem,3vw,2.45rem)/1.45 var(--wn-font-display);color:var(--wn-heading)}
+.wn-answers {padding-block:clamp(2.25rem,5vw,5rem);display:grid;grid-template-columns:1fr 2fr;gap:1.5rem}
+.wn-answers :is(a,button,summary) {display:flex;align-items:center;gap:.6rem;font-weight:700;color:var(--wn-link);min-height:44px;cursor:pointer}
+.wn-answers summary {justify-content:space-between;list-style:none;color:var(--wn-heading);padding-block:1.05rem;font-size:var(--wn-text-md)}
+.wn-answers summary::-webkit-details-marker {display:none}
+.wn-answers details {border-block-end:1px solid var(--wn-border)}
+.wn-answers details[open] svg {transform:rotate(180deg)}
+.wn-answers p {max-width:42rem;line-height:1.9;margin:0 0 1.2rem;color:var(--wn-text-secondary)}
+.wn-answers svg {flex-shrink:0}
+@media(max-width:800px){
+  .wn-answers {grid-template-columns:1fr;gap:.5rem}
+  .wn-answers > div:first-child {display:flex;flex-wrap:wrap;column-gap:1rem}
+  .wn-answers h2 {width:100%}
+}
+@media(max-width:370px){
+  .wn-welcome__actions :is(.wn-btn,.wn-welcome__cost) {padding-inline:.45rem}
+  .wn-welcome__actions svg {display:none}
+}
+
+@media(max-width:1023px){
+  body:has(.wn-welcome__actions.is-in-view) .wn-mobile-sticky:has(.wn-mobile-sticky__inner) {display:none}
+}
+@media(min-width:801px) and (max-width:990px){
+  .wn-welcome__paths {display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+  .wn-welcome__paths strong {grid-column:1/-1}
 }

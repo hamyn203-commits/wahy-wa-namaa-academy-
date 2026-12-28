@@ -185,7 +185,7 @@ const STICKY_COPY = {
   },
 };
 
-export default function MobileStickyBar() {
+export default function MobileStickyBar({ trialPath = '/free-trial' }) {
   const { locale, isRTL, t } = useI18n();
   const { user, isAuthenticated } = useAuth();
   const location = useLocation();
@@ -310,14 +310,14 @@ export default function MobileStickyBar() {
           <GraduationCap size={19} aria-hidden="true" />
         </Link>
         <Link
-          to={lp('/free-trial')}
+          to={lp(trialPath)}
           onClick={() => trackIntent('trial_cta', { targetId: 'mobile_sticky_trial' })}
           onTouchStart={() => prefetchRoute('/free-trial')}
           onMouseEnter={() => prefetchRoute('/free-trial')}
           className="wn-mobile-sticky__primary"
         >
           <Sparkles size={16} aria-hidden="true" />
-          <span>{t.common?.start || copy.getStarted}</span>
+          <span>{showChat && locale === 'ar' ? 'اطلب حصّة مجانية' : t.common?.start || copy.getStarted}</span>
         </Link>
         {showChat ? (
           <button
