@@ -1789,7 +1789,19 @@ function TrialFlow({ searchParams }) {
                                 className={`wn-ft-tutor-card ${isSelected ? 'is-selected' : ''}`}
                                 onMouseEnter={() => prefetchTeacherBundle(tid)}
                               >
-                                <div className="wn-ft-tutor-card__head">
+                                <div
+                                  className="wn-ft-tutor-card__head cursor-pointer"
+                                  role="button"
+                                  tabIndex={0}
+                                  onClick={() => setPortfolioTeacher({ id: tid, preview: tc })}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter' || e.key === ' ') {
+                                      e.preventDefault();
+                                      setPortfolioTeacher({ id: tid, preview: tc });
+                                    }
+                                  }}
+                                  aria-label={isRTL ? `عرض ملف المعلّم ${name} بالكامل` : `View full profile for ${name}`}
+                                >
                                   <TeacherAvatar src={photo} name={name} alt="" size="md" />
                                   <div className="wn-ft-tutor-card__meta">
                                     <strong><bdi>{name}</bdi></strong>
@@ -2265,6 +2277,44 @@ function TrialFlow({ searchParams }) {
                 </p>
               )}
             </div>
+
+            {/* Magic Tracking & Live Replies Link */}
+            {capturedLead?.trialId && capturedLead?.completionToken && (
+              <div className="w-full max-w-xl rounded-2xl border border-[var(--wn-border-mint)] bg-[var(--wn-surface-mint)] p-4 flex flex-wrap items-center justify-between gap-3 text-start">
+                <div className="space-y-0.5 min-w-0 flex-1">
+                  <strong className="block text-sm font-extrabold text-[var(--wn-heading)]">
+                    {isRTL ? 'رابط متابعة ردّ المعلّم وتثبيت الموعد' : 'Your live tutor-reply & slot confirmation link'}
+                  </strong>
+                  <span className="block text-xs text-[var(--wn-text-secondary)]">
+                    {isRTL
+                      ? 'افتح هذا الرابط في أي وقت لمتابعة ردّ المعلّم وقبول الموعد المقترح بضغطة واحدة بدون كلمة مرور.'
+                      : 'Open this private link anytime to read tutor replies and confirm your slot in one tap.'}
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <LocalizedLink
+                    to={`/trial-track/${encodeURIComponent(capturedLead.trialId)}?t=${encodeURIComponent(capturedLead.completionToken)}`}
+                    locale={locale}
+                    className="wn-btn wn-btn--primary min-h-[42px] text-xs"
+                  >
+                    <MessageSquare size={14} aria-hidden="true" />
+                    <span>{isRTL ? 'فتح صفحة المتابعة والمحادثة' : 'Open live tracker'}</span>
+                  </LocalizedLink>
+                  <button
+                    type="button"
+                    className="wn-ft-chip"
+                    onClick={() => {
+                      const url = `${window.location.origin}/${locale}/trial-track/${encodeURIComponent(capturedLead.trialId)}?t=${encodeURIComponent(capturedLead.completionToken)}`;
+                      navigator.clipboard?.writeText(url);
+                      setCopied(true);
+                    }}
+                  >
+                    <Copy size={13} aria-hidden="true" />
+                    <span>{isRTL ? 'نسخ رابط المتابعة' : 'Copy tracker link'}</span>
+                  </button>
+                </div>
+              </div>
+            )}
 
             <div className="wn-ft-success__actions">
               <button type="button" className="wn-btn wn-btn--secondary min-h-[46px]" onClick={handleAddAnotherBooking}>

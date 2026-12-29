@@ -16,7 +16,9 @@ const StudentSubscription = require('../models/StudentSubscription');
 const Guardian = require('../models/Guardian');
 const IdentityLink = require('../models/IdentityLink');
 const { inspectChatSafety } = require('../utils/chatSafety');
-const { normalizePhone: normalizeStoredPhone, syntheticPhoneEmail } = require('../utils/phone');
+const { normalizePhone: normalizeStoredPhone, syntheticPhoneEmail, isSyntheticAccountEmail } = require('../utils/phone');
+const { sendEmail } = require('../services/notificationDispatcher');
+const { sendRawWhatsAppMessage } = require('../services/whatsapp');
 const { getPlan: getSubscriptionTier, isActivePlan, quoteSubscription } = require('../config/subscriptionPlans');
 const crypto = require('crypto');
 const {
@@ -158,6 +160,154 @@ function resolvePreferredSchedule(body = {}) {
 }
 
 const isObjectIdLike = (value) => mongoose.Types.ObjectId.isValid(String(value || ''));
+
+const NEGOTIATION_SLA_MS = 2 * 60 * 60 * 1000;
+
+function resolveFrontendOrigin() {
+  return String(
+    process.env.SITE_URL
+    || process.env.FRONTEND_URL
+    || 'https://wahywanamaa.com'
+  ).trim().replace(/\/+$/, '');
+}
+
+function buildTrialTrackingUrl(trialId, locale = 'ar') {
+  const safeLocale = ['ar', 'en', 'fr', 'de', 'tr', 'ur', 'id', 'ms', 'ku'].includes(locale) ? locale : 'ar';
+  const token = signTrialCompletionToken(trialId);
+  return `${resolveFrontendOrigin()}/${safeLocale}/trial-track/${encodeURIComponent(String(trialId))}?t=${encodeURIComponent(token)}`;
+}
+
+function computeNegotiationSla(trial) {
+  if (!trial || typeof trial !== 'object') {
+    return { overdue: false, waitingMinutes: 0, thresholdMinutes: 120, lastSender: '' };
+  }
+  const msgs = Array.isArray(trial.negotiationMessages) ? trial.negotiationMessages : [];
+  const lastMsg = msgs.length > 0 ? msgs[msgs.length - 1] : null;
+  const lastSender = trial.lastNegotiationSender || lastMsg?.sender || '';
+  const lastAtRaw = trial.lastNegotiationAt || lastMsg?.createdAt || trial.updatedAt || trial.createdAt;
+  const lastAtMs = lastAtRaw ? new Date(lastAtRaw).getTime() : 0;
+  const waitingMinutes = lastAtMs > 0 ? Math.max(0, Math.floor((Date.now() - lastAtMs) / 60000)) : 0;
+  const awaitingTeacher = trial.status === 'pending'
+    && trial.scheduleMode === 'negotiate_with_teacher'
+    && Boolean(trial.assignedTeacher)
+    && lastSender === 'visitor';
+  return {
+    overdue: Boolean(awaitingTeacher && lastAtMs > 0 && (Date.now() - lastAtMs) >= NEGOTIATION_SLA_MS),
+    waitingMinutes,
+    thresholdMinutes: Math.round(NEGOTIATION_SLA_MS / 60000),
+    lastSender,
+  };
+}
+
+function hasLiveWhatsAppProvider() {
+  return Boolean(
+    ((process.env.WHATSAPP_CLOUD_TOKEN || process.env.WHATSAPP_TOKEN) && process.env.WHATSAPP_PHONE_NUMBER_ID)
+    || (process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_AUTH_TOKEN && process.env.TWILIO_WHATSAPP_FROM)
+  );
+}
+
+function resolveSlotFromDayAndTime(proposedSlotIso, proposedDay, proposedTime, timezone = 'Africa/Cairo') {
+  if (proposedSlotIso) {
+    const parsed = parseRequestedDateTime(proposedSlotIso, timezone);
+    if (parsed && !Number.isNaN(parsed.getTime())) return parsed;
+  }
+  const cleanDay = String(proposedDay || '').trim();
+  const cleanTime = String(proposedTime || '').trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(cleanDay) && /^\d{1,2}:\d{2}$/.test(cleanTime)) {
+    const [hh, mm] = cleanTime.split(':');
+    const localIso = `${cleanDay}T${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}:00`;
+    const parsed = parseRequestedDateTime(localIso, safeTimeZone(timezone));
+    if (parsed && !Number.isNaN(parsed.getTime())) return parsed;
+  }
+  return null;
+}
+
+async function notifyVisitorAboutNegotiationUpdate(trial, { headlineAr, bodyAr, trackingUrl }) {
+  if (!trial) return;
+  const link = trackingUrl || buildTrialTrackingUrl(trial._id);
+  const recipientEmail = String(trial.email || '').trim().toLowerCase();
+  if (recipientEmail && !isSyntheticAccountEmail(recipientEmail)) {
+    const safeHeadline = String(headlineAr || 'تحديث حول موعد حصتك التجريبية — أكاديمية وَحْيٌ وَنَمَاء');
+    const safeBody = String(bodyAr || '');
+    const html = `
+      <div dir="rtl" style="font-family:Tahoma,Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px;background:#faf7f0;border:1px solid #d9d1bf;border-radius:16px;color:#0e2a20;">
+        <h2 style="margin:0 0 12px;color:#041e16;">${safeHeadline}</h2>
+        <p style="line-height:1.8;font-size:15px;margin:0 0 18px;">${safeBody.replace(/\n/g, '<br>')}</p>
+        <p style="margin:0 0 20px;">
+          <a href="${link}" style="display:inline-block;padding:12px 22px;background:#0a5c44;color:#ffffff;text-decoration:none;border-radius:10px;font-weight:bold;">
+            فتح صفحة متابعة الحجز والرد على المعلّم
+          </a>
+        </p>
+        <p style="font-size:12px;color:#5c6b64;margin:0;">أكاديمية وَحْيٌ وَنَمَاء — وَحْيٌ يُتلى وأثرٌ ينمو</p>
+      </div>
+    `;
+    sendEmail({
+      to: recipientEmail,
+      subject: safeHeadline,
+      text: `${safeHeadline}\n\n${safeBody}\n\nرابط المتابعة والرد:\n${link}`,
+      html,
+    }).catch((err) => console.warn('[trials] visitor email notify warning:', err?.message || err));
+  }
+
+  if (trial.whatsappPhone && hasLiveWhatsAppProvider()) {
+    const waText = `${headlineAr}\n\n${bodyAr}\n\nافتح رابط المتابعة للرد أو تثبيت الموعد بضغطة واحدة:\n${link}`;
+    sendRawWhatsAppMessage(trial.whatsappPhone, waText).catch((err) =>
+      console.warn('[trials] visitor whatsapp notify warning:', err?.message || err)
+    );
+  }
+}
+
+function sanitizeTrialForVisitor(item) {
+  if (!item || typeof item !== 'object') return null;
+  const raw = typeof item.toObject === 'function' ? item.toObject() : { ...item };
+  let assignedTeacher = null;
+  if (raw.assignedTeacher && typeof raw.assignedTeacher === 'object') {
+    const gender = String(raw.assignedTeacher.personalInfo?.gender || '').toLowerCase();
+    const isFemale = gender === 'female' || gender === 'women';
+    assignedTeacher = {
+      _id: raw.assignedTeacher._id,
+      slug: raw.assignedTeacher.slug || '',
+      name: raw.assignedTeacher.personalInfo?.fullName || raw.assignedTeacher.user?.name || 'معلّم معتمد',
+      gender: isFemale ? 'female' : (gender || 'male'),
+      avatar: isFemale ? '' : (raw.assignedTeacher.media?.profilePhoto || raw.assignedTeacher.user?.avatar || ''),
+      country: raw.assignedTeacher.personalInfo?.country || '',
+      ijazaType: raw.assignedTeacher.quranInfo?.ijazaType || '',
+      rating: raw.assignedTeacher.rating || { average: 0, count: 0 },
+    };
+  }
+  let scheduledSession = null;
+  if (raw.scheduledSession && typeof raw.scheduledSession === 'object') {
+    scheduledSession = {
+      _id: raw.scheduledSession._id,
+      scheduledAt: raw.scheduledSession.scheduledAt,
+      duration: raw.scheduledSession.duration || 30,
+      status: raw.scheduledSession.status,
+      timezone: raw.scheduledSession.timezone || raw.preferredTimezone || 'Africa/Cairo',
+    };
+  }
+  return {
+    _id: raw._id,
+    referenceNumber: raw.referenceNumber || '',
+    studentName: raw.studentName,
+    guardianName: raw.guardianName || '',
+    preferredTrack: raw.preferredTrack,
+    preferredDay: raw.preferredDay || '',
+    preferredTimeSlot: raw.preferredTimeSlot || '',
+    preferredTimeExact: raw.preferredTimeExact || '',
+    preferredTimezone: raw.preferredTimezone || 'Africa/Cairo',
+    requestedSlotIso: raw.requestedSlotIso || null,
+    scheduleMode: raw.scheduleMode || 'academy_match',
+    status: raw.status || 'pending',
+    createdAt: raw.createdAt,
+    lastNegotiationAt: raw.lastNegotiationAt || null,
+    lastNegotiationSender: raw.lastNegotiationSender || '',
+    negotiationEscalatedAt: raw.negotiationEscalatedAt || null,
+    negotiationMessages: Array.isArray(raw.negotiationMessages) ? raw.negotiationMessages : [],
+    sla: computeNegotiationSla(raw),
+    assignedTeacher,
+    scheduledSession,
+  };
+}
 
 // Resolve the platform student account for a trial request.
 // OPS-11: previously this only looked at `trial.studentUser`, so a trial whose
@@ -983,6 +1133,7 @@ async function createTrialRequest(req, res) {
       trialId: trial._id,
       referenceNumber: trial.referenceNumber,
       completionToken: signTrialCompletionToken(trial._id),
+      trackingUrl: buildTrialTrackingUrl(trial._id),
       trial
     });
   } catch (error) {
@@ -1109,8 +1260,11 @@ router.patch('/:id/preferences', trialFollowUpLimiter, async (req, res) => {
           proposedDay: preferredDay,
           proposedTime: preferredTimeExact || preferredTimeSlot,
           proposedSlotIso: parsedSlotDate || undefined,
+          actionKind: 'message',
           createdAt: new Date().toISOString(),
         });
+        mockTrial.lastNegotiationAt = new Date().toISOString();
+        mockTrial.lastNegotiationSender = 'visitor';
       }
 
       if (learnerNote) {
@@ -1122,6 +1276,7 @@ router.patch('/:id/preferences', trialFollowUpLimiter, async (req, res) => {
         directTeacherAssigned,
         trialId: mockTrial._id,
         referenceNumber: mockTrial.referenceNumber,
+        trackingUrl: buildTrialTrackingUrl(mockTrial._id),
         trial: mockTrial,
       });
     }
@@ -1258,7 +1413,10 @@ router.patch('/:id/preferences', trialFollowUpLimiter, async (req, res) => {
         proposedDay: preferredDay,
         proposedTime: preferredTimeExact || preferredTimeSlot,
         proposedSlotIso: parsedSlotDate || undefined,
+        actionKind: 'message',
       });
+      trial.lastNegotiationAt = new Date();
+      trial.lastNegotiationSender = 'visitor';
       if (chosenTeacher) {
         trial.assignedTeacher = chosenTeacher._id;
         const teacherUserId = chosenTeacher.user?._id || chosenTeacher.user;
@@ -1301,11 +1459,64 @@ router.patch('/:id/preferences', trialFollowUpLimiter, async (req, res) => {
       directTeacherAssigned,
       trialId: trial._id,
       referenceNumber: trial.referenceNumber,
+      trackingUrl: buildTrialTrackingUrl(trial._id),
       trial,
       ...(directSession ? { session: directSession } : {}),
     });
   } catch (error) {
     return res.status(400).json({ error: 'تعذّر حفظ تفضيلات الموعد الآن' });
+  }
+});
+
+// @route   GET /api/trials/:id/track
+// @desc    Signed magic-link view for an unauthenticated visitor to read live teacher replies & accept proposed trial slots
+// @access  Visitor (HMAC completionToken via ?t= or x-trial-completion-token header)
+router.get('/:id/track', trialFollowUpLimiter, async (req, res) => {
+  try {
+    const trialId = String(req.params.id || '').trim();
+    const token = String(req.query?.t || req.get('x-trial-completion-token') || '').trim();
+    if (!verifyTrialCompletionToken(trialId, token)) {
+      return res.status(401).json({
+        error: 'رابط متابعة الطلب غير صالح أو غير مكتمل',
+        code: 'TRACK_TOKEN_INVALID',
+      });
+    }
+
+    if (isMockMode && !isDBConnected()) {
+      const mockTrial = MOCK_TRIALS.find((t) => String(t._id) === trialId);
+      if (!mockTrial) return res.status(404).json({ error: 'الطلب غير موجود' });
+      return res.json({
+        success: true,
+        trial: sanitizeTrialForVisitor(mockTrial),
+        trackingUrl: buildTrialTrackingUrl(mockTrial._id),
+      });
+    }
+
+    if (!isObjectIdLike(trialId)) {
+      return res.status(400).json({ error: 'معرّف الطلب غير صالح' });
+    }
+
+    const trial = await TrialRequest.findById(trialId)
+      .populate({
+        path: 'assignedTeacher',
+        select: 'slug personalInfo.fullName personalInfo.gender personalInfo.country media.profilePhoto quranInfo.ijazaType rating user',
+        populate: { path: 'user', select: 'name avatar' },
+      })
+      .populate('scheduledSession', 'scheduledAt duration status timezone')
+      .lean();
+
+    if (!trial) {
+      return res.status(404).json({ error: 'طلب الحصة التجريبية غير موجود' });
+    }
+
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({
+      success: true,
+      trial: sanitizeTrialForVisitor(trial),
+      trackingUrl: buildTrialTrackingUrl(trial._id),
+    });
+  } catch (error) {
+    return res.status(400).json({ error: 'تعذّر تحميل بيانات متابعة الطلب الآن' });
   }
 });
 
@@ -1327,7 +1538,26 @@ router.post('/:id/negotiate', trialFollowUpLimiter, readAccessTokenIfValid, asyn
       });
     }
 
-    const text = String(req.body?.text || req.body?.message || '').trim().slice(0, 600);
+    const proposedDay = String(req.body?.proposedDay || '').trim().slice(0, 20);
+    const proposedTime = String(req.body?.proposedTime || '').trim().slice(0, 20);
+    const requestedTimezone = safeTimeZone(req.body?.timezone || req.body?.preferredTimezone || 'Africa/Cairo');
+    const resolvedProposedSlot = resolveSlotFromDayAndTime(
+      req.body?.proposedSlotIso,
+      proposedDay,
+      proposedTime,
+      requestedTimezone
+    );
+    const isStructuredProposal = Boolean(
+      (isTeacher || isAdmin)
+      && (req.body?.actionKind === 'slot_proposal' || resolvedProposedSlot || (proposedDay && proposedTime))
+    );
+
+    const rawText = String(req.body?.text || req.body?.message || '').trim().slice(0, 600);
+    const text = rawText || (
+      isStructuredProposal
+        ? `أقترح الموعد البديل: ${proposedDay || ''}${proposedTime ? ` الساعة ${proposedTime}` : ''} — يمكنك قبوله مباشرة بضغطة واحدة.`
+        : ''
+    );
     if (text.length < 2) {
       return res.status(400).json({ error: 'اكتب رسالة واضحة للتنسيق', code: 'NEGOTIATION_TEXT_REQUIRED' });
     }
@@ -1338,12 +1568,8 @@ router.post('/:id/negotiate', trialFollowUpLimiter, readAccessTokenIfValid, asyn
       }
     }
 
-    const proposedDay = String(req.body?.proposedDay || '').trim().slice(0, 20);
-    const proposedTime = String(req.body?.proposedTime || '').trim().slice(0, 20);
-    let proposedSlotIso;
-    if (req.body?.proposedSlotIso) {
-      const d = new Date(req.body.proposedSlotIso);
-      if (!Number.isNaN(d.getTime())) proposedSlotIso = d;
+    if (isStructuredProposal && resolvedProposedSlot && resolvedProposedSlot.getTime() <= Date.now()) {
+      return res.status(400).json({ error: 'يرجى اختيار موعد مقترح في وقت مستقبلي', code: 'INVALID_PROPOSED_TIME' });
     }
 
     if (isMockMode && !isDBConnected()) {
@@ -1356,6 +1582,13 @@ router.post('/:id/negotiate', trialFollowUpLimiter, readAccessTokenIfValid, asyn
           ? (req.user?.name || 'المعلّم')
           : (mockTrial.guardianName || mockTrial.studentName);
       if (!Array.isArray(mockTrial.negotiationMessages)) mockTrial.negotiationMessages = [];
+      if (isStructuredProposal) {
+        mockTrial.negotiationMessages.forEach((m) => {
+          if (m.actionKind === 'slot_proposal' && m.proposalStatus === 'pending') {
+            m.proposalStatus = 'superseded';
+          }
+        });
+      }
       mockTrial.negotiationMessages.push({
         _id: `neg-${Date.now()}`,
         sender,
@@ -1363,14 +1596,18 @@ router.post('/:id/negotiate', trialFollowUpLimiter, readAccessTokenIfValid, asyn
         text,
         proposedDay,
         proposedTime,
-        proposedSlotIso,
+        proposedSlotIso: resolvedProposedSlot ? resolvedProposedSlot.toISOString() : undefined,
+        actionKind: isStructuredProposal ? 'slot_proposal' : 'message',
+        proposalStatus: isStructuredProposal ? 'pending' : '',
         createdAt: new Date().toISOString(),
       });
       mockTrial.scheduleMode = 'negotiate_with_teacher';
+      mockTrial.lastNegotiationAt = new Date().toISOString();
+      mockTrial.lastNegotiationSender = sender;
       return res.status(201).json({
         success: true,
         negotiationMessages: mockTrial.negotiationMessages,
-        trial: mockTrial,
+        trial: isTeacher ? sanitizeTrialForTeacher(mockTrial) : isAdmin ? mockTrial : sanitizeTrialForVisitor(mockTrial),
       });
     }
 
@@ -1379,8 +1616,8 @@ router.post('/:id/negotiate', trialFollowUpLimiter, readAccessTokenIfValid, asyn
     }
     const trial = await TrialRequest.findById(trialId).populate({
       path: 'assignedTeacher',
-      select: 'personalInfo.fullName user',
-      populate: { path: 'user', select: 'name' },
+      select: 'slug personalInfo.fullName personalInfo.gender personalInfo.country media.profilePhoto quranInfo.ijazaType rating user',
+      populate: { path: 'user', select: 'name avatar' },
     });
     if (!trial) return res.status(404).json({ error: 'الطلب غير موجود' });
 
@@ -1400,16 +1637,35 @@ router.post('/:id/negotiate', trialFollowUpLimiter, readAccessTokenIfValid, asyn
     }
 
     trial.negotiationMessages = Array.isArray(trial.negotiationMessages) ? trial.negotiationMessages : [];
+    if (isStructuredProposal) {
+      for (const existingMsg of trial.negotiationMessages) {
+        if (existingMsg.actionKind === 'slot_proposal' && existingMsg.proposalStatus === 'pending') {
+          existingMsg.proposalStatus = 'superseded';
+        }
+      }
+    }
+    const slotInTrialTz = resolveSlotFromDayAndTime(
+      req.body?.proposedSlotIso,
+      proposedDay,
+      proposedTime,
+      req.body?.timezone || trial.preferredTimezone || 'Africa/Cairo'
+    );
     trial.negotiationMessages.push({
       sender,
       senderName,
       text,
       proposedDay,
       proposedTime,
-      proposedSlotIso,
+      proposedSlotIso: slotInTrialTz || undefined,
+      actionKind: isStructuredProposal ? 'slot_proposal' : 'message',
+      proposalStatus: isStructuredProposal ? 'pending' : '',
     });
     if (trial.scheduleMode === 'academy_match') trial.scheduleMode = 'negotiate_with_teacher';
+    trial.lastNegotiationAt = new Date();
+    trial.lastNegotiationSender = sender;
     await trial.save();
+
+    const trackingUrl = buildTrialTrackingUrl(trial._id);
 
     if (sender === 'visitor' && trial.assignedTeacher) {
       const teacherUserId = trial.assignedTeacher.user?._id || trial.assignedTeacher.user;
@@ -1422,29 +1678,345 @@ router.post('/:id/negotiate', trialFollowUpLimiter, readAccessTokenIfValid, asyn
             en: `${senderName}: ${text.slice(0, 120)}`,
           },
           data: { trialId: trial._id, actionUrl: '/teacher/dashboard?tab=requests' },
-          priority: 'medium',
+          priority: 'high',
         }).catch(() => {});
       }
-    } else if (sender === 'teacher') {
-      notifyAdmins({
-        type: 'system',
-        title: { ar: 'ردّ المعلّم على اقتراح موعد تجريبي', en: 'Teacher replied to trial schedule proposal' },
-        message: {
-          ar: `ردّ ${senderName} على طلب ${trial.studentName}: "${text.slice(0, 120)}"`,
-          en: `${senderName} replied on ${trial.studentName}'s trial: "${text.slice(0, 120)}"`,
-        },
-        data: { trialId: trial._id, actionUrl: '/admin/trials' },
-        priority: 'medium',
+    } else if (sender === 'teacher' || sender === 'admin') {
+      if (sender === 'teacher') {
+        notifyAdmins({
+          type: 'system',
+          title: {
+            ar: isStructuredProposal ? 'اقترح المعلّم موعدًا بديلاً — أرسل رابط المتابعة لولي الأمر' : 'ردّ المعلّم على اقتراح موعد تجريبي',
+            en: isStructuredProposal ? 'Teacher proposed an alternate trial slot' : 'Teacher replied to trial schedule proposal',
+          },
+          message: {
+            ar: `ردّ ${senderName} على طلب ${trial.studentName}${proposedDay ? ` (${proposedDay}${proposedTime ? ` · ${proposedTime}` : ''})` : ''}: "${text.slice(0, 120)}"`,
+            en: `${senderName} replied on ${trial.studentName}'s trial: "${text.slice(0, 120)}"`,
+          },
+          data: { trialId: trial._id, trackingUrl, actionUrl: '/admin/trials' },
+          priority: 'high',
+        }).catch(() => {});
+      }
+
+      notifyVisitorAboutNegotiationUpdate(trial, {
+        headlineAr: isStructuredProposal
+          ? `اقترح ${senderName} موعدًا بديلاً لحصتك التجريبية`
+          : `وصلك رد جديد من ${senderName} حول موعد الحصة التجريبية`,
+        bodyAr: `${text}${proposedDay ? `\nالموعد المقترح: ${proposedDay}${proposedTime ? ` الساعة ${proposedTime}` : ''}` : ''}`,
+        trackingUrl,
       }).catch(() => {});
     }
 
     return res.status(201).json({
       success: true,
       negotiationMessages: trial.negotiationMessages,
-      trial,
+      trial: isTeacher ? sanitizeTrialForTeacher(trial) : isAdmin ? trial : sanitizeTrialForVisitor(trial),
     });
   } catch (error) {
     return res.status(400).json({ error: 'تعذّر إرسال رسالة التنسيق الآن' });
+  }
+});
+
+// @route   POST /api/trials/:id/negotiate/confirm-slot
+// @desc    1-tap trial slot confirmation: Teacher accepts visitor's proposed time OR Visitor accepts teacher's proposed slot
+// @access  Visitor (HMAC completionToken) OR Teacher/Admin (JWT)
+router.post('/:id/negotiate/confirm-slot', trialFollowUpLimiter, readAccessTokenIfValid, async (req, res) => {
+  try {
+    const trialId = String(req.params.id || '').trim();
+    const token = req.body?.completionToken || req.get('x-trial-completion-token');
+    const hasValidVisitorToken = verifyTrialCompletionToken(trialId, token);
+    const isAdmin = req.user?.role === 'admin';
+    const isTeacher = req.user?.role === 'teacher';
+
+    if (!hasValidVisitorToken && !isAdmin && !isTeacher) {
+      return res.status(401).json({ error: 'غير مصرح بتثبيت هذا الموعد', code: 'CONFIRM_SLOT_UNAUTHORIZED' });
+    }
+    if (!isObjectIdLike(trialId)) {
+      return res.status(400).json({ error: 'معرّف الطلب غير صالح' });
+    }
+
+    const trial = await TrialRequest.findById(trialId).populate({
+      path: 'assignedTeacher',
+      select: 'slug hourlyRate availabilityRules personalInfo.fullName personalInfo.gender personalInfo.country media.profilePhoto quranInfo.ijazaType rating user',
+      populate: { path: 'user', select: 'name avatar' },
+    });
+    if (!trial) return res.status(404).json({ error: 'الطلب غير موجود' });
+    if (trial.status === 'scheduled' && trial.scheduledSession) {
+      return res.status(409).json({ error: 'تم تثبيت موعد هذه الحصة بالفعل', code: 'TRIAL_ALREADY_SCHEDULED' });
+    }
+
+    let teacherDoc = trial.assignedTeacher;
+    let slotDate = null;
+    let confirmedBy = 'visitor';
+    let actorName = trial.guardianName || trial.studentName;
+    let acceptedMessage = null;
+    const tz = safeTimeZone(req.body?.timezone || trial.preferredTimezone || 'Africa/Cairo');
+
+    if (isTeacher) {
+      const ownTeacher = await Teacher.findOne({ user: req.user.id }).select('_id hourlyRate availabilityRules personalInfo.fullName user');
+      if (!ownTeacher || String(trial.assignedTeacher?._id || trial.assignedTeacher || '') !== String(ownTeacher._id)) {
+        return res.status(403).json({ error: 'غير مصرح بتثبيت طلب غير مسند إليك' });
+      }
+      teacherDoc = ownTeacher;
+      confirmedBy = 'teacher';
+      actorName = ownTeacher.personalInfo?.fullName || req.user?.name || 'المعلّم';
+      slotDate = resolveSlotFromDayAndTime(
+        req.body?.slotIso || req.body?.proposedSlotIso,
+        req.body?.proposedDay || trial.preferredDay,
+        req.body?.proposedTime || trial.preferredTimeExact,
+        tz
+      ) || (trial.requestedSlotIso ? new Date(trial.requestedSlotIso) : null);
+    } else if (isAdmin) {
+      confirmedBy = 'admin';
+      actorName = req.user?.name || 'منسّق الأكاديمية';
+      if (!teacherDoc && req.body?.teacherId && isObjectIdLike(req.body.teacherId)) {
+        teacherDoc = await Teacher.findById(req.body.teacherId).populate('user', 'name');
+      }
+      slotDate = resolveSlotFromDayAndTime(
+        req.body?.slotIso || req.body?.proposedSlotIso,
+        req.body?.proposedDay || trial.preferredDay,
+        req.body?.proposedTime || trial.preferredTimeExact,
+        tz
+      );
+    } else {
+      // Visitor accepts a pending structured proposal from Teacher/Admin
+      const targetMessageId = String(req.body?.messageId || '').trim();
+      const msgs = Array.isArray(trial.negotiationMessages) ? trial.negotiationMessages : [];
+      acceptedMessage = targetMessageId
+        ? msgs.find((m) => String(m._id) === targetMessageId && m.actionKind === 'slot_proposal' && m.proposalStatus === 'pending')
+        : [...msgs].reverse().find((m) => m.actionKind === 'slot_proposal' && m.proposalStatus === 'pending' && (m.sender === 'teacher' || m.sender === 'admin'));
+      if (!acceptedMessage) {
+        return res.status(400).json({
+          error: 'لا يوجد موعد مقترح نشط من المعلّم لقبوله حالياً',
+          code: 'NO_PENDING_PROPOSAL',
+        });
+      }
+      slotDate = resolveSlotFromDayAndTime(
+        acceptedMessage.proposedSlotIso,
+        acceptedMessage.proposedDay,
+        acceptedMessage.proposedTime,
+        tz
+      );
+    }
+
+    if (!teacherDoc) {
+      return res.status(400).json({ error: 'لا يوجد معلّم مسند لهذا الطلب بعد', code: 'TEACHER_REQUIRED' });
+    }
+    if (!slotDate || Number.isNaN(slotDate.getTime()) || slotDate.getTime() <= Date.now()) {
+      return res.status(400).json({
+        error: 'يرجى تحديد تاريخ وساعة مستقبلية واضحة لتثبيت الحصة',
+        code: 'INVALID_SESSION_TIME',
+      });
+    }
+
+    const activeSessions = await Session.find({
+      teacher: teacherDoc._id,
+      status: { $in: ['pending', 'accepted', 'completed'] },
+    }).select('scheduledAt duration');
+    const rules = normalizeAvailabilityRules(teacherDoc.availabilityRules);
+    const hasConflict = (activeSessions || []).some((s) =>
+      overlaps(slotDate, 30, s.scheduledAt, s.duration || 60, rules.bufferMinutes)
+    );
+    if (hasConflict) {
+      return res.status(409).json({
+        error: 'يوجد تعارض مع حصة أخرى في جدول المعلّم بهذا التوقيت — يرجى اقتراح ساعة أخرى.',
+        code: 'TEACHER_SLOT_CONFLICT',
+      });
+    }
+
+    const session = await Session.create({
+      teacher: teacherDoc._id,
+      student: trial.studentUser || undefined,
+      type: 'trial',
+      status: 'accepted',
+      scheduledAt: slotDate,
+      duration: 30,
+      timezone: tz,
+      agreedHourlyRate: Number(teacherDoc.hourlyRate || 50),
+      notes: `حصة تجريبية مثبّتة عبر تنسيق الموعد للطالب: ${trial.studentName}`,
+    });
+
+    if (acceptedMessage) {
+      acceptedMessage.proposalStatus = 'accepted';
+    }
+    for (const m of (trial.negotiationMessages || [])) {
+      if (m !== acceptedMessage && m.actionKind === 'slot_proposal' && m.proposalStatus === 'pending') {
+        m.proposalStatus = 'superseded';
+      }
+    }
+
+    const formattedSlotAr = slotDate.toLocaleString('ar-EG', {
+      timeZone: tz,
+      weekday: 'long',
+      day: 'numeric',
+      month: 'long',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+
+    trial.negotiationMessages = Array.isArray(trial.negotiationMessages) ? trial.negotiationMessages : [];
+    trial.negotiationMessages.push({
+      sender: confirmedBy,
+      senderName: actorName,
+      text: confirmedBy === 'visitor'
+        ? `تم قبول الموعد وتثبيت الحصة التجريبية ليوم ${formattedSlotAr} (${tz}).`
+        : `وافق ${actorName} وثبّت الحصة التجريبية ليوم ${formattedSlotAr} (${tz}).`,
+      proposedSlotIso: slotDate,
+      actionKind: 'slot_accepted',
+      proposalStatus: 'accepted',
+    });
+    trial.assignedTeacher = teacherDoc._id;
+    trial.scheduledSession = session._id;
+    trial.requestedSlotIso = slotDate;
+    trial.status = 'scheduled';
+    trial.lastNegotiationAt = new Date();
+    trial.lastNegotiationSender = confirmedBy;
+    await trial.save();
+
+    const trackingUrl = buildTrialTrackingUrl(trial._id);
+    const teacherUserId = teacherDoc.user?._id || teacherDoc.user;
+
+    if (confirmedBy === 'visitor' && teacherUserId) {
+      notifyUser(teacherUserId, {
+        type: 'session-request',
+        title: { ar: 'تم تأكيد الحصة التجريبية من ولي الأمر!', en: 'Trial lesson confirmed by parent!' },
+        message: {
+          ar: `قبل ${actorName} موعدك المقترح وتم تثبيت حصة ${trial.studentName} في ${formattedSlotAr}.`,
+          en: `${actorName} accepted your proposed slot for ${trial.studentName}.`,
+        },
+        data: { session: session._id, trialId: trial._id, actionUrl: '/teacher/dashboard?tab=sessions' },
+        priority: 'high',
+      }).catch(() => {});
+    }
+
+    notifyAdmins({
+      type: 'system',
+      title: { ar: 'تم تثبيت موعد حصة تجريبية بعد التنسيق', en: 'Trial lesson confirmed after negotiation' },
+      message: {
+        ar: `تم تثبيت حصة ${trial.studentName} (${trial.referenceNumber || ''}) يوم ${formattedSlotAr}.`,
+        en: `Trial confirmed for ${trial.studentName} on ${slotDate.toISOString()}.`,
+      },
+      data: { trialId: trial._id, sessionId: session._id, trackingUrl, actionUrl: '/admin/trials' },
+      priority: 'medium',
+    }).catch(() => {});
+
+    if (confirmedBy !== 'visitor') {
+      notifyVisitorAboutNegotiationUpdate(trial, {
+        headlineAr: 'تم تأكيد وتثبيت موعد حصتك التجريبية المجانية!',
+        bodyAr: `وافق ${actorName} على موعدك وتم تثبيت الحصة يوم ${formattedSlotAr} (${tz}).`,
+        trackingUrl,
+      }).catch(() => {});
+    }
+
+    await trial.populate('scheduledSession', 'scheduledAt duration status timezone');
+    return res.status(201).json({
+      success: true,
+      session,
+      trial: isTeacher ? sanitizeTrialForTeacher(trial) : isAdmin ? trial : sanitizeTrialForVisitor(trial),
+    });
+  } catch (error) {
+    return res.status(400).json({ error: 'تعذّر تثبيت الموعد الآن' });
+  }
+});
+
+// @route   POST /api/trials/:id/negotiate/escalate
+// @desc    Gracefully escalate to academy for an alternate available tutor (by Teacher when full, or by Visitor when waiting)
+// @access  Visitor (HMAC completionToken) OR Teacher/Admin (JWT)
+router.post('/:id/negotiate/escalate', trialFollowUpLimiter, readAccessTokenIfValid, async (req, res) => {
+  try {
+    const trialId = String(req.params.id || '').trim();
+    const token = req.body?.completionToken || req.get('x-trial-completion-token');
+    const hasValidVisitorToken = verifyTrialCompletionToken(trialId, token);
+    const isAdmin = req.user?.role === 'admin';
+    const isTeacher = req.user?.role === 'teacher';
+
+    if (!hasValidVisitorToken && !isAdmin && !isTeacher) {
+      return res.status(401).json({ error: 'غير مصرح بهذا الإجراء', code: 'ESCALATE_UNAUTHORIZED' });
+    }
+    if (!isObjectIdLike(trialId)) {
+      return res.status(400).json({ error: 'معرّف الطلب غير صالح' });
+    }
+
+    const trial = await TrialRequest.findById(trialId).populate({
+      path: 'assignedTeacher',
+      select: 'personalInfo.fullName user',
+      populate: { path: 'user', select: 'name' },
+    });
+    if (!trial) return res.status(404).json({ error: 'الطلب غير موجود' });
+    if (trial.status !== 'pending') {
+      return res.status(409).json({ error: 'لا يمكن تحويل طلب تم جدولته أو إغلاقه بالفعل', code: 'TRIAL_NOT_PENDING' });
+    }
+
+    const reason = String(req.body?.reason || '').trim().slice(0, 300);
+    let sender = 'visitor';
+    let senderName = trial.guardianName || trial.studentName;
+
+    if (isTeacher) {
+      const ownTeacher = await Teacher.findOne({ user: req.user.id }).select('_id personalInfo.fullName');
+      if (!ownTeacher || String(trial.assignedTeacher?._id || trial.assignedTeacher || '') !== String(ownTeacher._id)) {
+        return res.status(403).json({ error: 'غير مصرح بتحويل طلب غير مسند إليك' });
+      }
+      sender = 'teacher';
+      senderName = ownTeacher.personalInfo?.fullName || req.user?.name || 'المعلّم';
+    } else if (isAdmin) {
+      sender = 'admin';
+      senderName = req.user?.name || 'منسّق الأكاديمية';
+    }
+
+    const prevTeacherName = trial.assignedTeacher?.personalInfo?.fullName || trial.assignedTeacher?.user?.name || '';
+    for (const m of (trial.negotiationMessages || [])) {
+      if (m.actionKind === 'slot_proposal' && m.proposalStatus === 'pending') {
+        m.proposalStatus = 'superseded';
+      }
+    }
+
+    trial.negotiationMessages = Array.isArray(trial.negotiationMessages) ? trial.negotiationMessages : [];
+    trial.negotiationMessages.push({
+      sender,
+      senderName,
+      text: sender === 'teacher'
+        ? (reason || `اعتذر ${senderName} لامتلاء جدوله في هذا التوقيت — تم تحويل طلبك عاجلاً لإدارة الأكاديمية لترشيح معلّم متقن متاح في نفس موعدك.`)
+        : (reason || 'طلب وليّ الأمر ترشيح معلّم آخر متاح في نفس الموعد المقترح.'),
+      actionKind: 'escalated_alternate_teacher',
+    });
+
+    trial.assignedTeacher = undefined;
+    trial.scheduleMode = 'academy_match';
+    trial.negotiationEscalatedAt = new Date();
+    trial.negotiationEscalationReason = reason || (sender === 'teacher' ? `اعتذار المعلّم (${prevTeacherName})` : 'طلب ولي الأمر ترشيح معلّم بديل');
+    trial.lastNegotiationAt = new Date();
+    trial.lastNegotiationSender = sender;
+    await trial.save();
+
+    const trackingUrl = buildTrialTrackingUrl(trial._id);
+    notifyAdmins({
+      type: 'system',
+      title: {
+        ar: 'تحويل عاجل لترشيح معلّم بديل لحصة تجريبية',
+        en: 'Urgent escalation: assign alternate trial tutor',
+      },
+      message: {
+        ar: `${sender === 'teacher' ? `اعتذر ${senderName} لامتلاء جدوله` : `طلب ${senderName} معلّماً بديلاً`} لطلب ${trial.studentName} (${trial.referenceNumber || ''}) — الموعد المطلوب: ${trial.preferredDay || trial.preferredTimeSlot}${trial.preferredTimeExact ? ` · ${trial.preferredTimeExact}` : ''}.`,
+        en: `Alternate tutor needed for ${trial.studentName} (${trial.referenceNumber || ''}).`,
+      },
+      data: { trialId: trial._id, trackingUrl, actionUrl: '/admin/trials' },
+      priority: 'high',
+    }).catch(() => {});
+
+    if (sender === 'teacher') {
+      notifyVisitorAboutNegotiationUpdate(trial, {
+        headlineAr: 'جارٍ ترشيح معلّم بديل متاح في موعدك المقترح',
+        bodyAr: 'نظرًا لامتلاء جدول المعلّم المختار في هذا التوقيت، حوّلنا طلبك فورًا لمنسّق الأكاديمية لترشيح معلّم متقن متاح في نفس موعدك دون تأخير.',
+        trackingUrl,
+      }).catch(() => {});
+    }
+
+    return res.json({
+      success: true,
+      trial: isTeacher ? sanitizeTrialForTeacher(trial) : isAdmin ? trial : sanitizeTrialForVisitor(trial),
+    });
+  } catch (error) {
+    return res.status(400).json({ error: 'تعذّر تحويل الطلب لمعلم بديل الآن' });
   }
 });
 
@@ -1454,6 +2026,8 @@ function sanitizeTrialForTeacher(item) {
   delete raw.phone;
   delete raw.whatsappPhone;
   delete raw.email;
+  delete raw.trackingUrl;
+  raw.negotiationSla = computeNegotiationSla(raw);
   if (raw.studentUser && typeof raw.studentUser === 'object') {
     raw.studentUser = {
       _id: raw.studentUser._id,
@@ -1626,7 +2200,11 @@ router.get('/', protect, authorize('admin', 'teacher'), async (req, res) => {
 
     const presentedTrials = req.user.role === 'teacher'
       ? (trials || []).map(sanitizeTrialForTeacher)
-      : trials;
+      : (trials || []).map((t) => ({
+          ...t,
+          trackingUrl: buildTrialTrackingUrl(t._id),
+          negotiationSla: computeNegotiationSla(t),
+        }));
 
     let summary;
     if (req.user.role === 'admin') {

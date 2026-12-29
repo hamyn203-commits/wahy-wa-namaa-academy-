@@ -6,8 +6,8 @@ const envSiteUrl = typeof import.meta !== 'undefined' && import.meta.env
   : '';
 
 export const SITE_URL = (envSiteUrl || DEFAULT_SITE_URL).replace(/\/$/, '');
-export const DEFAULT_OG_IMAGE = `${SITE_URL}/assets/og-brand-card.png`;
-export const LOGO_URL = `${SITE_URL}/assets/logo.png`;
+export const DEFAULT_OG_IMAGE = `${SITE_URL}/brand-og-wn.png`;
+export const LOGO_URL = `${SITE_URL}/brand-logo-wn.png`;
 
 export function toAbsoluteUrl(pathOrUrl = '') {
   const value = String(pathOrUrl || '').trim();

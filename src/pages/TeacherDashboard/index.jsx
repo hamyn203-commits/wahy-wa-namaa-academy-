@@ -108,6 +108,7 @@ export default function TeacherDashboard() {
   const [trials, setTrials] = useState([]);
   const [trialNegotiations, setTrialNegotiations] = useState([]);
   const [negotiationDrafts, setNegotiationDrafts] = useState({});
+  const [negotiationSlotDrafts, setNegotiationSlotDrafts] = useState({});
   const [sendingNegId, setSendingNegId] = useState('');
   const [pendingRegular, setPendingRegular] = useState([]);
   const [sessions, setSessions] = useState([]);
@@ -2120,33 +2121,112 @@ export default function TeacherDashboard() {
                     </h4>
                     {trialNegotiations.map((negTrial) => {
                       const replyText = negotiationDrafts[negTrial._id] || '';
+                      const defaultDay = /^\d{4}-\d{2}-\d{2}$/.test(String(negTrial.preferredDay || ''))
+                        ? negTrial.preferredDay
+                        : '';
+                      const defaultTime = /^\d{1,2}:\d{2}$/.test(String(negTrial.preferredTimeExact || ''))
+                        ? negTrial.preferredTimeExact
+                        : '';
+                      const slotDraft = negotiationSlotDrafts[negTrial._id] || { day: defaultDay, time: defaultTime };
                       const isSending = sendingNegId === String(negTrial._id);
+                      const sla = negTrial.negotiationSla || {};
+                      const updateSlotDraft = (patch) => {
+                        setNegotiationSlotDrafts((prev) => ({
+                          ...prev,
+                          [negTrial._id]: { ...slotDraft, ...patch },
+                        }));
+                      };
+
                       const submitReply = async (e) => {
                         e.preventDefault();
-                        if (!replyText.trim() || isSending) return;
+                        const hasStructuredSlot = Boolean(slotDraft.day && slotDraft.time);
+                        if ((!replyText.trim() && !hasStructuredSlot) || isSending) return;
                         setSendingNegId(String(negTrial._id));
                         try {
-                          const res = await api.post(`/api/trials/${negTrial._id}/negotiate`, { text: replyText.trim() }, { auth: true });
+                          const res = await api.post(`/api/trials/${negTrial._id}/negotiate`, {
+                            text: replyText.trim(),
+                            ...(hasStructuredSlot ? {
+                              proposedDay: slotDraft.day,
+                              proposedTime: slotDraft.time,
+                              timezone: negTrial.preferredTimezone || 'Africa/Cairo',
+                              actionKind: 'slot_proposal',
+                            } : {}),
+                          }, { auth: true });
                           setTrialNegotiations((prev) => prev.map((row) => (
                             String(row._id) === String(negTrial._id)
                               ? { ...row, negotiationMessages: res?.negotiationMessages || row.negotiationMessages }
                               : row
                           )));
                           setNegotiationDrafts((prev) => ({ ...prev, [negTrial._id]: '' }));
-                          toast.success(locale === 'ar' ? 'تم إرسال ردك المقترح بنجاح' : 'Reply sent');
+                          toast.success(
+                            hasStructuredSlot
+                              ? (locale === 'ar' ? 'تم إرسال الموعد المقترح لولي الأمر ليقبله بضغطة واحدة' : 'Alternate slot proposal sent')
+                              : (locale === 'ar' ? 'تم إرسال ردك بنجاح' : 'Reply sent')
+                          );
                         } catch (err) {
                           toast.error(err?.message || (locale === 'ar' ? 'تعذّر إرسال الرد' : 'Could not send reply'));
                         } finally {
                           setSendingNegId('');
                         }
                       };
+
+                      const confirmAndBookSlot = async () => {
+                        if (isSending) return;
+                        if (!slotDraft.day || !slotDraft.time) {
+                          toast.error(
+                            locale === 'ar'
+                              ? 'حدّد التاريخ والساعة أولاً لتثبيت الحصة مباشرةً'
+                              : 'Select date and time first to confirm the lesson'
+                          );
+                          return;
+                        }
+                        setSendingNegId(String(negTrial._id));
+                        try {
+                          await api.post(`/api/trials/${negTrial._id}/negotiate/confirm-slot`, {
+                            proposedDay: slotDraft.day,
+                            proposedTime: slotDraft.time,
+                            timezone: negTrial.preferredTimezone || 'Africa/Cairo',
+                          }, { auth: true });
+                          setTrialNegotiations((prev) => prev.filter((row) => String(row._id) !== String(negTrial._id)));
+                          toast.success(locale === 'ar' ? 'تم قبول الموعد وتثبيت الحصة التجريبية في جدولك!' : 'Slot accepted & trial booked!');
+                          await load();
+                        } catch (err) {
+                          toast.error(err?.message || (locale === 'ar' ? 'تعذّر تثبيت الموعد' : 'Could not confirm slot'));
+                        } finally {
+                          setSendingNegId('');
+                        }
+                      };
+
+                      const escalateToAlternateTutor = async () => {
+                        if (isSending) return;
+                        setSendingNegId(String(negTrial._id));
+                        try {
+                          await api.post(`/api/trials/${negTrial._id}/negotiate/escalate`, {
+                            reason: replyText.trim() || undefined,
+                          }, { auth: true });
+                          setTrialNegotiations((prev) => prev.filter((row) => String(row._id) !== String(negTrial._id)));
+                          toast.success(locale === 'ar' ? 'تم تحويل الطلب بلطف للإدارة لترشيح معلّم متاح' : 'Escalated to coordinator for another tutor');
+                        } catch (err) {
+                          toast.error(err?.message || (locale === 'ar' ? 'تعذّر تحويل الطلب' : 'Could not escalate request'));
+                        } finally {
+                          setSendingNegId('');
+                        }
+                      };
+
                       return (
                         <article key={negTrial._id} className="rounded-2xl border border-[var(--wn-border-mint)] bg-[var(--wn-surface)] p-4 space-y-3">
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div>
-                              <span className="inline-block rounded-full bg-[var(--wn-gold-soft)] px-2.5 py-0.5 text-xs font-bold text-[var(--wn-badge-gold-text)] mb-1">
-                                {locale === 'ar' ? 'اقتراح موعد بديل من وليّ أمر / زائر' : 'Proposed alternate time'}
-                              </span>
+                              <div className="flex flex-wrap items-center gap-1.5 mb-1">
+                                <span className="inline-block rounded-full bg-[var(--wn-gold-soft)] px-2.5 py-0.5 text-xs font-bold text-[var(--wn-badge-gold-text)]">
+                                  {locale === 'ar' ? 'اقتراح موعد بديل من وليّ أمر / زائر' : 'Proposed alternate time'}
+                                </span>
+                                {sla.overdue ? (
+                                  <span className="inline-block rounded-full bg-[var(--wn-status-danger-bg)] border border-[var(--wn-status-danger-border)] px-2.5 py-0.5 text-[11px] font-extrabold text-[var(--wn-status-danger-text)]">
+                                    {locale === 'ar' ? `عاجل · بانتظار ردك منذ +${Math.floor((sla.waitingMinutes || 120) / 60)} ساعة` : 'Urgent · 2h+ waiting'}
+                                  </span>
+                                ) : null}
+                              </div>
                               <h5 className="m-0 text-base font-extrabold text-[var(--wn-heading)]">
                                 {negTrial.studentName}
                                 {negTrial.age ? ` (${negTrial.age})` : ''}
@@ -2163,27 +2243,74 @@ export default function TeacherDashboard() {
                                 <div key={m._id || idx} className="rounded-lg border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] px-3 py-2 text-xs">
                                   <strong className="text-[var(--wn-heading)]">{m.senderName || (m.sender === 'teacher' ? (locale === 'ar' ? 'أنت' : 'You') : (locale === 'ar' ? 'وليّ الأمر' : 'Parent'))}: </strong>
                                   <span>{m.text}</span>
+                                  {m.proposedDay ? <span className="font-bold text-[var(--wn-emerald)]"> ({m.proposedDay}{m.proposedTime ? ` · ${m.proposedTime}` : ''})</span> : null}
                                 </div>
                               ))}
                             </div>
                           )}
-                          <form onSubmit={submitReply} className="flex flex-wrap gap-2">
+
+                          {/* Structured Date & Time Picker for 1-Click Confirm OR Structured Proposal */}
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                            <label className="text-xs font-semibold text-[var(--wn-text-secondary)] space-y-1">
+                              <span>{locale === 'ar' ? 'تاريخ الحصة (لتأكيد أو اقتراح موعد)' : 'Session date'}</span>
+                              <input
+                                type="date"
+                                value={slotDraft.day}
+                                onChange={(e) => updateSlotDraft({ day: e.target.value })}
+                                className="w-full min-h-[40px] rounded-lg border border-[var(--wn-border-strong)] bg-[var(--wn-surface)] px-2.5 text-sm"
+                              />
+                            </label>
+                            <label className="text-xs font-semibold text-[var(--wn-text-secondary)] space-y-1">
+                              <span>{locale === 'ar' ? `الساعة (${negTrial.preferredTimezone || 'Africa/Cairo'})` : `Time (${negTrial.preferredTimezone || 'Africa/Cairo'})`}</span>
+                              <input
+                                type="time"
+                                value={slotDraft.time}
+                                onChange={(e) => updateSlotDraft({ time: e.target.value })}
+                                className="w-full min-h-[40px] rounded-lg border border-[var(--wn-border-strong)] bg-[var(--wn-surface)] px-2.5 text-sm"
+                              />
+                            </label>
+                          </div>
+
+                          <form onSubmit={submitReply} className="space-y-2">
                             <input
                               type="text"
                               maxLength={400}
                               value={replyText}
                               onChange={(e) => setNegotiationDrafts((prev) => ({ ...prev, [negTrial._id]: e.target.value }))}
-                              placeholder={locale === 'ar' ? 'اقترح موعداً بديلاً مناسباً (بدون أرقام هواتف)...' : 'Propose a suitable slot (no phone numbers)...'}
-                              className="flex-1 min-w-[200px] min-h-[42px] rounded-lg border border-[var(--wn-border-strong)] bg-[var(--wn-surface)] px-3 text-sm"
+                              placeholder={locale === 'ar' ? 'رسالة قصيرة لولي الأمر (بدون أرقام هواتف)...' : 'Short message to parent (no phone numbers)...'}
+                              className="w-full min-h-[42px] rounded-lg border border-[var(--wn-border-strong)] bg-[var(--wn-surface)] px-3 text-sm"
                             />
-                            <button
-                              type="submit"
-                              disabled={isSending || !replyText.trim()}
-                              className="wn-btn wn-btn--primary min-h-[42px] text-xs disabled:opacity-50"
-                            >
-                              {isSending ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : <MessageSquare size={14} aria-hidden="true" />}
-                              <span>{locale === 'ar' ? 'إرسال الرد' : 'Send reply'}</span>
-                            </button>
+                            <div className="flex flex-wrap gap-2">
+                              <button
+                                type="button"
+                                disabled={isSending || !slotDraft.day || !slotDraft.time}
+                                onClick={confirmAndBookSlot}
+                                className="wn-btn wn-btn--primary min-h-[42px] text-xs disabled:opacity-50"
+                              >
+                                {isSending ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : <CheckCircle2 size={14} aria-hidden="true" />}
+                                <span>{locale === 'ar' ? 'قبول وتثبيت الحصة فورًا' : 'Accept & book slot now'}</span>
+                              </button>
+                              <button
+                                type="submit"
+                                disabled={isSending || (!replyText.trim() && !(slotDraft.day && slotDraft.time))}
+                                className="wn-btn wn-btn--secondary min-h-[42px] text-xs disabled:opacity-50"
+                              >
+                                <MessageSquare size={14} aria-hidden="true" />
+                                <span>
+                                  {slotDraft.day && slotDraft.time
+                                    ? (locale === 'ar' ? 'اقتراح هذا الموعد البديل' : 'Send alternate slot proposal')
+                                    : (locale === 'ar' ? 'إرسال رد نصي' : 'Send reply')}
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isSending}
+                                onClick={escalateToAlternateTutor}
+                                className="min-h-[42px] px-3 rounded-xl border border-[var(--wn-status-warn-border)] bg-[var(--wn-status-warn-bg)] text-[var(--wn-status-warn-text)] text-xs font-bold hover:opacity-90 disabled:opacity-50"
+                              >
+                                {locale === 'ar' ? 'الجدول ممتلئ — تحويل لمعلم بديل' : 'Schedule full — hand off'}
+                              </button>
+                            </div>
                           </form>
                         </article>
                       );

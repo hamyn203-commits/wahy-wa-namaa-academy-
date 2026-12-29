@@ -945,7 +945,7 @@ export const STATIC_SEO_ROUTES = [
 ];
 
 const NOINDEX_SEGMENT_RE =
-  /^(?:\/(?:ar|en|fr|de|tr|ur|id|ms|ku))?\/(?:login|register(?:\/(?:student|guardian|teacher))?|forgot-password|reset-password|admin(?:\/.*)?|student(?:\/.*)?|teacher(?:\/(?:dashboard|register)(?:\/.*)?)?|guardian(?:\/.*)?|live(?:\/.*)?|meeting(?:\/.*)?|payment(?:\/.*)?|profile(?:\/.*)?|notifications(?:\/.*)?|settings(?:\/.*)?|ai|journey|verify-certificate(?:\/.*)?|book-trial(?:\/.*)?|courses\/[^/]+\/learn(?:\/.*)?)$/i;
+  /^(?:\/(?:ar|en|fr|de|tr|ur|id|ms|ku))?\/(?:login|register(?:\/(?:student|guardian|teacher))?|forgot-password|reset-password|admin(?:\/.*)?|student(?:\/.*)?|teacher(?:\/(?:dashboard|register)(?:\/.*)?)?|guardian(?:\/.*)?|live(?:\/.*)?|meeting(?:\/.*)?|payment(?:\/.*)?|profile(?:\/.*)?|notifications(?:\/.*)?|settings(?:\/.*)?|ai|journey|verify-certificate(?:\/.*)?|book-trial(?:\/.*)?|trial-track(?:\/.*)?|courses\/[^/]+\/learn(?:\/.*)?)$/i;
 
 export function isNoIndexPath(pathname = '/') {
   const clean = String(pathname || '/').replace(/\/+$/, '') || '/';

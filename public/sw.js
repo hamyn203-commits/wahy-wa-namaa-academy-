@@ -1,5 +1,5 @@
-const CACHE_NAME = 'wahy-wa-namaa-v5';
-const RUNTIME_CACHE = 'wahy-wa-namaa-runtime-v4';
+const CACHE_NAME = 'wahy-wa-namaa-v6';
+const RUNTIME_CACHE = 'wahy-wa-namaa-runtime-v5';
 
 const PRECACHE_URLS = [
   '/manifest.json',
@@ -7,7 +7,7 @@ const PRECACHE_URLS = [
   '/favicon.svg',
   '/favicon-192x192.png',
   '/apple-touch-icon.png',
-  '/assets/logo.png',
+  '/brand-logo-wn.png',
 ];
 
 self.addEventListener('install', (event) => {
@@ -44,6 +44,7 @@ self.addEventListener('fetch', (event) => {
       || url.pathname.startsWith('/assets/')
       || url.pathname.startsWith('/images/')
       || url.pathname.startsWith('/favicon')
+      || url.pathname.startsWith('/brand-')
       || url.pathname === '/apple-touch-icon.png'
       || url.pathname === '/manifest.json'
     ) {

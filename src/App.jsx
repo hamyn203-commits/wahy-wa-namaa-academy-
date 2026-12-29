@@ -37,6 +37,7 @@ const StudentDashboard = lazyPage(() => import('./pages/StudentDashboard'));
 const GuardianDashboard = lazyPage(() => import('./pages/GuardianDashboard'));
 const BookSession = lazyPage(() => import('./pages/BookSession'));
 const FreeTrial = lazyPage(() => import('./pages/FreeTrial/FreeTrial'));
+const TrialTrackPage = lazyPage(() => import('./pages/FreeTrial/TrialTrackPage'));
 const GlobalPlatform = lazyPage(() => import('./pages/GlobalPlatform/GlobalPlatform'));
 const MarketsIndex = lazyPage(() => import('./pages/Markets'));
 const MarketDetail = lazyPage(() => import('./pages/Markets/MarketDetail'));
@@ -133,6 +134,7 @@ function pageRoutes() {
       <Route path="teachers/:id" element={<StudentShell lockPolicy="own-teacher"><TeacherProfile /></StudentShell>} />
       <Route path="t/:slug" element={<StudentShell lockPolicy="own-teacher"><TeacherProfile /></StudentShell>} />
       <Route path="free-trial" element={<StudentPublicRedirect tab="discover"><FreeTrial /></StudentPublicRedirect>} />
+      <Route path="trial-track/:id" element={<TrialTrackPage />} />
       <Route path="plans" element={<StudentShell lockPolicy="block-unless-renewal"><PlansPage /></StudentShell>} />
       <Route path="trial" element={<StudentPublicRedirect tab="discover"><FreeTrial /></StudentPublicRedirect>} />
       <Route path="book-trial/:teacherId" element={<StudentShell lockPolicy="block"><BookSession /></StudentShell>} />
