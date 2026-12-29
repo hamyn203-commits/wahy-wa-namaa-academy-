@@ -47,6 +47,7 @@ if (!uri || !/(test|e2e|playwright)/i.test(databaseName) || /^wahy_playwright$/i
 const oid = () => new mongoose.Types.ObjectId();
 const idEquals = (left, right) => String(left) === String(right);
 let counter = 0;
+let circleCodeSequence = 0;
 
 async function createStudent(label) {
   counter += 1;
@@ -65,6 +66,7 @@ async function createStudent(label) {
 async function createCircle({ label, teacherId, studentId, rosterIncludesStudent = true }) {
   const circle = await GroupCircle.create({
     name: `US-026 circle ${label} ${Date.now()} ${++counter}`,
+    code: `CIR-M-${String(1000 + (++circleCodeSequence)).padStart(4, '0')}`,
     teacher: teacherId,
     gender: 'men',
     students: rosterIncludesStudent ? [studentId] : [oid()],

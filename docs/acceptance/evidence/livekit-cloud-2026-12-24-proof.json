@@ -1,0 +1,897 @@
+{
+  "schema": "livekit-production-cloud-proof/v1",
+  "runId": "cloud-20261224-turn2",
+  "status": "passed",
+  "startedAt": "2026-12-24T09:32:48.664Z",
+  "finishedAt": "2026-12-24T09:33:25.112Z",
+  "durationMs": 36448,
+  "scope": {
+    "environment": "production",
+    "frontend": "https://wahywanamaa.com",
+    "backend": "https://api.wahywanamaa.com",
+    "productionUrls": true,
+    "productionLiveKitCloud": true,
+    "media": "Chromium fake camera/microphone devices (synthetic media, not physical devices)",
+    "physicalDeviceTested": false,
+    "note": "Real production accounts, production UI and production LiveKit Cloud WebRTC path; synthetic camera/microphone media and no physical Android device."
+  },
+  "room": {
+    "roomId": "session_9b92c2598553de5269f97c3b8de64677"
+  },
+  "checks": {
+    "twoSeparateChromiumContexts": true,
+    "teacherLoggedInViaUi": true,
+    "studentLoggedInViaUi": true,
+    "teacherProductionRoomToken200": true,
+    "studentProductionRoomToken200": true,
+    "teacherLiveKitCloudWebSocketConnected": true,
+    "studentLiveKitCloudWebSocketConnected": true,
+    "bothUseSameLiveKitCloudOrigin": true,
+    "teacherRoomUiMounted": true,
+    "studentRoomUiMounted": true,
+    "teacherSeesRemoteStudentTile": true,
+    "studentSeesRemoteTeacherTile": true,
+    "teacherRemoteVideoAdvancing": true,
+    "studentRemoteVideoAdvancing": true,
+    "teacherRemoteVideoFrameNonBlank": true,
+    "studentRemoteVideoFrameNonBlank": true,
+    "teacherReceivesRemoteVideoRtp": true,
+    "studentReceivesRemoteVideoRtp": true,
+    "teacherPublishesCameraRtp": true,
+    "studentPublishesCameraRtp": true,
+    "audioRtpObservedBothWays": true,
+    "noRoomErrors": true
+  },
+  "summary": {
+    "passed": 22,
+    "total": 22,
+    "failed": []
+  },
+  "evidence": {
+    "screenshots": {
+      "teacher": "teacher.png",
+      "student": "student.png"
+    },
+    "browser": {
+      "executable": "C:/Program Files/Google/Chrome/Application/chrome.exe",
+      "separateContexts": 2,
+      "fakeMediaFlags": true
+    },
+    "login": {
+      "teacher": {
+        "loggedInPath": "/ar/teacher/dashboard",
+        "cameraTogglePresent": true,
+        "cameraPressed": "true"
+      },
+      "student": {
+        "loggedInPath": "/ar/student/dashboard",
+        "cameraTogglePresent": false,
+        "cameraPressed": null
+      }
+    },
+    "turnFlow": {
+      "studentSeatsBefore": [
+        {
+          "text": "الشيخ 🎙️ححسام امين",
+          "title": "حسام امين عبدالحميد",
+          "disabled": false
+        },
+        {
+          "text": "✋ التالي #1حأنت",
+          "title": "حسام امين",
+          "disabled": true
+        },
+        {
+          "text": "#1إلغاء اليد",
+          "title": "",
+          "disabled": false
+        },
+        {
+          "text": "المستمع اليقظ",
+          "title": "تنبيه المعلم بصمت أنك متابع يقظ",
+          "disabled": false
+        },
+        {
+          "text": "همس الحلقة",
+          "title": "",
+          "disabled": false
+        }
+      ],
+      "studentRequestButtonVisible": false,
+      "studentAlreadyQueued": false,
+      "teacherSeatsBefore": [
+        {
+          "text": "الشيخ 🎙️ححسام امينالصلاحيات",
+          "title": "إدارة صلاحيات الحلقة والمايك",
+          "disabled": false
+        },
+        {
+          "text": "بدء الدورتسميع حسام",
+          "title": "",
+          "disabled": false
+        },
+        {
+          "text": "✋ التالي #1ححساماضغط لبدء دوره",
+          "title": "تسليم المايك والدور إلى حسام امين",
+          "disabled": false
+        },
+        {
+          "text": "همس الحلقة",
+          "title": "",
+          "disabled": false
+        }
+      ],
+      "teacherGrantCandidateCount": 1,
+      "teacherGrantTarget": {
+        "text": "✋ التالي #1ححساماضغط لبدء دوره",
+        "title": "تسليم المايك والدور إلى حسام امين"
+      },
+      "teacherGranted": true,
+      "teacherSeatsAfter": [
+        {
+          "text": "الشيخ 🎙️ححسام امينالصلاحيات",
+          "title": "إدارة صلاحيات الحلقة والمايك",
+          "disabled": false
+        },
+        {
+          "text": "يتلو الآن • 03:59ححسام اميناضغط لإتمام دوره ✓",
+          "title": "اضغط لاعتماد وإتمام تسميع القارئ الحالي",
+          "disabled": false
+        },
+        {
+          "text": "همس الحلقة",
+          "title": "",
+          "disabled": false
+        }
+      ],
+      "studentMediaAfterGrant": {
+        "microphone": {
+          "present": true,
+          "before": "false",
+          "after": "true"
+        },
+        "camera": {
+          "present": true,
+          "before": "false",
+          "after": "true"
+        }
+      },
+      "teacherMediaAfterGrant": {
+        "microphone": {
+          "present": true,
+          "before": "true",
+          "after": "true"
+        },
+        "camera": {
+          "present": true,
+          "before": "true",
+          "after": "true"
+        }
+      }
+    },
+    "room": {
+      "roomId": "session_9b92c2598553de5269f97c3b8de64677",
+      "frontend": "https://wahywanamaa.com",
+      "backend": "https://api.wahywanamaa.com",
+      "sfuOrigin": "wss://wahy-wa-namaa-academy-kw2tijek.livekit.cloud",
+      "sfuOriginIsCloud": true
+    },
+    "readyForBothPopulatedVideos": true,
+    "webrtc": {
+      "a": {
+        "teacher": {
+          "inboundVideoStreams": 1,
+          "inboundVideoBytes": 2345,
+          "inboundVideoPackets": 6,
+          "inboundVideoFrames": 4,
+          "outboundVideoStreams": 3,
+          "outboundVideoBytes": 794528,
+          "outboundVideoPackets": 1503,
+          "outboundVideoFrames": 552,
+          "inboundAudioStreams": 1,
+          "outboundAudioStreams": 1,
+          "peerConnections": [
+            {
+              "connectionState": "connected",
+              "iceConnectionState": "connected"
+            }
+          ]
+        },
+        "student": {
+          "inboundVideoStreams": 1,
+          "inboundVideoBytes": 158956,
+          "inboundVideoPackets": 167,
+          "inboundVideoFrames": 70,
+          "outboundVideoStreams": 3,
+          "outboundVideoBytes": 9777,
+          "outboundVideoPackets": 84,
+          "outboundVideoFrames": 16,
+          "inboundAudioStreams": 1,
+          "outboundAudioStreams": 1,
+          "peerConnections": [
+            {
+              "connectionState": "connected",
+              "iceConnectionState": "connected"
+            }
+          ]
+        }
+      },
+      "b": {
+        "teacher": {
+          "inboundVideoStreams": 1,
+          "inboundVideoBytes": 22066,
+          "inboundVideoPackets": 43,
+          "inboundVideoFrames": 39,
+          "outboundVideoStreams": 3,
+          "outboundVideoBytes": 1005854,
+          "outboundVideoPackets": 1728,
+          "outboundVideoFrames": 626,
+          "inboundAudioStreams": 1,
+          "outboundAudioStreams": 1,
+          "peerConnections": [
+            {
+              "connectionState": "connected",
+              "iceConnectionState": "connected"
+            }
+          ]
+        },
+        "student": {
+          "inboundVideoStreams": 1,
+          "inboundVideoBytes": 237148,
+          "inboundVideoPackets": 253,
+          "inboundVideoFrames": 108,
+          "outboundVideoStreams": 3,
+          "outboundVideoBytes": 34269,
+          "outboundVideoPackets": 270,
+          "outboundVideoFrames": 53,
+          "inboundAudioStreams": 1,
+          "outboundAudioStreams": 1,
+          "peerConnections": [
+            {
+              "connectionState": "connected",
+              "iceConnectionState": "connected"
+            }
+          ]
+        }
+      },
+      "inboundFramesDelta": {
+        "teacher": 35,
+        "student": 38
+      },
+      "outboundFramesDelta": {
+        "teacher": 74,
+        "student": 37
+      }
+    },
+    "remote": {
+      "teacher": {
+        "candidateTileNames": [
+          "حسام امين"
+        ],
+        "remoteVideo": {
+          "tileName": "حسام امين",
+          "inTile": true,
+          "videoWidth": 320,
+          "videoHeight": 180,
+          "readyState": 4,
+          "paused": false,
+          "muted": true,
+          "currentTime": 2.037,
+          "hasSrcObject": true,
+          "srcTrackCount": 1,
+          "frameSample": {
+            "meanLuma": 101.9,
+            "stdDevLuma": 20.58,
+            "nonBlackRatio": 1
+          }
+        },
+        "remoteVideoAttachedAndPopulated": true,
+        "remoteVideoFrameNonBlank": true,
+        "remoteVideoAdvancing": true,
+        "remoteVideoCurrentTimeDelta": 1.85
+      },
+      "student": {
+        "candidateTileNames": [
+          "حسام امين عبدالحميد"
+        ],
+        "remoteVideo": {
+          "tileName": "حسام امين عبدالحميد",
+          "inTile": true,
+          "videoWidth": 640,
+          "videoHeight": 360,
+          "readyState": 4,
+          "paused": false,
+          "muted": true,
+          "currentTime": 5.366,
+          "hasSrcObject": true,
+          "srcTrackCount": 1,
+          "frameSample": {
+            "meanLuma": 100.77,
+            "stdDevLuma": 18.01,
+            "nonBlackRatio": 1
+          }
+        },
+        "remoteVideoAttachedAndPopulated": true,
+        "remoteVideoFrameNonBlank": true,
+        "remoteVideoAdvancing": true,
+        "remoteVideoCurrentTimeDelta": 1.84
+      }
+    },
+    "snapshots": {
+      "a": {
+        "teacher": {
+          "collectedAt": "2026-12-24T09:33:22.234Z",
+          "urlPath": "/ar/live/session_9b92c2598553de5269f97c3b8de64677",
+          "dom": {
+            "liveRoomRootPresent": true,
+            "liveRoomErrorVisible": false,
+            "liveRoomErrorText": "",
+            "cameraTogglePresent": true,
+            "cameraTogglePressed": "true"
+          },
+          "tiles": [
+            {
+              "name": "حسام امين عبدالحميد",
+              "text": "المعلمحسام امين عبدالحميد",
+              "hasVideo": true,
+              "hasPlaceholder": false
+            },
+            {
+              "name": "حسام امين",
+              "text": "القارئ الآنحسام امين",
+              "hasVideo": true,
+              "hasPlaceholder": false
+            }
+          ],
+          "videos": [
+            {
+              "tileName": "حسام امين عبدالحميد",
+              "inTile": true,
+              "videoWidth": 1280,
+              "videoHeight": 720,
+              "readyState": 4,
+              "paused": false,
+              "muted": true,
+              "currentTime": 15.697,
+              "hasSrcObject": true,
+              "srcTrackCount": 1,
+              "frameSample": {
+                "meanLuma": 102.31,
+                "stdDevLuma": 22.17,
+                "nonBlackRatio": 1
+              }
+            },
+            {
+              "tileName": "حسام امين",
+              "inTile": true,
+              "videoWidth": 320,
+              "videoHeight": 180,
+              "readyState": 4,
+              "paused": false,
+              "muted": true,
+              "currentTime": 0.189,
+              "hasSrcObject": true,
+              "srcTrackCount": 1,
+              "frameSample": {
+                "meanLuma": 98.71,
+                "stdDevLuma": 11.33,
+                "nonBlackRatio": 1
+              }
+            }
+          ],
+          "webrtc": {
+            "inboundVideo": [
+              {
+                "bytesReceived": 2345,
+                "packetsReceived": 6,
+                "framesDecoded": 4,
+                "framesPerSecond": 21
+              }
+            ],
+            "outboundVideo": [
+              {
+                "bytesSent": 250880,
+                "packetsSent": 680,
+                "framesEncoded": 313,
+                "framesPerSecond": 21
+              },
+              {
+                "bytesSent": 0,
+                "packetsSent": 0,
+                "framesEncoded": 0,
+                "framesPerSecond": 0
+              },
+              {
+                "bytesSent": 543648,
+                "packetsSent": 823,
+                "framesEncoded": 239,
+                "framesPerSecond": 20
+              }
+            ],
+            "inboundAudio": [
+              {
+                "bytesReceived": 10914,
+                "packetsReceived": 70
+              }
+            ],
+            "outboundAudio": [
+              {
+                "bytesSent": 155373,
+                "packetsSent": 825
+              }
+            ],
+            "peerConnections": [
+              {
+                "connectionState": "connected",
+                "iceConnectionState": "connected"
+              }
+            ]
+          }
+        },
+        "student": {
+          "collectedAt": "2026-12-24T09:33:22.263Z",
+          "urlPath": "/ar/live/session_9b92c2598553de5269f97c3b8de64677",
+          "dom": {
+            "liveRoomRootPresent": true,
+            "liveRoomErrorVisible": false,
+            "liveRoomErrorText": "",
+            "cameraTogglePresent": true,
+            "cameraTogglePressed": "true"
+          },
+          "tiles": [
+            {
+              "name": "حسام امين عبدالحميد",
+              "text": "المعلمحسام امين عبدالحميد",
+              "hasVideo": true,
+              "hasPlaceholder": false
+            },
+            {
+              "name": "حسام امين",
+              "text": "القارئ الآنحسام امين",
+              "hasVideo": true,
+              "hasPlaceholder": false
+            }
+          ],
+          "videos": [
+            {
+              "tileName": "حسام امين عبدالحميد",
+              "inTile": true,
+              "videoWidth": 640,
+              "videoHeight": 360,
+              "readyState": 4,
+              "paused": false,
+              "muted": true,
+              "currentTime": 3.525,
+              "hasSrcObject": true,
+              "srcTrackCount": 1,
+              "frameSample": {
+                "meanLuma": 98.55,
+                "stdDevLuma": 11.11,
+                "nonBlackRatio": 1
+              }
+            },
+            {
+              "tileName": "حسام امين",
+              "inTile": true,
+              "videoWidth": 1280,
+              "videoHeight": 720,
+              "readyState": 4,
+              "paused": false,
+              "muted": true,
+              "currentTime": 0.733,
+              "hasSrcObject": true,
+              "srcTrackCount": 1,
+              "frameSample": {
+                "meanLuma": 103.3,
+                "stdDevLuma": 24.09,
+                "nonBlackRatio": 1
+              }
+            }
+          ],
+          "webrtc": {
+            "inboundVideo": [
+              {
+                "bytesReceived": 158956,
+                "packetsReceived": 167,
+                "framesDecoded": 70,
+                "framesPerSecond": 20
+              }
+            ],
+            "outboundVideo": [
+              {
+                "bytesSent": 9777,
+                "packetsSent": 80,
+                "framesEncoded": 16,
+                "framesPerSecond": 21
+              },
+              {
+                "bytesSent": 0,
+                "packetsSent": 4,
+                "framesEncoded": 0,
+                "framesPerSecond": 0
+              },
+              {
+                "bytesSent": 0,
+                "packetsSent": 0,
+                "framesEncoded": 0,
+                "framesPerSecond": 0
+              }
+            ],
+            "inboundAudio": [
+              {
+                "bytesReceived": 35343,
+                "packetsReceived": 181
+              }
+            ],
+            "outboundAudio": [
+              {
+                "bytesSent": 12255,
+                "packetsSent": 80
+              }
+            ],
+            "peerConnections": [
+              {
+                "connectionState": "connected",
+                "iceConnectionState": "connected"
+              }
+            ]
+          }
+        }
+      },
+      "b": {
+        "teacher": {
+          "collectedAt": "2026-12-24T09:33:24.080Z",
+          "urlPath": "/ar/live/session_9b92c2598553de5269f97c3b8de64677",
+          "dom": {
+            "liveRoomRootPresent": true,
+            "liveRoomErrorVisible": false,
+            "liveRoomErrorText": "",
+            "cameraTogglePresent": true,
+            "cameraTogglePressed": "true"
+          },
+          "tiles": [
+            {
+              "name": "حسام امين عبدالحميد",
+              "text": "المعلمحسام امين عبدالحميد",
+              "hasVideo": true,
+              "hasPlaceholder": false
+            },
+            {
+              "name": "حسام امين",
+              "text": "القارئ الآنحسام امين",
+              "hasVideo": true,
+              "hasPlaceholder": false
+            }
+          ],
+          "videos": [
+            {
+              "tileName": "حسام امين عبدالحميد",
+              "inTile": true,
+              "videoWidth": 1280,
+              "videoHeight": 720,
+              "readyState": 4,
+              "paused": false,
+              "muted": true,
+              "currentTime": 17.545,
+              "hasSrcObject": true,
+              "srcTrackCount": 1,
+              "frameSample": {
+                "meanLuma": 103.58,
+                "stdDevLuma": 24.79,
+                "nonBlackRatio": 1
+              }
+            },
+            {
+              "tileName": "حسام امين",
+              "inTile": true,
+              "videoWidth": 320,
+              "videoHeight": 180,
+              "readyState": 4,
+              "paused": false,
+              "muted": true,
+              "currentTime": 2.037,
+              "hasSrcObject": true,
+              "srcTrackCount": 1,
+              "frameSample": {
+                "meanLuma": 101.9,
+                "stdDevLuma": 20.58,
+                "nonBlackRatio": 1
+              }
+            }
+          ],
+          "webrtc": {
+            "inboundVideo": [
+              {
+                "bytesReceived": 22066,
+                "packetsReceived": 43,
+                "framesDecoded": 39,
+                "framesPerSecond": 21
+              }
+            ],
+            "outboundVideo": [
+              {
+                "bytesSent": 282839,
+                "packetsSent": 723,
+                "framesEncoded": 350,
+                "framesPerSecond": 21
+              },
+              {
+                "bytesSent": 0,
+                "packetsSent": 0,
+                "framesEncoded": 0,
+                "framesPerSecond": 0
+              },
+              {
+                "bytesSent": 723015,
+                "packetsSent": 1005,
+                "framesEncoded": 276,
+                "framesPerSecond": 20
+              }
+            ],
+            "inboundAudio": [
+              {
+                "bytesReceived": 27491,
+                "packetsReceived": 163
+              }
+            ],
+            "outboundAudio": [
+              {
+                "bytesSent": 172644,
+                "packetsSent": 917
+              }
+            ],
+            "peerConnections": [
+              {
+                "connectionState": "connected",
+                "iceConnectionState": "connected"
+              }
+            ]
+          }
+        },
+        "student": {
+          "collectedAt": "2026-12-24T09:33:24.100Z",
+          "urlPath": "/ar/live/session_9b92c2598553de5269f97c3b8de64677",
+          "dom": {
+            "liveRoomRootPresent": true,
+            "liveRoomErrorVisible": false,
+            "liveRoomErrorText": "",
+            "cameraTogglePresent": true,
+            "cameraTogglePressed": "true"
+          },
+          "tiles": [
+            {
+              "name": "حسام امين عبدالحميد",
+              "text": "المعلمحسام امين عبدالحميد",
+              "hasVideo": true,
+              "hasPlaceholder": false
+            },
+            {
+              "name": "حسام امين",
+              "text": "القارئ الآنحسام امين",
+              "hasVideo": true,
+              "hasPlaceholder": false
+            }
+          ],
+          "videos": [
+            {
+              "tileName": "حسام امين عبدالحميد",
+              "inTile": true,
+              "videoWidth": 640,
+              "videoHeight": 360,
+              "readyState": 4,
+              "paused": false,
+              "muted": true,
+              "currentTime": 5.366,
+              "hasSrcObject": true,
+              "srcTrackCount": 1,
+              "frameSample": {
+                "meanLuma": 100.77,
+                "stdDevLuma": 18.01,
+                "nonBlackRatio": 1
+              }
+            },
+            {
+              "tileName": "حسام امين",
+              "inTile": true,
+              "videoWidth": 1280,
+              "videoHeight": 720,
+              "readyState": 4,
+              "paused": false,
+              "muted": true,
+              "currentTime": 2.57,
+              "hasSrcObject": true,
+              "srcTrackCount": 1,
+              "frameSample": {
+                "meanLuma": 104.76,
+                "stdDevLuma": 26.75,
+                "nonBlackRatio": 1
+              }
+            }
+          ],
+          "webrtc": {
+            "inboundVideo": [
+              {
+                "bytesReceived": 237148,
+                "packetsReceived": 253,
+                "framesDecoded": 108,
+                "framesPerSecond": 21
+              }
+            ],
+            "outboundVideo": [
+              {
+                "bytesSent": 34269,
+                "packetsSent": 266,
+                "framesEncoded": 53,
+                "framesPerSecond": 20
+              },
+              {
+                "bytesSent": 0,
+                "packetsSent": 4,
+                "framesEncoded": 0,
+                "framesPerSecond": 0
+              },
+              {
+                "bytesSent": 0,
+                "packetsSent": 0,
+                "framesEncoded": 0,
+                "framesPerSecond": 0
+              }
+            ],
+            "inboundAudio": [
+              {
+                "bytesReceived": 52702,
+                "packetsReceived": 274
+              }
+            ],
+            "outboundAudio": [
+              {
+                "bytesSent": 29337,
+                "packetsSent": 172
+              }
+            ],
+            "peerConnections": [
+              {
+                "connectionState": "connected",
+                "iceConnectionState": "connected"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "websockets": {
+      "teacher": {
+        "cloudSockets": [
+          {
+            "origin": "wss://wahy-wa-namaa-academy-kw2tijek.livekit.cloud",
+            "pathname": "/rtc/v1",
+            "isNonLocalWss": true,
+            "framesSent": 23,
+            "framesReceived": 47,
+            "closed": false,
+            "error": false
+          }
+        ],
+        "allNonLocalSockets": []
+      },
+      "student": {
+        "cloudSockets": [
+          {
+            "origin": "wss://wahy-wa-namaa-academy-kw2tijek.livekit.cloud",
+            "pathname": "/rtc/v1",
+            "isNonLocalWss": true,
+            "framesSent": 18,
+            "framesReceived": 34,
+            "closed": false,
+            "error": false
+          }
+        ],
+        "allNonLocalSockets": []
+      }
+    },
+    "api": {
+      "teacher": {
+        "responses": [
+          {
+            "method": "POST",
+            "path": "/api/live/token",
+            "status": 200
+          },
+          {
+            "method": "GET",
+            "path": "/api/live/sessions/session_9b92c2598553de5269f97c3b8de64677/state",
+            "status": 200
+          },
+          {
+            "method": "GET",
+            "path": "/api/live/sessions/session_9b92c2598553de5269f97c3b8de64677/stream",
+            "status": 200
+          },
+          {
+            "method": "GET",
+            "path": "/api/live/sessions/session_9b92c2598553de5269f97c3b8de64677/state",
+            "status": 200
+          },
+          {
+            "method": "PATCH",
+            "path": "/api/live/sessions/session_9b92c2598553de5269f97c3b8de64677/live",
+            "status": 200
+          },
+          {
+            "method": "PATCH",
+            "path": "/api/live/sessions/session_9b92c2598553de5269f97c3b8de64677/state",
+            "status": 200
+          },
+          {
+            "method": "GET",
+            "path": "/api/live/sessions/session_9b92c2598553de5269f97c3b8de64677/state",
+            "status": 200
+          }
+        ]
+      },
+      "student": {
+        "responses": [
+          {
+            "method": "POST",
+            "path": "/api/live/token",
+            "status": 200
+          },
+          {
+            "method": "GET",
+            "path": "/api/live/sessions/session_9b92c2598553de5269f97c3b8de64677/stream",
+            "status": 200
+          },
+          {
+            "method": "GET",
+            "path": "/api/live/sessions/session_9b92c2598553de5269f97c3b8de64677/state",
+            "status": 200
+          },
+          {
+            "method": "GET",
+            "path": "/api/live/sessions/session_9b92c2598553de5269f97c3b8de64677/state",
+            "status": 200
+          },
+          {
+            "method": "GET",
+            "path": "/api/live/sessions/session_9b92c2598553de5269f97c3b8de64677/state",
+            "status": 200
+          }
+        ]
+      }
+    },
+    "errors": {
+      "teacher": {
+        "tokenFailures": [],
+        "liveApiErrors": [],
+        "socketErrorsOrUnexpectedClosures": [],
+        "consoleRoomErrors": [],
+        "pageErrors": [],
+        "liveRoomErrorVisible": false,
+        "liveRoomErrorText": null
+      },
+      "student": {
+        "tokenFailures": [],
+        "liveApiErrors": [],
+        "socketErrorsOrUnexpectedClosures": [],
+        "consoleRoomErrors": [],
+        "pageErrors": [],
+        "liveRoomErrorVisible": false,
+        "liveRoomErrorText": null
+      }
+    },
+    "consoleErrors": {
+      "teacher": [
+        "Failed to load resource: the server responded with a status of 401 ()"
+      ],
+      "student": [
+        "Failed to load resource: the server responded with a status of 401 ()"
+      ]
+    },
+    "pageErrors": {
+      "teacher": [],
+      "student": []
+    }
+  },
+  "errors": [],
+  "failureClass": null
+}

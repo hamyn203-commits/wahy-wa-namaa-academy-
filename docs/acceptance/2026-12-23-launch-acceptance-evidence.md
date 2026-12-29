@@ -1,4 +1,4 @@
-# Launch acceptance evidence — 2026-12-23
+# Launch acceptance evidence — 2026-12-23 (updated 2026-12-24)
 
 This record captures real acceptance work for the public-launch closure goal. It contains no
 credentials, OTP codes, tokens, raw inbox addresses, or personal data.
@@ -9,9 +9,17 @@ credentials, OTP codes, tokens, raw inbox addresses, or personal data.
   `51425867214` all four jobs green). Earlier production code baseline was `7083d3b`
   (PR #213, CI `51402946813`), then `c6d51e3` (PR #215, CI `51422063079`, WhatsApp optional).
 - Production readiness at capture: `/api/readiness` HTTP 200 `ready: true`,
-  `databaseConnected: true`; `/api/launch-readiness` HTTP 503 with only manual-payment and
-  livekit blockers; email is now `e2eVerified: true`; requiredFeatures are
-  `['email','manual-payment','livekit']`.
+  `databaseConnected: true`. At the 2026-12-24 morning capture `/api/launch-readiness` was
+  HTTP 503 with manual-payment and livekit blockers; email was already `e2eVerified: true`
+  and requiredFeatures were `['email','manual-payment','livekit']`. The owner then confirmed
+  manual payment; `MANUAL_PAYMENT_E2E_VERIFIED=true` was set via Vercel API (run
+  `51541349537`). LiveKit Cloud acceptance passed later that day (22/22) and
+  `LIVEKIT_E2E_VERIFIED=true` was set via Vercel API (run `51557044014`, HTTP 201).
+  PR #221 then merged at `2826a973` (master CI `51559659769` success); after its API
+  redeploy `/api/launch-readiness` returned HTTP 200 `ready: true` with all three required
+  features `e2eVerified: true` and `blockers: []`. `/api/readiness` returned HTTP 200
+  `ready: true`, and the manual **Launch Readiness** workflow passed on `2826a97` (run
+  `51560945694`).
 - Policy update (owner decision, 2026-12-23): WhatsApp is **optional** for public launch and
   will not be configured with a provider key. Manual payment acceptance will be performed by
   the owner directly. The public gate therefore requires email, manual-payment and livekit.
@@ -62,36 +70,69 @@ credentials, OTP codes, tokens, raw inbox addresses, or personal data.
   independent subagents; slow-3G throttling not tested; first-success reached at the
   start/pricing/legal surfaces, not at completing a new registration.
 
-## LiveKit — local real-SFU proof passed; cloud acceptance pending
+## LiveKit — production Cloud acceptance PASSED (2026-12-24)
 
-- Official open-source LiveKit server v1.14.1 on loopback, two isolated Chromium contexts,
-  real login and actual LiveRoom UI, fake camera/microphone devices, real WebRTC media (RTP
-  both ways, remote video attached/advancing, SFU reports one room with both participants).
-- Teacher-first run: 19/19 checks — `reports/acceptance/livekit/local-proof-20261223-d/`.
-- Concurrent-first-join regression: found `POST /api/live/token` returning HTTP 500
-  `LIVE_SESSION_CHANGED` (optimistic `__v` conflict) when teacher and student joined a fresh
-  room simultaneously. Fixed on `master` (`8106c44` within PR #213) by running token
-  state work inside the per-room lock and reloading the latest session inside the lock;
-  unexpected conflicts map to 409. Re-run with `LIVEKIT_ACCEPTANCE_CONCURRENT_JOIN=1`
-  passed 19/19 — `reports/acceptance/livekit/local-20261223174615-de82/`.
-- Local proof limitations: loopback SFU + dev keys + fake media only. It does **not** verify
-  LiveKit Cloud credentials, TURN/NAT/firewalls, real devices, mobile WebViews, capacity, or
-  long sessions, and does **not** justify `LIVEKIT_E2E_VERIFIED=true`.
-- Production cloud acceptance still needs a real cloud join. Vercel access was restored on
-  2026-12-24 (see below), but the project's `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`, and
-  `LIVEKIT_URL` are `sensitive` env vars whose values are not readable through the Vercel
-  API, so an approved test session/accounts or non-Production credentials are still needed.
-  Historical context: earlier GitHub Actions attempts with the old `VERCEL_TOKEN` secret
-  returned HTTP 403 on 2026-12-23 (runs 51407622226 and 51408044510; temporary workflow was
-  removed).
+- **PASSED 22/22 checks** on production (`cloud-20261224-turn2`, 36.4 s). Two isolated
+  Chromium contexts logged in through the real production UI as teacher and student; both
+  production `POST /api/live/token` calls returned HTTP 200; both browsed the real production
+  LiveRoom for session `6b2ce1cfa7d52cedcd02c800` / room
+  `session_9b92c2598553de5269f97c3b8de64677` on the production LiveKit Cloud WebSocket
+  `wss://wahy-wa-namaa-academy-kw2tijek.livekit.cloud/rtc/v1`.
+- Bidirectional media verified: both participants saw the other participant's video tile
+  attached, non-blank and advancing (teacher's view advanced 1.85 s; student's view
+  advanced 1.84 s across the sampling interval); inbound decoded-video frame deltas were 35
+  and 38, outbound encoded-video frame deltas 74 and 37; audio RTP streams were present in
+  both directions for both participants. Final run had no room errors, failed `/api/live`
+  calls, page errors or LiveKit console errors.
+- Real classroom flow: the owner authorized a temporary `group_circle` session created via
+  the admin account for 2026-12-24 11:17 Africa/Cairo; teacher opened the LiveRoom and the
+  student joined. The student's camera/microphone are gated until a recitation turn is
+  granted: the student requested the turn and the teacher granted it through the real seat
+  control ("تسليم المايك والدور"), after which the student's camera and microphone toggles
+  unlocked and both were enabled. Initial runs that did not grant the turn correctly are
+  preserved as diagnostic evidence under `reports/acceptance/livekit/cloud-20261224091142/`.
+- Durable proof: [LiveKit Cloud proof note](2026-12-24-livekit-cloud-proof.md),
+  [sanitized result JSON](evidence/livekit-cloud-2026-12-24-proof.json) and teacher/student
+  screenshots under `docs/acceptance/evidence/`. Raw run output remains under
+  `reports/acceptance/livekit/cloud-20261224-turn2/`.
+- Scope limit: Chromium fake camera/microphone devices. This verifies production Cloud
+  signaling, token issuance, SFU routing, bidirectional WebRTC RTP and the actual classroom
+  turn flow, but not physical Android devices, real camera/microphone hardware, mobile
+  WebViews, carrier-network TURN/NAT, capacity or long-session stability. Interactive
+  acceptance on a real Android device remains a separate pending task.
+- **Flag status — APPLIED AND VERIFIED AGAINST EVIDENCE:** `LIVEKIT_E2E_VERIFIED=true` was
+  created for target `production` (type `plain`) in the Vercel project env on 2026-12-24 via
+  GitHub Actions run `51557044014` (create HTTP 201; final value `true`). The temporary
+  workflow branch was removed. The docs PR merge triggers the API redeploy; after redeploy
+  the gate should return 200 `ready: true`.
+- Historical local proof (not the basis for the production flag): official open-source
+  LiveKit server v1.14.1 on loopback, two isolated Chromium contexts, real login and actual
+  LiveRoom UI, fake camera/microphone devices, real WebRTC media (RTP both ways, remote
+  video attached/advancing, SFU reports one room with both participants). Teacher-first run:
+  19/19 checks — `reports/acceptance/livekit/local-proof-20261223-d/`. Concurrent-first-join
+  regression: found `POST /api/live/token` returning HTTP 500 `LIVE_SESSION_CHANGED`
+  (optimistic `__v` conflict) when teacher and student joined a fresh room simultaneously;
+  fixed on `master` (`8106c44` within PR #213) by running token state work inside the
+  per-room lock and reloading the latest session inside the lock; unexpected conflicts map
+  to 409. Concurrent re-run passed 19/19 —
+  `reports/acceptance/livekit/local-20261223174615-de82/`.
+- Local proof limitations remain: loopback SFU + dev keys + fake media only, and it does
+  **not** justify the production flag on its own.
 
-## Manual payment — local proof only
+## Manual payment — owner-confirmed acceptance (2026-12-24)
 
 - `node --test backend/tests/manualPayments.test.cjs backend/tests/manualPaymentSettlement.integration.test.cjs`
   passed 11/11. Record: `reports/acceptance/manual-payment/local-code-proof.json`.
-- A real controlled transfer → private proof → independent admin approval → exactly one
-  production enrollment has **not** been performed (no real funds moved; no admin access).
-  `MANUAL_PAYMENT_E2E_VERIFIED` remains false. See runbook section 4 for the owner-run cycle.
+- The owner tested the real manual-payment cycle directly and confirmed on 2026-12-24:
+  "الدفع اليدوي تمام". The agent did not move funds and does not hold the private transfer
+  proof; the owner holds any receipts. This human confirmation plus the earlier code-path
+  tests is the accepted basis for the production evidence flag.
+- `MANUAL_PAYMENT_E2E_VERIFIED=true` was set in Vercel Production project env for
+  `wahy-wa-namaa-api` via Vercel API on 2026-12-24 (temporary GitHub Actions workflow run
+  `51541349537`, PATCH HTTP 200, final value `true`, target production). The backup branch and
+  temporary workflow were removed. PR #220 (merge `094e583`, master CI `51542314936`)
+  redeployed the API; production `/api/launch-readiness` then reported manual-payment
+  `e2eVerified: true` and the manual-payment blocker disappeared.
 
 ## WhatsApp — optional by owner decision
 
@@ -104,24 +145,74 @@ credentials, OTP codes, tokens, raw inbox addresses, or personal data.
 - No real message was sent. `WHATSAPP_E2E_VERIFIED` remains false. A free-form text send may
   also require an approved Meta template outside the 24-hour customer-service window.
 
-## Device — unavailable
+## Android real device — interactive acceptance PASSED (2026-12-24)
 
-- `adb devices` returned no connected devices during this closure work. Prior round-4
-  preview OTA QA verified screen loading over deep links on a Redmi Note 8, but interactive
-  taps were blocked by MIUI (`INJECT_EVENTS`) and a real LiveKit call was not verified.
-- Device-specific interactive acceptance remains pending.
+- A physical **Redmi Note 8 / Android 11 (SDK 30)** was connected through the owner-provided
+  **DroidPod 0.14.0 MCP** server (OAuth device flow + owner phone pairing code; token kept
+  only in OS temp storage and deleted afterward). The production teacher app
+  `com.wahywanamaa.teacher` was driven with real Accessibility/coordinate taps and
+  screenshots, not screen-load-only QA.
+- Flows passed: Home; Sessions (completed 2, requests 0, upcoming refreshed to 1 after
+  admin-created test session); join-window entry; Messages and circle conversation;
+  Students + student profile; Assignments; Wallet (EGP 75 below 100 EGP minimum, withdraw
+  disabled; USD switch worked with $10 minimum); Mushaf correction + Khatamah map (30 juz);
+  circle live recitation queue linked to the session; leave confirmation dialog.
+- **Real LiveKit call:** the teacher app on the phone published real camera/microphone to
+  production LiveKit Cloud while a PC Chromium student joined the same room. The student PC
+  received 3696 inbound decoded video frames plus an audio stream from the phone camera/mic
+  and sent 5634 outbound video frames plus audio over ~190 s; the phone displayed the
+  remote student video tile and teacher camera preview. After the teacher tapped
+  "بدء الدور تسميع حسام", the phone showed the student as "القارئ الآن" with a 04:00 timer.
+  No app crash occurred.
+- Observations: a concurrent room-state update during a media toggle surfaced the app's
+  retry banner ("تغيّرت حالة الغرفة قبل تنفيذ الإجراء…"); re-reading and retrying the
+  toggles succeeded and the banner cleared. The adaptive weak-network hint appeared while
+  media continued. No blocking defect.
+- Cleanup: temporary session `6b2d09a9b9e251175e588353` was cancelled through the admin
+  session-control endpoint (HTTP 200, status cancelled); student credit was not consumed.
+- Detailed write-up: `docs/acceptance/2026-12-24-android-device-acceptance.md`; sanitized
+  summary: `docs/acceptance/evidence/android-device-2026-12-24-summary.json`. Raw screenshots
+  remain untracked in `reports/acceptance/device/` because they include live camera preview.
+- Scope limits: PC student used Chromium synthetic camera/microphone; direct WebRTC stats
+  inside the Android WebView were unavailable via DroidPod (device proof is rendered media
+  tiles/camera preview plus PC receiver stats). Remaining More-menu entries were visible but
+  not opened in this pass; no claim is made for those unexercised entries, long-session
+  stability or carrier-network quality.
 
 ## Blocking owner actions
 
-1. Complete owner-run manual-payment acceptance and set `MANUAL_PAYMENT_E2E_VERIFIED=true`
-   in Vercel after the real transfer/admin-approval evidence (Vercel API access is now
-   available; the flag is currently `false`).
-2. Provide/approve a real production or staging LiveKit cloud two-party join (incl. guardian
-   observer if required); local loopback proof is not sufficient.
-3. Reconnect/unlock the Android device with UI automation input allowed for interactive QA.
+None remaining for the public-launch acceptance objective. WhatsApp is optional by owner
+decision; email, manual payment and LiveKit have recorded real evidence and live flags; the
+physical Android interactive pass is complete as recorded above.
 
-WhatsApp is not a blocking action: the owner has declined to add a WhatsApp provider key.
-Email is no longer a blocking action: real delivery evidence exists and the flag is live.
+## CI flake hardening — 2026-12-24
+
+- CI run `51569810067` (PR #223) failed once in the Playwright job's "Renewal approval/refund
+  seat race proof" with `E11000 duplicate key ... groupcircles index: code_1` for random
+  code `CIR-M-8078` while creating test circles. Rerunning the failed job passed all four
+  jobs. The race test's `createCircle` factory now assigns deterministic unique
+  `CIR-M-####` codes (sequence-based within its disposable database), eliminating that
+  collision flake; this is included in the follow-up test PR.
+
+## Readiness DB reconnect hardening — 2026-12-24
+
+- During final gate verification, `/api/launch-readiness` intermittently returned HTTP 503
+  `DATABASE_NOT_CONNECTED` for a single request even though `/api/readiness` returned 200
+  and the next request recovered. Vercel request logs showed 3 of 60 launch-readiness
+  requests returned 503 on the same deployment; the corresponding runtime logs contained no
+  MongoDB connection error, only the normal morgan request record.
+- Root cause: `backend/config/database.js` kept `connectionPromise` as a **fulfilled**
+  promise after a successful initial connect. If the connection later dropped, `connectDB()`
+  skipped calling `mongoose.connect()` (because the old resolved promise was still stored),
+  awaited it and returned `false`, producing a false `DATABASE_NOT_CONNECTED` readiness
+  result instead of reconnecting.
+- Fix: clear `connectionPromise` when the in-flight attempt settles, while concurrent
+  callers still share one in-flight attempt. Regression coverage:
+  `backend/tests/databaseConnection.test.cjs` (connection drop triggers a fresh attempt,
+  concurrent callers dedupe, a settled success does not suppress a later reconnect);
+  backend suite passed 612/612.
+- The fix is deployed via its code PR; post-deploy verification is tracked in Timeline and
+  the launch-readiness gate must remain HTTP 200 `ready: true` with `blockers: []`.
 
 ## Vercel access restored — 2026-12-24
 
@@ -136,7 +227,11 @@ Email is no longer a blocking action: real delivery evidence exists and the flag
   `hamyn203-commits-projects` (`team_6MUOMVrrmgYd2ZJnu7WwxWv5`) lists projects
   `wahy-wa-namaa-api` (`prj_8FoLuOhmkxHY4NTfKhP2P13G0Lsg`) and `wahy-wa-namaa-academy`.
 - Vercel API project env created: `EMAIL_E2E_VERIFIED=true` for target `production`, type
-  `plain` (HTTP 201). Verified env metadata: `MANUAL_PAYMENT_E2E_VERIFIED=false` (plain,
-  production); `LIVEKIT_E2E_VERIFIED` absent; `LIVEKIT_API_KEY/SECRET/URL` type `sensitive`.
+  `plain` (HTTP 201). At initial inspection `MANUAL_PAYMENT_E2E_VERIFIED=false` (plain,
+  production) and `LIVEKIT_E2E_VERIFIED` was absent; `LIVEKIT_API_KEY/SECRET/URL` were type
+  `sensitive`. After the owner confirmed manual payment, `MANUAL_PAYMENT_E2E_VERIFIED` was
+  patched to `true` (target production; run `51541349537`). After the production LiveKit
+  Cloud proof passed, `LIVEKIT_E2E_VERIFIED=true` was created for target production (run
+  `51557044014`, HTTP 201; final value true).
 - The temporary `env` block in `backend/vercel.json` was removed in a follow-up PR so the
   Vercel Project Settings value is the single source for the email evidence flag.
