@@ -1066,19 +1066,60 @@ export default function AdminTrials() {
                     {trial.notes ? <p className="text-xs text-[var(--wn-text-secondary)] whitespace-pre-line">{pt.card.notes}: {trial.notes}</p> : null}
                     {Array.isArray(trial.negotiationMessages) && trial.negotiationMessages.length > 0 ? (
                       <div className="mt-2 rounded-xl border border-[var(--wn-status-info-border)] bg-[var(--wn-status-info-bg)] p-2.5 space-y-2 text-xs">
-                        <strong className="text-[var(--wn-status-info-text)] inline-flex items-center gap-1.5">
-                          <MessageCircle size={13} aria-hidden="true" />
-                          <span>{isRTL ? 'محادثة اقتراح موعد بديل مع المعلّم' : 'Schedule negotiation thread'}</span>
-                        </strong>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <strong className="text-[var(--wn-status-info-text)] inline-flex items-center gap-1.5">
+                            <MessageCircle size={13} aria-hidden="true" />
+                            <span>{isRTL ? 'محادثة اقتراح موعد بديل مع المعلّم' : 'Schedule negotiation thread'}</span>
+                          </strong>
+                          {trial.negotiationSla?.overdue ? (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-[var(--wn-status-danger-bg)] border border-[var(--wn-status-danger-border)] px-2 py-0.5 text-[11px] font-extrabold text-[var(--wn-status-danger-text)]">
+                              <Clock size={11} aria-hidden="true" />
+                              {isRTL
+                                ? `تأخر رد المعلّم (+${Math.floor((trial.negotiationSla.waitingMinutes || 120) / 60)} ساعة) — يُنصح بتعيين بديل`
+                                : 'Tutor reply overdue (2h+) — consider alternate tutor'}
+                            </span>
+                          ) : null}
+                        </div>
                         <div className="space-y-1">
                           {trial.negotiationMessages.map((msg, mIdx) => (
                             <div key={msg._id || mIdx} className="rounded-lg bg-[var(--wn-surface)] border border-[var(--wn-border)] px-2.5 py-1.5 text-[var(--wn-text-primary)]">
                               <strong>{msg.senderName || msg.sender}: </strong>
                               <span>{msg.text}</span>
-                              {msg.proposedDay ? <span className="text-[var(--wn-text-secondary)]"> ({msg.proposedDay}{msg.proposedTime ? ` · ${msg.proposedTime}` : ''})</span> : null}
+                              {msg.proposedDay ? <span className="font-bold text-[var(--wn-emerald)]"> ({msg.proposedDay}{msg.proposedTime ? ` · ${msg.proposedTime}` : ''})</span> : null}
                             </div>
                           ))}
                         </div>
+                        {(() => {
+                          const digits = normalizeWhatsAppDigits(trial.whatsappPhone || trial.phone);
+                          if (!digits || !trial.trackingUrl) return null;
+                          const latestTutorMsg = [...trial.negotiationMessages].reverse().find((m) => m.sender === 'teacher' || m.sender === 'admin');
+                          const greetingName = trial.guardianName || trial.studentName || '';
+                          const waBody = latestTutorMsg
+                            ? (isRTL
+                                ? `السلام عليكم ${greetingName} 🌿\nبخصوص الحصة التجريبية للطالب (${trial.studentName}) في أكاديمية وَحْيٌ وَنَمَاء:\n\nردّ ${latestTutorMsg.senderName || 'المعلّم'}:\n"${latestTutorMsg.text}"${latestTutorMsg.proposedDay ? `\nالموعد المقترح: ${latestTutorMsg.proposedDay}${latestTutorMsg.proposedTime ? ` الساعة ${latestTutorMsg.proposedTime}` : ''}` : ''}\n\nاضغط على الرابط التالي لقراءة الرد وقبول الموعد بضغطة واحدة:\n${trial.trackingUrl}`
+                                : `Assalamu alaikum ${greetingName},\nRegarding ${trial.studentName}'s free trial at Wahy Wa Namaa:\n\n${latestTutorMsg.senderName || 'Tutor'} replied:\n"${latestTutorMsg.text}"\n\nOpen this link to reply or confirm your slot in one tap:\n${trial.trackingUrl}`)
+                            : (isRTL
+                                ? `السلام عليكم ${greetingName} 🌿\nيمكنك متابعة طلب الحصة التجريبية وردّ المعلّم مباشرة من هذا الرابط:\n${trial.trackingUrl}`
+                                : `Assalamu alaikum ${greetingName}, track your trial scheduling thread here:\n${trial.trackingUrl}`);
+                          const waHref = `https://wa.me/${digits}?text=${encodeURIComponent(waBody)}`;
+                          return (
+                            <div className="flex flex-wrap gap-1.5">
+                              <a
+                                href={waHref}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1.5 min-h-[34px] px-3 rounded-lg bg-[var(--wn-emerald)] text-[var(--wn-text-inverse)] font-bold no-underline hover:opacity-90"
+                              >
+                                <MessageCircle size={13} aria-hidden="true" />
+                                <span>
+                                  {latestTutorMsg
+                                    ? (isRTL ? 'إرسال رد المعلّم + رابط المتابعة لولي الأمر على واتساب' : 'Send tutor reply + tracker link on WhatsApp')
+                                    : (isRTL ? 'إرسال رابط المتابعة لولي الأمر على واتساب' : 'Send tracker link on WhatsApp')}
+                                </span>
+                              </a>
+                            </div>
+                          );
+                        })()}
                         <div className="flex gap-1.5">
                           <input
                             type="text"

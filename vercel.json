@@ -20,6 +20,18 @@
       ]
     },
     {
+      "source": "/assets/(logo|pwa-icon-512|og-brand-card)\\.png",
+      "headers": [
+        { "key": "Cache-Control", "value": "public, max-age=0, must-revalidate" }
+      ]
+    },
+    {
+      "source": "/(favicon.*|apple-touch-icon\\.png|brand-.*\\.png|manifest\\.json)",
+      "headers": [
+        { "key": "Cache-Control", "value": "public, max-age=0, must-revalidate" }
+      ]
+    },
+    {
       "source": "/images/(.*)",
       "headers": [
         { "key": "Cache-Control", "value": "public, max-age=0, must-revalidate" }

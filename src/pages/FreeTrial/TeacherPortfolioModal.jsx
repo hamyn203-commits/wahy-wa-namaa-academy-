@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeft,
+  ArrowRight,
   Award,
   Calendar,
   CheckCircle2,
@@ -11,7 +13,6 @@ import {
   ShieldCheck,
   Star,
   Users,
-  X,
 } from 'lucide-react';
 import TeacherAvatar from '../../components/shared/TeacherAvatar';
 import TeacherMediaShowcase from '../TeacherProfile/TeacherMediaShowcase';
@@ -56,7 +57,13 @@ export default function TeacherPortfolioModal({
   const { locale, isRTL, t } = useI18n();
   const intlLocale = resolveIntlLocale(locale);
   const copy = useMemo(() => getProfileCopy(locale, t), [locale, t]);
-  const dialogRef = useRef(null);
+  const BackArrow = isRTL ? ArrowRight : ArrowLeft;
+  const closedByPopstateRef = useRef(false);
+  const pushedHistoryRef = useRef(false);
+  const onCloseRef = useRef(onClose);
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
 
   const warm = teacherId ? getCachedTeacherBundle(teacherId) : null;
   const [bundle, setBundle] = useState(() => warm || {
@@ -68,14 +75,60 @@ export default function TeacherPortfolioModal({
   const [selectedDay, setSelectedDay] = useState('');
   const [pickedSlotIso, setPickedSlotIso] = useState('');
 
+  // Full-page scroll lock + real phone/browser hardware Back button support
   useEffect(() => {
-    const el = dialogRef.current;
-    if (!el) return undefined;
-    el.showModal();
-    return () => {
-      if (el.open) el.close();
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    try {
+      window.history.pushState({ wnTutorPreview: teacherId || '1' }, '');
+      pushedHistoryRef.current = true;
+    } catch {
+      pushedHistoryRef.current = false;
+    }
+
+    const handlePopState = () => {
+      closedByPopstateRef.current = true;
+      onCloseRef.current?.();
     };
-  }, []);
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        if (pushedHistoryRef.current && !closedByPopstateRef.current) {
+          closedByPopstateRef.current = true;
+          window.history.back();
+        } else {
+          onCloseRef.current?.();
+        }
+      }
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('popstate', handlePopState);
+      window.removeEventListener('keydown', handleKeyDown);
+      if (pushedHistoryRef.current && !closedByPopstateRef.current) {
+        try {
+          if (window.history.state?.wnTutorPreview) {
+            window.history.back();
+          }
+        } catch {
+          // ignore
+        }
+      }
+    };
+  }, [teacherId]);
+
+  const handleBackClose = () => {
+    if (pushedHistoryRef.current && !closedByPopstateRef.current) {
+      closedByPopstateRef.current = true;
+      window.history.back();
+      return;
+    }
+    onClose?.();
+  };
 
   useEffect(() => {
     if (!teacherId) return undefined;
@@ -156,56 +209,75 @@ export default function TeacherPortfolioModal({
   const activeDaySlots = groupedDays.find((item) => item.dayKey === activeDayKey)?.slots || [];
 
   return (
-    <dialog
-      ref={dialogRef}
-      className="wn-ft-portfolio-dialog"
+    <div
+      className="wn-ft-portfolio-page"
+      role="dialog"
+      aria-modal="true"
       aria-labelledby="wn-ft-portfolio-title"
-      onCancel={onClose}
       dir={isRTL ? 'rtl' : 'ltr'}
     >
-      <div className="wn-ft-portfolio__header">
-        <div className="wn-ft-portfolio__identity">
-          <TeacherAvatar src={profileImage} name={name} alt="" size="lg" />
-          <div className="min-w-0">
-            <span className="wn-ft-portfolio__badge">
-              <ShieldCheck size={13} aria-hidden="true" />
-              <span>{copy.verifiedTutor}</span>
-            </span>
-            <h2 id="wn-ft-portfolio-title">{name}</h2>
-            <div className="wn-ft-portfolio__meta">
-              {ratingAverage > 0 && ratingCount > 0 && (
-                <span className="inline-flex items-center gap-1 font-bold text-[var(--wn-gold)]">
-                  <Star size={14} fill="currentColor" aria-hidden="true" />
-                  {ratingAverage.toFixed(1)} ({ratingCount})
+      {/* Sticky Full-Page Top Navigation Bar with Clear "Previous / Back" Button */}
+      <nav className="wn-ft-portfolio__topbar" aria-label={isRTL ? 'العودة لقائمة المعلّمين' : 'Back to tutors list'}>
+        <div className="wn-ft-portfolio__topbar-inner">
+          <button
+            type="button"
+            className="wn-ft-portfolio__back-btn"
+            onClick={handleBackClose}
+          >
+            <BackArrow size={18} aria-hidden="true" />
+            <span>{isRTL ? 'السابق' : 'Back'}</span>
+          </button>
+          <span className="wn-ft-portfolio__topbar-title">
+            {isRTL ? 'ملف المعلّم والمواعيد المتاحة' : 'Tutor portfolio & open slots'}
+          </span>
+          <span className="wn-ft-portfolio__topbar-spacer" aria-hidden="true" />
+        </div>
+      </nav>
+
+      <div className="wn-ft-portfolio__scroll">
+        <div className="wn-ft-portfolio__header">
+          <div className="wn-ft-portfolio__container">
+            <div className="wn-ft-portfolio__identity">
+              <TeacherAvatar src={profileImage} name={name} alt="" size="lg" />
+              <div className="min-w-0">
+                <span className="wn-ft-portfolio__badge">
+                  <ShieldCheck size={13} aria-hidden="true" />
+                  <span>{copy.verifiedTutor}</span>
                 </span>
-              )}
-              {teacher.personalInfo?.country && (
-                <span className="inline-flex items-center gap-1">
-                  <MapPin size={13} aria-hidden="true" />
-                  {teacher.personalInfo.country}
-                </span>
-              )}
-              {teacher.quranInfo?.teachingExperience > 0 && (
-                <span className="inline-flex items-center gap-1">
-                  <Clock size={13} aria-hidden="true" />
-                  {teacher.quranInfo.teachingExperience} {copy.yearsExperience}
-                </span>
-              )}
-              {teacher.quranInfo?.numberOfIjazat > 0 && (
-                <span className="inline-flex items-center gap-1">
-                  <Award size={13} aria-hidden="true" />
-                  {teacher.quranInfo.numberOfIjazat} {copy.listedIjazahs}
-                </span>
-              )}
+                <h2 id="wn-ft-portfolio-title">{name}</h2>
+                <div className="wn-ft-portfolio__meta">
+                  {ratingAverage > 0 && ratingCount > 0 && (
+                    <span className="inline-flex items-center gap-1 font-bold text-[var(--wn-gold)]">
+                      <Star size={14} fill="currentColor" aria-hidden="true" />
+                      {ratingAverage.toFixed(1)} ({ratingCount})
+                    </span>
+                  )}
+                  {teacher.personalInfo?.country && (
+                    <span className="inline-flex items-center gap-1">
+                      <MapPin size={13} aria-hidden="true" />
+                      {teacher.personalInfo.country}
+                    </span>
+                  )}
+                  {teacher.quranInfo?.teachingExperience > 0 && (
+                    <span className="inline-flex items-center gap-1">
+                      <Clock size={13} aria-hidden="true" />
+                      {teacher.quranInfo.teachingExperience} {copy.yearsExperience}
+                    </span>
+                  )}
+                  {teacher.quranInfo?.numberOfIjazat > 0 && (
+                    <span className="inline-flex items-center gap-1">
+                      <Award size={13} aria-hidden="true" />
+                      {teacher.quranInfo.numberOfIjazat} {copy.listedIjazahs}
+                    </span>
+                  )}
+                </div>
+              </div>
             </div>
           </div>
         </div>
-        <button type="button" className="wn-ft-portfolio__close" onClick={onClose} aria-label={isRTL ? 'إغلاق' : 'Close'}>
-          <X size={20} aria-hidden="true" />
-        </button>
-      </div>
 
-      <div className="wn-ft-portfolio__body">
+        <div className="wn-ft-portfolio__body">
+          <div className="wn-ft-portfolio__container wn-ft-portfolio__stack">
         {loading && (
           <p className="text-xs text-[var(--wn-text-secondary)] inline-flex items-center gap-1.5 m-0">
             <Loader2 size={14} className="animate-spin" aria-hidden="true" />
@@ -352,40 +424,44 @@ export default function TeacherPortfolioModal({
             </div>
           </section>
         )}
+          </div>
+        </div>
       </div>
 
       <div className="wn-ft-portfolio__footer">
-        <button
-          type="button"
-          className="wn-btn wn-btn--primary min-h-[46px] flex-1"
-          onClick={() => {
-            if (pickedSlotIso && typeof onSelectSlot === 'function') {
-              onSelectSlot(teacherId, pickedSlotIso);
-            } else if (typeof onSelectTeacher === 'function') {
-              onSelectTeacher(teacherId);
-            }
-            onClose();
-          }}
-        >
-          <CheckCircle2 size={17} aria-hidden="true" />
-          <span>
-            {pickedSlotIso
-              ? (isRTL ? 'اختيار هذا الموعد والمعلّم' : 'Select this slot & tutor')
-              : (isRTL ? 'اختيار هذا المعلّم وعرض مواعيده' : 'Select this tutor')}
-          </span>
-        </button>
-        <button
-          type="button"
-          className="wn-btn wn-btn--secondary min-h-[46px]"
-          onClick={() => {
-            if (typeof onNegotiate === 'function') onNegotiate(teacherId);
-            onClose();
-          }}
-        >
-          <MessageSquare size={16} aria-hidden="true" />
-          <span>{isRTL ? 'مواعيده لا تناسبني — اقترح موعداً' : 'Propose alternate time'}</span>
-        </button>
+        <div className="wn-ft-portfolio__container wn-ft-portfolio__footer-inner">
+          <button
+            type="button"
+            className="wn-btn wn-btn--primary min-h-[46px] flex-1"
+            onClick={() => {
+              if (pickedSlotIso && typeof onSelectSlot === 'function') {
+                onSelectSlot(teacherId, pickedSlotIso);
+              } else if (typeof onSelectTeacher === 'function') {
+                onSelectTeacher(teacherId);
+              }
+              handleBackClose();
+            }}
+          >
+            <CheckCircle2 size={17} aria-hidden="true" />
+            <span>
+              {pickedSlotIso
+                ? (isRTL ? 'اختيار هذا الموعد والمعلّم' : 'Select this slot & tutor')
+                : (isRTL ? 'اختيار هذا المعلّم وعرض مواعيده' : 'Select this tutor')}
+            </span>
+          </button>
+          <button
+            type="button"
+            className="wn-btn wn-btn--secondary min-h-[46px]"
+            onClick={() => {
+              if (typeof onNegotiate === 'function') onNegotiate(teacherId);
+              handleBackClose();
+            }}
+          >
+            <MessageSquare size={16} aria-hidden="true" />
+            <span>{isRTL ? 'مواعيده لا تناسبني — اقترح موعداً' : 'Propose alternate time'}</span>
+          </button>
+        </div>
       </div>
-    </dialog>
+    </div>
   );
 }

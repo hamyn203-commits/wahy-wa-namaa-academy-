@@ -51,6 +51,35 @@ import { colors, fonts, radius, shadows, spacing } from '../../src/theme/tokens'
 
 type Segment = 'pending' | 'upcoming' | 'completed';
 
+interface TrialNegotiationMessage {
+  _id?: string;
+  sender: 'visitor' | 'teacher' | 'admin';
+  senderName?: string;
+  text: string;
+  proposedDay?: string;
+  proposedTime?: string;
+  proposedSlotIso?: string;
+  actionKind?: string;
+  proposalStatus?: string;
+  createdAt?: string;
+}
+
+interface TrialNegotiationItem {
+  _id: string;
+  studentName: string;
+  age?: number;
+  preferredDay?: string;
+  preferredTimeExact?: string;
+  preferredTimeSlot?: string;
+  preferredTimezone?: string;
+  scheduleMode?: string;
+  negotiationMessages?: TrialNegotiationMessage[];
+  negotiationSla?: {
+    overdue?: boolean;
+    waitingMinutes?: number;
+  };
+}
+
 const REJECT_PRESETS_AR = [
   'تعارض في الموعد، يرجى اختيار وقت آخر من جدولي المتاح',
   'أعتذر لظرف طارئ، سأقترح موعداً بديلاً قريباً',
@@ -77,9 +106,17 @@ export default function TeacherSessionsScreen() {
   const [loadError, setLoadError] = useState(false);
 
   const [pendingList, setPendingList] = useState<TeacherSession[]>([]);
+  const [trialNegList, setTrialNegList] = useState<TrialNegotiationItem[]>([]);
   const [upcomingList, setUpcomingList] = useState<TeacherSession[]>([]);
   const [completedList, setCompletedList] = useState<TeacherSession[]>([]);
   const [busyId, setBusyId] = useState('');
+
+  // Trial Negotiation Modal (Confirm visitor slot OR propose structured alternate slot)
+  const [activeNegTrial, setActiveNegTrial] = useState<TrialNegotiationItem | null>(null);
+  const [negModalMode, setNegModalMode] = useState<'confirm' | 'propose'>('propose');
+  const [negDateTime, setNegDateTime] = useState('');
+  const [negMessage, setNegMessage] = useState('');
+  const [negPickerOpen, setNegPickerOpen] = useState(false);
 
   // Reject Modal
   const [rejectSession, setRejectSession] = useState<TeacherSession | null>(null);
@@ -140,15 +177,20 @@ export default function TeacherSessionsScreen() {
     setLoadError(false);
 
     try {
-      const [trials, pendReg, accepted, completed] = await Promise.all([
+      const [trials, pendReg, accepted, completed, trialNegRes] = await Promise.all([
         api.get<{ sessions?: TeacherSession[] }>('/api/sessions/my-sessions?type=trial&status=pending&limit=50', { auth: true }),
         api.get<{ sessions?: TeacherSession[] }>('/api/sessions/my-sessions?type=regular&status=pending&limit=50', { auth: true }),
         api.get<{ sessions?: TeacherSession[] }>('/api/sessions/my-sessions?status=accepted&limit=50', { auth: true }),
         api.get<{ sessions?: TeacherSession[] }>('/api/sessions/my-sessions?status=completed&limit=50', { auth: true }),
+        api.get<{ trials?: TrialNegotiationItem[] }>('/api/trials?status=pending&limit=20', { auth: true }).catch(() => ({ trials: [] })),
       ]);
 
       const mergedPending = [...(trials.sessions || []), ...(pendReg.sessions || [])].sort(
         (a, b) => new Date(a.scheduledAt).getTime() - new Date(b.scheduledAt).getTime()
+      );
+      const activeNegotiations = (trialNegRes?.trials || []).filter(
+        (item) => item.scheduleMode === 'negotiate_with_teacher'
+          || (Array.isArray(item.negotiationMessages) && item.negotiationMessages.length > 0)
       );
       const sortedUpcoming = [...(accepted.sessions || [])].sort(
         (a, b) => new Date(a.scheduledAt).getTime() - new Date(b.scheduledAt).getTime()
@@ -158,9 +200,10 @@ export default function TeacherSessionsScreen() {
       );
 
       setPendingList(mergedPending);
+      setTrialNegList(activeNegotiations);
       setUpcomingList(sortedUpcoming);
       setCompletedList(sortedCompleted);
-      if (!initialLoadedRef.current && mergedPending.length === 0 && sortedUpcoming.length > 0) {
+      if (!initialLoadedRef.current && mergedPending.length === 0 && activeNegotiations.length === 0 && sortedUpcoming.length > 0) {
         setSegment('upcoming');
       }
       initialLoadedRef.current = true;
@@ -645,6 +688,101 @@ export default function TeacherSessionsScreen() {
     [busyId, isDark, locale, palette, rowDir, align, segment, t]
   );
 
+  const openNegotiationModal = (item: TrialNegotiationItem, mode: 'confirm' | 'propose') => {
+    setActiveNegTrial(item);
+    setNegModalMode(mode);
+    const hasDay = /^\d{4}-\d{2}-\d{2}$/.test(String(item.preferredDay || ''));
+    const hasTime = /^\d{1,2}:\d{2}$/.test(String(item.preferredTimeExact || ''));
+    if (hasDay && hasTime) {
+      const [hh, mm] = String(item.preferredTimeExact).split(':');
+      setNegDateTime(`${item.preferredDay}T${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`);
+    } else {
+      setNegDateTime(toLocalDateTimeInput());
+    }
+    setNegMessage('');
+  };
+
+  const submitNegotiationAction = async () => {
+    if (!activeNegTrial || busyId) return;
+    const trimmedDt = negDateTime.trim();
+    const dtMatch = trimmedDt.match(/^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})$/);
+    if (negModalMode === 'confirm' && !dtMatch) {
+      Alert.alert(t.common.errorTitle, t.sessions.rescheduleHint);
+      return;
+    }
+    if (negModalMode === 'propose' && !dtMatch && !negMessage.trim()) {
+      Alert.alert(
+        t.common.errorTitle,
+        locale === 'ar' ? 'اختر موعدًا بديلاً أو اكتب رسالة واضحة لولي الأمر.' : 'Pick an alternate slot or enter a message.'
+      );
+      return;
+    }
+    setBusyId(activeNegTrial._id);
+    try {
+      const tz = activeNegTrial.preferredTimezone || 'Africa/Cairo';
+      if (negModalMode === 'confirm' && dtMatch) {
+        await api.post(`/api/trials/${encodeURIComponent(activeNegTrial._id)}/negotiate/confirm-slot`, {
+          proposedDay: dtMatch[1],
+          proposedTime: dtMatch[2],
+          timezone: tz,
+        }, { auth: true });
+        Alert.alert(
+          locale === 'ar' ? 'تم تثبيت الحصة' : 'Slot confirmed',
+          locale === 'ar' ? 'تم قبول الموعد وتثبيت الحصة التجريبية في جدولك بنجاح.' : 'The trial session has been confirmed on your schedule.'
+        );
+      } else {
+        await api.post(`/api/trials/${encodeURIComponent(activeNegTrial._id)}/negotiate`, {
+          text: negMessage.trim(),
+          ...(dtMatch ? {
+            proposedDay: dtMatch[1],
+            proposedTime: dtMatch[2],
+            timezone: tz,
+            actionKind: 'slot_proposal',
+          } : {}),
+        }, { auth: true });
+        Alert.alert(
+          locale === 'ar' ? 'تم إرسال الرد' : 'Proposal sent',
+          locale === 'ar' ? 'تم إرسال الموعد المقترح لولي الأمر ليقبله بضغطة واحدة.' : 'Your proposed slot was sent to the parent.'
+        );
+      }
+      setActiveNegTrial(null);
+      await loadSessions(true);
+    } catch (err) {
+      Alert.alert(t.common.errorTitle, err instanceof Error ? err.message : t.common.errorGeneric);
+    } finally {
+      setBusyId('');
+    }
+  };
+
+  const confirmEscalateNegotiation = (item: TrialNegotiationItem) => {
+    Alert.alert(
+      locale === 'ar' ? 'تحويل لمعلم بديل' : 'Hand off to another tutor',
+      locale === 'ar'
+        ? `هل جدولك ممتلئ وتريد تحويل طلب ${item.studentName} بلطف إلى إدارة الأكاديمية لترشيح معلم متاح؟`
+        : `Schedule full? Politely hand off ${item.studentName} to the coordinator to match another tutor?`,
+      [
+        { text: t.common.cancel, style: 'cancel' },
+        {
+          text: locale === 'ar' ? 'نعم، تحويل للإدارة' : 'Yes, hand off',
+          style: 'destructive',
+          onPress: () => {
+            void (async () => {
+              setBusyId(item._id);
+              try {
+                await api.post(`/api/trials/${encodeURIComponent(item._id)}/negotiate/escalate`, {}, { auth: true });
+                await loadSessions(true);
+              } catch (err) {
+                Alert.alert(t.common.errorTitle, err instanceof Error ? err.message : t.common.errorGeneric);
+              } finally {
+                setBusyId('');
+              }
+            })();
+          },
+        },
+      ]
+    );
+  };
+
   const rejectPresets = locale === 'ar' ? REJECT_PRESETS_AR : REJECT_PRESETS_EN;
 
   return (
@@ -660,7 +798,7 @@ export default function TeacherSessionsScreen() {
       <View style={[styles.segmentBar, { flexDirection: rowDir, backgroundColor: palette.surface, borderColor: palette.border }]}>
         {(
           [
-            { key: 'pending', label: t.sessions.tabPending.replace('{count}', String(pendingList.length)) },
+            { key: 'pending', label: t.sessions.tabPending.replace('{count}', String(pendingList.length + trialNegList.length)) },
             { key: 'upcoming', label: t.sessions.tabUpcoming.replace('{count}', String(upcomingList.length)) },
             { key: 'completed', label: t.sessions.tabCompleted.replace('{count}', String(completedList.length)) },
           ] as const
@@ -709,17 +847,106 @@ export default function TeacherSessionsScreen() {
               tintColor={palette.emerald}
             />
           }
+          ListHeaderComponent={
+            segment === 'pending' && trialNegList.length > 0 ? (
+              <View style={{ gap: spacing.md, marginBottom: spacing.md }}>
+                {trialNegList.map((neg) => {
+                  const isBusy = busyId === neg._id;
+                  const msgs = Array.isArray(neg.negotiationMessages) ? neg.negotiationMessages : [];
+                  return (
+                    <View
+                      key={neg._id}
+                      style={[
+                        styles.card,
+                        { backgroundColor: palette.surface, borderColor: colors.gold },
+                      ]}
+                    >
+                      <View style={[styles.cardHead, { flexDirection: rowDir }]}>
+                        <View style={[styles.typeBadge, { backgroundColor: palette.goldSoft }]}>
+                          <Text style={[styles.typeBadgeText, { color: isDark ? palette.gold : colors.goldDark }]}>
+                            {locale === 'ar' ? 'اقتراح موعد بديل (تجريبية)' : 'Alternate trial proposal'}
+                          </Text>
+                        </View>
+                        {neg.negotiationSla?.overdue ? (
+                          <View style={[styles.typeBadge, { backgroundColor: isDark ? '#3B181B' : colors.dangerSoft }]}>
+                            <Text style={[styles.typeBadgeText, { color: colors.danger }]}>
+                              {locale === 'ar' ? 'عاجل (+2 ساعة)' : 'Urgent (2h+)'}
+                            </Text>
+                          </View>
+                        ) : null}
+                      </View>
+
+                      <Text style={[styles.studentName, { textAlign: align, color: palette.text }]}>
+                        {neg.studentName}{neg.age ? ` (${neg.age})` : ''}
+                      </Text>
+
+                      <Text style={[styles.metaLine, { textAlign: align, color: palette.textSecondary }]}>
+                        {neg.preferredDay || neg.preferredTimeSlot || ''}
+                        {neg.preferredTimeExact ? ` • ${neg.preferredTimeExact}` : ''}
+                        {neg.preferredTimezone ? ` (${neg.preferredTimezone})` : ''}
+                      </Text>
+
+                      {msgs.slice(-3).map((m, idx) => (
+                        <View
+                          key={m._id || idx}
+                          style={{
+                            borderRadius: radius.sm,
+                            borderWidth: 1,
+                            borderColor: palette.border,
+                            backgroundColor: palette.surfaceAlt,
+                            paddingHorizontal: spacing.sm,
+                            paddingVertical: 6,
+                          }}
+                        >
+                          <Text style={[styles.metaLine, { textAlign: align, color: palette.text }]}>
+                            <Text style={{ fontFamily: fonts.bold }}>
+                              {m.senderName || (m.sender === 'teacher' ? (locale === 'ar' ? 'أنت' : 'You') : (locale === 'ar' ? 'وليّ الأمر' : 'Parent'))}:{' '}
+                            </Text>
+                            {m.text}
+                          </Text>
+                        </View>
+                      ))}
+
+                      <View style={[styles.actionRow, { flexDirection: rowDir }]}>
+                        <PrimaryButton
+                          label={locale === 'ar' ? 'قبول وتثبيت' : 'Accept & Book'}
+                          loading={isBusy}
+                          onPress={() => openNegotiationModal(neg, 'confirm')}
+                          icon={<CheckCircle2 size={15} color={colors.textInverse} />}
+                          style={styles.flex}
+                        />
+                        <PrimaryButton
+                          label={locale === 'ar' ? 'اقترح بديلاً' : 'Propose slot'}
+                          variant="secondary"
+                          onPress={() => openNegotiationModal(neg, 'propose')}
+                          icon={<CalendarClock size={15} color={palette.emerald} />}
+                          style={styles.flex}
+                        />
+                      </View>
+                      <PrimaryButton
+                        label={locale === 'ar' ? 'الجدول ممتلئ — تحويل لمعلم بديل' : 'Schedule full — hand off'}
+                        variant="ghost"
+                        onPress={() => confirmEscalateNegotiation(neg)}
+                      />
+                    </View>
+                  );
+                })}
+              </View>
+            ) : null
+          }
           ListEmptyComponent={
-            <StateView
-              mode="empty"
-              title={
-                segment === 'pending'
-                  ? t.sessions.emptyPending
-                  : segment === 'upcoming'
-                    ? t.sessions.emptyUpcoming
-                    : t.sessions.emptyCompleted
-              }
-            />
+            segment === 'pending' && trialNegList.length > 0 ? null : (
+              <StateView
+                mode="empty"
+                title={
+                  segment === 'pending'
+                    ? t.sessions.emptyPending
+                    : segment === 'upcoming'
+                      ? t.sessions.emptyUpcoming
+                      : t.sessions.emptyCompleted
+                }
+              />
+            )
           }
         />
       )}
@@ -861,6 +1088,97 @@ export default function TeacherSessionsScreen() {
           </View>
         </KeyboardAvoidingView>
       </Modal>
+
+      {/* Trial Negotiation Confirm / Propose Modal */}
+      <Modal
+        visible={Boolean(activeNegTrial)}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setActiveNegTrial(null)}
+      >
+        <KeyboardAvoidingView style={styles.modalBackdrop} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+          <View style={[styles.modalCard, { backgroundColor: palette.surface }]}>
+            <View style={[styles.modalHeader, { flexDirection: rowDir }]}>
+              <Text style={[styles.modalTitle, { color: palette.text }]}>
+                {negModalMode === 'confirm'
+                  ? (locale === 'ar' ? 'تأكيد وتثبيت الحصة التجريبية' : 'Confirm & book trial lesson')
+                  : (locale === 'ar' ? 'اقتراح موعد بديل لولي الأمر' : 'Propose alternate trial slot')}
+              </Text>
+              <Pressable onPress={() => setActiveNegTrial(null)} style={styles.closeBtn} accessibilityLabel={t.common.close}>
+                <X size={20} color={palette.textSecondary} />
+              </Pressable>
+            </View>
+
+            <Text style={[styles.fieldLabel, { textAlign: align, color: palette.text }]}>
+              {locale === 'ar'
+                ? `التاريخ والوقت (${activeNegTrial?.preferredTimezone || 'Africa/Cairo'})`
+                : `Date & Time (${activeNegTrial?.preferredTimezone || 'Africa/Cairo'})`}
+            </Text>
+            <Pressable
+              onPress={() => setNegPickerOpen(true)}
+              style={[
+                styles.presetChip,
+                {
+                  backgroundColor: palette.surfaceAlt,
+                  borderColor: palette.border,
+                  flexDirection: rowDir,
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                },
+              ]}
+            >
+              <CalendarClock size={17} color={palette.emerald} />
+              <Text style={[styles.presetText, { color: palette.text, fontFamily: fonts.bold }]}>
+                {negDateTime || (locale === 'ar' ? 'اضغط لاختيار اليوم والساعة' : 'Tap to pick date & time')}
+              </Text>
+            </Pressable>
+
+            {negModalMode === 'propose' ? (
+              <>
+                <Text style={[styles.fieldLabel, { textAlign: align, color: palette.text }]}>
+                  {locale === 'ar' ? 'رسالة توضيحية لولي الأمر (بدون أرقام هواتف)' : 'Note to parent (no phone numbers)'}
+                </Text>
+                <TextInput
+                  style={[styles.textArea, { textAlign: align, backgroundColor: palette.surfaceAlt, borderColor: palette.border, color: palette.text }]}
+                  value={negMessage}
+                  onChangeText={setNegMessage}
+                  placeholder={locale === 'ar' ? 'مثال: هذا الموعد مناسب جدًا لي، يمكنك القبول بضغطة واحدة.' : 'e.g. This slot works great for me, tap to confirm.'}
+                  placeholderTextColor={palette.textTertiary}
+                  multiline
+                />
+              </>
+            ) : null}
+
+            <View style={[styles.actionRow, { flexDirection: rowDir }]}>
+              <PrimaryButton
+                label={
+                  negModalMode === 'confirm'
+                    ? (locale === 'ar' ? 'تثبيت الحصة الآن' : 'Confirm lesson now')
+                    : (locale === 'ar' ? 'إرسال الموعد المقترح' : 'Send proposal')
+                }
+                loading={Boolean(busyId)}
+                onPress={() => void submitNegotiationAction()}
+                icon={
+                  negModalMode === 'confirm'
+                    ? <CheckCircle2 size={16} color={colors.textInverse} />
+                    : <CalendarClock size={16} color={colors.textInverse} />
+                }
+                style={styles.flex}
+              />
+              <PrimaryButton label={t.common.cancel} variant="ghost" onPress={() => setActiveNegTrial(null)} />
+            </View>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
+
+      <DateTimePickerModal
+        visible={negPickerOpen}
+        initialValue={negDateTime}
+        title={locale === 'ar' ? 'اختيار موعد الحصة التجريبية' : 'Select trial slot'}
+        isRTL={isRTL}
+        onClose={() => setNegPickerOpen(false)}
+        onConfirm={(val) => setNegDateTime(val)}
+      />
 
       <DateTimePickerModal
         visible={datePickerOpen}

@@ -109,7 +109,7 @@ function buildRouteSchemas({ baseUrl, locale, pathSuffix, canonicalUrl, title, d
     description: brand.seoDescription,
     slogan: brand.slogan,
     url: baseUrl,
-    logo: `${baseUrl}/assets/logo.png`,
+    logo: `${baseUrl}/brand-logo-wn.png`,
     image: `${baseUrl}/images/hero-wahy-namaa.jpg`,
     inLanguage: SEO_LOCALES,
     address: { '@type': 'PostalAddress', addressCountry: 'EG' },

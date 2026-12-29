@@ -419,27 +419,85 @@
   color: var(--wn-heading);
 }
 
-/* ── Quick Teacher Portfolio Modal ───────────────────────────────── */
-dialog.wn-ft-portfolio-dialog {
+/* ── Full-Page Teacher Portfolio View (inside Free Trial Journey) ── */
+.wn-ft-portfolio-page {
   position: fixed;
   inset: 0;
-  margin: auto;
-  width: min(46rem, 95vw);
-  max-height: 92dvh;
-  padding: 0;
-  border: 1px solid var(--wn-border);
-  border-radius: var(--wn-radius-xl);
-  background: var(--wn-surface);
+  z-index: 95;
+  width: 100%;
+  height: 100dvh;
+  background: var(--wn-bg);
   color: var(--wn-text-primary);
-  box-shadow: var(--wn-shadow-lg);
-  overflow: hidden;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
 }
 
-dialog.wn-ft-portfolio-dialog::backdrop {
-  background: color-mix(in srgb, var(--wn-emerald-deep) 72%, transparent);
-  backdrop-filter: blur(4px);
+.wn-ft-portfolio__container {
+  width: 100%;
+  max-width: 54rem;
+  margin-inline: auto;
+}
+
+.wn-ft-portfolio__topbar {
+  flex-shrink: 0;
+  background: var(--wn-emerald-deep);
+  border-bottom: 1px solid color-mix(in srgb, var(--wn-gold) 28%, transparent);
+  padding: max(0.65rem, env(safe-area-inset-top)) 1rem 0.65rem;
+  color: var(--wn-white);
+}
+
+.wn-ft-portfolio__topbar-inner {
+  width: 100%;
+  max-width: 54rem;
+  margin-inline: auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.wn-ft-portfolio__back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-height: 44px;
+  padding: 0.45rem 0.95rem;
+  border-radius: var(--wn-radius-pill);
+  border: 1px solid color-mix(in srgb, var(--wn-gold) 45%, transparent);
+  background: color-mix(in srgb, var(--wn-white) 10%, transparent);
+  color: var(--wn-white);
+  font-size: var(--wn-text-sm);
+  font-weight: 800;
+  cursor: pointer;
+  transition: background-color 0.16s ease, border-color 0.16s ease;
+}
+
+.wn-ft-portfolio__back-btn:hover,
+.wn-ft-portfolio__back-btn:focus-visible {
+  background: color-mix(in srgb, var(--wn-gold) 22%, transparent);
+  border-color: var(--wn-gold);
+}
+
+.wn-ft-portfolio__topbar-title {
+  font-size: var(--wn-text-sm);
+  font-weight: 700;
+  color: var(--wn-mint);
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wn-ft-portfolio__topbar-spacer {
+  width: 4.5rem;
+  flex-shrink: 0;
+}
+
+.wn-ft-portfolio__scroll {
+  flex: 1;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
 }
 
 .wn-ft-portfolio__header {
@@ -447,23 +505,19 @@ dialog.wn-ft-portfolio-dialog::backdrop {
     radial-gradient(ellipse at 20% 10%, var(--wn-emerald), transparent 65%),
     var(--wn-emerald-deep);
   color: var(--wn-white);
-  padding: 1.2rem 1.35rem;
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 1rem;
+  padding: 1.35rem 1rem 1.65rem;
 }
 
 .wn-ft-portfolio__identity {
   display: flex;
   align-items: center;
-  gap: 0.9rem;
+  gap: 0.95rem;
   min-width: 0;
 }
 
 .wn-ft-portfolio__identity h2 {
-  margin: 0.2rem 0 0.25rem;
-  font-size: var(--wn-text-xl);
+  margin: 0.2rem 0 0.3rem;
+  font-size: clamp(1.2rem, 3vw, 1.55rem);
   font-weight: 800;
   color: var(--wn-white);
 }
@@ -475,7 +529,7 @@ dialog.wn-ft-portfolio-dialog::backdrop {
   border-radius: var(--wn-radius-pill);
   background: color-mix(in srgb, var(--wn-gold) 22%, transparent);
   color: var(--wn-gold-soft);
-  padding: 0.18rem 0.6rem;
+  padding: 0.2rem 0.65rem;
   font-size: var(--wn-text-xs);
   font-weight: 700;
 }
@@ -483,41 +537,29 @@ dialog.wn-ft-portfolio-dialog::backdrop {
 .wn-ft-portfolio__meta {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.4rem 0.85rem;
+  gap: 0.45rem 0.9rem;
   font-size: var(--wn-text-xs);
   color: var(--wn-mint);
 }
 
-.wn-ft-portfolio__close {
-  width: 2.5rem;
-  height: 2.5rem;
-  border-radius: var(--wn-radius-md);
-  border: 1px solid color-mix(in srgb, var(--wn-white) 25%, transparent);
-  background: color-mix(in srgb, var(--wn-white) 10%, transparent);
-  color: var(--wn-white);
-  display: grid;
-  place-items: center;
-  cursor: pointer;
-  flex-shrink: 0;
+.wn-ft-portfolio__body {
+  padding: 1.25rem 1rem 2rem;
 }
 
-.wn-ft-portfolio__body {
-  padding: 1.25rem 1.35rem;
-  overflow-y: auto;
+.wn-ft-portfolio__stack {
   display: flex;
   flex-direction: column;
-  gap: 1rem;
-  flex: 1;
+  gap: 1.05rem;
 }
 
 .wn-ft-portfolio__card {
   border: 1px solid var(--wn-border);
   border-radius: var(--wn-radius-lg);
-  background: var(--wn-surface-soft);
-  padding: 1rem;
+  background: var(--wn-surface);
+  padding: 1.1rem;
   display: flex;
   flex-direction: column;
-  gap: 0.7rem;
+  gap: 0.75rem;
 }
 
 .wn-ft-portfolio__card h3 {
@@ -547,12 +589,31 @@ dialog.wn-ft-portfolio-dialog::backdrop {
 }
 
 .wn-ft-portfolio__footer {
-  padding: 0.9rem 1.35rem;
+  flex-shrink: 0;
+  padding: 0.85rem 1rem max(0.85rem, env(safe-area-inset-bottom));
   border-top: 1px solid var(--wn-border);
   background: var(--wn-surface);
+  box-shadow: 0 -6px 24px color-mix(in srgb, var(--wn-emerald-deep) 8%, transparent);
+}
+
+.wn-ft-portfolio__footer-inner {
   display: flex;
   flex-wrap: wrap;
   gap: 0.6rem;
+}
+
+@media (max-width: 640px) {
+  .wn-ft-portfolio__topbar-spacer {
+    display: none;
+  }
+
+  .wn-ft-portfolio__footer-inner {
+    flex-direction: column;
+  }
+
+  .wn-ft-portfolio__footer-inner > button {
+    width: 100%;
+  }
 }
 
 /* ── Schedule Negotiation Chat Panel ─────────────────────────────── */

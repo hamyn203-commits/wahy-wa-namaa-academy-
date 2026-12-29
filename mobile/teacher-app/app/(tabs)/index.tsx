@@ -192,9 +192,10 @@ export default function TeacherHomeScreen() {
           api.get<{ count?: number; unreadCount?: number }>('/api/notifications/unread-count', { auth: true }),
           api.get<RetentionRadarResponse>('/api/teachers/dashboard/retention-radar', { auth: true }),
           api.get<{ invites?: TrainingRoomInviteItem[] }>('/api/live/training/my-invites', { auth: true }),
+          api.get<{ trials?: Array<{ _id: string; scheduleMode?: string; negotiationMessages?: unknown[] }> }>('/api/trials?status=pending&limit=20', { auth: true }),
         ]);
 
-        const [statsRes, trialsRes, regRes, upRes, tasksRes, finRes, notifRes, radarRes, trainingInvRes] = results;
+        const [statsRes, trialsRes, regRes, upRes, tasksRes, finRes, notifRes, radarRes, trainingInvRes, trialNegRes] = results;
         if (radarRes.status === 'fulfilled' && radarRes.value) {
           setRadar(radarRes.value);
         }
@@ -210,10 +211,17 @@ export default function TeacherHomeScreen() {
         }
 
         const nextStats = statsRes.status === 'fulfilled' ? statsRes.value : prev.stats;
+        const negTrialsCount = trialNegRes.status === 'fulfilled' && Array.isArray(trialNegRes.value?.trials)
+          ? trialNegRes.value.trials.filter(
+              (item) => item.scheduleMode === 'negotiate_with_teacher'
+                || (Array.isArray(item.negotiationMessages) && item.negotiationMessages.length > 0)
+            ).length
+          : 0;
         const nextPending =
-          trialsRes.status === 'fulfilled' || regRes.status === 'fulfilled'
+          trialsRes.status === 'fulfilled' || regRes.status === 'fulfilled' || trialNegRes.status === 'fulfilled'
             ? (trialsRes.status === 'fulfilled' ? trialsRes.value.sessions?.length || 0 : 0) +
-              (regRes.status === 'fulfilled' ? regRes.value.sessions?.length || 0 : 0)
+              (regRes.status === 'fulfilled' ? regRes.value.sessions?.length || 0 : 0) +
+              negTrialsCount
             : prev.pendingCount;
         const nextUpcoming =
           upRes.status === 'fulfilled'

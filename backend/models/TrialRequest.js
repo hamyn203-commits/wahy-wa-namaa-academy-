@@ -121,11 +121,38 @@ const TrialRequestSchema = new mongoose.Schema({
     proposedSlotIso: {
       type: Date
     },
+    actionKind: {
+      type: String,
+      enum: ['message', 'slot_proposal', 'slot_accepted', 'escalated_alternate_teacher'],
+      default: 'message'
+    },
+    proposalStatus: {
+      type: String,
+      enum: ['', 'pending', 'accepted', 'declined', 'superseded'],
+      default: ''
+    },
     createdAt: {
       type: Date,
       default: Date.now
     }
   }],
+  lastNegotiationAt: {
+    type: Date
+  },
+  lastNegotiationSender: {
+    type: String,
+    enum: ['', 'visitor', 'teacher', 'admin'],
+    default: ''
+  },
+  negotiationEscalatedAt: {
+    type: Date
+  },
+  negotiationEscalationReason: {
+    type: String,
+    trim: true,
+    maxlength: 300,
+    default: ''
+  },
   additionalLearners: [{
     name: { type: String, trim: true, maxlength: 120, default: '' },
     relation: {
