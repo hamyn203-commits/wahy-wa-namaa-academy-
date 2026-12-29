@@ -24,6 +24,7 @@ const HEADER_COPY = {
     programs: 'البرامج',
     teachers: 'معلمونا',
     plans: 'الباقات',
+    apps: 'التطبيقات',
     parentsGift: 'برّ الوالدين',
     about: 'عن الأكاديمية',
     contact: 'تواصل معنا',
@@ -49,6 +50,7 @@ const HEADER_COPY = {
     programs: 'Programs',
     teachers: 'Teachers',
     plans: 'Plans',
+    apps: 'Apps',
     parentsGift: 'Gift a Parent',
     about: 'About',
     contact: 'Contact',
@@ -285,6 +287,7 @@ function PublicGlobalHeader({ trialPath, seamlessHero }) {
     { path: lp('/teachers'), label: copy.teachers },
     { path: lp('/plans'), label: copy.plans || t.common?.plans },
     { path: lp('/offers/parents-gift'), label: copy.parentsGift || (isRTL ? 'برّ الوالدين' : 'Gift a Parent') },
+    { path: lp('/apps'), label: copy.apps || (isRTL ? 'التطبيقات' : 'Apps') },
   ];
 
   const mobileNavLinks = [

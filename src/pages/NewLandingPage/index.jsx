@@ -24,6 +24,7 @@ import TeachersSection from './sections/TeachersSection';
 import SanctuaryHighlightsSection from './sections/SanctuaryHighlightsSection';
 import ParentsGiftSpotlight from './sections/ParentsGiftSpotlight';
 import PricingCalculatorSection from './sections/PricingCalculatorSection';
+import MobileAppsSection from './sections/MobileAppsSection';
 import FAQHomeSection from './sections/FAQHomeSection';
 import CTASection from './sections/CTASection';
 import QuietWhatsAppFloat from './sections/QuietWhatsAppFloat';
@@ -101,6 +102,7 @@ export default function NewLandingPage() {
         <SanctuaryHighlightsSection trialPath={trialPath} />
         <ParentsGiftSpotlight />
         <PricingCalculatorSection lesson={lesson} choose={choose} />
+        <MobileAppsSection />
         <FAQHomeSection />
         <CTASection trialPath={trialPath} />
       </main>

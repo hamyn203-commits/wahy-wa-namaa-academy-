@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect } from 'react';
 import { Link } from 'react-router-dom';
-import { User, LogOut, LayoutDashboard, ChevronDown } from 'lucide-react';
+import { User, LogOut, LayoutDashboard, ChevronDown, Smartphone } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
 import { useI18n } from '../i18n';
 import { localizedPath, DEFAULT_LOCALE } from '../lib/locale';
@@ -95,6 +95,15 @@ export default function UserMenu({ locale = DEFAULT_LOCALE }) {
             >
               <LayoutDashboard size={16} aria-hidden="true" />
               <span>{um.dashboard || 'Dashboard'}</span>
+            </Link>
+            <Link
+              role="menuitem"
+              to={lp('/apps')}
+              onClick={() => setOpen(false)}
+              className="flex min-h-[44px] items-center gap-2 px-4 py-2 text-sm text-[var(--wn-text-primary)] hover:bg-[var(--wn-surface-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--wn-focus)]"
+            >
+              <Smartphone size={16} aria-hidden="true" />
+              <span>{activeLocale === 'ar' ? 'التطبيقات' : 'Apps'}</span>
             </Link>
             <Link
               role="menuitem"
