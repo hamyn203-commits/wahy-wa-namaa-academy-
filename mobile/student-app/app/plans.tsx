@@ -298,6 +298,26 @@ export default function PlansScreen() {
   );
 
   const openPlanCheckout = (plan: PlanCatalogItem) => {
+    if (!user) {
+      Alert.alert(
+        locale === 'ar' ? 'ابدأ بتجربة مجانية أو سجّل دخولك' : 'Start with a Free Trial or Sign In',
+        locale === 'ar'
+          ? 'يمكنك حجز حصة تقييم مجانية أولاً بدون حساب، أو إنشاء حساب الآن لتفعيل هذه الباقة.'
+          : 'Book a free assessment lesson first with no account, or create an account now to activate this package.',
+        [
+          {
+            text: locale === 'ar' ? 'احجز حصة مجانية أولاً' : 'Book Free Trial First',
+            onPress: () => router.push({ pathname: '/teachers', params: { tab: 'trial' } }),
+          },
+          {
+            text: locale === 'ar' ? 'إنشاء حساب / دخول' : 'Create Account / Sign In',
+            onPress: () => router.push('/(auth)/register'),
+          },
+          { text: t.common.cancel, style: 'cancel' },
+        ]
+      );
+      return;
+    }
     if (isGuardian && !selectedChild) {
       router.push('/guardian-child');
       return;

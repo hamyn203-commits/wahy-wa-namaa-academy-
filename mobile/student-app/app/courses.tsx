@@ -12,6 +12,7 @@ import {
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { BookOpen, CheckCircle2, Clock, GraduationCap, PlayCircle } from 'lucide-react-native';
+import { useAuth } from '../src/context/AuthContext';
 import { useI18n } from '../src/i18n/I18nProvider';
 import { api } from '../src/lib/api';
 import { IslamicHero } from '../src/components/IslamicHero';
@@ -60,9 +61,10 @@ function resolveMobileCoursePrice(course: CourseItem, locale: 'ar' | 'en') {
 
 export default function CoursesScreen() {
   const router = useRouter();
+  const { user } = useAuth();
   const { locale, isRTL, t } = useI18n();
 
-  const [tab, setTab] = useState<TabMode>('mine');
+  const [tab, setTab] = useState<TabMode>(user ? 'mine' : 'explore');
   const [myCourses, setMyCourses] = useState<CourseEnrollment[]>([]);
   const [catalog, setCatalog] = useState<CourseItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -80,7 +82,9 @@ export default function CoursesScreen() {
     else setLoading(true);
     try {
       const [mineRes, allRes] = await Promise.allSettled([
-        api.get<CourseEnrollment[]>('/api/courses/my-courses', { auth: true }),
+        user
+          ? api.get<CourseEnrollment[]>('/api/courses/my-courses', { auth: true })
+          : Promise.resolve([] as CourseEnrollment[]),
         api.get<{ courses?: CourseItem[] }>('/api/courses?limit=24'),
       ]);
       if (mineRes.status === 'fulfilled') {
@@ -93,13 +97,37 @@ export default function CoursesScreen() {
       setLoading(false);
       setRefreshing(false);
     }
-  }, []);
+  }, [user]);
 
   useEffect(() => {
     void loadCourses(false);
   }, [loadCourses]);
 
+  const promptGuestCourseAuth = () => {
+    Alert.alert(
+      locale === 'ar' ? 'تسجيل الحساب مطلوب للدورة' : 'Account Needed for Enrollment',
+      locale === 'ar'
+        ? 'أنشئ حسابًا مجانيًا أو سجّل دخولك للتسجيل في الدورات وحفظ تقدمك.'
+        : 'Create a free account or sign in to enroll in courses and track your lessons.',
+      [
+        {
+          text: locale === 'ar' ? 'إنشاء حساب جديد' : 'Create Account',
+          onPress: () => router.push('/(auth)/register'),
+        },
+        {
+          text: locale === 'ar' ? 'تسجيل الدخول' : 'Sign In',
+          onPress: () => router.push('/(auth)/login'),
+        },
+        { text: t.common.cancel, style: 'cancel' },
+      ]
+    );
+  };
+
   const openCourseLessons = async (course: CourseItem) => {
+    if (!user) {
+      promptGuestCourseAuth();
+      return;
+    }
     setActiveCourse(course);
     setLessons([]);
     setLoadingLessons(true);
@@ -117,6 +145,10 @@ export default function CoursesScreen() {
   };
 
   const handleCourseAction = async (course: CourseItem) => {
+    if (!user) {
+      promptGuestCourseAuth();
+      return;
+    }
     const pricing = resolveMobileCoursePrice(course, locale);
     if (!pricing.isFree) {
       if (!course.slug) {
