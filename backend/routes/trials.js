@@ -102,6 +102,7 @@ function canPersistDraft(Model, method) {
 const MOCK_TRIALS = [
   {
     _id: 'mock-trial-1',
+    referenceNumber: 'WN-MOCK-1001',
     studentName: 'عمر خالد',
     guardianName: 'خالد عبد الرحمن',
     whatsappPhone: '+201012345678',
@@ -1465,6 +1466,92 @@ router.patch('/:id/preferences', trialFollowUpLimiter, async (req, res) => {
     });
   } catch (error) {
     return res.status(400).json({ error: 'تعذّر حفظ تفضيلات الموعد الآن' });
+  }
+});
+
+function escapeRegexLiteral(value) {
+  return String(value || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function phonesMatchStrictly(storedRaw, inputRaw) {
+  const normA = normalizeStoredPhone(storedRaw);
+  const normB = normalizeStoredPhone(inputRaw);
+  if (normA && normB && normA === normB) return true;
+  const digitsA = String(storedRaw || '').replace(/\D/g, '');
+  const digitsB = String(inputRaw || '').replace(/\D/g, '');
+  return digitsA.length >= 8 && digitsA === digitsB;
+}
+
+// @route   POST /api/trials/lookup
+// @desc    Two-factor guest lookup (referenceNumber + matching whatsappPhone) returning a signed tracking session
+// @access  Public (strictly rate limited; uniform 404 prevents enumeration)
+router.post('/lookup', trialFollowUpLimiter, async (req, res) => {
+  try {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const rawRef = String(body.referenceNumber || '').trim().toUpperCase().slice(0, 40);
+    const rawPhone = String(body.whatsappPhone || body.phone || '').trim().slice(0, 32);
+    const reqLocale = ['ar', 'en', 'fr', 'de', 'tr', 'ur', 'id', 'ms', 'ku'].includes(String(body.locale || '').trim())
+      ? String(body.locale).trim()
+      : 'ar';
+
+    if (rawRef.length < 4 || !/^[A-Z0-9_-]+$/.test(rawRef)) {
+      return res.status(400).json({
+        error: 'أدخل رقم الطلب بشكل صحيح (مثال: WN-123456).',
+        code: 'TRIAL_LOOKUP_REF_INVALID',
+      });
+    }
+    const cleanPhone = normalizeStoredPhone(rawPhone);
+    if (!cleanPhone || cleanPhone.replace(/\D/g, '').length < 8) {
+      return res.status(400).json({
+        error: 'أدخل رقم الواتساب المسجّل في الحجز بشكل صحيح.',
+        code: 'TRIAL_LOOKUP_PHONE_INVALID',
+      });
+    }
+
+    let trial = null;
+    if (isMockMode && !isDBConnected()) {
+      trial = MOCK_TRIALS.find(
+        (item) => String(item.referenceNumber || '').trim().toUpperCase() === rawRef
+      ) || null;
+    } else {
+      trial = await TrialRequest.findOne({
+        referenceNumber: { $regex: `^${escapeRegexLiteral(rawRef)}$`, $options: 'i' },
+      })
+        .populate({
+          path: 'assignedTeacher',
+          select: 'slug personalInfo.fullName personalInfo.gender personalInfo.country media.profilePhoto quranInfo.ijazaType rating user',
+          populate: { path: 'user', select: 'name avatar' },
+        })
+        .populate('scheduledSession', 'scheduledAt duration status timezone')
+        .lean();
+    }
+
+    const phoneVerified = Boolean(
+      trial && (
+        phonesMatchStrictly(trial.whatsappPhone, rawPhone)
+        || phonesMatchStrictly(trial.phone, rawPhone)
+      )
+    );
+
+    if (!trial || !phoneVerified) {
+      return res.status(404).json({
+        error: 'لم نجد طلبًا مطابقًا لرقم الطلب ورقم الواتساب، تأكد من الرقمين وحاول مجددًا.',
+        code: 'TRIAL_LOOKUP_NOT_FOUND',
+      });
+    }
+
+    const completionToken = signTrialCompletionToken(trial._id);
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({
+      success: true,
+      trialId: String(trial._id),
+      referenceNumber: trial.referenceNumber || rawRef,
+      completionToken,
+      trackingUrl: buildTrialTrackingUrl(trial._id, reqLocale),
+      trial: sanitizeTrialForVisitor(trial),
+    });
+  } catch (error) {
+    return res.status(400).json({ error: 'تعذّر البحث عن طلب الحصة التجريبية الآن' });
   }
 });
 

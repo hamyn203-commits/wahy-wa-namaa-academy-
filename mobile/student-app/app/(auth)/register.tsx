@@ -9,7 +9,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { Link, useRouter } from 'expo-router';
+import { Link, useLocalSearchParams, useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { BookOpen, Eye, EyeOff, Lock, Mail, Phone, User, Users } from 'lucide-react-native';
 import { useAuth } from '../../src/context/AuthContext';
@@ -20,12 +20,16 @@ import { colors, fonts, radius, shadows, spacing, TOUCH_MIN } from '../../src/th
 
 export default function RegisterScreen() {
   const router = useRouter();
+  const params = useLocalSearchParams<{ name?: string; phone?: string }>();
   const { register } = useAuth();
   const { isRTL, t } = useI18n();
 
-  const [name, setName] = useState('');
+  const initialName = String(Array.isArray(params.name) ? params.name[0] || '' : params.name || '').trim();
+  const initialPhone = String(Array.isArray(params.phone) ? params.phone[0] || '' : params.phone || '').trim();
+
+  const [name, setName] = useState(initialName);
   const [email, setEmail] = useState('');
-  const [phone, setPhone] = useState('');
+  const [phone, setPhone] = useState(initialPhone);
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [role, setRole] = useState<'student' | 'guardian'>('student');

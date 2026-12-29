@@ -5,6 +5,7 @@ const jwt = require('jsonwebtoken');
 const mongoose = require('mongoose');
 const User = require('../models/User');
 const Guardian = require('../models/Guardian');
+const TrialRequest = require('../models/TrialRequest');
 const { 
   isNativeMobileClient,
   markAccessJtiRevokedInMemory,
@@ -43,6 +44,29 @@ const hasRealMongoDriver = () => isDBConnected() && Boolean(mongoose.connection?
 
 const MAX_PASSWORD_LENGTH = 128;
 const MAX_CHILD_PIN_ATTEMPTS = 5;
+
+function buildPhoneMatchCandidates(...rawValues) {
+  const candidates = new Set();
+  for (const raw of rawValues) {
+    const trimmed = String(raw || '').trim();
+    if (!trimmed) continue;
+    const normalized = normalizePhone(trimmed);
+    if (normalized) {
+      candidates.add(normalized);
+      const digits = normalized.replace(/\D/g, '');
+      if (digits.length >= 8) candidates.add(digits);
+      // Match Egypt local format (01XXXXXXXXX) stored by legacy/public forms
+      if (/^\+201\d{9}$/.test(normalized)) {
+        candidates.add('0' + normalized.slice(3));
+      }
+    }
+    const stripped = trimmed.replace(/[^\d+]/g, '');
+    if (stripped.replace(/\D/g, '').length >= 8) {
+      candidates.add(stripped);
+    }
+  }
+  return Array.from(candidates);
+}
 const CHILD_PIN_LOCK_MS = Number(process.env.CHILD_PIN_LOCK_MS || 15 * 60 * 1000);
 
 const childLoginLimiter = createDistributedRateLimiter({
@@ -493,6 +517,35 @@ router.post('/register', async (req, res) => {
         });
       }
 
+      // Automatically link any prior passwordless free-trial requests made with the same phone
+      let linkedTrialsCount = 0;
+      if (assignedRole === 'student' || assignedRole === 'guardian') {
+        try {
+          const phoneCandidates = buildPhoneMatchCandidates(normalizedPhone, phone, whatsappPhone);
+          if (phoneCandidates.length > 0 && hasRealMongoDriver()) {
+            const linkRes = await TrialRequest.updateMany(
+              {
+                submittedBy: null,
+                studentUser: null,
+                $or: [
+                  { whatsappPhone: { $in: phoneCandidates } },
+                  { phone: { $in: phoneCandidates } },
+                ],
+              },
+              {
+                $set: {
+                  submittedBy: user._id,
+                  ...(assignedRole === 'student' ? { studentUser: user._id } : {}),
+                },
+              }
+            );
+            linkedTrialsCount = Number(linkRes?.modifiedCount || 0);
+          }
+        } catch (trialLinkErr) {
+          console.warn('[auth] auto-link guest trials warning:', trialLinkErr?.message || trialLinkErr);
+        }
+      }
+
       const accessToken = generateAccessToken(user, { mobile: isNativeMobileClient(req) });
       const mobileRefresh = attachRefreshSession(req, res, user);
 
@@ -505,6 +558,7 @@ router.post('/register', async (req, res) => {
         message: 'Registration successful',
         user: await presentUser(user),
         accessToken,
+        linkedTrialsCount,
         ...mobileRefresh
       });
       return;

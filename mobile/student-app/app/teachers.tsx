@@ -4,7 +4,6 @@ import {
   Alert,
   FlatList,
   Image,
-  Linking,
   Modal,
   Pressable,
   RefreshControl,
@@ -302,6 +301,7 @@ export default function TeachersScreen() {
         directTeacherAssigned?: boolean;
         trialId?: string;
         referenceNumber?: string;
+        completionToken?: string;
         trackingUrl?: string;
       }>(
         '/api/trials',
@@ -333,19 +333,28 @@ export default function TeachersScreen() {
         const savedList = await saveGuestTrial({
           trialId: res.trialId || '',
           referenceNumber: res.referenceNumber || '',
+          completionToken: res.completionToken || '',
           trackingUrl: res.trackingUrl || '',
           studentName: studentName.trim(),
+          whatsappPhone: whatsappPhone.trim(),
           teacherName: chosenTeacher?.personalInfo?.fullName || chosenTeacher?.user?.name || '',
           scheduledAt: scheduledAt || '',
         });
         setGuestTrials(savedList);
 
         const guestButtons: Array<{ text: string; onPress?: () => void }> = [];
-        if (res.trackingUrl) {
+        if (res.trialId && res.completionToken) {
           guestButtons.push({
             text: locale === 'ar' ? 'تتبّع الحصة الآن' : 'Track Trial Now',
             onPress: () => {
-              void Linking.openURL(res.trackingUrl!).catch(() => {});
+              router.push({
+                pathname: '/trial-track',
+                params: {
+                  trialId: res.trialId!,
+                  t: res.completionToken!,
+                  phone: whatsappPhone.trim(),
+                },
+              });
             },
           });
         }
@@ -848,7 +857,14 @@ export default function TeachersScreen() {
                 <Pressable
                   key={tr.trialId || tr.referenceNumber}
                   onPress={() => {
-                    if (tr.trackingUrl) void Linking.openURL(tr.trackingUrl).catch(() => {});
+                    router.push({
+                      pathname: '/trial-track',
+                      params: {
+                        ...(tr.trialId ? { trialId: tr.trialId } : {}),
+                        ...(tr.completionToken ? { t: tr.completionToken } : {}),
+                        ...(tr.whatsappPhone ? { phone: tr.whatsappPhone } : {}),
+                      },
+                    });
                   }}
                   style={styles.trialRow}
                 >
@@ -858,11 +874,9 @@ export default function TeachersScreen() {
                   </Text>
                   <Text style={[styles.trialMeta, { textAlign: align }]}>
                     {tr.referenceNumber || (locale === 'ar' ? 'طلب تجريبية' : 'Trial Request')}
-                    {tr.trackingUrl
-                      ? locale === 'ar'
-                        ? ' • اضغط لفتح رابط المتابعة'
-                        : ' • Tap to open tracking link'
-                      : ''}
+                    {locale === 'ar'
+                      ? ' • اضغط للمتابعة داخل التطبيق'
+                      : ' • Tap to track in-app'}
                   </Text>
                 </Pressable>
               ))}
