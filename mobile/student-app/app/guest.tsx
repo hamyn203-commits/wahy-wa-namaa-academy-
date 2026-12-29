@@ -1,7 +1,6 @@
 import React, { useCallback, useState } from 'react';
 import {
   Image,
-  Linking,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -16,11 +15,11 @@ import {
   ChevronLeft,
   ChevronRight,
   CreditCard,
-  ExternalLink,
   Globe,
   GraduationCap,
   KeyRound,
   LogIn,
+  Search,
   ShieldCheck,
   Sparkles,
   UserPlus,
@@ -65,9 +64,15 @@ export default function GuestHomeScreen() {
   const Chevron = isRTL ? ChevronLeft : ChevronRight;
   const g = t.guest;
 
-  const handleOpenTracking = (url: string) => {
-    if (!url) return;
-    void Linking.openURL(url).catch(() => {});
+  const handleOpenTracking = (tr: SavedGuestTrial) => {
+    router.push({
+      pathname: '/trial-track',
+      params: {
+        ...(tr.trialId ? { trialId: tr.trialId } : {}),
+        ...(tr.completionToken ? { t: tr.completionToken } : {}),
+        ...(tr.whatsappPhone ? { phone: tr.whatsappPhone } : {}),
+      },
+    });
   };
 
   const handleDismissTrial = async (key: string) => {
@@ -196,6 +201,23 @@ export default function GuestHomeScreen() {
               </Text>
             </Pressable>
           </View>
+
+          <Pressable
+            onPress={() => router.push('/trial-track')}
+            style={({ pressed }) => [
+              styles.webTrialLookupBtn,
+              { flexDirection: rowDir },
+              pressed && styles.pressed,
+            ]}
+            accessibilityRole="button"
+          >
+            <Search size={15} color={colors.emeraldDark} />
+            <Text style={styles.webTrialLookupText}>
+              {locale === 'ar'
+                ? 'حجزت حصة من الموقع؟ تتبّع موعدك برقم الطلب'
+                : 'Booked on our website? Track your trial here'}
+            </Text>
+          </Pressable>
         </View>
 
         {/* Saved Guest Trial Requests (Booked without password!) */}
@@ -234,19 +256,25 @@ export default function GuestHomeScreen() {
                     ) : null}
 
                     <View style={[styles.trialActionsRow, { flexDirection: rowDir }]}>
-                      {tr.trackingUrl ? (
-                        <Pressable
-                          onPress={() => handleOpenTracking(tr.trackingUrl)}
-                          style={({ pressed }) => [styles.trackBtn, pressed && styles.pressed]}
-                          accessibilityRole="button"
-                        >
-                          <ExternalLink size={14} color={colors.textInverse} />
-                          <Text style={styles.trackBtnText}>{g.trackTrialBtn}</Text>
-                        </Pressable>
-                      ) : null}
+                      <Pressable
+                        onPress={() => handleOpenTracking(tr)}
+                        style={({ pressed }) => [styles.trackBtn, pressed && styles.pressed]}
+                        accessibilityRole="button"
+                      >
+                        <CalendarClock size={14} color={colors.textInverse} />
+                        <Text style={styles.trackBtnText}>{g.trackTrialBtn}</Text>
+                      </Pressable>
 
                       <Pressable
-                        onPress={() => router.push('/(auth)/register')}
+                        onPress={() =>
+                          router.push({
+                            pathname: '/(auth)/register',
+                            params: {
+                              ...(tr.studentName ? { name: tr.studentName } : {}),
+                              ...(tr.whatsappPhone ? { phone: tr.whatsappPhone } : {}),
+                            },
+                          })
+                        }
                         style={({ pressed }) => [styles.activateBtn, pressed && styles.pressed]}
                         accessibilityRole="button"
                       >
@@ -422,6 +450,23 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontFamily: fonts.bold,
     color: colors.goldDark,
+  },
+  webTrialLookupBtn: {
+    minHeight: TOUCH_MIN,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderStyle: 'dashed',
+    borderColor: colors.borderMint,
+    backgroundColor: colors.ivory,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingHorizontal: spacing.md,
+  },
+  webTrialLookupText: {
+    fontSize: 12,
+    fontFamily: fonts.bold,
+    color: colors.emeraldDark,
   },
   section: {
     marginTop: spacing.xl,

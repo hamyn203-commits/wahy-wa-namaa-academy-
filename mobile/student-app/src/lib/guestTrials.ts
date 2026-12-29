@@ -9,28 +9,48 @@ const memoryFallback = new Map<string, string>();
 export interface SavedGuestTrial {
   trialId: string;
   referenceNumber: string;
+  completionToken: string;
   trackingUrl: string;
   studentName: string;
+  whatsappPhone: string;
   teacherName: string;
   scheduledAt: string;
   createdAt: string;
 }
 
+export function extractTrackingParamsFromUrl(rawUrl: string): { trialId: string; token: string } {
+  const clean = String(rawUrl || '').trim();
+  if (!clean) return { trialId: '', token: '' };
+  try {
+    const match = clean.match(/\/trial-track\/([a-zA-Z0-9_-]+)/i);
+    const tokenMatch = clean.match(/[?&]t=([^&#\s]+)/i);
+    const trialId = match ? decodeURIComponent(match[1]) : '';
+    const token = tokenMatch ? decodeURIComponent(tokenMatch[1]) : '';
+    return { trialId, token };
+  } catch {
+    return { trialId: '', token: '' };
+  }
+}
+
 export function sanitizeSavedGuestTrial(entry: unknown): SavedGuestTrial | null {
   if (!entry || typeof entry !== 'object') return null;
   const raw = entry as Record<string, unknown>;
-  const trialId = String(raw.trialId || '').trim().slice(0, 80);
-  const referenceNumber = String(raw.referenceNumber || '').trim().slice(0, 48);
-  if (!trialId && !referenceNumber) return null;
-
   const rawTrackingUrl = String(raw.trackingUrl || '').trim().slice(0, 500);
   const trackingUrl = /^https:\/\/(www\.)?wahywanamaa\.com\//i.test(rawTrackingUrl) ? rawTrackingUrl : '';
+  const parsedFromUrl = extractTrackingParamsFromUrl(trackingUrl);
+
+  const trialId = String(raw.trialId || parsedFromUrl.trialId || '').trim().slice(0, 80);
+  const referenceNumber = String(raw.referenceNumber || '').trim().slice(0, 48);
+  const completionToken = String(raw.completionToken || parsedFromUrl.token || '').trim().slice(0, 260);
+  if (!trialId && !referenceNumber) return null;
 
   return {
     trialId,
     referenceNumber,
+    completionToken,
     trackingUrl,
     studentName: String(raw.studentName || '').trim().slice(0, 80),
+    whatsappPhone: String(raw.whatsappPhone || '').trim().slice(0, 32),
     teacherName: String(raw.teacherName || '').trim().slice(0, 80),
     scheduledAt: String(raw.scheduledAt || '').trim().slice(0, 64),
     createdAt: String(raw.createdAt || new Date().toISOString()).trim().slice(0, 64),
@@ -87,8 +107,18 @@ export async function saveGuestTrial(entry: unknown): Promise<SavedGuestTrial[]>
   if (!safe) return loadSavedGuestTrials();
   const current = await loadSavedGuestTrials();
   const dedupeKey = safe.trialId || safe.referenceNumber;
+  const existing = current.find((item) => (item.trialId || item.referenceNumber) === dedupeKey);
+  const merged: SavedGuestTrial = {
+    ...safe,
+    completionToken: safe.completionToken || existing?.completionToken || '',
+    trackingUrl: safe.trackingUrl || existing?.trackingUrl || '',
+    studentName: safe.studentName || existing?.studentName || '',
+    whatsappPhone: safe.whatsappPhone || existing?.whatsappPhone || '',
+    teacherName: safe.teacherName || existing?.teacherName || '',
+    scheduledAt: safe.scheduledAt || existing?.scheduledAt || '',
+  };
   const next = [
-    safe,
+    merged,
     ...current.filter((item) => (item.trialId || item.referenceNumber) !== dedupeKey),
   ].slice(0, MAX_GUEST_TRIALS);
   await writeRaw(JSON.stringify(next));
