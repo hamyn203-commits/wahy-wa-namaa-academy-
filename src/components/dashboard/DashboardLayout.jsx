@@ -1,11 +1,12 @@
 import { useRef } from 'react';
-import { Home, LogOut } from 'lucide-react';
+import { Home, LogOut, Smartphone } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import BrandLogo from '../BrandLogo';
 import NotificationBell from '../NotificationBell';
 import MessengerHeaderPill from '../messenger/MessengerHeaderPill';
 import ThemeToggle from '../shared/ThemeToggle';
 import { useI18n } from '../../i18n';
+import { localizedPath } from '../../lib/locale';
 import { dashboardPathForRole } from '../../lib/navigation';
 import '../../styles/dashboard-experience.css';
 
@@ -96,6 +97,18 @@ const DASHBOARD_ROLE_FALLBACKS = {
   },
 };
 
+const APPS_FALLBACKS = {
+  ar: 'التطبيقات',
+  en: 'Apps',
+  fr: 'Applications',
+  de: 'Apps',
+  tr: 'Uygulamalar',
+  ur: 'ایپس',
+  id: 'Aplikasi',
+  ms: 'Aplikasi',
+  ku: 'ئەپەکان',
+};
+
 const LOGOUT_FALLBACKS = {
   ar: 'تسجيل الخروج',
   en: 'Logout',
@@ -131,6 +144,8 @@ export default function DashboardLayout({
 }) {
   const { locale, dir, isRTL, t } = useI18n();
   const roleHomeHref = dashboardPathForRole(user?.role, locale);
+  const appsHref = localizedPath('/apps', locale);
+  const appsLabel = APPS_FALLBACKS[locale] || APPS_FALLBACKS.en;
   const resolvedDir = dir || (isRTL ? 'rtl' : 'ltr');
 
   const userName = user?.name || '';
@@ -186,6 +201,14 @@ export default function DashboardLayout({
             <ThemeToggle />
             {!hideMessenger && <MessengerHeaderPill user={user} />}
             <NotificationBell />
+            <Link
+              to={appsHref}
+              aria-label={appsLabel}
+              className="wn-dashboard-action min-h-[44px] min-w-[44px]"
+            >
+              <Smartphone size={15} aria-hidden="true" />
+              <span>{appsLabel}</span>
+            </Link>
             <Link
               to={roleHomeHref}
               aria-label={websiteLabel}

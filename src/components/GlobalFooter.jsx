@@ -24,6 +24,7 @@ const FOOTER_COPY = {
     tagline: 'وَحْيٌ يُتلى… وأثرٌ ينمو',
     ijazah: 'مسار الإجازة',
     parentsGift: 'هدية برّ الوالدين',
+    apps: 'التطبيقات',
   },
   en: {
     plans: 'Plans',
@@ -36,6 +37,7 @@ const FOOTER_COPY = {
     tagline: 'Rooted in Revelation. Alive in Growth.',
     ijazah: 'Ijazah Track',
     parentsGift: 'Gift a Parent',
+    apps: 'Mobile Apps',
   },
   fr: {
     plans: 'Formules',
@@ -130,6 +132,7 @@ function PublicGlobalFooter({ trialPath }) {
     { to: lp('/programs/kids'), label: copy.kids },
     { to: lp('/programs/ijazah'), label: copy.ijazah || (isRTL ? 'مسار الإجازة' : 'Ijazah Track') },
     { to: lp('/offers/parents-gift'), label: copy.parentsGift || (isRTL ? 'هدية برّ الوالدين' : 'Gift a Parent') },
+    { to: lp('/apps'), label: copy.apps || (isRTL ? 'التطبيقات' : 'Apps') },
     { to: lp('/women'), label: t.common?.women || copy.women },
     { to: lp('/blog'), label: t.footer.blog },
     { to: lp('/contact'), label: t.footer.contact },
