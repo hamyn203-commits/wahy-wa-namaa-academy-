@@ -46,7 +46,7 @@ export default function TabsLayout() {
   }, [isAuthenticated, isManagedKid, refreshUnread]);
 
   if (!loading && !isAuthenticated) {
-    return <Redirect href="/(auth)/login" />;
+    return <Redirect href="/guest" />;
   }
 
   return (

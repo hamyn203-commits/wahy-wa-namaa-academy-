@@ -4,6 +4,7 @@ import {
   Alert,
   FlatList,
   Image,
+  Linking,
   Modal,
   Pressable,
   RefreshControl,
@@ -32,6 +33,7 @@ import {
 import { useAuth } from '../src/context/AuthContext';
 import { useI18n } from '../src/i18n/I18nProvider';
 import { api } from '../src/lib/api';
+import { loadSavedGuestTrials, saveGuestTrial, SavedGuestTrial } from '../src/lib/guestTrials';
 import { resolveTeacherPhotoUrl, resolveTeacherVideos } from '../src/lib/teacherMedia';
 import { IslamicHero } from '../src/components/IslamicHero';
 import { PrimaryButton } from '../src/components/PrimaryButton';
@@ -106,6 +108,7 @@ export default function TeachersScreen() {
   const [genderFilter, setGenderFilter] = useState<'' | 'male' | 'female'>('');
   const [teachers, setTeachers] = useState<PublicTeacher[]>([]);
   const [myTrials, setMyTrials] = useState<TrialRequestItem[]>([]);
+  const [guestTrials, setGuestTrials] = useState<SavedGuestTrial[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
@@ -206,8 +209,15 @@ export default function TeachersScreen() {
 
       const [teachersRes, trialsRes] = await Promise.allSettled([
         api.get<{ teachers?: PublicTeacher[] }>(`/api/teachers?${qs.toString()}`),
-        api.get<{ trials?: TrialRequestItem[] } | TrialRequestItem[]>('/api/trials/my', { auth: true }),
+        user
+          ? api.get<{ trials?: TrialRequestItem[] } | TrialRequestItem[]>('/api/trials/my', { auth: true })
+          : Promise.resolve([] as TrialRequestItem[]),
       ]);
+
+      if (!user) {
+        const localSaved = await loadSavedGuestTrials();
+        setGuestTrials(localSaved);
+      }
 
       if (teachersRes.status === 'fulfilled') {
         const list = teachersRes.value.teachers ?? [];
@@ -241,7 +251,7 @@ export default function TeachersScreen() {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [genderFilter, openTeacherProfile, params.teacherId, search, t.home.loadError]);
+  }, [genderFilter, openTeacherProfile, params.teacherId, search, t.home.loadError, user]);
 
   useEffect(() => {
     void loadData(false);
@@ -287,7 +297,13 @@ export default function TeachersScreen() {
 
     setSubmittingTrial(true);
     try {
-      const res = await api.post<{ message?: string; directTeacherAssigned?: boolean }>(
+      const res = await api.post<{
+        message?: string;
+        directTeacherAssigned?: boolean;
+        trialId?: string;
+        referenceNumber?: string;
+        trackingUrl?: string;
+      }>(
         '/api/trials',
         {
           studentName: studentName.trim(),
@@ -301,7 +317,7 @@ export default function TeachersScreen() {
           ...(chosenTeacher ? { teacherId: chosenTeacher._id, scheduledAt, timezone: tz } : {}),
           notes: notes.trim(),
         },
-        { auth: true }
+        { auth: Boolean(user) }
       );
       const successMsg =
         res.message
@@ -313,7 +329,32 @@ export default function TeachersScreen() {
             ? 'تم تسجيل طلب الحصة التجريبية المجانية بنجاح!'
             : 'Free trial request submitted successfully!');
 
-      if (res.directTeacherAssigned) {
+      if (!user) {
+        const savedList = await saveGuestTrial({
+          trialId: res.trialId || '',
+          referenceNumber: res.referenceNumber || '',
+          trackingUrl: res.trackingUrl || '',
+          studentName: studentName.trim(),
+          teacherName: chosenTeacher?.personalInfo?.fullName || chosenTeacher?.user?.name || '',
+          scheduledAt: scheduledAt || '',
+        });
+        setGuestTrials(savedList);
+
+        const guestButtons: Array<{ text: string; onPress?: () => void }> = [];
+        if (res.trackingUrl) {
+          guestButtons.push({
+            text: locale === 'ar' ? 'تتبّع الحصة الآن' : 'Track Trial Now',
+            onPress: () => {
+              void Linking.openURL(res.trackingUrl!).catch(() => {});
+            },
+          });
+        }
+        guestButtons.push({
+          text: locale === 'ar' ? 'العودة للرئيسية' : 'Back to Home',
+          onPress: () => router.replace('/guest'),
+        });
+        Alert.alert(t.common.success, successMsg, guestButtons);
+      } else if (res.directTeacherAssigned) {
         Alert.alert(t.common.success, successMsg, [
           {
             text: locale === 'ar' ? 'الذهاب إلى حصصي' : 'View My Sessions',
@@ -797,6 +838,36 @@ export default function TeachersScreen() {
               onPress={() => void handleSubmitTrial()}
             />
           </View>
+
+          {!user && guestTrials.length > 0 ? (
+            <View style={styles.formCard}>
+              <Text style={[styles.formTitle, { textAlign: align }]}>
+                {locale === 'ar' ? 'حجوزاتك التجريبية على هذا الجهاز' : 'Your Trial Requests on This Device'}
+              </Text>
+              {guestTrials.map((tr) => (
+                <Pressable
+                  key={tr.trialId || tr.referenceNumber}
+                  onPress={() => {
+                    if (tr.trackingUrl) void Linking.openURL(tr.trackingUrl).catch(() => {});
+                  }}
+                  style={styles.trialRow}
+                >
+                  <Text style={[styles.trialTitle, { textAlign: align }]}>
+                    {tr.studentName}
+                    {tr.teacherName ? ` • ${tr.teacherName}` : ''}
+                  </Text>
+                  <Text style={[styles.trialMeta, { textAlign: align }]}>
+                    {tr.referenceNumber || (locale === 'ar' ? 'طلب تجريبية' : 'Trial Request')}
+                    {tr.trackingUrl
+                      ? locale === 'ar'
+                        ? ' • اضغط لفتح رابط المتابعة'
+                        : ' • Tap to open tracking link'
+                      : ''}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+          ) : null}
 
           {myTrials.length > 0 ? (
             <View style={styles.formCard}>

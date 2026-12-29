@@ -248,6 +248,13 @@ export default function LoginScreen() {
                       )}
                     </Pressable>
                   </View>
+                  <View style={[styles.forgotRow, { justifyContent: isRTL ? 'flex-start' : 'flex-end' }]}>
+                    <Link href="/(auth)/forgot-password" asChild>
+                      <Pressable style={styles.forgotTouch} accessibilityRole="link">
+                        <Text style={styles.forgotText}>{t.auth.forgotLink}</Text>
+                      </Pressable>
+                    </Link>
+                  </View>
                 </View>
               </>
             ) : (
@@ -365,6 +372,14 @@ export default function LoginScreen() {
                 </Pressable>
               </Link>
             </View>
+
+            <Pressable
+              onPress={() => router.replace('/guest')}
+              style={styles.guestBrowseBtn}
+              accessibilityRole="button"
+            >
+              <Text style={styles.guestBrowseText}>{t.auth.browseAsGuest}</Text>
+            </Pressable>
           </View>
         </ScrollView>
       </KeyboardAvoidingView>
@@ -526,4 +541,18 @@ const styles = StyleSheet.create({
   footerText: { fontSize: 13, fontFamily: fonts.regular, color: colors.textSecondary },
   linkTouch: { minHeight: TOUCH_MIN, justifyContent: 'center', paddingHorizontal: 4 },
   linkText: { fontSize: 14, fontFamily: fonts.extraBold, color: colors.emerald },
+  forgotRow: { flexDirection: 'row', marginTop: 2 },
+  forgotTouch: { paddingVertical: 4, paddingHorizontal: 2 },
+  forgotText: { fontSize: 12, fontFamily: fonts.bold, color: colors.emerald },
+  guestBrowseBtn: {
+    minHeight: TOUCH_MIN,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.borderMint,
+    backgroundColor: colors.emeraldSoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: spacing.md,
+  },
+  guestBrowseText: { fontSize: 13, fontFamily: fonts.bold, color: colors.emeraldDark },
 });

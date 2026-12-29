@@ -20,7 +20,7 @@ export default function EntryScreen() {
     );
   }
 
-  return <Redirect href={isAuthenticated ? '/(tabs)' : '/(auth)/login'} />;
+  return <Redirect href={isAuthenticated ? '/(tabs)' : '/guest'} />;
 }
 
 const styles = StyleSheet.create({
