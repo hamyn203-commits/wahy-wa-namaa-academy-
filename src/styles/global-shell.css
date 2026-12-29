@@ -38,8 +38,123 @@
   background:
     linear-gradient(90deg,
       color-mix(in srgb, var(--wn-surface-canvas) 97%, var(--wn-gold) 3%),
-      color-mix(in srgb, var(--wn-surface-canvas) 96%, var(--wn-teal) 4%));
-  box-shadow: 0 10px 35px -30px color-mix(in srgb, var(--wn-emerald-deep) 45%, transparent);
+      color-mix(in srgb, var(--wn-surface-canvas) 97%, var(--wn-emerald) 3%));
+  box-shadow: var(--wn-shadow-sm);
+  transition: background-color var(--wn-dur) var(--wn-ease), border-color var(--wn-dur) var(--wn-ease);
+}
+
+.wn-approved-header--hero {
+  background: color-mix(in srgb, var(--wn-mark-obsidian) 95%, transparent);
+  border-bottom-color: color-mix(in srgb, var(--wn-mark-gold) 22%, transparent);
+  box-shadow: none;
+}
+
+.wn-approved-header--hero .wn-approved-header__link {
+  color: color-mix(in srgb, var(--wn-mark-ivory) 88%, transparent);
+}
+
+.wn-approved-header--hero .wn-approved-header__link:hover,
+.wn-approved-header--hero .wn-approved-header__link.is-active {
+  color: var(--wn-mark-gold-light);
+}
+
+.wn-approved-header--hero .wn-approved-header__icon,
+.wn-approved-header--hero .wn-approved-header__menu {
+  color: var(--wn-mark-ivory);
+}
+
+.wn-approved-header--hero .wn-approved-header__icon:hover,
+.wn-approved-header--hero .wn-approved-header__menu:hover {
+  background: var(--wn-glass-dark-bg);
+}
+
+.wn-approved-header--hero .wn-approved-header__login {
+  background: var(--wn-glass-dark-bg);
+  border-color: var(--wn-glass-dark-border);
+  color: var(--wn-mark-ivory);
+}
+
+.wn-approved-header--hero .wn-approved-header__login:hover {
+  border-color: var(--wn-mark-gold-light);
+}
+
+.wn-approved-header--hero .wn-approved-header__actions > button,
+.wn-approved-header--hero .wn-approved-header__actions > div > button {
+  background: var(--wn-glass-dark-bg);
+  border: 1px solid var(--wn-glass-dark-border);
+  color: var(--wn-mark-ivory);
+}
+
+.wn-approved-header--hero .wn-approved-header__actions > button:hover,
+.wn-approved-header--hero .wn-approved-header__actions > div > button:hover {
+  border-color: var(--wn-mark-gold-light);
+  color: var(--wn-mark-gold-light);
+}
+
+.wn-approved-header--hero .wn-approved-header__actions > div > button svg {
+  color: var(--wn-mark-gold-light);
+}
+
+.wn-approved-header--hero .wn-approved-header__actions > div > button > span:first-of-type {
+  background: color-mix(in srgb, var(--wn-mark-gold) 22%, transparent);
+  color: var(--wn-mark-gold-light);
+}
+
+.wn-approved-header:not(.wn-approved-header--hero) .wn-approved-header__link {
+  color: var(--wn-text-primary);
+}
+
+.wn-approved-header:not(.wn-approved-header--hero) .wn-approved-header__link:hover,
+.wn-approved-header:not(.wn-approved-header--hero) .wn-approved-header__link.is-active {
+  color: var(--wn-emerald-dark);
+}
+
+[data-theme="dark"] .wn-approved-header:not(.wn-approved-header--hero) .wn-approved-header__link {
+  color: var(--wn-mark-ivory);
+}
+
+[data-theme="dark"] .wn-approved-header:not(.wn-approved-header--hero) .wn-approved-header__link:hover,
+[data-theme="dark"] .wn-approved-header:not(.wn-approved-header--hero) .wn-approved-header__link.is-active {
+  color: var(--wn-mark-gold-light);
+}
+
+.wn-approved-header--hero .wn-approved-header__cta {
+  background: var(--wn-gold-cta-grad);
+  color: var(--wn-mark-obsidian);
+  font-weight: 800;
+  box-shadow: var(--wn-gold-cta-shadow);
+}
+
+.wn-approved-header--hero .wn-approved-header__cta:hover {
+  background: var(--wn-gold-cta-hover);
+}
+
+.wn-brand-lockup__rule {
+  width: 1px;
+  height: 2rem;
+  background: color-mix(in srgb, var(--wn-mark-gold) 58%, transparent);
+  flex-shrink: 0;
+}
+
+.wn-brand-wordmark {
+  font-size: clamp(1.18rem, 1.45vw, 1.38rem);
+}
+
+.wn-brand-wordmark--lg {
+  font-size: clamp(1.65rem, 2.3vw, 2.15rem);
+}
+
+.wn-brand-wordmark__sub {
+  font-size: var(--wn-text-2xs);
+  letter-spacing: 0.16em;
+}
+
+.wn-emblem[data-glow="true"] {
+  filter: drop-shadow(0 8px 18px color-mix(in srgb, var(--wn-mark-obsidian) 26%, transparent));
+}
+
+[data-theme="dark"] .wn-brand-lockup[data-brand-variant="default"] .wn-emblem path:first-child {
+  fill: var(--wn-mark-ivory);
 }
 
 [data-theme="dark"] .wn-approved-header {
@@ -48,11 +163,11 @@
 }
 
 [data-theme="dark"] .wn-approved-header .wn-brand-wordmark {
-  color: var(--wn-text-inverse);
+  color: var(--wn-mark-ivory);
 }
 
 [data-theme="dark"] .wn-approved-header .wn-brand-wordmark__sub {
-  color: var(--wn-text-gold);
+  color: var(--wn-mark-gold-light);
 }
 
 .wn-approved-header__row {

@@ -1,4 +1,10 @@
-import { teacherPublicImage } from '../../lib/teacherMedia';
+import {
+  isFemaleTeacher,
+  teacherProfileRoute,
+  teacherPublicAudio,
+  teacherPublicImage,
+  teacherPublicVideo,
+} from '../../lib/teacherMedia';
 import { prefetchTeacherBundle } from '../../lib/teacherProfileCache';
 import TeacherAvatar from '../../components/shared/TeacherAvatar';
 import { useState, useEffect } from 'react';
@@ -10,7 +16,6 @@ import {
   MapPin,
   Clock,
   Award,
-  BookOpen,
   Users,
   ChevronDown,
   Sparkles,
@@ -21,6 +26,9 @@ import {
   Globe,
   X,
   RefreshCw,
+  Play,
+  Volume2,
+  Video,
 } from 'lucide-react';
 import { v4Markets, getMarketRegion } from '../../data/v4Data';
 import { useMarket } from '../../context/MarketProvider';
@@ -734,6 +742,7 @@ export default function Teachers() {
   });
   const [pagination, setPagination] = useState({ page: 1, total: 0, pages: 0 });
   const [showFilters, setShowFilters] = useState(false);
+  const [activePreviewId, setActivePreviewId] = useState('');
 
   useEffect(() => {
     let ignore = false;
@@ -878,7 +887,7 @@ export default function Teachers() {
             url: '/teachers',
             items: teachers.slice(0, 12).map((teacher) => ({
               name: teacher.user?.name || active.title,
-              url: '/teachers/' + teacher._id,
+              url: teacherProfileRoute(teacher),
             })),
           }),
           createBreadcrumbSchema([
@@ -1136,28 +1145,45 @@ export default function Teachers() {
                     const country = teacher.personalInfo?.country;
                     const experience = teacher.quranInfo?.teachingExperience;
                     const ijazat = teacher.quranInfo?.numberOfIjazat;
-                    const parts = teacher.quranInfo?.memorizedParts;
+                    const ijazaType = String(teacher.quranInfo?.ijazaType || '').trim();
+                    const portfolioCount = Number(teacher.portfolioApprovedCount || 0);
                     const totalStudents = teacher.stats?.totalStudents;
+                    const female = isFemaleTeacher(teacher);
+                    const profileUrl = lp(teacherProfileRoute(teacher));
+                    const prefetchKey = teacher.slug || teacher._id;
+                    const recitationVideo = teacherPublicVideo(teacher.media?.recitationVideo);
+                    const recitationAudio = teacherPublicAudio(
+                      teacher.media?.recitationAudio || teacher.media?.audioRecordings?.[0]
+                    );
+                    const previewKind = recitationVideo ? 'video' : recitationAudio ? 'audio' : '';
+                    const previewSrc = recitationVideo || recitationAudio || '';
+                    const isPreviewOpen = activePreviewId === String(teacher._id) && Boolean(previewSrc);
 
                     return (
-                      <Link
+                      <article
                         key={teacher._id}
-                        to={lp('/teachers/' + teacher._id)}
-                        state={{ prefetchedTeacher: teacher }}
-                        onMouseEnter={() => prefetchTeacherBundle(teacher._id)}
-                        onFocus={() => prefetchTeacherBundle(teacher._id)}
+                        onMouseEnter={() => prefetchTeacherBundle(prefetchKey)}
+                        onFocus={() => prefetchTeacherBundle(prefetchKey)}
                         className="wn-teacher-card"
                       >
-                        <div className="wn-teacher-card__media">
+                        <Link
+                          to={profileUrl}
+                          state={{ prefetchedTeacher: teacher }}
+                          className="wn-teacher-card__media block"
+                        >
                           <TeacherAvatar
-                            src={teacherPublicImage(teacher.media?.profilePhoto)}
+                            src={female ? '' : teacherPublicImage(teacher.media?.profilePhoto)}
                             name={teacher.user?.name || active.title}
                             alt={teacher.user?.name || active.title}
                             loading="lazy"
                             size="lg"
                             className="h-full w-full"
                           />
-                          {teacher.isFeatured ? (
+                          {female ? (
+                            <span className="wn-teacher-verified">
+                              <ShieldCheck size={12} aria-hidden="true" /> {locale === 'ar' ? 'خصوصية السيدات' : 'Ladies Privacy'}
+                            </span>
+                          ) : teacher.isFeatured ? (
                             <span className="wn-teacher-featured">{active.featured}</span>
                           ) : (
                             <span className="wn-teacher-verified">
@@ -1165,11 +1191,17 @@ export default function Teachers() {
                             </span>
                           )}
                           {price != null ? <span className="wn-teacher-price">{displayPrice(price, 'EGP')}/{active.hour}</span> : null}
-                        </div>
+                        </Link>
 
                         <div className="wn-teacher-card__body">
                           <div className="flex items-start justify-between gap-2">
-                            <h3>{teacher.user?.name || active.fallbackTeacherName}</h3>
+                            <Link
+                              to={profileUrl}
+                              state={{ prefetchedTeacher: teacher }}
+                              className="hover:underline"
+                            >
+                              <h3>{teacher.user?.name || active.fallbackTeacherName}</h3>
+                            </Link>
                             {ratingCount > 0 && ratingAverage > 0 ? (
                               <div className="wn-teacher-rating shrink-0">
                                 <Star size={14} fill="currentColor" aria-hidden="true" />
@@ -1179,11 +1211,19 @@ export default function Teachers() {
                             ) : null}
                           </div>
 
+                          {ijazaType ? (
+                            <p className="text-xs font-semibold text-[var(--wn-text-accent)] truncate">{ijazaType}</p>
+                          ) : null}
+
                           <div className="wn-teacher-details">
                             {country ? <span className="wn-teacher-detail"><MapPin size={14} aria-hidden="true" /> {country}</span> : null}
                             {experience ? <span className="wn-teacher-detail"><Clock size={14} aria-hidden="true" /> {experience} {active.yearsExp}</span> : null}
                             {ijazat ? <span className="wn-teacher-detail"><Award size={14} aria-hidden="true" /> {ijazat} {active.ijazat}</span> : null}
-                            {parts ? <span className="wn-teacher-detail"><BookOpen size={14} aria-hidden="true" /> {active.memorized} {parts} {active.parts}</span> : null}
+                            {portfolioCount > 0 ? (
+                              <span className="wn-teacher-detail font-semibold text-[var(--wn-badge-emerald-text)]">
+                                <Video size={14} aria-hidden="true" /> {portfolioCount} {locale === 'ar' ? 'أعمال منشورة' : 'works'}
+                              </span>
+                            ) : null}
                             {totalStudents ? <span className="wn-teacher-detail"><Users size={14} aria-hidden="true" /> {totalStudents} {active.students}</span> : null}
                             {languages.length > 0 ? (
                               <span className="wn-teacher-detail">
@@ -1198,12 +1238,52 @@ export default function Teachers() {
                             </div>
                           ) : null}
 
-                          <span className="wn-teacher-card__cta gap-1.5 min-h-[44px]">
-                            {active.viewProfile}
-                            <ArrowIcon size={14} aria-hidden="true" />
-                          </span>
+                          {isPreviewOpen ? (
+                            <div className="mt-2 overflow-hidden rounded-xl bg-[var(--wn-emerald-deep)]">
+                              {previewKind === 'audio' ? (
+                                <div className="p-2.5">
+                                  <audio src={previewSrc} controls autoPlay preload="metadata" className="w-full" />
+                                </div>
+                              ) : (
+                                <video
+                                  src={previewSrc}
+                                  controls
+                                  autoPlay
+                                  playsInline
+                                  preload="metadata"
+                                  className="w-full max-h-56 object-contain"
+                                />
+                              )}
+                            </div>
+                          ) : null}
+
+                          <div className="mt-auto flex flex-wrap items-center gap-2 pt-2">
+                            {previewSrc ? (
+                              <button
+                                type="button"
+                                onClick={() => setActivePreviewId((cur) => (cur === String(teacher._id) ? '' : String(teacher._id)))}
+                                className={`min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl border px-3 text-xs font-bold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wn-focus)] ${
+                                  isPreviewOpen
+                                    ? 'border-[var(--wn-emerald-deep)] bg-[var(--wn-emerald-deep)] text-[var(--wn-text-inverse)]'
+                                    : 'border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)] text-[var(--wn-badge-emerald-text)] hover:border-[var(--wn-emerald)]'
+                                }`}
+                              >
+                                {previewKind === 'audio' ? <Volume2 size={14} aria-hidden="true" /> : <Play size={14} aria-hidden="true" />}
+                                <span>{isPreviewOpen ? (locale === 'ar' ? 'إغلاق التلاوة' : 'Close') : (locale === 'ar' ? 'سماع التلاوة' : 'Recitation')}</span>
+                              </button>
+                            ) : null}
+
+                            <Link
+                              to={profileUrl}
+                              state={{ prefetchedTeacher: teacher }}
+                              className="wn-teacher-card__cta flex-1 gap-1.5 min-h-[44px]"
+                            >
+                              {active.viewProfile}
+                              <ArrowIcon size={14} aria-hidden="true" />
+                            </Link>
+                          </div>
                         </div>
-                      </Link>
+                      </article>
                     );
                   })}
                 </div>

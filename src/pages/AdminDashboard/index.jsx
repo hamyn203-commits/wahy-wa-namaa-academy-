@@ -35,6 +35,7 @@ import TeacherReviewQueue from './TeacherReviewQueue';
 import TeacherInviteLinksPanel from './TeacherInviteLinksPanel';
 import InstantTrainingRoomsPanel from './InstantTrainingRoomsPanel';
 import TeacherSafeActionModal from './TeacherSafeActionModal';
+import AdminPortfolioModerationPanel from './AdminPortfolioModerationPanel';
 
 const AdminAnalyticsTab = lazy(() => import('./AdminAnalyticsTab'));
 const AdminGrowthTab = lazy(() => import('./AdminGrowthTab'));
@@ -100,6 +101,7 @@ export default function AdminDashboard() {
   const [teacherDirectoryTotal, setTeacherDirectoryTotal] = useState(0);
   const [teacherDirectoryHasMore, setTeacherDirectoryHasMore] = useState(false);
   const [teachersSubTab, setTeachersSubTab] = useState('active');
+  const [portfolioPendingCount, setPortfolioPendingCount] = useState(0);
   const [showGuardianLinks, setShowGuardianLinks] = useState(false);
   const [pendingProfileChanges, setPendingProfileChanges] = useState([]);
   const [teacherQuery, setTeacherQuery] = useState('');
@@ -483,7 +485,12 @@ export default function AdminDashboard() {
     setTabError('');
     try {
       if (tab === 'overview') await loadCore(controller.signal);
-      if (tab === 'teachers') await loadTeachersTab(controller.signal);
+      if (tab === 'teachers') {
+        api.get('/api/teacher-portfolio/admin/queue?status=pending', { auth: true })
+          .then((d) => setPortfolioPendingCount(Number(d?.counts?.pending || 0)))
+          .catch(() => {});
+        await loadTeachersTab(controller.signal);
+      }
       if (tab === 'people') loadApprovedTeachers().catch(() => {});
       if (tab === 'system') await loadHealth();
       if (tab === 'messages') await loadMessages();
@@ -1459,6 +1466,13 @@ export default function AdminDashboard() {
                         alert: (pending.length + pendingProfileChanges.length) > 0,
                       },
                       {
+                        id: 'portfolio',
+                        label: isRTL
+                          ? `مراجعة أعمال المعلمين${portfolioPendingCount > 0 ? ` (${portfolioPendingCount})` : ''}`
+                          : `Portfolio Media${portfolioPendingCount > 0 ? ` (${portfolioPendingCount})` : ''}`,
+                        alert: portfolioPendingCount > 0,
+                      },
+                      {
                         id: 'invites',
                         label: isRTL ? 'الدعوات والإضافة المباشرة' : 'Invites & Direct Add',
                       },
@@ -1586,6 +1600,10 @@ export default function AdminDashboard() {
                       onOpenDossier={openTeacherDossier}
                     />
                   </div>
+                )}
+
+                {teachersSubTab === 'portfolio' && (
+                  <AdminPortfolioModerationPanel onCountChange={setPortfolioPendingCount} />
                 )}
 
                 {teachersSubTab === 'training' && (

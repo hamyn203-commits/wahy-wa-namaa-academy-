@@ -1,4 +1,4 @@
-import { useEffect, useReducer } from 'react';
+import { useEffect, useReducer, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { useI18n } from '../../i18n';
 import './approved-homepage.css';
@@ -10,27 +10,56 @@ import SEOHead from '../../components/SEOHead';
 import { useSEO } from '../../hooks/useSEO';
 import { LOCALE_BRAND } from '../../seo/brand';
 import './welcome.css';
+import './homepage-3d.css';
 import { useMarket } from '../../context/MarketProvider';
-import { changeLesson, initialLesson, trialHref } from './homeLesson';
+import { changeLesson, lessonFromSearch, trialHref } from './homeLesson';
+import { mergeTrialJourney } from '../../lib/trialJourney';
 
+import SovereignWelcomeIntro from './sections/SovereignWelcomeIntro';
+import HomepageMotionController from './HomepageMotionController';
 import HeroSection from './sections/HeroSection';
 import StudentJourneySection from './sections/StudentJourneySection';
 import ProgramsSection from './sections/ProgramsSection';
 import TeachersSection from './sections/TeachersSection';
+import SanctuaryHighlightsSection from './sections/SanctuaryHighlightsSection';
+import ParentsGiftSpotlight from './sections/ParentsGiftSpotlight';
 import PricingCalculatorSection from './sections/PricingCalculatorSection';
 import FAQHomeSection from './sections/FAQHomeSection';
 import CTASection from './sections/CTASection';
+import QuietWhatsAppFloat from './sections/QuietWhatsAppFloat';
 
 export default function NewLandingPage() {
   const { locale, t } = useI18n();
   const { createWebPageSchema, createOrganizationSchema } = useSEO();
+  const { hash, search } = useLocation();
 
-  const [lesson, dispatch] = useReducer(changeLesson, initialLesson);
+  const [lesson, dispatch] = useReducer(changeLesson, search, lessonFromSearch);
+  const [introReplayKey, setIntroReplayKey] = useState(0);
   const { regionalPricing } = useMarket();
   const trialPath = trialHref(lesson, regionalPricing.countryCode);
   const choose = (type, value) => dispatch({ type, value });
 
-  const { hash } = useLocation();
+  const handleReplayIntro = () => {
+    try {
+      window.sessionStorage?.removeItem('wn_sovereign_welcome_v1');
+    } catch {
+      /* ignore */
+    }
+    setIntroReplayKey((k) => k + 1);
+  };
+
+  useEffect(() => {
+    const programMap = { kids: 'foundation', hifz: 'memorization', tajweed: 'tajweed', ijazah: 'ijaza' };
+    if (lesson.audience || lesson.program || lesson.learners > 1 || lesson.plan !== 'private') {
+      mergeTrialJourney({
+        ...(lesson.audience ? { audience: lesson.audience } : {}),
+        ...(lesson.program ? { program: programMap[lesson.program] || lesson.program } : {}),
+        ...(lesson.learners > 1 ? { learners: lesson.learners } : {}),
+        ...(lesson.section ? { section: lesson.section } : {}),
+      });
+    }
+  }, [lesson.audience, lesson.program, lesson.learners, lesson.plan, lesson.section]);
+
   useEffect(() => {
     if (!hash) return;
     const section = document.getElementById(hash.slice(1));
@@ -61,16 +90,21 @@ export default function NewLandingPage() {
           schema: homeSchemas,
         }}
       />
-      <GlobalHeader trialPath={trialPath} />
+      <SovereignWelcomeIntro key={introReplayKey} />
+      <HomepageMotionController />
+      <GlobalHeader trialPath={trialPath} seamlessHero />
       <main className="wn-approved-home" id="main-content" tabIndex={-1}>
-        <HeroSection audience={lesson.audience} choose={choose} trialPath={trialPath} />
+        <HeroSection audience={lesson.audience} choose={choose} trialPath={trialPath} onReplayIntro={handleReplayIntro} />
+        <StudentJourneySection trialPath={trialPath} />
         <ProgramsSection lesson={lesson} choose={choose} />
+        <TeachersSection trialPath={trialPath} audience={lesson.audience} />
+        <SanctuaryHighlightsSection trialPath={trialPath} />
+        <ParentsGiftSpotlight />
         <PricingCalculatorSection lesson={lesson} choose={choose} />
-        <TeachersSection trialPath={trialPath} />
-        <StudentJourneySection />
         <FAQHomeSection />
         <CTASection trialPath={trialPath} />
       </main>
+      <QuietWhatsAppFloat />
       <GlobalFooter trialPath={trialPath} />
     </>
   );

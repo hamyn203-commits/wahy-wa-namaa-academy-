@@ -102,12 +102,44 @@ export function teacherImageFallback(event) {
   }
 }
 
+/**
+ * Shared female-privacy & canonical teacher route helpers used consistently
+ * across Public Directory, Homepage, Student Portal, Guardian Portal, and Teacher Portal.
+ */
+export function isFemaleTeacher(teacher) {
+  if (!teacher || typeof teacher !== 'object') return false;
+  const g = String(
+    teacher.personalInfo?.gender
+    || teacher.gender
+    || teacher.user?.gender
+    || ''
+  ).trim().toLowerCase();
+  return g === 'female' || g === 'women' || g === 'ladies';
+}
+
+export function teacherProfileRoute(teacher) {
+  if (!teacher) return '/teachers';
+  const slug = String(teacher.slug || teacher.teacherSlug || '').trim();
+  if (slug) return `/t/${encodeURIComponent(slug)}`;
+  const id = String(teacher._id || teacher.id || teacher.teacherId || '').trim();
+  return id ? `/teachers/${encodeURIComponent(id)}` : '/teachers';
+}
+
+export function safeTeacherAvatarSrc(teacher) {
+  if (!teacher || isFemaleTeacher(teacher)) return '';
+  return teacherPublicImage(
+    teacher.media?.profilePhoto
+    || teacher.user?.avatar
+    || teacher.avatar
+  );
+}
+
 /** Video files must come from the teacher's uploaded media, not demo links or image fallbacks. */
 export function teacherPublicVideo(value) {
   const reference = String(value || '').trim();
   if (!reference || reference === 'not-provided' || reference.startsWith('blob:')) return '';
   if (reference === FALLBACK || reference.endsWith(FALLBACK)) return '';
-  if (/\.(?:jpe?g|png|gif|webp|svg|pdf|mp3|wav|ogg|m4a)(?:[?#]|$)/i.test(reference)) return '';
+  if (/\.(?:jpe?g|png|gif|webp|svg|pdf|mp3|wav|ogg|oga|m4a|aac)(?:[?#]|$)/i.test(reference)) return '';
 
   try {
     const url = new URL(reference, 'https://wahy.invalid');
@@ -116,6 +148,10 @@ export function teacherPublicVideo(value) {
     if (pathname === '/api/uploads/public' || pathname.endsWith('/api/uploads/public')) {
       const original = unwrapPublicRef(reference);
       return original && original !== reference ? teacherPublicVideo(original) : '';
+    }
+
+    if (pathname.startsWith('/api/teacher-portfolio/public/media/')) {
+      return pathname;
     }
 
     // Must check Vercel Blob BEFORE checking pathname prefixes, otherwise the blob hostname is stripped to a 404!
@@ -161,7 +197,7 @@ export function teacherPublicAudio(value) {
   const reference = String(value || '').trim();
   if (!reference || reference === 'not-provided' || reference.startsWith('blob:')) return '';
   if (reference === FALLBACK || reference.endsWith(FALLBACK)) return '';
-  if (/\.(?:jpe?g|png|gif|webp|svg|pdf|mp4|webm|mov|m4v|ogv)(?:[?#]|$)/i.test(reference)) return '';
+  if (/\.(?:jpe?g|png|gif|webp|svg|pdf|mp4|mov|m4v|ogv)(?:[?#]|$)/i.test(reference)) return '';
 
   try {
     const url = new URL(reference, 'https://wahy.invalid');
@@ -170,6 +206,10 @@ export function teacherPublicAudio(value) {
     if (pathname === '/api/uploads/public' || pathname.endsWith('/api/uploads/public')) {
       const original = unwrapPublicRef(reference);
       return original && original !== reference ? teacherPublicAudio(original) : '';
+    }
+
+    if (pathname.startsWith('/api/teacher-portfolio/public/media/')) {
+      return pathname;
     }
 
     if (url.protocol === 'https:' && url.hostname.endsWith('.blob.vercel-storage.com')) {
@@ -186,7 +226,7 @@ export function teacherPublicAudio(value) {
         reference.startsWith('/')
         && !reference.startsWith('//')
         && !reference.startsWith('/private/')
-        && /\.(?:mp3|wav|ogg|m4a)(?:[?#]|$)/i.test(pathname)
+        && /\.(?:mp3|wav|ogg|oga|m4a|aac|webm)(?:[?#]|$)/i.test(pathname)
       ) {
         return pathname;
       }

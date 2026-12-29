@@ -21,7 +21,7 @@
     "splash": {
       "image": "./assets/splash-icon.png",
       "resizeMode": "contain",
-      "backgroundColor": "#073528"
+      "backgroundColor": "#041E16"
     },
     "ios": {
       "supportsTablet": true,
@@ -37,7 +37,7 @@
       "versionCode": 4,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
-        "backgroundColor": "#073528"
+        "backgroundColor": "#041E16"
       },
       "permissions": [
         "android.permission.INTERNET",

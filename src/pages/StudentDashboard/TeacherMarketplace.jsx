@@ -11,15 +11,23 @@ import {
   Play,
   RefreshCw,
   Search,
+  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   Star,
+  Video,
   Volume2,
   X,
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { localizedPath } from '../../lib/locale';
-import { teacherPublicImage, teacherPublicVideo } from '../../lib/teacherMedia';
+import {
+  isFemaleTeacher,
+  safeTeacherAvatarSrc,
+  teacherProfileRoute,
+  teacherPublicAudio,
+  teacherPublicVideo,
+} from '../../lib/teacherMedia';
 import { prefetchTeacherBundle } from '../../lib/teacherProfileCache';
 import EmptyState from '../../components/shared/EmptyState';
 import TeacherAvatar from '../../components/shared/TeacherAvatar';
@@ -375,18 +383,31 @@ export default function StudentTeacherMarketplace({ teachers = [], locale: propL
         <div className="grid xl:grid-cols-2 gap-4">
           {rankedTeachers.map((teacher) => {
             const id = String(teacher._id);
+            const female = isFemaleTeacher(teacher);
+            const profilePath = lp(teacherProfileRoute(teacher));
+            const prefetchKey = teacher.slug || teacher._id;
             const name = teacher.user?.name || teacher.personalInfo?.fullName || (t?.student?.booking?.quranTeacher || 'Quran tutor');
             const rating = Number(teacher.rating?.average || 0);
             const ratingCount = Number(teacher.rating?.count || 0);
             const experience = Number(teacher.quranInfo?.teachingExperience || 0);
             const ijazat = Number(teacher.quranInfo?.numberOfIjazat || 0);
+            const portfolioCount = Number(teacher.portfolioApprovedCount || 0);
             const specializations = Array.isArray(teacher.quranInfo?.specializations)
               ? teacher.quranInfo.specializations.slice(0, 4)
               : [];
-            const intro = teacherPublicVideo(teacher.media?.introductionVideo);
+            const intro = female ? '' : teacherPublicVideo(teacher.media?.introductionVideo);
             const recitation = teacherPublicVideo(teacher.media?.recitationVideo);
+            const recitationAudio = teacherPublicAudio(
+              teacher.media?.recitationAudio || teacher.media?.audioRecordings?.[0]
+            );
             const activePreview = preview?.teacherId === teacher._id ? preview.mode : null;
-            const previewUrl = activePreview === 'intro' ? intro : activePreview === 'recitation' ? recitation : null;
+            const previewUrl = activePreview === 'intro'
+              ? intro
+              : activePreview === 'recitation'
+                ? recitation
+                : activePreview === 'audio'
+                  ? recitationAudio
+                  : null;
             const match = matchMap.get(id);
             const isFavorite = favorites.has(id);
             const isCompared = compare.includes(id);
@@ -394,14 +415,14 @@ export default function StudentTeacherMarketplace({ teachers = [], locale: propL
             return (
               <article
                 key={teacher._id}
-                onMouseEnter={() => prefetchTeacherBundle(teacher._id)}
-                onFocus={() => prefetchTeacherBundle(teacher._id)}
+                onMouseEnter={() => prefetchTeacherBundle(prefetchKey)}
+                onFocus={() => prefetchTeacherBundle(prefetchKey)}
                 className="rounded-2xl border border-[var(--wn-border)] bg-[var(--wn-surface)] p-4 md:p-5 shadow-sm transition hover:border-[var(--wn-emerald)] hover:shadow-md"
               >
                 <div className="flex gap-4">
                   <div className="relative shrink-0">
                     <TeacherAvatar
-                      src={teacherPublicImage(teacher.media?.profilePhoto || teacher.user?.avatar)}
+                      src={safeTeacherAvatarSrc(teacher)}
                       name={name}
                       alt={name}
                       size="lg"
@@ -434,6 +455,12 @@ export default function StudentTeacherMarketplace({ teachers = [], locale: propL
                           {mp.verified || 'Verified'}
                         </span>
                       )}
+                      {female && (
+                        <span className="inline-flex items-center gap-1 rounded-full border border-[var(--wn-border-mint)] bg-[var(--wn-surface-soft)] px-2 py-1 text-[11px] font-bold text-[var(--wn-heading)]">
+                          <ShieldCheck size={12} aria-hidden="true" />
+                          {activeLocale === 'ar' ? 'قسم السيدات' : 'Ladies'}
+                        </span>
+                      )}
                       {match && (
                         <span className="rounded-full bg-[var(--wn-mint-soft)] px-2 py-1 text-[11px] font-black text-[var(--wn-teal-dark)]">
                           {match.matchScore}% {mp.matchBadge || 'match'}
@@ -456,6 +483,11 @@ export default function StudentTeacherMarketplace({ teachers = [], locale: propL
                       {ijazat > 0 && (
                         <span className="inline-flex items-center gap-1">
                           <Award size={13} aria-hidden="true" /> {ijazat} {mp.ijazahsUnit || 'ijazahs'}
+                        </span>
+                      )}
+                      {portfolioCount > 0 && (
+                        <span className="inline-flex items-center gap-1 font-semibold text-[var(--wn-badge-emerald-text)]">
+                          <Video size={13} aria-hidden="true" /> {portfolioCount} {activeLocale === 'ar' ? 'أعمال منشورة' : 'works'}
                         </span>
                       )}
                     </div>
@@ -497,24 +529,49 @@ export default function StudentTeacherMarketplace({ teachers = [], locale: propL
                       {mp.hearRecitation || 'Hear recitation'}
                     </button>
                   )}
+                  {!recitation && recitationAudio && (
+                    <button
+                      type="button"
+                      onClick={() => togglePreview(teacher._id, 'audio')}
+                      className="min-h-[44px] inline-flex items-center justify-center gap-2 rounded-lg border border-[var(--wn-border)] px-3 py-2 text-sm font-semibold text-[var(--wn-text-primary)] hover:border-[var(--wn-emerald)] hover:bg-[var(--wn-emerald-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wn-focus)]"
+                    >
+                      <Volume2 size={15} aria-hidden="true" />
+                      {mp.hearRecitation || 'Hear recitation'}
+                    </button>
+                  )}
                 </div>
 
                 {previewUrl && (
                   <div className="mt-3 rounded-xl overflow-hidden bg-[var(--wn-surface-dark)]">
-                    <video
-                      key={`${previewUrl}-${previewRetryNonce}`}
-                      src={previewUrl}
-                      controls
-                      autoPlay
-                      playsInline
-                      preload="metadata"
-                      onLoadedData={() => setPreviewError(false)}
-                      onError={() => setPreviewError(true)}
-                      className="w-full max-h-64"
-                    />
+                    {activePreview === 'audio' ? (
+                      <div className="p-3">
+                        <audio
+                          key={`${previewUrl}-${previewRetryNonce}`}
+                          src={previewUrl}
+                          controls
+                          autoPlay
+                          preload="metadata"
+                          onLoadedData={() => setPreviewError(false)}
+                          onError={() => setPreviewError(true)}
+                          className="w-full"
+                        />
+                      </div>
+                    ) : (
+                      <video
+                        key={`${previewUrl}-${previewRetryNonce}`}
+                        src={previewUrl}
+                        controls
+                        autoPlay
+                        playsInline
+                        preload="metadata"
+                        onLoadedData={() => setPreviewError(false)}
+                        onError={() => setPreviewError(true)}
+                        className="w-full max-h-64 object-contain"
+                      />
+                    )}
                     {previewError && (
                       <div role="alert" className="flex flex-wrap items-center justify-between gap-2 bg-[var(--wn-danger-soft)] px-3 py-2 text-xs text-[var(--wn-text-danger)]">
-                        <span>{t?.student?.errors?.loadFailed || (activeLocale === 'ar' ? 'تعذر تشغيل الفيديو حاليًا.' : 'Could not play this video right now.')}</span>
+                        <span>{t?.student?.errors?.loadFailed || (activeLocale === 'ar' ? 'تعذر تشغيل التسجيل حاليًا.' : 'Could not play this recording right now.')}</span>
                         <button
                           type="button"
                           onClick={() => {
@@ -554,7 +611,7 @@ export default function StudentTeacherMarketplace({ teachers = [], locale: propL
 
                 <div className="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <Link
-                    to={lp('/teachers/' + teacher._id)}
+                    to={profilePath}
                     state={{ prefetchedTeacher: teacher }}
                     className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg border border-[var(--wn-border-mint)] px-3 py-2 text-sm font-bold text-[var(--wn-link)] hover:bg-[var(--wn-emerald-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wn-focus)]"
                   >

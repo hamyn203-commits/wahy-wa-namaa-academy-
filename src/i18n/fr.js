@@ -2,7 +2,7 @@ export default {
   common: {
     appName: 'WAHY WA NAMAA',
     appNameFull: 'Académie WAHY WA NAMAA',
-    slogan: 'Apprendre le Coran, le mémoriser, et grandir avec lui.',
+    slogan: 'Enraciné dans la Révélation. Vivant dans la croissance.',
     seoDescription: 'Académie WAHY WA NAMAA (Académie Wahy Wa Namaa | Wahy Wa Namaa) — Académie mondiale du Saint Coran, Tajweed et récitation par Sanad ininterrompu.',
     seoKeywords: 'Académie WAHY WA NAMAA, Académie Wahy Wa Namaa, WAHY WA NAMAA, Wahy Wa Namaa, Académie Wahy et Namaa, Wahy et Namaa, Coran en ligne, Tajweed, Sanad, mémorisation Coran',
     home: 'Accueil',

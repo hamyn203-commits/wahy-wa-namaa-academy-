@@ -2,8 +2,8 @@ export default {
   common: {
     appName: 'WAHY WA NAMAA',
     appNameFull: 'Wahy Wa Namaa Academy',
-    slogan: 'Learn the Quran. Memorize it. Grow through it.',
-    seoDescription: 'Wahy Wa Namaa Academy (Wahy Wa Namaa): International Quran Academy for memorization, Tajweed, and continuous Sanad. Learn the Quran. Memorize it. Grow through it.',
+    slogan: 'Rooted in Revelation. Alive in Growth.',
+    seoDescription: 'Wahy Wa Namaa Academy — International Quran Academy for memorization, Tajweed, and continuous Sanad. Rooted in Revelation. Alive in Growth.',
     seoKeywords: 'Wahy Wa Namaa Academy, Wahy Wa Namaa, WAHY WA NAMAA, Wahy and Namaa Academy, Wahy and Namaa, Learn the Quran, Quran Academy, Online Quran Tajweed, Sanad Ijazah',
     home: 'Home',
     about: 'About',

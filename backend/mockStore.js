@@ -1,4 +1,5 @@
 const { normalizePhone, allSyntheticPhoneEmails } = require('./utils/phone');
+const { slugifyTeacherName } = require('./utils/teacherSlug');
 
 const users = [];
 
@@ -57,6 +58,7 @@ function deleteMockUser(id) {
 }
 
 const teachers = [];
+const portfolioItems = [];
 const tasks = [];
 const withdrawals = [];
 const guardianChildren = new Map();
@@ -69,14 +71,22 @@ function addMockTeacher(teacher) {
     teachers[existingIndex] = { ...teachers[existingIndex], ...teacher };
     return teachers[existingIndex];
   }
+  const fallbackSlug = teacher.slug
+    || (teacher._id === 'mock-teacher-1' ? 'sheikh-abdulrahman'
+      : teacher._id === 'mock-teacher-2' ? 'ustadha-fatima'
+        : teacher._id === 'mock-teacher-3' ? 'sheikh-youssef'
+          : teacher._id === 'mock-teacher-4' ? 'ustadha-maryam'
+            : slugifyTeacherName(teacher.personalInfo?.fullName || teacher._id));
   const newT = {
     _id: teacher._id || `mock-teacher-${Date.now()}`,
     id: teacher.id || teacher._id || `mock-teacher-${Date.now()}`,
+    slug: fallbackSlug,
     status: teacher.status || 'approved',
     isVerified: teacher.isVerified !== undefined ? teacher.isVerified : true,
     isFeatured: Boolean(teacher.isFeatured),
     isPublic: teacher.isPublic !== false,
     rating: { average: 4.9, count: 12 },
+    portfolioStats: { viewsCount: 142, totalPlays: 318, totalLikes: 64, referralTrialsCount: 7 },
     hourlyRate: teacher.hourlyRate ?? 50,
     wallet: { pendingEarnings: 0, totalWithdrawn: 0 },
     languages: teacher.languages || ['arabic', 'english'],
@@ -97,7 +107,12 @@ function findMockTeacherByUserId(userId) {
 
 function findMockTeacherById(id) {
   if (!id) return null;
-  return teachers.find((t) => String(t._id) === String(id) || String(t.id) === String(id));
+  const key = String(id).trim().toLowerCase();
+  return teachers.find((t) => (
+    String(t._id).toLowerCase() === key
+    || String(t.id).toLowerCase() === key
+    || String(t.slug || '').toLowerCase() === key
+  ));
 }
 
 function updateMockTeacher(id, updates) {
@@ -296,9 +311,11 @@ if (process.env.NODE_ENV !== 'production') {
     rating: { average: 4.9, count: 18 },
     stats: { totalStudents: 48, completedSessions: 120 },
     media: {
-      profilePhoto: '/default-teacher.png',
-      introductionVideo: '',
-      recitationVideo: '',
+      profilePhoto: '/images/plans/men-private.jpg',
+      introductionVideo: '/media/lesson-preview.mp4',
+      recitationVideo: '/media/lesson-preview.mp4',
+      teachingMethodVideo: '/media/lesson-preview.mp4',
+      audioRecordings: [],
     },
     availabilityTimezone: 'Africa/Cairo',
     availability: [
@@ -313,6 +330,71 @@ if (process.env.NODE_ENV !== 'production') {
     languages: ['arabic', 'english'],
   });
 
+  const demoMaleTeacher2User = addMockUser({
+    _id: 'mock-teacher-user-3',
+    id: 'mock-teacher-user-3',
+    name: 'الشيخ يوسف المنشاوي',
+    email: 'teacher3@wahy.com',
+    password: 'Teacher123456!',
+    phone: '+201011114444',
+    whatsappPhone: '+201011114444',
+    gender: 'male',
+    age: 31,
+    bio: 'متخصص في تأسيس القراءة للأطفال بنور البيان وتحفيظ الصغار بأسلوب تربوي محبب.',
+    role: 'teacher',
+    isActive: true,
+    emailVerified: true,
+  });
+
+  addMockTeacher({
+    _id: 'mock-teacher-3',
+    id: 'mock-teacher-3',
+    user: demoMaleTeacher2User._id,
+    personalInfo: {
+      fullName: demoMaleTeacher2User.name,
+      age: 31,
+      gender: 'male',
+      country: 'مصر',
+      city: 'الإسكندرية',
+      phone: '+201011114444',
+      whatsapp: '+201011114444',
+    },
+    academicInfo: {
+      university: 'جامعة الأزهر',
+      faculty: 'كلية الدعوة الإسلامية',
+      graduationYear: 2016,
+      specialization: 'تأسيس القراءة وتحفيظ الأطفال',
+      qualification: 'ليسانس الدعوة وإجازة حفص عن عاصم',
+    },
+    quranInfo: {
+      memorizedParts: 30,
+      teachingExperience: 6,
+      numberOfIjazat: 1,
+      ijazaType: 'حفص عن عاصم',
+      specializations: ['children', 'tajweed', 'adults'],
+    },
+    rating: { average: 4.8, count: 14 },
+    stats: { totalStudents: 39, completedSessions: 112 },
+    media: {
+      profilePhoto: '/images/plans/men-focused.jpg',
+      introductionVideo: '/media/lesson-preview.mp4',
+      recitationVideo: '/media/lesson-preview.mp4',
+      teachingMethodVideo: '/media/lesson-preview.mp4',
+      audioRecordings: [],
+    },
+    availabilityTimezone: 'Africa/Cairo',
+    availability: [
+      { day: 'saturday', slots: [{ startTime: '14:00', endTime: '18:00' }] },
+      { day: 'monday', slots: [{ startTime: '17:00', endTime: '21:00' }] },
+      { day: 'wednesday', slots: [{ startTime: '17:00', endTime: '21:00' }] },
+    ],
+    status: 'approved',
+    isVerified: true,
+    isFeatured: true,
+    hourlyRate: 55,
+    languages: ['arabic'],
+  });
+
   const demoFemaleTeacherUser = addMockUser({
     _id: 'mock-teacher-user-2',
     id: 'mock-teacher-user-2',
@@ -323,7 +405,7 @@ if (process.env.NODE_ENV !== 'production') {
     whatsappPhone: '+201011113333',
     gender: 'female',
     age: 30,
-    bio: 'معلمة تحفيظ وتأسيس أطفال ومجازة برواية حفص عن عاصم.',
+    bio: 'معلمة تحفيظ وتأسيس أطفال ومجازة برواية حفص عن عاصم لقسم السيدات والفتيات.',
     role: 'teacher',
     isActive: true,
     emailVerified: true,
@@ -354,14 +436,19 @@ if (process.env.NODE_ENV !== 'production') {
       teachingExperience: 7,
       numberOfIjazat: 2,
       ijazaType: 'حفص عن عاصم',
-      specializations: ['children', 'tajweed', 'women', 'arabic'],
+      specializations: ['children', 'tajweed', 'women', 'ijaza'],
     },
-    rating: { average: 4.8, count: 11 },
+    documents: {
+      ijazatAvailable: true,
+    },
+    rating: { average: 4.9, count: 15 },
     stats: { totalStudents: 35, completedSessions: 94 },
     media: {
       profilePhoto: '',
       introductionVideo: '',
-      recitationVideo: '',
+      recitationVideo: '/media/lesson-preview.mp4',
+      teachingMethodVideo: '',
+      audioRecordings: [],
     },
     availabilityTimezone: 'Asia/Riyadh',
     availability: [
@@ -374,6 +461,74 @@ if (process.env.NODE_ENV !== 'production') {
     isFeatured: true,
     hourlyRate: 55,
     languages: ['arabic'],
+  });
+
+  const demoFemaleTeacher2User = addMockUser({
+    _id: 'mock-teacher-user-4',
+    id: 'mock-teacher-user-4',
+    name: 'الأستاذة مريم الحافظ',
+    email: 'teacher4@wahy.com',
+    password: 'Teacher123456!',
+    phone: '+201011115555',
+    whatsappPhone: '+201011115555',
+    gender: 'female',
+    age: 33,
+    bio: 'معلمة مجازة بالقراءات متخصصة في قسم السيدات وبرّ الوالدين والفتيات بأسلوب هادئ وصبور.',
+    role: 'teacher',
+    isActive: true,
+    emailVerified: true,
+  });
+
+  addMockTeacher({
+    _id: 'mock-teacher-4',
+    id: 'mock-teacher-4',
+    user: demoFemaleTeacher2User._id,
+    personalInfo: {
+      fullName: demoFemaleTeacher2User.name,
+      age: 33,
+      gender: 'female',
+      country: 'مصر',
+      city: 'القاهرة',
+      phone: '+201011115555',
+      whatsapp: '+201011115555',
+    },
+    academicInfo: {
+      university: 'جامعة الأزهر',
+      faculty: 'كلية الدراسات الإسلامية للبنات',
+      graduationYear: 2015,
+      specialization: 'القراءات والتجويد للسيدات',
+      qualification: 'إجازة عالية في القراءات العشر',
+    },
+    quranInfo: {
+      memorizedParts: 30,
+      teachingExperience: 8,
+      numberOfIjazat: 3,
+      ijazaType: 'حفص وشعبة وورش',
+      specializations: ['women', 'tajweed', 'ijaza', 'children'],
+    },
+    documents: {
+      ijazatAvailable: true,
+    },
+    rating: { average: 4.9, count: 21 },
+    stats: { totalStudents: 52, completedSessions: 145 },
+    media: {
+      profilePhoto: '',
+      introductionVideo: '',
+      recitationVideo: '/media/lesson-preview.mp4',
+      teachingMethodVideo: '',
+      audioRecordings: [],
+    },
+    availabilityTimezone: 'Africa/Cairo',
+    availability: [
+      { day: 'sunday', slots: [{ startTime: '10:00', endTime: '13:00' }, { startTime: '18:00', endTime: '21:00' }] },
+      { day: 'tuesday', slots: [{ startTime: '17:00', endTime: '20:00' }] },
+      { day: 'thursday', slots: [{ startTime: '16:00', endTime: '20:00' }] },
+    ],
+    status: 'approved',
+    isVerified: true,
+    isFeatured: true,
+    hourlyRate: 60,
+    languages: ['arabic', 'english'],
   });
 
   const demoStudent1 = addMockUser({
@@ -476,6 +631,92 @@ if (process.env.NODE_ENV !== 'production') {
     paidAt: new Date(),
     placedAt: new Date(),
   });
+
+  portfolioItems.push(
+    {
+      _id: '507f1f77bcf86cd799439101',
+      teacher: 'mock-teacher-1',
+      teacherUser: 'mock-teacher-user-1',
+      type: 'video_recitation',
+      title: 'تلاوة خاشعة من سورة الشرح — تطبيق عملي لمخارج الحروف',
+      description: 'نموذج تلاوة مجوّدة برواية حفص عن عاصم مع إبراز الوقف والابتداء والمدود الطبيعية والفرعية.',
+      surah: 'سورة الشرح',
+      riwayah: 'حفص عن عاصم',
+      tags: ['تجويد', 'تلاوة'],
+      mediaUrl: '/media/lesson-preview.mp4',
+      mediaKind: 'video',
+      mediaMime: 'video/mp4',
+      durationSeconds: 74,
+      isPinned: true,
+      status: 'approved',
+      playsCount: 184,
+      likesCount: 41,
+      publishedAt: new Date(Date.now() - 86400000 * 5),
+      createdAt: new Date(Date.now() - 86400000 * 5),
+    },
+    {
+      _id: '507f1f77bcf86cd799439102',
+      teacher: 'mock-teacher-1',
+      teacherUser: 'mock-teacher-user-1',
+      type: 'lesson_clip',
+      title: 'كيف تضبط أحكام الإخفاء الحقيقي والغنة في دقيقتين؟',
+      description: 'شرح تطبيقي مبسّط يناسب الكبار والمبتدئين والمهندسين والأطباء الباحثين عن تصحيح تلاوة عملي.',
+      surah: 'أحكام النون الساكنة',
+      riwayah: 'حفص عن عاصم',
+      tags: ['تجويد', 'شرح'],
+      mediaUrl: '/media/lesson-preview.mp4',
+      mediaKind: 'video',
+      mediaMime: 'video/mp4',
+      durationSeconds: 118,
+      isPinned: true,
+      status: 'approved',
+      playsCount: 96,
+      likesCount: 23,
+      publishedAt: new Date(Date.now() - 86400000 * 3),
+      createdAt: new Date(Date.now() - 86400000 * 3),
+    },
+    {
+      _id: '507f1f77bcf86cd799439103',
+      teacher: 'mock-teacher-1',
+      teacherUser: 'mock-teacher-user-1',
+      type: 'credential_post',
+      title: 'إجازة بالسند المتصل في القراءات العشر الصغرى من طريق الشاطبية والدرة',
+      description: 'تلقّى الشيخ الإجازة بالسند المتصل إلى رسول الله ﷺ من مشايخ الأزهر الشريف، وأجاز أكثر من 18 طالبًا وطالبة.',
+      surah: '',
+      riwayah: 'القراءات العشر الصغرى',
+      tags: ['إجازة', 'سند متصل'],
+      mediaUrl: '',
+      mediaKind: 'none',
+      isPinned: false,
+      status: 'approved',
+      playsCount: 38,
+      likesCount: 19,
+      publishedAt: new Date(Date.now() - 86400000 * 10),
+      createdAt: new Date(Date.now() - 86400000 * 10),
+    },
+    {
+      _id: '507f1f77bcf86cd799439104',
+      teacher: 'mock-teacher-2',
+      teacherUser: 'mock-teacher-user-2',
+      type: 'video_recitation',
+      title: 'تلاوة صوتية بموشن جرافيك — سورة الضحى (قسم السيدات)',
+      description: 'تلاوة نموذجية لقسم السيدات والفتيات بخصوصية تامة مع بيان أحكام التفخيم والترقيق.',
+      surah: 'سورة الضحى',
+      riwayah: 'حفص عن عاصم',
+      tags: ['قسم السيدات', 'تلاوة'],
+      mediaUrl: '/media/lesson-preview.mp4',
+      mediaKind: 'video',
+      mediaMime: 'video/mp4',
+      durationSeconds: 65,
+      isMotionGraphicOrScreen: true,
+      isPinned: true,
+      status: 'approved',
+      playsCount: 112,
+      likesCount: 34,
+      publishedAt: new Date(Date.now() - 86400000 * 4),
+      createdAt: new Date(Date.now() - 86400000 * 4),
+    },
+  );
 }
 
 function getMockGuardianChildren(guardianUserId) {
@@ -566,5 +807,6 @@ module.exports = {
   getMockSessionRsvp,
   tasks,
   withdrawals,
+  portfolioItems,
 };
 

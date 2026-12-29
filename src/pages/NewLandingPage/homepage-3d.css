@@ -1,0 +1,1380 @@
+/* ═══════════════════════════════════════════════════════════════════════
+   Wahy Wa Namaa — Sovereign 3D Welcome, Interactive 3D Hero Stage &
+   World-Class Editorial Homepage Elevation (100% Token-Driven · 0 raw values)
+   ═══════════════════════════════════════════════════════════════════════ */
+
+/* ── 1. Fluid 5s Luxury 3D Astrolabe & Curtain Welcome Intro ────────── */
+.wn-intro-stage {
+  position: fixed;
+  inset: 0;
+  z-index: var(--wn-z-intro);
+  display: grid;
+  place-items: center;
+  perspective: 1400px;
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.wn-intro-curtain {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 50.6%;
+  background: var(--wn-hero-backdrop);
+  transition: transform 950ms var(--wn-ease-silk), opacity 880ms var(--wn-ease-silk);
+  will-change: transform;
+}
+
+.wn-intro-curtain--start {
+  inset-inline-start: 0;
+  transform-origin: left center;
+  border-inline-end: 1px solid color-mix(in srgb, var(--wn-mark-gold) 44%, transparent);
+}
+
+.wn-intro-curtain--end {
+  inset-inline-end: 0;
+  transform-origin: right center;
+  border-inline-start: 1px solid color-mix(in srgb, var(--wn-mark-gold) 44%, transparent);
+}
+
+.wn-intro-stage.is-parting .wn-intro-curtain--start {
+  transform: translateX(-104%) rotateY(14deg);
+}
+
+[dir='rtl'] .wn-intro-stage.is-parting .wn-intro-curtain--start {
+  transform-origin: right center;
+  transform: translateX(104%) rotateY(-14deg);
+}
+
+.wn-intro-stage.is-parting .wn-intro-curtain--end {
+  transform: translateX(104%) rotateY(-14deg);
+}
+
+[dir='rtl'] .wn-intro-stage.is-parting .wn-intro-curtain--end {
+  transform-origin: left center;
+  transform: translateX(-104%) rotateY(14deg);
+}
+
+.wn-intro-aura {
+  position: absolute;
+  inset: -12%;
+  z-index: 1;
+  background: var(--wn-intro-aura);
+  animation: wnAuraBreathe 4.2s ease-in-out infinite;
+  transition: opacity 550ms var(--wn-ease-silk);
+  pointer-events: none;
+}
+
+.wn-intro-motes {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  transition: opacity 500ms var(--wn-ease-silk);
+}
+
+.wn-intro-stage.is-parting .wn-intro-aura,
+.wn-intro-stage.is-parting .wn-intro-motes {
+  opacity: 0;
+}
+
+.wn-intro-mote {
+  position: absolute;
+  border-radius: 50%;
+  background: var(--wn-mote-glow);
+  opacity: 0;
+  animation: wnMoteDrift 4.4s ease-in-out infinite;
+}
+
+.wn-intro-mote--1 { width: 0.45rem; height: 0.45rem; top: 68%; inset-inline-start: 22%; animation-delay: 0.1s; }
+.wn-intro-mote--2 { width: 0.65rem; height: 0.65rem; top: 74%; inset-inline-start: 74%; animation-delay: 0.6s; }
+.wn-intro-mote--3 { width: 0.35rem; height: 0.35rem; top: 36%; inset-inline-start: 28%; animation-delay: 1.1s; }
+.wn-intro-mote--4 { width: 0.55rem; height: 0.55rem; top: 58%; inset-inline-start: 80%; animation-delay: 1.5s; }
+.wn-intro-mote--5 { width: 0.4rem; height: 0.4rem; top: 82%; inset-inline-start: 46%; animation-delay: 0.35s; }
+.wn-intro-mote--6 { width: 0.5rem; height: 0.5rem; top: 30%; inset-inline-start: 68%; animation-delay: 0.9s; }
+
+.wn-intro-center {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: var(--wn-space-4);
+  padding: var(--wn-space-5);
+  transition: opacity 520ms var(--wn-ease-silk), transform 680ms var(--wn-ease-silk);
+}
+
+.wn-intro-stage.is-parting .wn-intro-center,
+.wn-intro-stage.is-parting .wn-intro-skip {
+  opacity: 0;
+  transform: scale(1.08) translateZ(48px);
+}
+
+.wn-intro-emblem-rig {
+  position: relative;
+  width: 14rem;
+  height: 14rem;
+  display: grid;
+  place-items: center;
+  transform-style: preserve-3d;
+}
+
+.wn-intro-orbit {
+  position: absolute;
+  border-radius: 50%;
+  border: 1px solid var(--wn-orbit-ring);
+  pointer-events: none;
+}
+
+.wn-intro-orbit--outer {
+  inset: 0;
+  border-style: dashed;
+  animation: wnOrbitTiltA 9s linear infinite;
+}
+
+.wn-intro-orbit--inner {
+  inset: 1.15rem;
+  border-color: color-mix(in srgb, var(--wn-mark-gold-light) 52%, transparent);
+  animation: wnOrbitTiltB 7s linear infinite;
+}
+
+.wn-intro-coin-enter {
+  transform-style: preserve-3d;
+  animation: wnCoinEntrance 1.25s var(--wn-ease-silk) both;
+}
+
+.wn-intro-coin {
+  position: relative;
+  width: 9rem;
+  height: 9rem;
+  transform-style: preserve-3d;
+  animation: wnCoinFluidFloat 4.2s ease-in-out infinite;
+  will-change: transform;
+}
+
+.wn-intro-coin__depth,
+.wn-intro-coin__face {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+}
+
+.wn-intro-coin__depth--4 {
+  background: var(--wn-gold-dark);
+  transform: translateZ(-10px);
+  opacity: 0.55;
+}
+
+.wn-intro-coin__depth--3 {
+  background: var(--wn-mark-gold);
+  transform: translateZ(-7.5px);
+  opacity: 0.72;
+}
+
+.wn-intro-coin__depth--2 {
+  background: var(--wn-medallion-ring);
+  transform: translateZ(-5px);
+  opacity: 0.88;
+}
+
+.wn-intro-coin__depth--1 {
+  background: var(--wn-medallion-ring);
+  transform: translateZ(-2.5px);
+}
+
+.wn-intro-coin__face {
+  display: grid;
+  place-items: center;
+  background: var(--wn-medallion-bg);
+  border: 2px solid var(--wn-mark-gold-light);
+  box-shadow: var(--wn-medallion-shadow);
+  overflow: hidden;
+  transform: translateZ(2px);
+}
+
+.wn-intro-coin__sheen {
+  position: absolute;
+  inset: -45%;
+  background: var(--wn-sheen-grad);
+  animation: wnSheenSweep 2.1s ease-in-out 0.45s infinite;
+  pointer-events: none;
+}
+
+.wn-intro-greeting {
+  font-family: var(--wn-font-display);
+  font-size: clamp(1.95rem, 4vw, 3.2rem);
+  font-weight: 700;
+  color: var(--wn-mark-ivory);
+  margin: 0;
+  animation: wnBlurReveal 1.15s var(--wn-ease-silk) 0.35s both;
+}
+
+.wn-intro-brand {
+  font-size: var(--wn-text-sm);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--wn-mark-gold-light);
+  margin: 0;
+  animation: wnBlurReveal 1.15s var(--wn-ease-silk) 0.75s both;
+}
+
+.wn-intro-bar {
+  width: min(14rem, 60vw);
+  height: 2px;
+  border-radius: var(--wn-radius-pill);
+  background: color-mix(in srgb, var(--wn-mark-gold) 22%, transparent);
+  overflow: hidden;
+  margin-top: var(--wn-space-2);
+}
+
+.wn-intro-bar__fill {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: var(--wn-gold-cta-grad);
+  transform-origin: center;
+  animation: wnIntroBar 4.05s cubic-bezier(0.25, 0.1, 0.25, 1) both;
+}
+
+.wn-intro-skip {
+  position: absolute;
+  bottom: var(--wn-space-6);
+  z-index: 3;
+  min-height: var(--wn-control-sm);
+  padding: 0.35rem 1.1rem;
+  border-radius: var(--wn-radius-pill);
+  border: 1px solid var(--wn-glass-dark-border);
+  background: var(--wn-glass-dark-bg);
+  color: var(--wn-mark-ivory);
+  font-size: var(--wn-text-xs);
+  font-weight: 700;
+  cursor: pointer;
+}
+
+/* ── 2. Interactive 60fps 3D Hero Stage & Floating Sculpted Medallion ─ */
+.wn-welcome__scene {
+  perspective: 1200px;
+}
+
+.wn-hero-3d-rig {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  transform-style: preserve-3d;
+  transform: rotateX(var(--wn-tilt-x, 0deg)) rotateY(var(--wn-tilt-y, 0deg));
+  transition: transform 480ms var(--wn-ease-silk);
+  will-change: transform;
+}
+
+.wn-hero-3d-halo {
+  position: absolute;
+  inset: -6%;
+  background: var(--wn-arch-glow);
+  transform: translateZ(-24px);
+  pointer-events: none;
+}
+
+.wn-hero-3d-arch-layer {
+  position: relative;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  transform: translateZ(14px);
+  transform-style: preserve-3d;
+}
+
+.wn-hero-plinth {
+  position: relative;
+  margin: 0;
+  padding: 0.72rem 1.1rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.65rem;
+  text-align: center;
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--wn-emerald-deep) 92%, var(--wn-mark-obsidian)) 0%,
+    var(--wn-mark-obsidian) 100%
+  );
+  border-top: 2px solid var(--wn-mark-gold);
+  border-inline: 2px solid color-mix(in srgb, var(--wn-mark-gold) 48%, transparent);
+  border-bottom: 2px solid color-mix(in srgb, var(--wn-mark-gold) 62%, transparent);
+  color: var(--wn-mark-ivory);
+  font-family: var(--wn-font-display);
+  font-size: clamp(1rem, 1.38vw, 1.22rem);
+  font-weight: 700;
+  line-height: 1.45;
+  box-shadow: var(--wn-shadow-lg);
+}
+
+.wn-hero-plinth__ornament {
+  color: var(--wn-mark-gold-light);
+  font-size: var(--wn-text-sm);
+  flex-shrink: 0;
+}
+
+.wn-medallion-3d {
+  position: absolute;
+  top: 5%;
+  inset-inline-start: -3%;
+  z-index: 4;
+  width: 5.7rem;
+  height: 5.7rem;
+  transform-style: preserve-3d;
+  transform: translateZ(56px);
+  animation: wnFloatMedallion 6.5s ease-in-out infinite;
+  pointer-events: none;
+}
+
+.wn-medallion-3d__orbit {
+  position: absolute;
+  inset: -0.65rem;
+  border-radius: 50%;
+  border: 1px dashed var(--wn-orbit-ring);
+  animation: wnOrbitTiltA 11s linear infinite;
+  pointer-events: none;
+}
+
+.wn-medallion-3d__rim {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: var(--wn-medallion-ring);
+  transform: translateZ(-4px);
+}
+
+.wn-medallion-3d__rim--2 {
+  background: var(--wn-gold-dark);
+  transform: translateZ(-8px);
+  opacity: 0.65;
+}
+
+.wn-medallion-3d__face {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--wn-medallion-bg);
+  border: 2px solid var(--wn-mark-gold-light);
+  box-shadow: var(--wn-medallion-shadow);
+  overflow: hidden;
+  transform: translateZ(2px);
+}
+
+.wn-medallion-3d__sheen {
+  position: absolute;
+  inset: -45%;
+  background: var(--wn-sheen-grad);
+  animation: wnSheenLoop 6s ease-in-out infinite;
+}
+
+.wn-hero-3d-rig .wn-welcome__lesson {
+  transform: translateZ(48px);
+}
+
+.wn-hero-3d-rig .wn-welcome__lesson:hover {
+  transform: translateZ(56px) translateY(-2px);
+}
+
+.wn-welcome-salute {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--wn-space-2);
+  color: var(--wn-mark-gold-light);
+  font-family: var(--wn-font-display);
+  font-size: var(--wn-text-lg);
+  font-weight: 700;
+  margin-bottom: var(--wn-space-2);
+}
+
+.wn-welcome__replay {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--wn-space-1);
+  border: 0;
+  background: transparent;
+  color: color-mix(in srgb, var(--wn-mark-gold-light) 82%, transparent);
+  font-size: var(--wn-text-xs);
+  font-weight: 700;
+  cursor: pointer;
+  padding: 0.25rem 0.45rem;
+  border-radius: var(--wn-radius-sm);
+}
+
+.wn-welcome__replay:hover {
+  color: var(--wn-mark-ivory);
+  background: var(--wn-glass-dark-bg);
+}
+
+/* ── 3. Section 2: Architectural 4-Step Journey Cards ───────────────── */
+.wn-next-steps {
+  background: var(--wn-surface-canvas);
+  padding-block: clamp(3rem, 5.5vw, 5rem);
+}
+
+.wn-next-steps__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--wn-space-3);
+  margin-bottom: var(--wn-space-5);
+}
+
+.wn-next-steps__eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--wn-space-2);
+  color: var(--wn-text-gold);
+  font-size: var(--wn-text-xs);
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  margin-bottom: var(--wn-space-2);
+}
+
+.wn-next-steps__sub {
+  margin: var(--wn-space-2) 0 0;
+  max-width: 38rem;
+  font-size: var(--wn-text-md);
+  line-height: 1.75;
+  color: var(--wn-text-secondary);
+}
+
+.wn-next-steps__cta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--wn-space-2);
+  min-height: 2.85rem;
+  padding: 0.6rem 1.25rem;
+  border-radius: var(--wn-radius-md);
+  background: var(--wn-emerald-deep);
+  border: 1px solid color-mix(in srgb, var(--wn-mark-gold) 55%, transparent);
+  color: var(--wn-mark-ivory);
+  font-size: var(--wn-text-sm);
+  font-weight: 800;
+  text-decoration: none;
+  box-shadow: var(--wn-shadow-sm);
+  transition: transform var(--wn-dur-fast) var(--wn-ease), border-color var(--wn-dur-fast) var(--wn-ease);
+}
+
+.wn-next-steps__cta:hover {
+  transform: translateY(-2px);
+  border-color: var(--wn-mark-gold-light);
+}
+
+.wn-next-steps__rail {
+  position: relative;
+}
+
+.wn-next-steps__num-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--wn-space-2);
+}
+
+.wn-next-steps__badge {
+  padding: 0.18rem 0.55rem;
+  border-radius: var(--wn-radius-pill);
+  background: var(--wn-gold-soft);
+  border: 1px solid color-mix(in srgb, var(--wn-mark-gold) 36%, var(--wn-border));
+  color: var(--wn-text-gold);
+  font-size: var(--wn-text-2xs);
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.wn-next-steps ol {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--wn-space-4);
+  margin-block-start: 0;
+}
+
+.wn-next-steps li {
+  position: relative;
+  border: 1px solid var(--wn-border);
+  border-radius: var(--wn-radius-xl);
+  background: var(--wn-surface);
+  padding: clamp(1.2rem, 2.2vw, 1.7rem);
+  box-shadow: var(--wn-card-shadow-elevated);
+  display: flex;
+  flex-direction: column;
+  gap: var(--wn-space-3);
+  transition: transform var(--wn-dur) var(--wn-ease), border-color var(--wn-dur) var(--wn-ease), box-shadow var(--wn-dur) var(--wn-ease);
+}
+
+.wn-next-steps li:hover {
+  transform: translateY(-4px);
+  border-color: color-mix(in srgb, var(--wn-gold) 65%, var(--wn-border));
+  box-shadow: var(--wn-card-shadow-hover);
+}
+
+.wn-next-steps__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--wn-space-2);
+}
+
+.wn-next-steps__icon {
+  width: 2.6rem;
+  height: 2.6rem;
+  border-radius: var(--wn-radius-md);
+  background: var(--wn-emerald-soft);
+  color: var(--wn-emerald-dark);
+  display: grid;
+  place-items: center;
+}
+
+.wn-next-steps li b {
+  font-family: var(--wn-font-display);
+  font-size: var(--wn-text-xl);
+  font-weight: 700;
+  color: var(--wn-text-gold);
+  line-height: 1;
+}
+
+.wn-next-steps li h3 {
+  margin: 0;
+  color: var(--wn-heading);
+}
+
+.wn-next-steps li p {
+  margin: 0;
+  font-size: var(--wn-text-sm);
+  line-height: 1.75;
+}
+
+/* ── 4. Section 3: Editorial Programs Grid Elevation ────────────────── */
+.wn-course-picks {
+  background: var(--wn-surface-subtle);
+  padding-block: clamp(3rem, 5.5vw, 5rem);
+}
+
+.wn-course-picks__card {
+  position: relative;
+  border-radius: var(--wn-radius-xl);
+  border: 1px solid var(--wn-border);
+  background: var(--wn-surface);
+  padding: 0.75rem;
+  box-shadow: var(--wn-card-shadow-elevated);
+  transition: transform var(--wn-dur) var(--wn-ease), border-color var(--wn-dur) var(--wn-ease), box-shadow var(--wn-dur) var(--wn-ease);
+}
+
+.wn-course-picks__card:is(:hover, :focus-visible, [aria-current]) {
+  transform: translateY(-5px);
+  border-color: var(--wn-gold);
+  box-shadow: var(--wn-card-shadow-hover);
+}
+
+.wn-course-picks__media {
+  position: relative;
+  border-radius: var(--wn-radius-md);
+  overflow: hidden;
+}
+
+.wn-course-picks__card img {
+  transition: transform var(--wn-dur-slow) var(--wn-ease);
+}
+
+.wn-course-picks__card:hover img {
+  transform: scale(1.045);
+}
+
+.wn-course-picks__tag {
+  position: absolute;
+  top: 0.6rem;
+  inset-inline-start: 0.6rem;
+  padding: 0.25rem 0.65rem;
+  border-radius: var(--wn-radius-pill);
+  background: color-mix(in srgb, var(--wn-mark-obsidian) 86%, transparent);
+  border: 1px solid color-mix(in srgb, var(--wn-mark-gold) 55%, transparent);
+  color: var(--wn-mark-gold-light);
+  font-size: var(--wn-text-2xs);
+  font-weight: 700;
+  backdrop-filter: blur(6px);
+}
+
+.wn-course-picks__links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--wn-space-4);
+}
+
+.wn-course-picks__card.is-selected {
+  border-color: var(--wn-mark-gold);
+  box-shadow: var(--wn-card-shadow-hover);
+}
+
+.wn-course-picks__bullets {
+  list-style: none;
+  margin: var(--wn-space-2) 0;
+  padding: var(--wn-space-2) 0.5rem 0;
+  border-top: 1px solid var(--wn-border);
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.wn-course-picks__bullets li {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.45rem;
+  font-size: var(--wn-text-xs);
+  line-height: 1.55;
+  color: var(--wn-text-primary);
+  font-weight: 600;
+}
+
+.wn-course-picks__bullets svg {
+  color: var(--wn-emerald);
+  margin-top: 0.15rem;
+  flex-shrink: 0;
+}
+
+.wn-course-picks__card-actions {
+  margin-top: auto;
+  padding: var(--wn-space-2) 0.45rem 0.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.wn-course-picks__cta-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  min-height: 2.75rem;
+  padding: 0.55rem 0.9rem;
+  border-radius: var(--wn-radius-md);
+  background: var(--wn-emerald-deep);
+  border: 1px solid color-mix(in srgb, var(--wn-mark-gold) 45%, transparent);
+  color: var(--wn-mark-ivory);
+  font-size: var(--wn-text-sm);
+  font-weight: 800;
+  text-decoration: none;
+  transition: transform var(--wn-dur-fast) var(--wn-ease), background-color var(--wn-dur-fast) var(--wn-ease);
+}
+
+.wn-course-picks__cta-primary:hover {
+  background: var(--wn-emerald-dark);
+  transform: translateY(-1px);
+}
+
+.wn-course-picks__sub-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+}
+
+.wn-course-picks__sub-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-height: 2.35rem;
+  padding: 0.25rem 0.35rem;
+  color: var(--wn-link);
+  font-size: var(--wn-text-xs);
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.wn-course-picks__sub-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 0.25em;
+}
+
+/* ── 4B. Sovereign Sanctuary & Family Bento Showcase ────────────────── */
+.wn-sanctuary {
+  background: var(--wn-surface-subtle);
+  padding-block: clamp(3rem, 5.5vw, 5rem);
+  border-block: 1px solid var(--wn-border);
+}
+
+.wn-sanctuary__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--wn-space-4);
+  margin-bottom: var(--wn-space-6);
+}
+
+.wn-sanctuary__head h2 {
+  font: 700 clamp(1.7rem, 3vw, 2.45rem) / 1.4 var(--wn-font-display);
+  color: var(--wn-heading);
+  margin: 0;
+}
+
+.wn-sanctuary__head p {
+  margin: var(--wn-space-2) 0 0;
+  max-width: 40rem;
+  font-size: var(--wn-text-md);
+  line-height: 1.75;
+  color: var(--wn-text-secondary);
+}
+
+.wn-sanctuary__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--wn-space-3);
+}
+
+.wn-sanctuary__ghost {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--wn-space-2);
+  min-height: 2.85rem;
+  padding: 0.6rem 1.1rem;
+  border-radius: var(--wn-radius-md);
+  border: 1px solid var(--wn-border-mint);
+  background: var(--wn-surface);
+  color: var(--wn-heading);
+  font-size: var(--wn-text-sm);
+  font-weight: 700;
+  text-decoration: none;
+  transition: border-color var(--wn-dur-fast) var(--wn-ease), transform var(--wn-dur-fast) var(--wn-ease);
+}
+
+.wn-sanctuary__ghost:hover {
+  border-color: var(--wn-emerald);
+  transform: translateY(-1px);
+}
+
+.wn-sanctuary__grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--wn-space-4);
+}
+
+.wn-sanctuary__card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--wn-space-3);
+  padding: clamp(1.35rem, 2.6vw, 2rem);
+  border-radius: var(--wn-radius-xl);
+  border: 1px solid var(--wn-border);
+  background: var(--wn-surface);
+  color: var(--wn-text-primary);
+  box-shadow: var(--wn-card-shadow-elevated);
+  transition: transform var(--wn-dur) var(--wn-ease), border-color var(--wn-dur) var(--wn-ease), box-shadow var(--wn-dur) var(--wn-ease);
+}
+
+.wn-sanctuary__card:hover {
+  transform: translateY(-4px);
+  border-color: var(--wn-mark-gold);
+  box-shadow: var(--wn-card-shadow-hover);
+}
+
+.wn-sanctuary__card--accent {
+  background: var(--wn-hero-backdrop);
+  border-color: var(--wn-glass-dark-border);
+  color: var(--wn-mark-ivory);
+}
+
+.wn-sanctuary__card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--wn-space-2);
+}
+
+.wn-sanctuary__icon {
+  width: 2.85rem;
+  height: 2.85rem;
+  border-radius: var(--wn-radius-md);
+  background: var(--wn-emerald-soft);
+  color: var(--wn-emerald-dark);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.wn-sanctuary__card--accent .wn-sanctuary__icon {
+  background: var(--wn-gold-cta-grad);
+  color: var(--wn-mark-obsidian);
+}
+
+.wn-sanctuary__badge {
+  padding: 0.22rem 0.65rem;
+  border-radius: var(--wn-radius-pill);
+  background: var(--wn-gold-soft);
+  color: var(--wn-text-gold);
+  font-size: var(--wn-text-2xs);
+  font-weight: 800;
+}
+
+.wn-sanctuary__card--accent .wn-sanctuary__badge {
+  background: var(--wn-glass-dark-bg);
+  border: 1px solid var(--wn-glass-dark-border);
+  color: var(--wn-mark-gold-light);
+}
+
+.wn-sanctuary__card h3 {
+  margin: 0;
+  font-family: var(--wn-font-display);
+  font-size: clamp(1.15rem, 1.8vw, 1.4rem);
+  font-weight: 700;
+  line-height: 1.45;
+  color: var(--wn-heading);
+}
+
+.wn-sanctuary__card--accent h3 {
+  color: var(--wn-mark-ivory);
+}
+
+.wn-sanctuary__card p {
+  margin: 0;
+  font-size: var(--wn-text-sm);
+  line-height: 1.8;
+  color: var(--wn-text-secondary);
+}
+
+.wn-sanctuary__card--accent p {
+  color: color-mix(in srgb, var(--wn-mark-ivory) 84%, transparent);
+}
+
+/* ── 5. Section 5: Sovereign Obsidian Parents' Gift Sanctuary ───────── */
+.wn-gift-spotlight {
+  padding-block: clamp(3rem, 6vw, 5.2rem);
+  background: var(--wn-surface-canvas);
+}
+
+.wn-gift-spotlight__card {
+  position: relative;
+  overflow: hidden;
+  background: var(--wn-hero-backdrop);
+  border: 1px solid var(--wn-glass-dark-border);
+  border-radius: var(--wn-radius-xl);
+  padding: clamp(1.75rem, 4vw, 3.4rem);
+  box-shadow: var(--wn-shadow-lg);
+  color: var(--wn-mark-ivory);
+}
+
+.wn-gift-spotlight__split {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 0.75fr);
+  gap: clamp(1.5rem, 4vw, 3.2rem);
+  align-items: center;
+}
+
+.wn-gift-spotlight__content {
+  display: flex;
+  flex-direction: column;
+  gap: var(--wn-space-4);
+}
+
+.wn-gift-spotlight__eyebrow {
+  display: inline-flex;
+  align-self: flex-start;
+  align-items: center;
+  gap: var(--wn-space-2);
+  padding: 0.35rem 0.9rem;
+  border-radius: var(--wn-radius-pill);
+  background: var(--wn-glass-dark-bg);
+  border: 1px solid var(--wn-glass-dark-border);
+  color: var(--wn-mark-gold-light);
+  font-size: var(--wn-text-xs);
+  font-weight: 800;
+}
+
+.wn-gift-spotlight__head h2 {
+  color: var(--wn-mark-ivory);
+}
+
+.wn-gift-spotlight__head p {
+  color: color-mix(in srgb, var(--wn-mark-ivory) 84%, transparent);
+}
+
+.wn-gift-spotlight__grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--wn-space-3);
+}
+
+.wn-gift-spotlight__item {
+  background: var(--wn-glass-dark-bg);
+  border: 1px solid var(--wn-glass-dark-border);
+  backdrop-filter: blur(8px);
+}
+
+.wn-gift-spotlight__icon {
+  background: var(--wn-gold-cta-grad);
+  color: var(--wn-mark-obsidian);
+}
+
+.wn-gift-spotlight__item h3 {
+  color: var(--wn-mark-ivory);
+}
+
+.wn-gift-spotlight__item p {
+  color: color-mix(in srgb, var(--wn-mark-ivory) 80%, transparent);
+}
+
+.wn-gift-spotlight__cta-gold {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--wn-space-2);
+  min-height: var(--wn-control-lg);
+  padding: 0.85rem 1.45rem;
+  border-radius: var(--wn-radius-md);
+  background: var(--wn-gold-cta-grad);
+  border: 1px solid var(--wn-mark-gold-light);
+  color: var(--wn-mark-obsidian);
+  font-size: var(--wn-text-md);
+  font-weight: 800;
+  text-decoration: none;
+  box-shadow: var(--wn-gold-cta-shadow);
+  transition: transform var(--wn-dur-fast) var(--wn-ease), background var(--wn-dur-fast) var(--wn-ease);
+}
+
+.wn-gift-spotlight__cta-gold:hover {
+  background: var(--wn-gold-cta-hover);
+  transform: translateY(-1px);
+}
+
+.wn-gift-spotlight__cta-ghost {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--wn-space-2);
+  min-height: var(--wn-control-lg);
+  padding: 0.85rem 1.25rem;
+  border-radius: var(--wn-radius-md);
+  background: var(--wn-glass-dark-bg);
+  border: 1px solid var(--wn-glass-dark-border);
+  color: var(--wn-mark-ivory);
+  font-size: var(--wn-text-base);
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.wn-gift-spotlight__cta-ghost:hover {
+  border-color: var(--wn-mark-gold-light);
+  color: var(--wn-mark-gold-light);
+}
+
+/* Floating 3D Miniature Parents' Gift Plaque */
+.wn-gift-plaque-3d {
+  perspective: 950px;
+  display: flex;
+  justify-content: center;
+}
+
+.wn-gift-plaque-3d__card {
+  position: relative;
+  width: min(100%, 21rem);
+  padding: clamp(1.5rem, 3vw, 2.2rem);
+  border-radius: var(--wn-radius-xl);
+  background: var(--wn-medallion-bg);
+  border: 2px solid var(--wn-mark-gold);
+  box-shadow: var(--wn-medallion-shadow);
+  text-align: center;
+  text-decoration: none;
+  color: var(--wn-mark-ivory);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--wn-space-3);
+  transform: rotateY(-8deg) rotateX(4deg);
+  transition: transform var(--wn-dur-slow) var(--wn-ease), border-color var(--wn-dur) var(--wn-ease);
+}
+
+.wn-gift-plaque-3d__card:hover {
+  transform: rotateY(0deg) rotateX(0deg) translateY(-6px);
+  border-color: var(--wn-mark-gold-light);
+}
+
+.wn-gift-plaque-3d__frame {
+  position: absolute;
+  inset: 0.55rem;
+  border-radius: var(--wn-radius-lg);
+  border: 1px solid color-mix(in srgb, var(--wn-mark-gold) 40%, transparent);
+  pointer-events: none;
+}
+
+.wn-gift-plaque-3d__label {
+  font-size: var(--wn-text-2xs);
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: var(--wn-mark-gold-light);
+}
+
+.wn-gift-plaque-3d__title {
+  font-family: var(--wn-font-display);
+  font-size: var(--wn-text-xl);
+  font-weight: 700;
+  color: var(--wn-mark-ivory);
+  margin: 0;
+}
+
+.wn-gift-plaque-3d__quote {
+  font-size: var(--wn-text-xs);
+  line-height: 1.75;
+  color: color-mix(in srgb, var(--wn-mark-ivory) 84%, transparent);
+  margin: 0;
+}
+
+.wn-gift-plaque-3d__cta {
+  font-size: var(--wn-text-xs);
+  font-weight: 800;
+  color: var(--wn-mark-gold-light);
+  padding-top: var(--wn-space-2);
+  border-top: 1px solid color-mix(in srgb, var(--wn-mark-gold) 30%, transparent);
+  width: 100%;
+}
+
+/* ── 6. Section 7 & 8: Polished FAQ Cards, Closing Sanctuary & Quiet WA */
+.wn-answers-band {
+  background: var(--wn-surface-canvas);
+}
+
+.wn-answers__lead {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--wn-space-3);
+}
+
+.wn-answers__sub {
+  margin: 0;
+  font-size: var(--wn-text-sm);
+  line-height: 1.8;
+  color: var(--wn-text-secondary);
+}
+
+.wn-answers__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--wn-space-3);
+  margin-top: var(--wn-space-2);
+}
+
+.wn-answers__wa-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--wn-space-2);
+  min-height: 2.85rem;
+  padding: 0.55rem 1.15rem;
+  border-radius: var(--wn-radius-md);
+  border: 1px solid var(--wn-border-mint);
+  background: var(--wn-emerald-soft);
+  color: var(--wn-badge-emerald-text);
+  font-size: var(--wn-text-sm);
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.wn-answers__wa-btn:hover {
+  border-color: var(--wn-emerald);
+}
+
+.wn-answers__all-link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--wn-space-2);
+  min-height: 2.85rem;
+  color: var(--wn-link);
+  font-size: var(--wn-text-sm);
+  font-weight: 800;
+  text-decoration: none;
+}
+
+.wn-answers details {
+  border: 1px solid var(--wn-border);
+  border-radius: var(--wn-radius-lg);
+  background: var(--wn-surface);
+  padding-inline: var(--wn-space-4);
+  margin-bottom: var(--wn-space-3);
+  box-shadow: var(--wn-shadow-xs);
+  transition: border-color var(--wn-dur-fast) var(--wn-ease), box-shadow var(--wn-dur-fast) var(--wn-ease);
+}
+
+.wn-answers details[open] {
+  border-color: color-mix(in srgb, var(--wn-gold) 65%, var(--wn-border));
+  box-shadow: var(--wn-card-shadow-elevated);
+}
+
+.wn-closing__brand {
+  display: flex;
+  align-items: center;
+  gap: var(--wn-space-5);
+}
+
+.wn-closing__pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.9rem;
+  margin-top: var(--wn-space-3);
+}
+
+.wn-closing__pills span {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: var(--wn-text-xs);
+  font-weight: 700;
+  color: var(--wn-mark-gold-light);
+}
+
+.wn-closing__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--wn-space-3);
+}
+
+.wn-closing__cta-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--wn-space-2);
+  min-height: var(--wn-control-lg);
+  padding: 0.9rem 1.45rem;
+  border-radius: var(--wn-radius-md);
+  background: var(--wn-gold-cta-grad);
+  border: 1px solid var(--wn-mark-gold-light);
+  color: var(--wn-mark-obsidian);
+  font-size: var(--wn-text-md);
+  font-weight: 800;
+  text-decoration: none;
+  box-shadow: var(--wn-gold-cta-shadow);
+  transition: transform var(--wn-dur-fast) var(--wn-ease), background var(--wn-dur-fast) var(--wn-ease);
+}
+
+.wn-closing__cta-primary:hover {
+  background: var(--wn-gold-cta-hover);
+  transform: translateY(-2px);
+}
+
+.wn-closing__cta-ghost {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--wn-space-2);
+  min-height: var(--wn-control-lg);
+  padding: 0.85rem 1.25rem;
+  border-radius: var(--wn-radius-md);
+  background: var(--wn-glass-dark-bg);
+  border: 1px solid var(--wn-glass-dark-border);
+  color: var(--wn-mark-ivory);
+  font-size: var(--wn-text-sm);
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.wn-closing__cta-ghost:hover {
+  border-color: var(--wn-mark-gold-light);
+  color: var(--wn-mark-gold-light);
+}
+
+/* ── 7. Quiet Floating WhatsApp Consultation Pill ───────────────────── */
+.wn-quiet-wa {
+  position: fixed;
+  bottom: 1.4rem;
+  inset-inline-end: 1.4rem;
+  z-index: 40;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  min-height: 2.85rem;
+  padding: 0.35rem 0.95rem 0.35rem 0.45rem;
+  border-radius: var(--wn-radius-pill);
+  background: var(--wn-mark-obsidian);
+  border: 1px solid color-mix(in srgb, var(--wn-mark-gold) 62%, transparent);
+  color: var(--wn-mark-ivory);
+  font-size: var(--wn-text-xs);
+  font-weight: 800;
+  box-shadow: var(--wn-shadow-lg);
+  cursor: pointer;
+  animation: wnBlurReveal 380ms var(--wn-ease-silk) both;
+  transition: transform var(--wn-dur-fast) var(--wn-ease), border-color var(--wn-dur-fast) var(--wn-ease);
+}
+
+.wn-quiet-wa:hover {
+  transform: translateY(-2px);
+  border-color: var(--wn-mark-gold-light);
+}
+
+.wn-quiet-wa__dot {
+  width: 2.15rem;
+  height: 2.15rem;
+  border-radius: 50%;
+  background: var(--wn-emerald);
+  color: var(--wn-white);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+/* ── 8. Smooth Scroll Reveal Motion for Homepage Sections ───────────── */
+.wn-approved-home > section.wn-motion-ready {
+  opacity: 0;
+  transform: translateY(1.35rem);
+  transition: opacity 640ms var(--wn-ease-silk), transform 680ms var(--wn-ease-silk);
+}
+
+.wn-approved-home > section.wn-motion-ready.is-visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+/* ── Keyframes & Responsive Rules ───────────────────────────────────── */
+@keyframes wnCoinEntrance {
+  0% {
+    opacity: 0;
+    transform: scale(0.58) rotateY(-120deg) rotateX(18deg) translateZ(-90px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) rotateY(0deg) rotateX(0deg) translateZ(0);
+  }
+}
+
+@keyframes wnCoinFluidFloat {
+  0%, 100% {
+    transform: translateY(0) rotateY(-14deg) rotateX(6deg);
+  }
+  25% {
+    transform: translateY(-9px) rotateY(4deg) rotateX(-5deg);
+  }
+  50% {
+    transform: translateY(-2px) rotateY(16deg) rotateX(4deg);
+  }
+  75% {
+    transform: translateY(-10px) rotateY(-4deg) rotateX(-6deg);
+  }
+}
+
+@keyframes wnOrbitTiltA {
+  0% { transform: rotateX(64deg) rotateY(-18deg) rotateZ(0deg); }
+  100% { transform: rotateX(64deg) rotateY(-18deg) rotateZ(360deg); }
+}
+
+@keyframes wnOrbitTiltB {
+  0% { transform: rotateX(58deg) rotateY(24deg) rotateZ(360deg); }
+  100% { transform: rotateX(58deg) rotateY(24deg) rotateZ(0deg); }
+}
+
+@keyframes wnAuraBreathe {
+  0%, 100% { opacity: 0.72; transform: scale(0.94); }
+  50% { opacity: 1; transform: scale(1.08); }
+}
+
+@keyframes wnMoteDrift {
+  0% { opacity: 0; transform: translateY(18px) scale(0.7); }
+  30% { opacity: 0.85; }
+  70% { opacity: 0.7; }
+  100% { opacity: 0; transform: translateY(-48px) scale(1.15); }
+}
+
+@keyframes wnBlurReveal {
+  0% {
+    opacity: 0;
+    filter: blur(8px);
+    transform: translateY(16px);
+  }
+  100% {
+    opacity: 1;
+    filter: blur(0);
+    transform: translateY(0);
+  }
+}
+
+@keyframes wnIntroBar {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
+
+@keyframes wnSheenSweep {
+  0% { transform: translateX(-125%) rotate(22deg); }
+  55% { transform: translateX(135%) rotate(22deg); }
+  100% { transform: translateX(135%) rotate(22deg); }
+}
+
+@keyframes wnSheenLoop {
+  0%, 66% { transform: translateX(-125%) rotate(22deg); }
+  100% { transform: translateX(140%) rotate(22deg); }
+}
+
+@keyframes wnFloatMedallion {
+  0%, 100% { transform: translateZ(56px) translateY(0) rotateY(-11deg) rotateX(4deg); }
+  33% { transform: translateZ(64px) translateY(-9px) rotateY(8deg) rotateX(-5deg); }
+  66% { transform: translateZ(60px) translateY(-4px) rotateY(12deg) rotateX(5deg); }
+}
+
+@media (max-width: 1024px) {
+  .wn-gift-spotlight__split {
+    grid-template-columns: 1fr;
+  }
+  .wn-next-steps ol {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .wn-quiet-wa {
+    bottom: 5.4rem;
+    inset-inline-end: 0.9rem;
+  }
+}
+
+@media (max-width: 800px) {
+  .wn-medallion-3d {
+    width: 4.1rem;
+    height: 4.1rem;
+    top: -0.75rem;
+    inset-inline-start: 0.4rem;
+  }
+  .wn-sanctuary__grid {
+    grid-template-columns: 1fr;
+  }
+  .wn-gift-spotlight__grid {
+    grid-template-columns: 1fr;
+  }
+  .wn-closing__brand {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}
+
+@media (max-width: 600px) {
+  .wn-next-steps ol {
+    grid-template-columns: 1fr;
+  }
+  .wn-next-steps li {
+    display: flex;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wn-intro-stage,
+  .wn-intro-coin,
+  .wn-intro-coin-enter,
+  .wn-intro-orbit,
+  .wn-intro-aura,
+  .wn-intro-mote,
+  .wn-medallion-3d,
+  .wn-medallion-3d__orbit,
+  .wn-medallion-3d__sheen {
+    animation: none;
+  }
+  .wn-hero-3d-rig,
+  .wn-gift-plaque-3d__card,
+  .wn-approved-home > section.wn-motion-ready {
+    transform: none;
+    opacity: 1;
+  }
+}

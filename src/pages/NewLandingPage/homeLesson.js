@@ -11,6 +11,46 @@ export const initialLesson = {
   plan: 'private', sessions: 12, learners: 1, priced: false,
 };
 
+const AUDIENCE_ALIASES = {
+  men: 'men',
+  male: 'men',
+  women: 'women',
+  ladies: 'women',
+  female: 'women',
+  kids: 'kids',
+  child: 'kids',
+  children: 'kids',
+  gift: 'gift',
+  parents: 'gift',
+  parent_gift: 'gift',
+};
+
+const PROGRAM_ALIASES = {
+  kids: 'kids',
+  foundation: 'kids',
+  kids_foundation: 'kids',
+  hifz: 'hifz',
+  memorization: 'hifz',
+  tajweed: 'tajweed',
+  ijazah: 'ijazah',
+  ijaza: 'ijazah',
+  tajweed_ijazah: 'ijazah',
+};
+
+export function lessonFromSearch(search = '') {
+  const params = new URLSearchParams(String(search || ''));
+  const rawAudience = String(params.get('audience') || params.get('section') || '').trim().toLowerCase();
+  const rawProgram = String(params.get('program') || params.get('track') || '').trim().toLowerCase();
+  let state = initialLesson;
+  if (Object.hasOwn(AUDIENCE_ALIASES, rawAudience)) {
+    state = changeLesson(state, { type: 'audience', value: AUDIENCE_ALIASES[rawAudience] });
+  }
+  if (Object.hasOwn(PROGRAM_ALIASES, rawProgram)) {
+    state = changeLesson(state, { type: 'program', value: PROGRAM_ALIASES[rawProgram] });
+  }
+  return state;
+}
+
 export function changeLesson(state, { type, value }) {
   switch (type) {
     case 'audience':

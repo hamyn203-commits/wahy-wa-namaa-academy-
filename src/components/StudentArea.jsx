@@ -83,10 +83,11 @@ export function StudentShell({ lockPolicy, children }) {
 
   // Warm the teacher bundle immediately instead of waiting for auth/lock round-trips.
   useEffect(() => {
-    if (lockPolicy === 'own-teacher' && params.id) {
-      prefetchTeacherBundle(params.id);
+    const teacherKey = params.id || params.slug;
+    if (lockPolicy === 'own-teacher' && teacherKey) {
+      prefetchTeacherBundle(teacherKey);
     }
-  }, [lockPolicy, params.id]);
+  }, [lockPolicy, params.id, params.slug]);
 
   const title = t?.student?.shellTitle || t?.student?.dashboardTitle || 'Student Dashboard';
   const loadingLabel = t?.common?.loading || 'Loading…';
@@ -110,7 +111,8 @@ export function StudentShell({ lockPolicy, children }) {
   }
 
   if (lock) {
-    const ownTeacher = lockPolicy === 'own-teacher' && String(params.id || '') === lock.teacherId;
+    const routeKey = String(params.id || params.slug || '');
+    const ownTeacher = lockPolicy === 'own-teacher' && (routeKey === lock.teacherId || (lock.teacherSlug && routeKey === lock.teacherSlug));
     const renewal = lockPolicy === 'block-unless-renewal' && Boolean(searchParams.get('renew'));
     if (lockPolicy && !ownTeacher && !renewal) {
       return <Navigate to={dashboardPath} replace />;

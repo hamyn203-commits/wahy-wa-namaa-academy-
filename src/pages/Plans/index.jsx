@@ -277,7 +277,7 @@ const PLANS_COPY = {
     colTotal: 'إجمالي الباقة',
     bottomKicker: 'لسه محتار؟',
     bottomTitle: 'ابدأ بحصة تجريبية مجانية، وبعدها نرشح لك الباقة الأنسب',
-    bottomBtn: 'اختيار معلم',
+    bottomBtn: 'اطلب حصّة تجريبية مجانية',
   },
   en: {
     pageTitle: 'Subscription Plans & Pricing | Wahy Wa Namaa Academy',
@@ -322,7 +322,7 @@ const PLANS_COPY = {
     colTotal: 'Package total',
     bottomKicker: 'Not sure yet?',
     bottomTitle: 'Start with a free trial, then we recommend the best plan',
-    bottomBtn: 'Choose a tutor',
+    bottomBtn: 'Request a free trial',
   },
   fr: {
     pageTitle: 'Forfaits d’abonnement | Académie Wahy Wa Namaa',
@@ -348,7 +348,7 @@ const PLANS_COPY = {
     chooseBtn: 'Choisir ce forfait',
     bottomKicker: 'Vous hésitez encore ?',
     bottomTitle: 'Commencez par un essai, puis nous vous conseillons le meilleur forfait',
-    bottomBtn: 'Choisir un enseignant',
+    bottomBtn: 'Demander un essai gratuit',
   },
   de: {
     pageTitle: 'Abo-Pläne | Wahy Wa Namaa Akademie',
@@ -374,7 +374,7 @@ const PLANS_COPY = {
     chooseBtn: 'Plan wählen',
     bottomKicker: 'Noch unsicher?',
     bottomTitle: 'Mit einer Probestunde starten und den besten Plan finden',
-    bottomBtn: 'Lehrkraft wählen',
+    bottomBtn: 'Kostenlose Probestunde anfragen',
   },
   tr: {
     pageTitle: 'Abonelik Planları | Wahy Wa Namaa Akademisi',
@@ -400,7 +400,7 @@ const PLANS_COPY = {
     chooseBtn: 'Planı seç',
     bottomKicker: 'Hâlâ kararsız mısınız?',
     bottomTitle: 'Deneme dersiyle başlayın, size en uygun planı önerelim',
-    bottomBtn: 'Eğitmen seç',
+    bottomBtn: 'Ücretsiz deneme dersi iste',
   },
   ur: {
     pageTitle: 'سبسکرپشن پلانز | وحی و نما اکیڈمی',
@@ -426,7 +426,7 @@ const PLANS_COPY = {
     chooseBtn: 'پلان منتخب کریں',
     bottomKicker: 'ابھی فیصلہ نہیں کیا؟',
     bottomTitle: 'آزمائشی کلاس سے شروع کریں، پھر ہم بہترین پلان تجویز کریں گے',
-    bottomBtn: 'استاد منتخب کریں',
+    bottomBtn: 'مفت آزمائشی کلاس بک کریں',
   },
   id: {
     pageTitle: 'Paket Langganan | Akademi Wahy Wa Namaa',
@@ -452,7 +452,7 @@ const PLANS_COPY = {
     chooseBtn: 'Pilih paket',
     bottomKicker: 'Masih bingung?',
     bottomTitle: 'Mulai dengan kelas percobaan, lalu kami rekomendasikan paket terbaik',
-    bottomBtn: 'Pilih pengajar',
+    bottomBtn: 'Minta kelas percobaan gratis',
   },
   ms: {
     pageTitle: 'Pelan Langganan | Akademi Wahy Wa Namaa',
@@ -478,7 +478,7 @@ const PLANS_COPY = {
     chooseBtn: 'Pilih pelan',
     bottomKicker: 'Masih belum pasti?',
     bottomTitle: 'Mulakan dengan kelas percubaan, kemudian kami cadangkan pelan terbaik',
-    bottomBtn: 'Pilih guru',
+    bottomBtn: 'Mohon kelas percubaan percuma',
   },
   ku: {
     pageTitle: 'پلانەکانی بەشداریکردن | ئەکادیمیای وەحی و نەما',
@@ -504,7 +504,7 @@ const PLANS_COPY = {
     chooseBtn: 'هەڵبژاردنی پلان',
     bottomKicker: 'هێشتا دوودڵیت؟',
     bottomTitle: 'بە تاقیکردنەوە دەست پێبکە، پاشان باشترین پلانت بۆ پێشنیار دەکەین',
-    bottomBtn: 'هەڵبژاردنی مامۆستا',
+    bottomBtn: 'داوای وانەی تاقیکردنەوەی بێبەرامبەر بکە',
   },
 };
 
@@ -1535,7 +1535,7 @@ export default function PlansPage() {
               <span>{copy.bottomKicker}</span>
               <h2>{copy.bottomTitle}</h2>
             </div>
-            <LocalizedLink to="/teachers" locale={locale} className="wn-plans-bottom-cta__button">
+            <LocalizedLink to="/free-trial" locale={locale} className="wn-plans-bottom-cta__button">
               {copy.bottomBtn}
               <ArrowIcon size={18} aria-hidden="true" />
             </LocalizedLink>

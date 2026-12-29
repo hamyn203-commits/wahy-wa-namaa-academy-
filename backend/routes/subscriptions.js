@@ -167,21 +167,72 @@ router.get('/me', protect, authorize('student', 'guardian'), async (req, res) =>
       }
     }
 
+    if (isMockMode && !isDBConnected() && StudentSubscription.find === mongoose.Model.find) {
+      const mockSubs = getMockSubscriptions()
+        .filter((s) => String(s.student) === String(targetStudentId))
+        .map((s) => {
+          const teacher = s.preferredTeacher ? findMockTeacherById(s.preferredTeacher) : null;
+          const isFemale = String(teacher?.personalInfo?.gender || '').toLowerCase() === 'female';
+          const circle = s.circle ? findMockCircleById(s.circle) : null;
+          return serializeSubscription({
+            ...s,
+            preferredTeacher: teacher
+              ? {
+                  _id: teacher._id,
+                  slug: teacher.slug || null,
+                  personalInfo: {
+                    fullName: teacher.personalInfo?.fullName,
+                    gender: teacher.personalInfo?.gender,
+                    country: teacher.personalInfo?.country,
+                  },
+                  user: {
+                    _id: teacher.user,
+                    name: teacher.personalInfo?.fullName,
+                    avatar: isFemale ? '' : (teacher.media?.profilePhoto || ''),
+                  },
+                }
+              : s.preferredTeacher,
+            circle: circle
+              ? { _id: circle._id, name: circle.name, code: circle.code, status: circle.status }
+              : s.circle,
+          });
+        });
+      return res.json({
+        success: true,
+        ...(targetStudent ? { targetStudent } : {}),
+        subscriptions: mockSubs,
+      });
+    }
+
     const subscriptions = await StudentSubscription.find({ student: targetStudentId })
       .sort({ createdAt: -1 })
       .limit(20)
       .populate({
         path: 'preferredTeacher',
-        select: 'personalInfo user',
+        select: 'slug personalInfo user',
         populate: { path: 'user', select: 'name avatar' },
       })
       .populate('circle', 'name code status capacity students schedule timezone')
       .lean();
 
+    const sanitizedSubscriptions = subscriptions.map((sub) => {
+      const serialized = serializeSubscription(sub);
+      if (serialized?.preferredTeacher && typeof serialized.preferredTeacher === 'object') {
+        const isFemale = String(serialized.preferredTeacher.personalInfo?.gender || '').toLowerCase() === 'female';
+        if (isFemale && serialized.preferredTeacher.user && typeof serialized.preferredTeacher.user === 'object') {
+          serialized.preferredTeacher = {
+            ...serialized.preferredTeacher,
+            user: { ...serialized.preferredTeacher.user, avatar: '' },
+          };
+        }
+      }
+      return serialized;
+    });
+
     return res.json({
       success: true,
       ...(targetStudent ? { targetStudent } : {}),
-      subscriptions: subscriptions.map(serializeSubscription),
+      subscriptions: sanitizedSubscriptions,
     });
   } catch (error) {
     return res.status(500).json({ error: 'فشل جلب الاشتراكات' });

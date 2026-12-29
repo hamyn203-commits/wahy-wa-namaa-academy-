@@ -43,6 +43,140 @@ function hashPhoneSha256(phone) {
   return crypto.createHash('sha256').update(digits).digest('hex');
 }
 
+function hashFirstNameSha256(name) {
+  const first = String(name || '').trim().split(/\s+/)[0]?.toLowerCase() || '';
+  if (!first) return '';
+  return crypto.createHash('sha256').update(first).digest('hex');
+}
+
+function generateTrialReference() {
+  return `WAHY-TR-${crypto.randomInt(100000, 1000000)}`;
+}
+
+function generateFamilyGroupId() {
+  return `FAM-${crypto.randomInt(100000, 1000000)}`;
+}
+
+const VALID_FAMILY_STUDY_MODES = new Set(['', 'separate', 'shared_siblings']);
+
+function normalizeAdditionalLearners(rawList, defaultGoal = 'assessment') {
+  if (!Array.isArray(rawList) || rawList.length === 0) {
+    return { learners: [] };
+  }
+  if (rawList.length > 6) {
+    return { error: 'يمكن إضافة حتى 6 متعلّمين إضافيين في الطلب الواحد' };
+  }
+  const normalizedGoalFallback = Object.hasOwn(GOALS, defaultGoal) ? defaultGoal : 'assessment';
+  const learners = [];
+  for (let i = 0; i < rawList.length; i += 1) {
+    const item = rawList[i];
+    if (!item || typeof item !== 'object') {
+      return { error: 'بيانات أحد المتعلّمين الإضافيين غير صالحة' };
+    }
+    const relation = RELATIONS.has(item.relation) ? item.relation : 'child';
+    let gender = item.gender === 'female' ? 'female' : (item.gender === 'male' ? 'male' : '');
+    let age = parseInt(item.age, 10);
+    let preferredTeacherGender = ['male', 'female', 'any'].includes(item.preferredTeacherGender)
+      ? item.preferredTeacherGender
+      : 'any';
+    let guardianMaleTeacherConsent = Boolean(item.guardianMaleTeacherConsent);
+
+    if (relation === 'self_male') {
+      gender = 'male';
+      preferredTeacherGender = 'male';
+      guardianMaleTeacherConsent = false;
+      if (!age || age < 18) age = 25;
+    } else if (relation === 'self_female') {
+      gender = 'female';
+      preferredTeacherGender = 'female';
+      guardianMaleTeacherConsent = false;
+      if (!age || age < 18) age = 25;
+    } else if (relation === 'child') {
+      if (!gender) {
+        return { error: `يرجى تحديد جنس الطفل رقم ${i + 2}` };
+      }
+      if (!Number.isInteger(age) || age < 4 || age > 17) {
+        return { error: `يجب أن يكون عمر الطفل رقم ${i + 2} بين 4 و 17 سنة` };
+      }
+      if (gender === 'female') {
+        if (age >= 10) {
+          if (preferredTeacherGender === 'male' && guardianMaleTeacherConsent) {
+            preferredTeacherGender = 'male';
+          } else {
+            preferredTeacherGender = 'female';
+            guardianMaleTeacherConsent = false;
+          }
+        } else {
+          guardianMaleTeacherConsent = false;
+          if (!['male', 'female', 'any'].includes(preferredTeacherGender)) {
+            preferredTeacherGender = 'female';
+          }
+        }
+      } else {
+        guardianMaleTeacherConsent = false;
+      }
+    } else {
+      if (!gender) gender = 'male';
+      if (!age || age < 4 || age > 100) age = 60;
+      preferredTeacherGender = gender === 'female' ? 'female' : 'male';
+      guardianMaleTeacherConsent = false;
+    }
+
+    const rawGoal = String(item.learningGoal || item.track || normalizedGoalFallback).trim();
+    const mappedGoal = rawGoal === 'ijazah' ? 'ijaza' : rawGoal === 'kids_foundation' ? 'foundation' : rawGoal;
+    const learningGoal = Object.hasOwn(GOALS, mappedGoal) ? mappedGoal : normalizedGoalFallback;
+
+    learners.push({
+      name: clip(item.name || item.studentName, 120),
+      relation,
+      age,
+      gender,
+      learningGoal,
+      preferredTeacherGender,
+      guardianMaleTeacherConsent,
+    });
+  }
+  return { learners };
+}
+
+const COMPLETION_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
+
+function completionTokenSecret() {
+  return String(process.env.JWT_SECRET || process.env.SESSION_SECRET || 'wahy-trial-completion-local-secret');
+}
+
+function signTrialCompletionToken(trialId, issuedAtMs = Date.now()) {
+  const id = String(trialId || '').trim();
+  if (!id) return '';
+  const ts = Number.isFinite(Number(issuedAtMs)) ? Math.floor(Number(issuedAtMs)) : Date.now();
+  const sig = crypto
+    .createHmac('sha256', completionTokenSecret())
+    .update(`trial-complete:${id}:${ts}`)
+    .digest('hex');
+  return `${ts}.${sig}`;
+}
+
+function verifyTrialCompletionToken(trialId, token, nowMs = Date.now()) {
+  const id = String(trialId || '').trim();
+  const raw = String(token || '').trim();
+  if (!id || !raw) return false;
+  const parts = raw.split('.');
+  if (parts.length !== 2) return false;
+  const [tsRaw, providedHex] = parts;
+  if (!/^\d{10,16}$/.test(tsRaw) || !/^[a-f0-9]{64}$/i.test(providedHex)) return false;
+  const issuedAt = Number(tsRaw);
+  const ageMs = nowMs - issuedAt;
+  if (ageMs < -60000 || ageMs > COMPLETION_TOKEN_TTL_MS) return false;
+  const expectedHex = crypto
+    .createHmac('sha256', completionTokenSecret())
+    .update(`trial-complete:${id}:${issuedAt}`)
+    .digest('hex');
+  const a = Buffer.from(providedHex, 'hex');
+  const b = Buffer.from(expectedHex, 'hex');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
 function isHoneypotTriggered(body = {}) {
   const trap = String(body.companyWebsite || body.website || body.hp_company || '').trim();
   return trap.length > 0;
@@ -140,22 +274,42 @@ function resolveTrialBookingFields(body = {}) {
     : 'men_children';
   let age = parseInt(body.age, 10);
   let guardianName = clip(body.guardianName, 120);
+  let guardianMaleTeacherConsent = Boolean(body.guardianMaleTeacherConsent);
 
   if (relation === 'self_male') {
     gender = 'male';
     preferredTeacherGender = 'male';
     enrollmentSection = 'men_children';
+    guardianMaleTeacherConsent = false;
     if (!age) age = 25;
   } else if (relation === 'self_female') {
     gender = 'female';
     preferredTeacherGender = 'female';
     enrollmentSection = 'ladies';
+    guardianMaleTeacherConsent = false;
     if (!age) age = 25;
   } else if (relation === 'child') {
     if (!age) age = 10;
     gender = body.gender === 'female' ? 'female' : (body.gender === 'male' ? 'male' : (enrollmentSection === 'ladies' ? 'female' : 'male'));
-    if (!['male', 'female', 'any'].includes(preferredTeacherGender)) {
-      preferredTeacherGender = gender === 'female' ? 'female' : 'any';
+    if (gender === 'female') {
+      if (age >= 10) {
+        if (preferredTeacherGender === 'male' && guardianMaleTeacherConsent) {
+          preferredTeacherGender = 'male';
+        } else {
+          preferredTeacherGender = 'female';
+          guardianMaleTeacherConsent = false;
+        }
+      } else {
+        guardianMaleTeacherConsent = false;
+        if (!['male', 'female', 'any'].includes(preferredTeacherGender)) {
+          preferredTeacherGender = 'female';
+        }
+      }
+    } else {
+      guardianMaleTeacherConsent = false;
+      if (!['male', 'female', 'any'].includes(preferredTeacherGender)) {
+        preferredTeacherGender = 'any';
+      }
     }
     if (!guardianName) guardianName = clip(body.studentName, 120);
   } else if (relation === 'parent_gift') {
@@ -163,8 +317,11 @@ function resolveTrialBookingFields(body = {}) {
     gender = recipientIsMother ? 'female' : 'male';
     preferredTeacherGender = recipientIsMother ? 'female' : 'male';
     enrollmentSection = recipientIsMother ? 'ladies' : 'men_children';
+    guardianMaleTeacherConsent = false;
     if (!age) age = 60;
     if (!guardianName) guardianName = clip(body.studentName, 120);
+  } else {
+    guardianMaleTeacherConsent = false;
   }
 
   return {
@@ -173,6 +330,7 @@ function resolveTrialBookingFields(body = {}) {
     wantsGiftCard: relation === 'parent_gift' ? body.wantsGiftCard !== false : Boolean(body.wantsGiftCard),
     gender,
     preferredTeacherGender: ['male', 'female', 'any'].includes(preferredTeacherGender) ? preferredTeacherGender : 'any',
+    guardianMaleTeacherConsent,
     enrollmentSection,
     age,
     guardianName,
@@ -193,6 +351,13 @@ function resolveTrialBookingFields(body = {}) {
 module.exports = {
   DIAL_CODES,
   hashPhoneSha256,
+  hashFirstNameSha256,
+  generateTrialReference,
+  generateFamilyGroupId,
+  VALID_FAMILY_STUDY_MODES,
+  normalizeAdditionalLearners,
+  signTrialCompletionToken,
+  verifyTrialCompletionToken,
   isHoneypotTriggered,
   dialCodeForCountry,
   teacherIsIjazahCertified,

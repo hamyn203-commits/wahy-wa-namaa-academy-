@@ -13,9 +13,9 @@ import { prefetchRoute } from '../lib/routePrefetch';
 import { isOnboardingPath } from '../lib/navigation';
 import { usePublicChromeHidden } from '../lib/publicChrome';
 
-export default function GlobalHeader({ trialPath = '/free-trial' }) {
+export default function GlobalHeader({ trialPath = '/free-trial', seamlessHero = false }) {
   const hidden = usePublicChromeHidden();
-  return hidden ? null : <PublicGlobalHeader trialPath={trialPath} />;
+  return hidden ? null : <PublicGlobalHeader trialPath={trialPath} seamlessHero={seamlessHero} />;
 }
 
 const HEADER_COPY = {
@@ -24,6 +24,7 @@ const HEADER_COPY = {
     programs: 'البرامج',
     teachers: 'معلمونا',
     plans: 'الباقات',
+    parentsGift: 'برّ الوالدين',
     about: 'عن الأكاديمية',
     contact: 'تواصل معنا',
     resources: 'الموارد',
@@ -48,6 +49,7 @@ const HEADER_COPY = {
     programs: 'Programs',
     teachers: 'Teachers',
     plans: 'Plans',
+    parentsGift: 'Gift a Parent',
     about: 'About',
     contact: 'Contact',
     resources: 'Resources',
@@ -237,7 +239,7 @@ const HEADER_COPY = {
   },
 };
 
-function PublicGlobalHeader({ trialPath }) {
+function PublicGlobalHeader({ trialPath, seamlessHero }) {
   const { t, locale, isRTL } = useI18n();
   const ArrowIcon = isRTL ? ArrowLeft : ArrowRight;
   const { isAuthenticated } = useAuth();
@@ -245,8 +247,22 @@ function PublicGlobalHeader({ trialPath }) {
   const activeLocale = paramLocale || locale || DEFAULT_LOCALE;
   const copy = HEADER_COPY[activeLocale] || (activeLocale === 'ar' ? HEADER_COPY.ar : HEADER_COPY.en);
   const [isMenuOpen, setIsMenuOpen] = useState(false);
+  const [isScrolled, setIsScrolled] = useState(false);
   const menuBtnRef = useRef(null);
   const location = useLocation();
+
+  useEffect(() => {
+    if (!seamlessHero) {
+      setIsScrolled(false);
+      return undefined;
+    }
+    const onScroll = () => setIsScrolled(window.scrollY > 36);
+    onScroll();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, [seamlessHero]);
+
+  const darkHeroBar = Boolean(seamlessHero && !isScrolled && !isMenuOpen);
 
   useEffect(() => {
     if (!isMenuOpen) return undefined;
@@ -268,6 +284,7 @@ function PublicGlobalHeader({ trialPath }) {
     { path: lp('/') + '#programs', label: copy.programs },
     { path: lp('/teachers'), label: copy.teachers },
     { path: lp('/plans'), label: copy.plans || t.common?.plans },
+    { path: lp('/offers/parents-gift'), label: copy.parentsGift || (isRTL ? 'برّ الوالدين' : 'Gift a Parent') },
   ];
 
   const mobileNavLinks = [
@@ -283,10 +300,10 @@ function PublicGlobalHeader({ trialPath }) {
   };
 
   return (
-    <header className="wn-approved-header">
+    <header className={'wn-approved-header' + (darkHeroBar ? ' wn-approved-header--hero' : '')}>
       <div className="page-container">
         <div className="wn-approved-header__row">
-          <BrandLogo to={lp('/')} size={46} />
+          <BrandLogo to={lp('/')} size={44} variant={darkHeroBar ? 'light' : 'dark'} />
 
           <nav className="wn-approved-header__nav" aria-label={copy.mainNav}>
             {navLinks.map((link) => {

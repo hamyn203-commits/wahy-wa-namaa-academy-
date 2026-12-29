@@ -1,27 +1,32 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
   Award,
-  BookOpen,
   CheckCircle,
   Clock,
   GraduationCap,
   MapPin,
   Play,
+  QrCode,
   RefreshCw,
+  Share2,
   ShieldCheck,
+  Sparkles,
   Star,
   Users,
+  Video,
 } from 'lucide-react';
 import GlobalHeader from '../../components/GlobalHeader';
 import GlobalFooter from '../../components/GlobalFooter';
 import SEOHead from '../../components/SEOHead';
+import WahyNamaaEmblem from '../../components/WahyNamaaEmblem';
 import EmptyState from '../../components/shared/EmptyState';
 import Skeleton from '../../components/shared/Skeleton';
 import TeacherAvatar from '../../components/shared/TeacherAvatar';
+import api from '../../lib/api';
 import { useI18n } from '../../i18n';
 import { useSEO } from '../../hooks/useSEO';
 import { localizedPath, resolveIntlLocale } from '../../lib/locale';
@@ -30,8 +35,10 @@ import { teacherPublicAudio, teacherPublicImage, teacherPublicVideo } from '../.
 import { fetchTeacherBundle, getCachedTeacherBundle } from '../../lib/teacherProfileCache';
 import { useAuth } from '../../hooks/useAuth.jsx';
 import { useStudentTeacherLock } from '../../hooks/useStudentTeacherLock';
+import { buildTrialUrlWithJourney, mergeTrialJourney } from '../../lib/trialJourney';
 import { getProfileCopy, languageName, specName } from './teacherLabels';
 import TeacherMediaShowcase from './TeacherMediaShowcase';
+import TeacherShareModal from './TeacherShareModal';
 import QuickBookingSidebar from './QuickBookingSidebar';
 import '../../styles/public-experience.css';
 import './TeacherProfile.css';
@@ -48,8 +55,15 @@ const TUTOR_REQUEST = {
   ku: ['داوای ئەم مامۆستایە بکە', 'هەڵبژاردنەکەت تۆمار دەکەین و بۆ پشتڕاستکردنەوەی مامۆستا و کات پەیوەندیت پێوە دەکەین.'],
 };
 
+function resolveIsFemale(teacher) {
+  const g = String(teacher?.personalInfo?.gender || teacher?.user?.gender || '').toLowerCase();
+  return g === 'female' || g === 'women';
+}
+
 export default function TeacherProfile() {
-  const { id } = useParams();
+  const { id: idParam, slug: slugParam } = useParams();
+  const teacherKey = idParam || slugParam || '';
+  const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const location = useLocation();
   const { locale, dir, isRTL, t } = useI18n();
@@ -59,30 +73,51 @@ export default function TeacherProfile() {
   const { lock } = useStudentTeacherLock(isStudent);
 
   const prefetchedTeacher = location.state?.prefetchedTeacher || null;
+  const cachedWarm = getCachedTeacherBundle(teacherKey);
 
-  const [teacher, setTeacher] = useState(() => getCachedTeacherBundle(id)?.teacher || prefetchedTeacher || null);
-  const [reviews, setReviews] = useState(() => getCachedTeacherBundle(id)?.reviews || []);
+  const [teacher, setTeacher] = useState(() => cachedWarm?.teacher || prefetchedTeacher || null);
+  const [reviews, setReviews] = useState(() => cachedWarm?.reviews || []);
   const [availability, setAvailability] = useState(
-    () => getCachedTeacherBundle(id)?.availability || { configured: false, teacherTimezone: '', slots: [] }
+    () => cachedWarm?.availability || { configured: false, teacherTimezone: '', slots: [] },
   );
-  const [loading, setLoading] = useState(() => !(getCachedTeacherBundle(id)?.teacher || prefetchedTeacher));
-  const [detailsLoading, setDetailsLoading] = useState(() => !getCachedTeacherBundle(id));
+  const [portfolioItems, setPortfolioItems] = useState(() => cachedWarm?.portfolio?.items || []);
+  const [portfolioPage, setPortfolioPage] = useState(() => cachedWarm?.portfolio?.page || 1);
+  const [portfolioTotalPages, setPortfolioTotalPages] = useState(() => cachedWarm?.portfolio?.totalPages || 1);
+  const [portfolioTotal, setPortfolioTotal] = useState(() => cachedWarm?.portfolio?.total || 0);
+  const [loadingMorePortfolio, setLoadingMorePortfolio] = useState(false);
+
+  const [loading, setLoading] = useState(() => !(cachedWarm?.teacher || prefetchedTeacher));
+  const [detailsLoading, setDetailsLoading] = useState(() => !cachedWarm);
   const [fetchError, setFetchError] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
   const [activeSection, setActiveSection] = useState('all');
+  const [shareOpen, setShareOpen] = useState(false);
+  const [shareClipTitle, setShareClipTitle] = useState('');
   const tabRefs = useRef([]);
+  const viewedRef = useRef('');
 
   useEffect(() => {
     window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
-  }, [id]);
+  }, [teacherKey]);
+
+  useEffect(() => {
+    const refParam = String(searchParams.get('ref') || slugParam || '').trim().toLowerCase();
+    if (refParam && /^[a-z0-9-]{3,80}$/.test(refParam)) {
+      mergeTrialJourney({ referralSlug: refParam });
+    }
+  }, [searchParams, slugParam]);
 
   useEffect(() => {
     let cancelled = false;
-    const warm = getCachedTeacherBundle(id);
+    const warm = getCachedTeacherBundle(teacherKey);
     if (warm) {
       setTeacher(warm.teacher);
       setReviews(warm.reviews);
       setAvailability(warm.availability);
+      setPortfolioItems(warm.portfolio?.items || []);
+      setPortfolioPage(warm.portfolio?.page || 1);
+      setPortfolioTotalPages(warm.portfolio?.totalPages || 1);
+      setPortfolioTotal(warm.portfolio?.total || 0);
       setLoading(false);
       setDetailsLoading(false);
       setFetchError(false);
@@ -92,23 +127,31 @@ export default function TeacherProfile() {
     setTeacher(prefetchedTeacher || null);
     setReviews([]);
     setAvailability({ configured: false, teacherTimezone: '', slots: [] });
+    setPortfolioItems([]);
+    setPortfolioPage(1);
+    setPortfolioTotalPages(1);
+    setPortfolioTotal(0);
     setLoading(!prefetchedTeacher);
     setDetailsLoading(true);
     setFetchError(false);
 
-    fetchTeacherBundle(id)
+    fetchTeacherBundle(teacherKey)
       .then((bundle) => {
         if (cancelled) return;
         setTeacher(bundle.teacher);
         setReviews(bundle.reviews);
         setAvailability(bundle.availability);
+        setPortfolioItems(bundle.portfolio?.items || []);
+        setPortfolioPage(bundle.portfolio?.page || 1);
+        setPortfolioTotalPages(bundle.portfolio?.totalPages || 1);
+        setPortfolioTotal(bundle.portfolio?.total || 0);
         setFetchError(false);
-        trackIntent('teacher_view', { targetId: String(id || '') });
+        if (bundle.teacher?._id) {
+          trackIntent('teacher_view', { targetId: String(bundle.teacher._id) });
+        }
       })
       .catch(() => {
-        if (!cancelled) {
-          setFetchError(true);
-        }
+        if (!cancelled) setFetchError(true);
       })
       .finally(() => {
         if (!cancelled) {
@@ -118,36 +161,78 @@ export default function TeacherProfile() {
       });
 
     return () => { cancelled = true; };
-  }, [id, prefetchedTeacher, reloadNonce]);
+  }, [teacherKey, prefetchedTeacher, reloadNonce]);
+
+  const canonicalId = teacher?._id ? String(teacher._id) : (idParam || '');
+  useEffect(() => {
+    if (!canonicalId || viewedRef.current === canonicalId) return;
+    viewedRef.current = canonicalId;
+    const key = `wn_tp_viewed_${canonicalId}`;
+    try {
+      if (window.sessionStorage.getItem(key)) return;
+      window.sessionStorage.setItem(key, '1');
+    } catch { /* ignore */ }
+    api.post(`/api/teacher-portfolio/public/${encodeURIComponent(canonicalId)}/view`, {}).catch(() => {});
+  }, [canonicalId]);
+
+  const handleLoadMorePortfolio = useCallback(async () => {
+    if (!canonicalId || loadingMorePortfolio || portfolioPage >= portfolioTotalPages) return;
+    setLoadingMorePortfolio(true);
+    try {
+      const nextPage = portfolioPage + 1;
+      const res = await api.get(`/api/teacher-portfolio/public/${encodeURIComponent(canonicalId)}?page=${nextPage}&limit=12`);
+      if (Array.isArray(res?.items)) {
+        setPortfolioItems((prev) => {
+          const existingIds = new Set(prev.map((x) => String(x._id)));
+          return [...prev, ...res.items.filter((x) => !existingIds.has(String(x._id)))];
+        });
+        setPortfolioPage(Number(res.page || nextPage));
+        setPortfolioTotalPages(Number(res.totalPages || portfolioTotalPages));
+        setPortfolioTotal(Number(res.total || portfolioTotal));
+      }
+    } catch { /* non-blocking */ } finally {
+      setLoadingMorePortfolio(false);
+    }
+  }, [canonicalId, loadingMorePortfolio, portfolioPage, portfolioTotalPages, portfolioTotal]);
 
   const copy = useMemo(() => getProfileCopy(locale, t), [locale, t]);
   const intlLocale = resolveIntlLocale(locale);
-  const isLockedToThisTeacher = Boolean(lock && String(lock.teacherId) === String(id));
+  const isLockedToThisTeacher = Boolean(lock && canonicalId && String(lock.teacherId) === canonicalId);
   const BackArrow = isRTL ? ArrowRight : ArrowLeft;
   const backTarget = isStudent
     ? localizedPath(isLockedToThisTeacher ? '/student/dashboard' : '/student/dashboard?tab=discover', locale)
     : localizedPath('/teachers', locale);
 
-  const handleBookTrial = ({ date = '', time = '' } = {}) => {
-    trackIntent('trial_cta', { targetId: `teacher:${String(id || '')}` });
+  const handleBookTrial = ({ date = '', time = '', negotiate = false } = {}) => {
+    trackIntent('trial_cta', { targetId: `teacher:${canonicalId}` });
+    const teacherDisplayName = teacher?.user?.name || teacher?.personalInfo?.fullName || '';
+    const refSlug = String(searchParams.get('ref') || teacher?.slug || '').trim().toLowerCase();
+    if (!isAuthenticated) {
+      const mode = negotiate ? 'negotiate' : (time ? 'teacher_slot' : '');
+      const patch = {
+        teacherPreference: canonicalId,
+        teacherName: teacherDisplayName,
+        ...(refSlug ? { referralSlug: refSlug } : {}),
+        slot: negotiate ? '' : (time || ''),
+        mode,
+      };
+      mergeTrialJourney(patch);
+      navigate(localizedPath(buildTrialUrlWithJourney(patch), locale));
+      return;
+    }
     const query = new URLSearchParams();
     if (date) query.set('date', date);
     if (time) query.set('time', time);
     const suffix = query.toString() ? `?${query.toString()}` : '';
-    const path = `/book-trial/${id}${suffix}`;
-    navigate(
-      isAuthenticated
-        ? localizedPath(path, locale)
-        : localizedPath('/login', locale) + '?redirect=' + encodeURIComponent(path)
-    );
+    navigate(localizedPath(`/book-trial/${canonicalId}${suffix}`, locale));
   };
 
   const tabItems = useMemo(() => ([
     { id: 'all', label: copy.allSections },
-    { id: 'media', label: copy.mediaSection },
-    { id: 'about', label: copy.aboutSection },
+    { id: 'media', label: locale === 'ar' ? 'معرض الأعمال' : 'Portfolio' },
+    { id: 'about', label: locale === 'ar' ? 'النبذة والسند' : 'About & Sanad' },
     { id: 'reviews', label: `${copy.reviewsSection} (${reviews.length})` },
-  ]), [copy, reviews.length]);
+  ]), [copy, locale, reviews.length]);
 
   const handleTabKeyDown = useCallback((event, currentIndex) => {
     const count = tabItems.length;
@@ -179,16 +264,11 @@ export default function TeacherProfile() {
             <Skeleton className="h-5 w-40 rounded-lg" />
             <div className="wn-tp-hero p-6 md:p-8">
               <div className="flex flex-col gap-5 md:flex-row md:items-center">
-                <Skeleton className="h-32 w-32 rounded-2xl bg-[var(--wn-surface)]/15 shrink-0" />
+                <Skeleton className="h-36 w-32 rounded-2xl bg-[var(--wn-surface)]/15 shrink-0" />
                 <div className="flex-1 space-y-3">
                   <Skeleton className="h-5 w-36 bg-[var(--wn-surface)]/15" />
                   <Skeleton className="h-9 w-2/3 bg-[var(--wn-surface)]/20" />
-                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                    <Skeleton className="h-16 rounded-xl bg-[var(--wn-surface)]/15" />
-                    <Skeleton className="h-16 rounded-xl bg-[var(--wn-surface)]/15" />
-                    <Skeleton className="h-16 rounded-xl bg-[var(--wn-surface)]/15" />
-                    <Skeleton className="h-16 rounded-xl bg-[var(--wn-surface)]/15" />
-                  </div>
+                  <Skeleton className="h-14 w-full rounded-xl bg-[var(--wn-surface)]/15" />
                 </div>
               </div>
             </div>
@@ -253,21 +333,33 @@ export default function TeacherProfile() {
     );
   }
 
+  const isFemale = resolveIsFemale(teacher);
   const name = teacher.user?.name || teacher.personalInfo?.fullName || copy.tutorFallback;
+  const teacherSlug = teacher.slug || '';
   const [requestLabel, requestNote] = TUTOR_REQUEST[locale] || TUTOR_REQUEST.en;
-  const requestQuery = new URLSearchParams({ teacherPreference: id, teacherName: name });
+  const requestHref = buildTrialUrlWithJourney({
+    teacherPreference: canonicalId,
+    teacherName: name,
+    ...(teacherSlug ? { referralSlug: teacherSlug } : {}),
+    slot: '',
+    mode: '',
+  });
   const ratingAverage = Number(teacher.rating?.average ?? teacher.stats?.rating?.average ?? 0);
   const ratingCount = Number(teacher.rating?.count ?? teacher.stats?.rating?.count ?? 0);
   const specializations = Array.isArray(teacher.quranInfo?.specializations) ? teacher.quranInfo.specializations : [];
   const languages = Array.isArray(teacher.languages) ? teacher.languages : [];
 
   const media = teacher.media || {};
-  const mediaItems = Array.from(new Map([
-    { key: 'intro', title: copy.introVideoTitle, url: media.introductionVideo },
-    { key: 'recitation', title: copy.recitationVideoTitle, url: media.recitationVideo },
-    { key: 'method', title: copy.methodVideoTitle, url: media.teachingMethodVideo },
+  const legacyMediaItems = Array.from(new Map([
+    ...(!isFemale ? [{ key: 'intro', title: copy.introVideoTitle, url: media.introductionVideo }] : []),
+    {
+      key: 'recitation',
+      title: isFemale && isRTL ? 'تلاوة المعلّمة (موشن جرافيك صوتي)' : copy.recitationVideoTitle,
+      url: media.recitationVideo,
+    },
+    ...(!isFemale ? [{ key: 'method', title: copy.methodVideoTitle, url: media.teachingMethodVideo }] : []),
     ...(Array.isArray(media.additionalVideos) ? media.additionalVideos : []).filter(Boolean).map((url, index) => ({
-      key: 'additional-' + index,
+      key: `additional-${index}`,
       title: String(copy.additionalRecitationTitle || 'Additional recitation {index}').replace('{index}', String(index + 1)),
       url,
     })),
@@ -276,23 +368,69 @@ export default function TeacherProfile() {
     .filter((item) => item.url)
     .map((item) => [item.url, item])).values());
 
-  const audioItems = Array.from(new Set(
-    (Array.isArray(media.audioRecordings) ? media.audioRecordings : [])
-      .map((audio) => teacherPublicAudio(audio))
-      .filter(Boolean),
-  ));
+  const legacyAudioItems = Array.from(new Set([
+    media.recitationAudio,
+    ...(Array.isArray(media.audioRecordings) ? media.audioRecordings : []),
+  ]
+    .filter(Boolean)
+    .map((audio) => teacherPublicAudio(audio))
+    .filter(Boolean)));
 
-  const mediaCount = mediaItems.length + audioItems.length;
+  // Exact deduplicated count matching TeacherMediaShowcase (zero Hero vs Feed mismatch!)
+  const portfolioUrls = new Set(portfolioItems.map((x) => x?.mediaUrl).filter(Boolean));
+  const extraLegacyVideos = legacyMediaItems.filter((x) => x.url && !portfolioUrls.has(x.url)).length;
+  const extraLegacyAudios = legacyAudioItems.filter((url) => url && !portfolioUrls.has(url)).length;
+  const totalWorksCount = Math.max(portfolioTotal, portfolioItems.length) + extraLegacyVideos + extraLegacyAudios;
+
   const renderedTabs = tabItems.map((tab) => (
-    tab.id === 'media' ? { ...tab, label: `${copy.mediaSection} (${mediaCount})` } : tab
+    tab.id === 'media' ? { ...tab, label: `${tab.label} (${totalWorksCount})` } : tab
   ));
 
-  const profileImage = teacherPublicImage(media.profilePhoto || teacher.user?.avatar);
+  const experienceYears = Number(teacher.quranInfo?.teachingExperience || 0);
+  const ijazatCount = Number(teacher.quranInfo?.numberOfIjazat || 0);
+  const studentsTotal = Number(teacher.stats?.totalStudents || 0);
+  const primarySpec = specializations[0] ? specName(specializations[0], locale, t) : '';
+
+  const heroStats = [
+    experienceYears > 0 ? {
+      key: 'exp',
+      icon: Clock,
+      value: experienceYears,
+      label: copy.yearsExperience,
+    } : null,
+    ijazatCount > 0 ? {
+      key: 'ijazat',
+      icon: Award,
+      value: ijazatCount,
+      label: locale === 'ar' ? 'إجازات بالسند' : copy.listedIjazahs,
+    } : (primarySpec ? {
+      key: 'spec',
+      icon: Sparkles,
+      value: primarySpec,
+      label: locale === 'ar' ? 'التخصص الأساسي' : 'Primary specialty',
+      isText: true,
+    } : null),
+    studentsTotal > 0 ? {
+      key: 'students',
+      icon: Users,
+      value: studentsTotal,
+      label: copy.studentsCount,
+    } : null,
+    totalWorksCount > 0 ? {
+      key: 'works',
+      icon: Video,
+      value: totalWorksCount,
+      label: locale === 'ar' ? 'أعمال منشورة' : 'Published works',
+    } : null,
+  ].filter(Boolean).slice(0, 4);
+
+  const profileImage = isFemale ? '' : teacherPublicImage(media.profilePhoto || teacher.user?.avatar);
   const profileDescription = teacher.user?.bio || copy.defaultBio;
+  const canonicalUrl = teacherSlug ? `/t/${teacherSlug}` : `/teachers/${canonicalId}`;
   const teacherSchema = createTeacherSchema({
     name,
-    url: '/teachers/' + id,
-    image: profileImage,
+    url: canonicalUrl,
+    image: profileImage || '/assets/og-brand-card.png',
     specialty: specializations.map((s) => specName(s, locale, t)).join(' • ') || copy.defaultSpecialty,
     bio: profileDescription,
     languages: languages.map((l) => languageName(l, locale, t)),
@@ -300,156 +438,239 @@ export default function TeacherProfile() {
   const breadcrumbSchema = createBreadcrumbSchema([
     { name: copy.breadcrumbHome, url: '/' },
     { name: copy.breadcrumbTeachers, url: '/teachers' },
-    { name, url: '/teachers/' + id },
+    { name, url: canonicalUrl },
   ]);
 
   const showMedia = activeSection === 'all' || activeSection === 'media';
   const showAbout = activeSection === 'all' || activeSection === 'about';
   const showReviews = activeSection === 'all' || activeSection === 'reviews';
 
+  const shareSubtitle = specializations.slice(0, 3).map((s) => specName(s, locale, t)).join(' · ');
+  const shareStatsLine = [
+    experienceYears > 0 ? `${experienceYears} ${copy.yearsExperience}` : '',
+    ijazatCount > 0 ? `${ijazatCount} ${locale === 'ar' ? 'إجازات' : 'Ijazahs'}` : '',
+    totalWorksCount > 0 ? `${totalWorksCount} ${locale === 'ar' ? 'أعمال منشورة' : 'works'}` : '',
+  ].filter(Boolean).join(' · ');
+
   return (
     <>
       <SEOHead page={{
         title: name,
         description: profileDescription,
-        image: profileImage,
-        url: '/teachers/' + id,
+        image: profileImage || '/assets/og-brand-card.png',
+        url: canonicalUrl,
         type: 'profile',
         schema: [teacherSchema, breadcrumbSchema],
       }} />
-      <GlobalHeader />
+      <GlobalHeader seamlessHero />
 
-      <main id="main-content" tabIndex={-1} className="wn-tp-shell py-5 md:py-8" dir={dir}>
-        <div className="page-container space-y-6">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <Link
-              to={backTarget}
-              className="inline-flex min-h-[44px] items-center gap-2 text-sm font-bold text-[var(--wn-heading)] hover:underline"
-            >
-              <BackArrow size={16} aria-hidden="true" />
-              <span>{isStudent ? copy.backToDashboard : copy.backToList}</span>
-            </Link>
-            {fetchError && (
-              <button
-                type="button"
-                onClick={() => setReloadNonce((n) => n + 1)}
-                className="wn-btn wn-btn--secondary min-h-[44px] text-xs"
-              >
-                <RefreshCw size={14} aria-hidden="true" />
-                <span>{copy.retryBtn}</span>
-              </button>
-            )}
-          </div>
+      <main id="main-content" tabIndex={-1} className="wn-tp-shell" dir={dir}>
+        {/* Full-Bleed Sovereign Obsidian-Emerald Banner (Seamless with GlobalHeader) */}
+        <section className="wn-tp-banner">
+          <svg className="wn-tp-arch-defs" width="0" height="0" aria-hidden="true">
+            <defs>
+              <clipPath id="wn-tp-arch" clipPathUnits="objectBoundingBox">
+                <path d="M0 1V.46 C0 .16 .34 .14 .5 0 C.66 .14 1 .16 1 .46V1Z" />
+              </clipPath>
+            </defs>
+          </svg>
 
-          {/* Compact Hero Card */}
-          <section className="wn-tp-hero p-5 md:p-8">
-            <div className="flex flex-col gap-6 md:flex-row md:items-center">
-              <TeacherAvatar
-                src={profileImage}
-                name={name}
-                alt={name}
-                size="xl"
-                loading="eager"
-                fetchPriority="high"
-                className="wn-tp-hero__avatar h-32 w-32 shrink-0 md:h-40 md:w-40"
-              />
+          <div className="page-container wn-tp-banner__inner">
+            {/* Clean Top Bar inside Banner (Back + Single Iconic Share/QR Action) */}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <Link to={backTarget} className="wn-tp-back-link">
+                <BackArrow size={16} aria-hidden="true" />
+                <span>{isStudent ? copy.backToDashboard : copy.backToList}</span>
+              </Link>
+              <div className="flex flex-wrap items-center gap-2">
+                {fetchError && (
+                  <button
+                    type="button"
+                    onClick={() => setReloadNonce((n) => n + 1)}
+                    className="wn-tp-banner-ghost-btn min-h-[40px]"
+                  >
+                    <RefreshCw size={14} aria-hidden="true" />
+                    <span>{copy.retryBtn}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShareClipTitle('');
+                    setShareOpen(true);
+                  }}
+                  className="wn-tp-banner-share-btn min-h-[42px]"
+                >
+                  <QrCode size={15} aria-hidden="true" />
+                  <span>{locale === 'ar' ? 'مشاركة الملف والـ QR' : 'Share & QR Card'}</span>
+                </button>
+              </div>
+            </div>
 
-              <div className="min-w-0 flex-1 space-y-3">
+            {/* Scholar Showcase Grid */}
+            <div className="wn-tp-scholar-stage">
+              {/* Architectural Portrait / Privacy Seal */}
+              <div className="wn-tp-portrait-col">
+                {isFemale ? (
+                  <div className="wn-tp-female-crest" aria-label={locale === 'ar' ? 'معلمة قرآن بقسم السيدات' : 'Female Quran Tutor'}>
+                    <div className="wn-tp-female-crest__ring">
+                      <WahyNamaaEmblem size={54} variant="light" seal decorative />
+                    </div>
+                    <span className="wn-tp-female-crest__tag">
+                      <ShieldCheck size={13} aria-hidden="true" />
+                      <span>{locale === 'ar' ? 'قسم السيدات' : 'Ladies Section'}</span>
+                    </span>
+                  </div>
+                ) : (
+                  <div className="wn-tp-portrait-arch">
+                    <div className="wn-tp-portrait-arch__inner">
+                      <TeacherAvatar
+                        src={profileImage}
+                        name={name}
+                        alt={name}
+                        size="xl"
+                        loading="eager"
+                        fetchPriority="high"
+                        className="h-full w-full rounded-none object-cover"
+                      />
+                    </div>
+                    <span className="wn-tp-portrait-seal" title={copy.verifiedTutor} aria-hidden="true">
+                      <ShieldCheck size={16} />
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              {/* Scholar Identity & Compact Prestige Ribbon */}
+              <div className="min-w-0 flex-1 space-y-4">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="wn-tp-eyebrow text-xs font-bold">
                     <ShieldCheck size={14} aria-hidden="true" />
-                    <span>{copy.verifiedTutor}</span>
+                    <span>
+                      {isFemale
+                        ? (locale === 'ar' ? 'معلّمة قرآن معتمدة · قسم السيدات بخصوصية تامة' : 'Certified Female Tutor · Private Ladies Section')
+                        : copy.verifiedTutor}
+                    </span>
                   </span>
+                  {teacher.quranInfo?.ijazaType && (
+                    <span className="wn-tp-eyebrow wn-tp-eyebrow--gold text-xs font-bold">
+                      <Award size={13} aria-hidden="true" />
+                      <span>{teacher.quranInfo.ijazaType}</span>
+                    </span>
+                  )}
                   {teacher.isFeatured && (
                     <span className="wn-tp-eyebrow text-xs font-bold">
-                      <Award size={14} aria-hidden="true" />
+                      <Sparkles size={13} aria-hidden="true" />
                       <span>{copy.featuredTutor}</span>
                     </span>
                   )}
                 </div>
 
-                <h1 className="wn-tp-title font-black">{name}</h1>
-
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-sm text-[var(--wn-mint)]">
-                  {ratingCount > 0 && ratingAverage > 0 && (
-                    <span className="inline-flex items-center gap-1.5 font-bold text-[var(--wn-gold)]">
-                      <Star size={15} fill="currentColor" aria-hidden="true" />
-                      <span>{ratingAverage.toFixed(1)}</span>
-                      <span className="text-[var(--wn-mint)] font-normal">({ratingCount} {copy.reviewsLabel})</span>
-                    </span>
-                  )}
-                  {teacher.personalInfo?.country && (
-                    <span className="inline-flex items-center gap-1.5">
-                      <MapPin size={15} aria-hidden="true" />
-                      <span>{teacher.personalInfo.country}</span>
-                    </span>
-                  )}
-                  {languages.length > 0 && (
-                    <span>{languages.map((lang) => languageName(lang, locale, t)).join(' · ')}</span>
-                  )}
+                <div>
+                  <h1 className="wn-tp-title font-black">{name}</h1>
+                  <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-sm text-[var(--wn-mint)]">
+                    {ratingCount > 0 && ratingAverage > 0 && (
+                      <span className="inline-flex items-center gap-1.5 font-extrabold text-[var(--wn-mark-gold-light)]">
+                        <Star size={15} fill="currentColor" aria-hidden="true" />
+                        <span>{ratingAverage.toFixed(1)}</span>
+                        <span className="font-normal text-[var(--wn-mint)]">({ratingCount} {copy.reviewsLabel})</span>
+                      </span>
+                    )}
+                    {teacher.personalInfo?.country && (
+                      <span className="inline-flex items-center gap-1.5">
+                        <MapPin size={14} aria-hidden="true" />
+                        <span>{teacher.personalInfo.country}</span>
+                      </span>
+                    )}
+                    {languages.length > 0 && (
+                      <span>{languages.map((lang) => languageName(lang, locale, t)).join(' · ')}</span>
+                    )}
+                  </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-2.5 pt-1 sm:grid-cols-4">
-                  {teacher.quranInfo?.teachingExperience != null && (
-                    <div className="wn-tp-stat-pill p-3">
-                      <div className="flex items-center gap-1.5 text-[var(--wn-gold)]"><Clock size={15} aria-hidden="true" /><strong className="text-lg font-black text-[var(--wn-white)]">{teacher.quranInfo.teachingExperience}</strong></div>
-                      <small className="text-xs text-[var(--wn-mint)]">{copy.yearsExperience}</small>
-                    </div>
-                  )}
-                  {teacher.quranInfo?.memorizedParts != null && (
-                    <div className="wn-tp-stat-pill p-3">
-                      <div className="flex items-center gap-1.5 text-[var(--wn-gold)]"><BookOpen size={15} aria-hidden="true" /><strong className="text-lg font-black text-[var(--wn-white)]">{teacher.quranInfo.memorizedParts}</strong></div>
-                      <small className="text-xs text-[var(--wn-mint)]">{copy.juzMemorized}</small>
-                    </div>
-                  )}
-                  {teacher.quranInfo?.numberOfIjazat != null && (
-                    <div className="wn-tp-stat-pill p-3">
-                      <div className="flex items-center gap-1.5 text-[var(--wn-gold)]"><Award size={15} aria-hidden="true" /><strong className="text-lg font-black text-[var(--wn-white)]">{teacher.quranInfo.numberOfIjazat}</strong></div>
-                      <small className="text-xs text-[var(--wn-mint)]">{copy.listedIjazahs}</small>
-                    </div>
-                  )}
-                  {teacher.stats?.totalStudents != null && (
-                    <div className="wn-tp-stat-pill p-3">
-                      <div className="flex items-center gap-1.5 text-[var(--wn-gold)]"><Users size={15} aria-hidden="true" /><strong className="text-lg font-black text-[var(--wn-white)]">{teacher.stats.totalStudents}</strong></div>
-                      <small className="text-xs text-[var(--wn-mint)]">{copy.studentsCount}</small>
-                    </div>
-                  )}
-                </div>
+                {/* Compact Sculpted Horizontal Prestige Ribbon (Zero bloated empty boxes!) */}
+                {heroStats.length > 0 && (
+                  <div className="wn-tp-prestige-ribbon">
+                    {heroStats.map((stat) => {
+                      const StatIcon = stat.icon;
+                      return (
+                        <div key={stat.key} className="wn-tp-prestige-item">
+                          <span className="wn-tp-prestige-item__icon">
+                            <StatIcon size={16} aria-hidden="true" />
+                          </span>
+                          <div>
+                            <strong className={stat.isText ? 'text-sm font-extrabold text-[var(--wn-white)]' : 'text-lg font-black text-[var(--wn-white)]'}>
+                              {stat.value}
+                            </strong>
+                            <small className="block text-xs text-[var(--wn-mint)]">{stat.label}</small>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
 
+                {/* Primary Hero Actions */}
                 <div className="flex flex-wrap items-center gap-3 pt-1">
-                  {!isAuthenticated && id && (
+                  {!isAuthenticated && canonicalId && (
                     <Link
-                      to={localizedPath('/free-trial', locale) + '?' + requestQuery.toString()}
-                      onClick={() => trackIntent('trial_cta', { targetId: 'teacher_preference:' + id })}
+                      to={localizedPath(requestHref, locale)}
+                      onClick={() => {
+                        mergeTrialJourney({
+                          teacherPreference: canonicalId,
+                          teacherName: name,
+                          ...(teacherSlug ? { referralSlug: teacherSlug } : {}),
+                          slot: '',
+                          mode: '',
+                        });
+                        trackIntent('trial_cta', { targetId: `teacher_preference:${canonicalId}` });
+                      }}
                       aria-describedby="teacher-request-note"
-                      className="inline-flex min-h-[46px] items-center justify-center gap-2 rounded-xl bg-white px-5 py-2 text-sm font-extrabold text-[var(--wn-emerald-dark)] hover:opacity-95 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-white"
+                      className="wn-tp-gold-cta min-h-[48px]"
                     >
-                      <GraduationCap size={17} aria-hidden="true" />
-                      {requestLabel}
+                      <GraduationCap size={18} aria-hidden="true" />
+                      <span>{requestLabel}</span>
                     </Link>
                   )}
-                  {mediaCount > 0 && (
+                  {totalWorksCount > 0 && (
                     <a
                       href="#teacher-media-showcase"
                       onClick={() => setActiveSection('all')}
-                      className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[var(--wn-gold)] bg-[var(--wn-gold)] px-4 py-2 text-xs font-extrabold text-[var(--wn-emerald-deep)] hover:opacity-95"
+                      className="wn-tp-banner-ghost-btn min-h-[48px]"
                     >
-                      <Play size={14} fill="currentColor" aria-hidden="true" />
-                      <span>{copy.watchRecitationJump}</span>
+                      <Play size={15} fill="currentColor" aria-hidden="true" />
+                      <span>{copy.watchRecitationJump} ({totalWorksCount})</span>
                     </a>
                   )}
+                  {teacherSlug && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShareClipTitle('');
+                        setShareOpen(true);
+                      }}
+                      className="wn-tp-handle-chip min-h-[44px]"
+                      title={locale === 'ar' ? 'انسخ أو شارك رابطك المختصر' : 'Copy or share short link'}
+                    >
+                      <Share2 size={14} aria-hidden="true" />
+                      <span dir="ltr">/t/{teacherSlug}</span>
+                    </button>
+                  )}
                 </div>
-                {!isAuthenticated && id && (
-                  <p id="teacher-request-note" className="text-sm leading-7 text-[var(--wn-mint)]">{requestNote}</p>
+                {!isAuthenticated && canonicalId && (
+                  <p id="teacher-request-note" className="text-xs leading-relaxed text-[var(--wn-mint)]/90">{requestNote}</p>
                 )}
               </div>
             </div>
-          </section>
+          </div>
+        </section>
 
-          {/* 2-Column Main + Sticky Quick Booking */}
-          <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_360px] lg:items-start">
-            <div className="space-y-5 min-w-0">
-              <div className="flex flex-wrap gap-2" role="tablist" aria-label={copy.tabsAria}>
+        {/* Main Content Area + Sticky Sovereign Booking Sidebar */}
+        <div className="page-container wn-tp-body-wrap">
+          <div className="grid gap-7 lg:grid-cols-[minmax(0,1fr)_370px] lg:items-start">
+            <div className="space-y-6 min-w-0">
+              {/* Sleek Underlined Editorial Tab Bar (No pill soup!) */}
+              <div className="wn-tp-editorial-tabs" role="tablist" aria-label={copy.tabsAria}>
                 {renderedTabs.map((pill, idx) => (
                   <button
                     key={pill.id}
@@ -462,7 +683,7 @@ export default function TeacherProfile() {
                     aria-controls={`tp-panel-${pill.id}`}
                     onClick={() => setActiveSection(pill.id)}
                     onKeyDown={(e) => handleTabKeyDown(e, idx)}
-                    className={`wn-tp-filter-pill px-4 py-2 text-xs font-extrabold ${activeSection === pill.id ? 'is-active' : ''}`}
+                    className={`wn-tp-editorial-tab ${activeSection === pill.id ? 'is-active' : ''}`}
                   >
                     {pill.label}
                   </button>
@@ -473,24 +694,64 @@ export default function TeacherProfile() {
                 id={`tp-panel-${activeSection}`}
                 role="tabpanel"
                 aria-labelledby={`tp-tab-${activeSection}`}
-                className="space-y-5"
+                className="space-y-6"
               >
                 {showMedia && (
-                  <TeacherMediaShowcase mediaItems={mediaItems} audioItems={audioItems} copy={copy} />
+                  <TeacherMediaShowcase
+                    portfolioItems={portfolioItems}
+                    legacyMediaItems={legacyMediaItems}
+                    legacyAudioItems={legacyAudioItems}
+                    hasMore={portfolioPage < portfolioTotalPages}
+                    loadingMore={loadingMorePortfolio}
+                    onLoadMore={handleLoadMorePortfolio}
+                    onShareClip={(clip) => {
+                      setShareClipTitle(clip?.title || '');
+                      setShareOpen(true);
+                    }}
+                    onBookTrial={handleBookTrial}
+                    isFemale={isFemale}
+                    locale={locale}
+                    copy={copy}
+                  />
                 )}
 
                 {showAbout && (
-                  <section className="wn-tp-card p-5 md:p-6 space-y-6">
+                  <section className="wn-tp-card p-6 md:p-7 space-y-6">
                     <div>
-                      <h2 className="text-lg font-extrabold text-[var(--wn-heading)]">{copy.bioTitle}</h2>
+                      <span className="wn-tp-section-kicker">
+                        {locale === 'ar' ? 'المنهج والسيرة' : 'Biography & Approach'}
+                      </span>
+                      <h2 className="mt-1 text-xl font-black text-[var(--wn-heading)]">{copy.bioTitle}</h2>
                       {detailsLoading && !teacher.user?.bio ? (
                         <div className="mt-3 space-y-2"><Skeleton className="h-4 w-full" /><Skeleton className="h-4 w-4/5" /></div>
                       ) : (
-                        <p className="mt-2 text-sm leading-8 text-[var(--wn-text-secondary)]">
+                        <p className="mt-2.5 text-sm leading-8 text-[var(--wn-text-secondary)]">
                           {teacher.user?.bio || copy.noBio}
                         </p>
                       )}
                     </div>
+
+                    {(teacher.quranInfo?.sheikhName || teacher.quranInfo?.sanad || teacher.quranInfo?.ijazaType) && (
+                      <div className="wn-tp-sanad-box">
+                        <div className="flex items-center gap-2 text-[var(--wn-text-gold)]">
+                          <Award size={18} aria-hidden="true" />
+                          <h3 className="text-base font-extrabold text-[var(--wn-heading)]">
+                            {locale === 'ar' ? 'الإجازات والسند المتصل' : 'Ijazah & Chain of Transmission'}
+                          </h3>
+                        </div>
+                        <div className="mt-2.5 grid gap-1.5 text-sm text-[var(--wn-text-secondary)]">
+                          {teacher.quranInfo?.ijazaType && (
+                            <p><strong className="text-[var(--wn-heading)]">{locale === 'ar' ? 'الرواية / نوع الإجازة: ' : 'Riwayah / Type: '}</strong>{teacher.quranInfo.ijazaType}</p>
+                          )}
+                          {teacher.quranInfo?.sheikhName && (
+                            <p><strong className="text-[var(--wn-heading)]">{locale === 'ar' ? 'المُجيز: ' : 'Certifying Sheikh: '}</strong>{teacher.quranInfo.sheikhName}</p>
+                          )}
+                          {teacher.quranInfo?.sanad && (
+                            <p>{teacher.quranInfo.sanad}</p>
+                          )}
+                        </div>
+                      </div>
+                    )}
 
                     {(teacher.academicInfo?.university || teacher.academicInfo?.faculty || teacher.academicInfo?.specialization) && (
                       <div className="border-t border-[var(--wn-border)] pt-5">
@@ -544,11 +805,16 @@ export default function TeacherProfile() {
                 )}
 
                 {showReviews && (
-                  <section className="wn-tp-card p-5 md:p-6 space-y-4">
+                  <section className="wn-tp-card p-6 md:p-7 space-y-4">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <h2 className="text-lg font-extrabold text-[var(--wn-heading)]">{copy.reviewsTitle}</h2>
+                      <div>
+                        <span className="wn-tp-section-kicker">
+                          {locale === 'ar' ? 'شهادات موثّقة' : 'Verified Feedback'}
+                        </span>
+                        <h2 className="mt-1 text-xl font-black text-[var(--wn-heading)]">{copy.reviewsTitle}</h2>
+                      </div>
                       {ratingCount > 0 && (
-                        <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--wn-gold-soft)] px-3 py-1 text-xs font-extrabold text-[var(--wn-badge-gold-text)]">
+                        <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--wn-gold-soft)] px-3.5 py-1.5 text-xs font-extrabold text-[var(--wn-badge-gold-text)]">
                           <Star size={14} fill="currentColor" aria-hidden="true" />
                           {ratingAverage.toFixed(1)} ({ratingCount})
                         </span>
@@ -589,17 +855,32 @@ export default function TeacherProfile() {
             </div>
 
             <QuickBookingSidebar
-              teacherId={id}
+              teacherId={canonicalId}
               availability={availability}
               availabilityLoading={detailsLoading}
               isLockedToThisTeacher={isLockedToThisTeacher}
               onBookTrial={handleBookTrial}
+              onNegotiateSchedule={() => handleBookTrial({ negotiate: true })}
               copy={copy}
               locale={locale}
             />
           </div>
         </div>
       </main>
+
+      <TeacherShareModal
+        open={shareOpen}
+        onClose={() => setShareOpen(false)}
+        teacherName={name}
+        subtitle={shareSubtitle}
+        slug={teacherSlug}
+        teacherId={canonicalId}
+        isFemale={isFemale}
+        statsLine={shareStatsLine}
+        clipTitle={shareClipTitle}
+        locale={locale}
+        isRTL={isRTL}
+      />
 
       <GlobalFooter />
     </>

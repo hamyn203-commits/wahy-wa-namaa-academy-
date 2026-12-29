@@ -1,12 +1,12 @@
 {
   "name": "أكاديمية وَحْيٌ وَنَمَاء | Wahy Wa Namaa Academy",
   "short_name": "وَحْيٌ وَنَمَاء",
-  "description": "أكاديمية وَحْيٌ وَنَمَاء — نتعلم القرآن، نحفظه، وننمو به | Wahy Wa Namaa Academy",
+  "description": "أكاديمية وَحْيٌ وَنَمَاء — وَحْيٌ يُتلى… وأثرٌ ينمو | Wahy Wa Namaa Academy — Rooted in Revelation. Alive in Growth.",
   "start_url": "/ar",
   "display": "standalone",
   "orientation": "portrait",
-  "background_color": "#faf8f4",
-  "theme_color": "#0e382b",
+  "background_color": "#faf7f0",
+  "theme_color": "#041e16",
   "lang": "ar",
   "dir": "rtl",
   "categories": ["education", "lifestyle"],
@@ -18,13 +18,26 @@
       "purpose": "any maskable"
     },
     {
-      "src": "/assets/logo.png",
+      "src": "/assets/pwa-icon-512.png",
       "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/assets/logo.png",
+      "sizes": "1024x1024",
       "type": "image/png",
       "purpose": "any"
     }
   ],
   "shortcuts": [
+    {
+      "name": "حجز حصة مجانية",
+      "short_name": "حصة مجانية",
+      "description": "احجز حصة تقييم مجانية خلال ٣٠ ثانية",
+      "url": "/ar/free-trial",
+      "icons": [{ "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml" }]
+    },
     {
       "name": "بوابة الطالب",
       "short_name": "الطالب",
@@ -43,12 +56,6 @@
       "name": "المعلمون",
       "short_name": "المعلمون",
       "url": "/ar/teachers",
-      "icons": [{ "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml" }]
-    },
-    {
-      "name": "الدورات",
-      "short_name": "الدورات",
-      "url": "/ar/courses",
       "icons": [{ "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml" }]
     }
   ]

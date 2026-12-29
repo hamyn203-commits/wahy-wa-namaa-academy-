@@ -70,6 +70,33 @@
 .wn-quote-name svg {
   flex-shrink: 0;
 }
+.wn-quote-name__wrap {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .35rem;
+}
+.wn-quote-tag {
+  font-style: normal;
+  font-size: var(--wn-text-2xs);
+  font-weight: 800;
+  padding: .12rem .45rem;
+  border-radius: var(--wn-radius-pill);
+  background: var(--wn-gold-soft);
+  color: var(--wn-text-gold);
+  border: 1px solid color-mix(in srgb, var(--wn-mark-gold) 45%, transparent);
+}
+.wn-calc-summary__reassure {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: .4rem;
+  margin-top: .55rem;
+  font-size: var(--wn-text-xs);
+  font-weight: 700;
+  color: var(--wn-mark-gold-light);
+  text-align: center;
+}
 .wn-quote-cost {
   flex-wrap: wrap;
 }
@@ -83,11 +110,13 @@
   flex-wrap: wrap;
 }
 #pricing-calculator .wn-calc-summary {
-  background: linear-gradient(145deg,var(--wn-emerald-dark),var(--wn-emerald-deep));
-  color: white;
+  background: var(--wn-hero-backdrop);
+  border: 1px solid var(--wn-glass-dark-border);
+  box-shadow: var(--wn-shadow-lg);
+  color: var(--wn-mark-ivory);
 }
 #pricing-calculator :is(.wn-calc-summary__pill,.wn-calc-summary__total span) {
-  color: color-mix(in srgb,var(--wn-white) 72%,var(--wn-gold));
+  color: var(--wn-mark-gold-light);
 }
 #pricing-calculator .wn-calc-summary__total strong {
   font-size: clamp(1.4rem,2vw,1.9rem);
@@ -97,9 +126,12 @@
   height: auto;
   line-height: 1.65;
   text-align: center;
-  padding: .75rem;
-  background: color-mix(in srgb,var(--wn-white) 72%,var(--wn-gold));
-  color: var(--wn-emerald-deep);
+  padding: .85rem 1.1rem;
+  background: var(--wn-gold-cta-grad);
+  border: 1px solid var(--wn-mark-gold-light);
+  color: var(--wn-mark-obsidian);
+  font-weight: 800;
+  box-shadow: var(--wn-gold-cta-shadow);
 }
 .wn-quote-compare {
   display: flex;

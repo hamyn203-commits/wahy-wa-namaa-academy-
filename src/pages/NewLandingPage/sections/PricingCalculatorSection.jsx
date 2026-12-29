@@ -1,6 +1,6 @@
 import { lessonQuery, quoteQuery } from '../homeLesson';
 import { welcomeCopy } from '../welcomeCopy';
-import { ArrowLeft, ArrowRight, Calculator, Check, Clock3, Globe, Users } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Calculator, Check, Clock3, Globe, ShieldCheck, Users } from 'lucide-react';
 import { useI18n } from '../../../i18n';
 import { useMarket } from '../../../context/MarketProvider';
 import { formatLocalEquivalent, formatRegionalMoney, resolveRegionalPlanPriceMinor } from '../../../lib/regionalPricing';
@@ -14,28 +14,28 @@ const GROUP_PACKS = [8, 12, 24];
 const PLANS = [
   {
     id: 'focused', packs: GROUP_PACKS,
-    ar: { name: 'حلقة جماعية', size: '٣–٥ متعلّمين', duration: '٤٥ دقيقة', note: 'نؤكد الموعد عند اكتمال مجموعة مناسبة للعمر والمستوى.' },
-    en: { name: 'Group circle', size: '3–5 learners', duration: '45 min', note: 'The schedule is confirmed once there is a suitable group for your age and level.' },
+    ar: { name: 'حلقة جماعية', size: '٣–٥ متعلّمين', duration: '٤٥ دقيقة', note: 'نؤكد الموعد عند اكتمال مجموعة مناسبة للعمر والمستوى.', tag: '' },
+    en: { name: 'Group circle', size: '3–5 learners', duration: '45 min', note: 'The schedule is confirmed once there is a suitable group for your age and level.', tag: '' },
   },
   {
     id: 'mini', packs: GROUP_PACKS,
-    ar: { name: 'حلقة الإخوة والثنائية', size: '٢–٣ متعلّمين', duration: '٤٥ دقيقة', note: 'نراجع الأعمار والمستويات والمواعيد قبل تأكيد إمكانية الدراسة معًا.' },
-    en: { name: 'Siblings or pairs', size: '2–3 learners', duration: '45 min', note: 'We check ages, levels and availability before confirming a shared circle.' },
+    ar: { name: 'حلقة الإخوة والثنائية', size: '٢–٣ متعلّمين', duration: '٤٥ دقيقة', note: 'نراجع الأعمار والمستويات والمواعيد قبل تأكيد إمكانية الدراسة معًا.', tag: 'مثالية للإخوة' },
+    en: { name: 'Siblings or pairs', size: '2–3 learners', duration: '45 min', note: 'We check ages, levels and availability before confirming a shared circle.', tag: 'Great for siblings' },
   },
   {
     id: 'private', packs: PRIVATE_PACKS,
-    ar: { name: 'حصص فردية', size: 'متعلّم واحد', duration: '٣٠ دقيقة', note: 'لكل متعلّم حصّة خاصة مع المعلّم. نراجع الوقت معك قبل تأكيده.' },
-    en: { name: 'Private lessons', size: '1 learner', duration: '30 min', note: 'Each learner has a separate one-to-one lesson. We confirm availability with you.' },
+    ar: { name: 'حصص فردية', size: 'متعلّم واحد', duration: '٣٠ دقيقة', note: 'لكل متعلّم حصّة خاصة مع المعلّم. نراجع الوقت معك قبل تأكيده.', tag: 'الأكثر اختياراً' },
+    en: { name: 'Private lessons', size: '1 learner', duration: '30 min', note: 'Each learner has a separate one-to-one lesson. We confirm availability with you.', tag: 'Most chosen' },
   },
   {
     id: 'private_intensive', packs: PRIVATE_PACKS,
-    ar: { name: 'فردي مكثّف وإجازة', size: 'متعلّم واحد', duration: '٦٠ دقيقة', note: 'للمراجعة المكثّفة أو الاستعداد للإجازة. دخول مسار الإجازة يخضع لتقييم المعلّم.' },
-    en: { name: 'Intensive or Ijazah', size: '1 learner', duration: '60 min', note: 'For intensive revision or Ijazah preparation. Entry to the Ijazah track requires a teacher assessment.' },
+    ar: { name: 'فردي مكثّف وإجازة', size: 'متعلّم واحد', duration: '٦٠ دقيقة', note: 'للمراجعة المكثّفة أو الاستعداد للإجازة. دخول مسار الإجازة يخضع لتقييم المعلّم.', tag: 'للإجازة والمكثّف' },
+    en: { name: 'Intensive or Ijazah', size: '1 learner', duration: '60 min', note: 'For intensive revision or Ijazah preparation. Entry to the Ijazah track requires a teacher assessment.', tag: 'Ijazah & Intensive' },
   },
 ];
 const PLAN_KEYS = PLANS.map(({ id }) => id);
 const SECTION_KEYS = ['men_children', 'ladies'];
-const LEARNER_COUNTS = [1, 2, 3];
+const LEARNER_COUNTS = [1, 2, 3, 4];
 
 const FAMILY_COPY = {
   ar: { title: 'كم ستكلّفك الحصص؟', intro: 'قارن الباقات، ثم احسب التكلفة لك أو لأسرتك. الحصّة التجريبية مجانية.', count: 'عدد المتعلّمين', per: 'للفرد', family: 'إجمالي الأسرة', trial: 'اطلب حصّة مجانية بهذا الاختيار', compare: 'قارن تفاصيل الباقات', fallback: 'تقدير بأسعار مصر لحين تأكيد بلد التسعير', estimate: 'تقدير لنفس الباقة لكل فرد. نرتّب طلب كل متعلّم على حدة.', currency: 'جنيه مصري', usd: 'دولار أمريكي' },
@@ -135,7 +135,13 @@ export default function PricingCalculatorSection({ lesson, choose }) {
                 const amount = count * resolveRegionalPlanPriceMinor(regionalPricing, key, count);
                 return (
                   <>
-                    <span className="wn-quote-name"><strong>{info.name}</strong>{selected && <Check size={19} aria-hidden="true" />}</span>
+                    <span className="wn-quote-name">
+                      <span className="wn-quote-name__wrap">
+                        <strong>{info.name}</strong>
+                        {info.tag ? <em className="wn-quote-tag">{info.tag}</em> : null}
+                      </span>
+                      {selected && <Check size={19} aria-hidden="true" />}
+                    </span>
                     <span>{info.size} · {info.duration}</span>
                     <span className="wn-quote-cost">
                       <bdi>{money(amount)}</bdi>
@@ -183,6 +189,12 @@ export default function PricingCalculatorSection({ lesson, choose }) {
               <LocalizedLink to={`/free-trial?${params}`} locale={locale} className="wn-btn wn-btn--light wn-btn--lg wn-btn--block">
                 {family.trial}<Arrow size={17} aria-hidden="true" />
               </LocalizedLink>
+              <span className="wn-calc-summary__reassure">
+                <ShieldCheck size={14} aria-hidden="true" />
+                {locale === 'ar'
+                  ? 'التقييم الأول مجاني ١٠٠٪ — لا يُطلب منك دفع الآن'
+                  : 'First evaluation is 100% free — zero upfront payment'}
+              </span>
               <LocalizedLink to={`/plans?${params}`} locale={locale} className="wn-quote-compare">{family.compare}</LocalizedLink>
             </div>
           </aside>

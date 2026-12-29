@@ -1,5 +1,6 @@
-import { AlertTriangle, CheckCircle2, Loader2, Send, Sparkles } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Loader2, Send, ShieldCheck, Sparkles, Video } from 'lucide-react';
 import TeacherAvatar from '../../components/shared/TeacherAvatar';
+import { isFemaleTeacher, safeTeacherAvatarSrc } from '../../lib/teacherMedia';
 import { resolveIntlLocale } from '../../lib/locale';
 
 function formatMsg(template, vars = {}) {
@@ -21,6 +22,7 @@ export default function TeacherProfileTab({
   savingProfileChange,
   submitProfileChange,
   onOpenAi,
+  onOpenPortfolio,
   locale,
   t,
 }) {
@@ -31,13 +33,14 @@ export default function TeacherProfileTab({
   const rawEmail = String(user?.email || '').trim();
   const displayEmail = rawEmail && !rawEmail.endsWith('@phone.wahywanamaa.local') ? rawEmail : '—';
   const pendingReview = profileChange?.status === 'pending';
+  const female = isFemaleTeacher(teacher);
 
   return (
     <div className="wn-teacher-profile-view">
       <section className="wn-teacher-profile-card">
         <div className="wn-teacher-profile-card__top">
           <TeacherAvatar
-            src={teacher?.media?.profilePhoto}
+            src={safeTeacherAvatarSrc(teacher)}
             name={teacherName}
             alt={teacherName}
             size="lg"
@@ -55,13 +58,25 @@ export default function TeacherProfileTab({
                 || 'معلم قرآن كريم'}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onOpenAi}
-            className="wn-teacher-ai-button min-h-[44px]"
-          >
-            <Sparkles size={16} aria-hidden="true" /> {acc.aiAssistantBtn || 'مساعد المعلم'}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {typeof onOpenPortfolio === 'function' && (
+              <button
+                type="button"
+                onClick={onOpenPortfolio}
+                className="wn-btn wn-btn--primary min-h-[44px] text-xs"
+              >
+                <Video size={16} aria-hidden="true" />
+                <span>{locale === 'ar' ? 'معرض أعمالي ومشاركة الرابط' : 'Portfolio & Share Link'}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onOpenAi}
+              className="wn-teacher-ai-button min-h-[44px]"
+            >
+              <Sparkles size={16} aria-hidden="true" /> {acc.aiAssistantBtn || 'مساعد المعلم'}
+            </button>
+          </div>
         </div>
 
         <div className="wn-teacher-profile-grid">
@@ -195,12 +210,28 @@ export default function TeacherProfileTab({
             />
           </div>
 
+          {female && (
+            <div className="mt-5 flex items-start gap-2.5 rounded-xl border border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)] p-3.5 text-xs text-[var(--wn-badge-emerald-text)]">
+              <ShieldCheck size={17} className="shrink-0 mt-0.5" aria-hidden="true" />
+              <div>
+                <strong className="block font-bold">
+                  {locale === 'ar' ? 'خصوصية قسم السيدات مفعّلة تلقائيًا' : 'Ladies Section Privacy Active'}
+                </strong>
+                <p className="mt-0.5 opacity-90">
+                  {locale === 'ar'
+                    ? 'حفاظًا على خصوصيتك، لا تُعرض الصور الشخصية أو فيديوهات الظهور في قسم السيدات. يمكنك رفع تلاواتك الصوتية ومقاطع الموشن جرافيك من تبويب «معرض أعمالي» بعد مراجعة الإدارة.'
+                    : 'To protect your privacy, personal photos and face videos are disabled for the Ladies Section. Upload voice recitations or motion-graphic clips via My Portfolio for Admin approval.'}
+                </p>
+              </div>
+            </div>
+          )}
+
           <div className="mt-5 grid grid-cols-1 sm:grid-cols-2 gap-3">
             {[
-              ['profilePhoto', acc.filePhoto || 'صورة شخصية جديدة', 'image/jpeg,image/png'],
-              ['introductionVideo', acc.fileIntroVideo || 'فيديو تعريفي جديد', 'video/mp4,video/webm,video/quicktime'],
-              ['recitationVideo', acc.fileRecitationVideo || 'فيديو تلاوة جديد', 'video/mp4,video/webm,video/quicktime'],
-              ['teachingMethodVideo', acc.fileMethodVideo || 'فيديو طريقة تدريس جديد', 'video/mp4,video/webm,video/quicktime'],
+              ...(!female ? [['profilePhoto', acc.filePhoto || 'صورة شخصية جديدة', 'image/jpeg,image/png']] : []),
+              ...(!female ? [['introductionVideo', acc.fileIntroVideo || 'فيديو تعريفي جديد', 'video/mp4,video/webm,video/quicktime']] : []),
+              ['recitationVideo', female ? (locale === 'ar' ? 'فيديو موشن جرافيك / تلاوة مصحف جديد' : 'New motion-graphic / Mushaf recitation') : (acc.fileRecitationVideo || 'فيديو تلاوة جديد'), 'video/mp4,video/webm,video/quicktime'],
+              ...(!female ? [['teachingMethodVideo', acc.fileMethodVideo || 'فيديو طريقة تدريس جديد', 'video/mp4,video/webm,video/quicktime']] : []),
             ].map(([key, label, accept]) => {
               const fileId = `profile-file-${key}`;
               return (

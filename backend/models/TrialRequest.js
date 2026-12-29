@@ -52,12 +52,115 @@ const TrialRequestSchema = new mongoose.Schema({
     enum: ['male', 'female', 'any'],
     default: 'any'
   },
+  guardianMaleTeacherConsent: {
+    type: Boolean,
+    default: false
+  },
   preferredDate: {
     type: Date
   },
   preferredTimeSlot: {
     type: String,
     default: 'evening'
+  },
+  preferredTimeExact: {
+    type: String,
+    trim: true,
+    maxlength: 20,
+    default: ''
+  },
+  preferredTimezone: {
+    type: String,
+    trim: true,
+    maxlength: 64,
+    default: 'Africa/Cairo'
+  },
+  bookingStage: {
+    type: String,
+    enum: ['contact_captured', 'completed'],
+    default: 'completed'
+  },
+  requestedSlotIso: {
+    type: Date
+  },
+  scheduleMode: {
+    type: String,
+    enum: ['academy_match', 'teacher_slot', 'negotiate_with_teacher'],
+    default: 'academy_match'
+  },
+  negotiationMessages: [{
+    sender: {
+      type: String,
+      enum: ['visitor', 'teacher', 'admin'],
+      required: true
+    },
+    senderName: {
+      type: String,
+      trim: true,
+      maxlength: 120,
+      default: ''
+    },
+    text: {
+      type: String,
+      trim: true,
+      maxlength: 600,
+      required: true
+    },
+    proposedDay: {
+      type: String,
+      trim: true,
+      maxlength: 20,
+      default: ''
+    },
+    proposedTime: {
+      type: String,
+      trim: true,
+      maxlength: 20,
+      default: ''
+    },
+    proposedSlotIso: {
+      type: Date
+    },
+    createdAt: {
+      type: Date,
+      default: Date.now
+    }
+  }],
+  additionalLearners: [{
+    name: { type: String, trim: true, maxlength: 120, default: '' },
+    relation: {
+      type: String,
+      enum: ['child', 'self_male', 'self_female', 'parent_gift'],
+      default: 'child'
+    },
+    age: { type: Number, min: 4, max: 100 },
+    gender: { type: String, enum: ['male', 'female'], required: true },
+    learningGoal: {
+      type: String,
+      enum: ['assessment', 'memorization', 'tajweed', 'ijaza', 'foundation', 'tajweed_ijazah'],
+      default: 'assessment'
+    },
+    preferredTeacherGender: {
+      type: String,
+      enum: ['male', 'female', 'any'],
+      default: 'any'
+    },
+    guardianMaleTeacherConsent: { type: Boolean, default: false }
+  }],
+  familyStudyMode: {
+    type: String,
+    enum: ['', 'separate', 'shared_siblings'],
+    default: ''
+  },
+  familyGroupId: {
+    type: String,
+    trim: true,
+    maxlength: 40,
+    default: ''
+  },
+  familySplitDone: {
+    type: Boolean,
+    default: false
   },
   scheduledSession: {
     type: mongoose.Schema.Types.ObjectId,
@@ -157,6 +260,8 @@ const TrialRequestSchema = new mongoose.Schema({
   },
   learningGoal: { type: String, enum: ['assessment', 'memorization', 'tajweed', 'ijaza', 'foundation', 'tajweed_ijazah'] },
   teacherPreference: { type: String, maxlength: 80 },
+  referralSlug: { type: String, trim: true, lowercase: true, maxlength: 80, default: '' },
+  referralTeacher: { type: mongoose.Schema.Types.ObjectId, ref: 'Teacher', default: null },
   interestedSessionCount: { type: Number, enum: [4, 8, 12, 24] },
   interestedLearners: { type: Number, enum: [1, 2, 3] },
   interestedCountryCode: { type: String, maxlength: 2 },
@@ -172,6 +277,8 @@ const TrialRequestSchema = new mongoose.Schema({
 }, { timestamps: true });
 
 TrialRequestSchema.index({ status: 1 });
+TrialRequestSchema.index({ bookingStage: 1, createdAt: -1 });
+TrialRequestSchema.index({ familyGroupId: 1 });
 TrialRequestSchema.index({ whatsappPhone: 1 });
 TrialRequestSchema.index({ assignedTeacher: 1 });
 TrialRequestSchema.index({ studentUser: 1, createdAt: -1 });

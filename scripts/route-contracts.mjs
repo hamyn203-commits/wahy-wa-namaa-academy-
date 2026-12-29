@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { changeLesson, initialLesson, trialHref, quoteQuery } from '../src/pages/NewLandingPage/homeLesson.js';
+import { changeLesson, initialLesson, lessonFromSearch, trialHref, quoteQuery } from '../src/pages/NewLandingPage/homeLesson.js';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -639,6 +639,12 @@ assert.match(calculatorSection, /quoteQuery\(lesson, countryCode\)/);
 assert.deepEqual(Object.fromEntries(quoteQuery(initialLesson, 'EG')), {
   plan: 'private', sessions: '12', country: 'EG', section: 'men_children', learners: '1',
 });
+assert.deepEqual(lessonFromSearch(''), initialLesson);
+assert.equal(lessonFromSearch('?audience=women&program=ijazah').audience, 'women');
+assert.equal(lessonFromSearch('?audience=women&program=ijazah').section, 'ladies');
+assert.equal(lessonFromSearch('?audience=women&program=ijazah').plan, 'private_intensive');
+assert.equal(lessonFromSearch('?audience=gift').audience, 'gift');
+assert.equal(lessonFromSearch('?audience=kids&program=foundation').program, 'kids');
 assert.match(plansPage, /searchParams\.get\(['"]section['"]\)/);
 assert.match(plansPage, /searchParams\.get\(['"]sessions['"]\)/);
 assert.match(plansPage, /searchParams\.get\(['"]plan['"]\)/);

@@ -1,16 +1,25 @@
+import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   BookOpen,
   CalendarClock,
   CheckCircle2,
   Clock3,
+  Play,
   Share2,
   ShieldCheck,
   Sparkles,
   UserRoundCheck,
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
-import { resolveIntlLocale } from '../../lib/locale';
+import { localizedPath, resolveIntlLocale } from '../../lib/locale';
+import {
+  isFemaleTeacher,
+  safeTeacherAvatarSrc,
+  teacherProfileRoute,
+} from '../../lib/teacherMedia';
 import TeacherAvatar from '../../components/shared/TeacherAvatar';
+import TeacherQuickPreviewModal from '../StudentDashboard/TeacherQuickPreviewModal';
 import {
   formatLocalizedTeacherName,
   formatSafeDate,
@@ -34,6 +43,7 @@ function statusLabel(status, labels = {}, isRTL = true) {
 
 export default function GuardianOverviewCenter({ child, nextSession }) {
   const { locale, isRTL, t } = useI18n();
+  const [previewTeacher, setPreviewTeacher] = useState(null);
 
   if (!child) return null;
 
@@ -133,21 +143,63 @@ export default function GuardianOverviewCenter({ child, nextSession }) {
               <span>{oc.currentTutorLabel || 'المعلم الحالي'}</span>
             </div>
             {(() => {
-              const teacherDisplayName = formatLocalizedTeacherName(nextSession?.teacher, locale);
+              const resolvedTeacher = nextSession?.teacher?.id
+                ? nextSession.teacher
+                : (child?.assignedTeacher?.id || child?.assignedTeacher?._id ? child.assignedTeacher : nextSession?.teacher);
+              const teacherDisplayName = formatLocalizedTeacherName(resolvedTeacher, locale) || resolvedTeacher?.name || '';
+              const teacherId = resolvedTeacher?.id || resolvedTeacher?._id || '';
+              const female = isFemaleTeacher(resolvedTeacher);
+              const profilePath = teacherId ? localizedPath(teacherProfileRoute(resolvedTeacher), locale) : '';
+
               return teacherDisplayName ? (
-                <div className="flex items-center gap-3">
-                  <TeacherAvatar
-                    src={nextSession.teacher?.avatar}
-                    name={teacherDisplayName}
-                    size="sm"
-                    className="h-11 w-11 rounded-full shrink-0"
-                  />
-                  <div className="min-w-0">
-                    <p className="font-bold text-[var(--wn-heading)] truncate">{teacherDisplayName}</p>
-                    <p className="text-xs text-[var(--wn-text-tertiary)]">
-                      {oc.internalCommHint || 'التواصل يتم داخل الأكاديمية'}
-                    </p>
+                <div className="space-y-3">
+                  <div className="flex items-center gap-3">
+                    <TeacherAvatar
+                      src={safeTeacherAvatarSrc(resolvedTeacher)}
+                      name={teacherDisplayName}
+                      size="sm"
+                      className="h-11 w-11 rounded-full shrink-0"
+                    />
+                    <div className="min-w-0">
+                      <p className="font-bold text-[var(--wn-heading)] truncate">{teacherDisplayName}</p>
+                      <p className="text-xs text-[var(--wn-text-tertiary)] truncate">
+                        {female
+                          ? (isRTL ? 'قسم السيدات · خصوصية كاملة' : 'Ladies section · Privacy protected')
+                          : (resolvedTeacher?.ijazaType || oc.internalCommHint || 'التواصل يتم داخل الأكاديمية')}
+                      </p>
+                    </div>
                   </div>
+                  {teacherId && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setPreviewTeacher({
+                          _id: teacherId,
+                          id: teacherId,
+                          slug: resolvedTeacher.slug || '',
+                          name: teacherDisplayName,
+                          gender: resolvedTeacher.gender || '',
+                          personalInfo: { fullName: teacherDisplayName, gender: resolvedTeacher.gender || '' },
+                          quranInfo: {
+                            teachingExperience: resolvedTeacher.experience || 0,
+                            numberOfIjazat: resolvedTeacher.ijazat || 0,
+                            ijazaType: resolvedTeacher.ijazaType || '',
+                          },
+                        })}
+                        className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg border border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)] px-2.5 py-1.5 text-xs font-bold text-[var(--wn-badge-emerald-text)] hover:bg-[var(--wn-surface-mint)] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wn-focus)]"
+                      >
+                        <Play size={13} aria-hidden="true" />
+                        <span>{isRTL ? 'سماع التلاوة والمعاينة' : 'Preview & audio'}</span>
+                      </button>
+                      <Link
+                        to={profilePath}
+                        className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg border border-[var(--wn-border)] bg-[var(--wn-surface)] px-2.5 py-1.5 text-xs font-bold text-[var(--wn-heading)] hover:border-[var(--wn-emerald)] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wn-focus)]"
+                      >
+                        <BookOpen size={13} aria-hidden="true" />
+                        <span>{isRTL ? 'ملف المعلم ومعرضه' : 'Tutor portfolio'}</span>
+                      </Link>
+                    </div>
+                  )}
                 </div>
               ) : (
                 <p className="text-sm text-[var(--wn-text-secondary)]">
@@ -273,6 +325,14 @@ export default function GuardianOverviewCenter({ child, nextSession }) {
           </div>
         )}
       </aside>
+      {previewTeacher && (
+        <TeacherQuickPreviewModal
+          teacher={previewTeacher}
+          locale={locale}
+          hideBookButton
+          onClose={() => setPreviewTeacher(null)}
+        />
+      )}
     </div>
   );
 }

@@ -68,6 +68,8 @@ const VideoLibrary = lazyPage(() => import('./pages/Library'));
 const Careers = lazyPage(() => import('./pages/Careers'));
 const RevertsProgram = lazyPage(() => import('./pages/Programs/Reverts'));
 const KidsProgram = lazyPage(() => import('./pages/Programs/Kids'));
+const IjazahProgram = lazyPage(() => import('./pages/Programs/Ijazah'));
+const ParentsGiftOffer = lazyPage(() => import('./pages/Offers/ParentsGiftOffer'));
 const TracksPage = lazyPage(() => import('./pages/Tracks'));
 const MobileAppPage = lazyPage(() => import('./pages/Mobile'));
 const LeaderboardPage = lazyPage(() => import('./pages/Leaderboard'));
@@ -129,6 +131,7 @@ function pageRoutes() {
       {/* Students who already chose a tutor cannot browse or book other tutors. */}
       <Route path="teachers" element={<StudentShell lockPolicy="block"><Teachers /></StudentShell>} />
       <Route path="teachers/:id" element={<StudentShell lockPolicy="own-teacher"><TeacherProfile /></StudentShell>} />
+      <Route path="t/:slug" element={<StudentShell lockPolicy="own-teacher"><TeacherProfile /></StudentShell>} />
       <Route path="free-trial" element={<StudentPublicRedirect tab="discover"><FreeTrial /></StudentPublicRedirect>} />
       <Route path="plans" element={<StudentShell lockPolicy="block-unless-renewal"><PlansPage /></StudentShell>} />
       <Route path="trial" element={<StudentPublicRedirect tab="discover"><FreeTrial /></StudentPublicRedirect>} />
@@ -157,6 +160,8 @@ function pageRoutes() {
       <Route path="careers" element={<StudentPublicRedirect><Careers /></StudentPublicRedirect>} />
       <Route path="programs/reverts" element={<StudentPublicRedirect><RevertsProgram /></StudentPublicRedirect>} />
       <Route path="programs/kids" element={<StudentPublicRedirect><KidsProgram /></StudentPublicRedirect>} />
+      <Route path="programs/ijazah" element={<StudentPublicRedirect><IjazahProgram /></StudentPublicRedirect>} />
+      <Route path="offers/parents-gift" element={<StudentPublicRedirect><ParentsGiftOffer /></StudentPublicRedirect>} />
       <Route path="kids" element={<StudentPublicRedirect><KidsProgram /></StudentPublicRedirect>} />
       <Route path="tracks" element={<StudentPublicRedirect><TracksPage /></StudentPublicRedirect>} />
       <Route path="leaderboard" element={<StudentShell><LeaderboardPage /></StudentShell>} />

@@ -19,30 +19,61 @@
    ═══════════════════════════════════════════════════════════════════ */
 
 :root {
-  /* ── Core palette ─────────────────────────────────────────────── */
-  --wn-emerald: #0f6b4f;
-  --wn-emerald-dark: #0a4a37;     /* high-contrast headings, pressed */
-  --wn-emerald-deep: #073528;     /* dark brand surfaces */
-  --wn-emerald-hover: #0c5c44;    /* primary button hover */
-  --wn-emerald-soft: #e7f3ee;     /* tinted backgrounds, active nav */
-  --wn-teal: #56b3a6;
-  --wn-teal-dark: #2f8a7d;        /* teal text on light (AA on white) */
-  --wn-mint: #d8ede6;
-  --wn-mint-soft: #eef7f3;
-  --wn-ivory: #faf9f4;
-  --wn-ivory-deep: #f3f0e6;
-  --wn-gold: #d4af6b;
-  --wn-gold-dark: #7d5c21;        /* gold text on light — 5.82:1 on ivory (WCAG AA) */
-  --wn-text-gold: #7d5c21;        /* adaptive gold TEXT — >5.5:1 on warm ivory tints */
-  --wn-gold-soft: #f6eedb;
-  --wn-sand: #e8dcc3;
+  /* ── Core palette (Global Sovereign 60 / 35 / 5 Discipline) ───── */
+  --wn-emerald: #0b4f3b;
+  --wn-emerald-dark: #07382a;     /* high-contrast headings, pressed */
+  --wn-emerald-deep: #041e16;     /* obsidian royal emerald surfaces */
+  --wn-emerald-hover: #094332;    /* primary button hover */
+  --wn-emerald-soft: #e6f1ec;     /* tinted backgrounds, active nav */
+  --wn-teal: #3f998a;
+  --wn-teal-dark: #256e62;        /* teal text on light (AA on white) */
+  --wn-mint: #d7ebe3;
+  --wn-mint-soft: #eef5f1;
+  --wn-ivory: #faf7f0;            /* warm museum parchment ivory */
+  --wn-ivory-deep: #f2ece0;       /* warm parchment cards & framing */
+  --wn-gold: #c8a04b;             /* antique brushed gold (5% accent) */
+  --wn-gold-luminous: #e7ca7e;    /* luminous highlight on dark emerald */
+  --wn-gold-dark: #7a591b;        /* gold text on light — WCAG AA */
+  --wn-text-gold: #7a591b;        /* adaptive gold TEXT on warm ivory */
+  --wn-gold-soft: #f5ebd4;
+  --wn-sand: #e2d9c6;
   --wn-white: #ffffff;
 
+  /* ── Immutable Brand Mark & Metallic Elevation Tokens ─────────── */
+  --wn-mark-emerald: #07382a;
+  --wn-mark-obsidian: #041e16;
+  --wn-mark-ivory: #faf7f0;
+  --wn-mark-gold: #c8a04b;
+  --wn-mark-gold-light: #e7ca7e;
+  --wn-gold-cta-grad: linear-gradient(180deg, #e7ca7e 0%, #c8a04b 100%);
+  --wn-gold-cta-hover: linear-gradient(180deg, #f0da9a 0%, #d4ae58 100%);
+  --wn-gold-cta-shadow: 0 12px 28px -10px rgba(200, 160, 75, 0.52), inset 0 1px 0 rgba(255, 250, 232, 0.65);
+  --wn-hero-backdrop:
+    radial-gradient(ellipse 60% 72% at 24% 52%, rgba(11, 79, 59, 0.48), transparent 64%),
+    radial-gradient(ellipse 42% 48% at 86% 12%, rgba(200, 160, 75, 0.14), transparent 58%),
+    linear-gradient(160deg, #073225 0%, #041e16 100%);
+  --wn-glass-dark-bg: rgba(250, 247, 240, 0.06);
+  --wn-glass-dark-border: rgba(231, 202, 126, 0.28);
+  --wn-glass-ivory-bg: rgba(250, 247, 240, 0.93);
+  --wn-glass-ivory-border: rgba(200, 160, 75, 0.48);
+  --wn-card-shadow-elevated: 0 1px 2px rgba(4, 30, 22, 0.05), 0 14px 34px -16px rgba(4, 30, 22, 0.14);
+  --wn-card-shadow-hover: 0 4px 10px rgba(4, 30, 22, 0.08), 0 22px 46px -18px rgba(4, 30, 22, 0.22);
+  --wn-medallion-bg: radial-gradient(circle at 28% 24%, #10644a 0%, #07382a 54%, #041e16 100%);
+  --wn-medallion-ring: linear-gradient(135deg, #f3dca0 0%, #c8a04b 48%, #7a591b 100%);
+  --wn-medallion-shadow: 0 24px 48px -14px rgba(2, 16, 11, 0.72), 0 0 0 1px rgba(231, 202, 126, 0.45);
+  --wn-sheen-grad: linear-gradient(115deg, transparent 22%, rgba(255, 248, 224, 0.34) 48%, transparent 72%);
+  --wn-arch-glow: radial-gradient(circle at 50% 45%, rgba(231, 202, 126, 0.22), transparent 68%);
+  --wn-intro-aura: radial-gradient(circle at 50% 48%, rgba(231, 202, 126, 0.24) 0%, rgba(11, 79, 59, 0.28) 42%, transparent 72%);
+  --wn-mote-glow: radial-gradient(circle, rgba(255, 244, 204, 0.95) 0%, rgba(200, 160, 75, 0.35) 55%, transparent 100%);
+  --wn-orbit-ring: rgba(231, 202, 126, 0.36);
+  --wn-ease-silk: cubic-bezier(0.16, 1, 0.3, 1);
+  --wn-z-intro: 160;
+
   /* ── Semantic ─────────────────────────────────────────────────── */
-  --wn-text-primary: #16261f;     /* body text — 15.6:1 on ivory */
-  --wn-text-secondary: #4f5d56;   /* muted text — 6.6:1 on ivory */
-  --wn-text-tertiary: #5f6c65;    /* captions — 5.50:1 on white, 5.22:1 on ivory (WCAG AA) */
-  --wn-text-inverse: #fbfaf5;
+  --wn-text-primary: #14231c;     /* deep ink — >15:1 on ivory */
+  --wn-text-secondary: #485850;   /* muted ink — >6.8:1 on ivory */
+  --wn-text-tertiary: #5c6a63;    /* captions — WCAG AA */
+  --wn-text-inverse: #faf7f0;
   --wn-heading: var(--wn-emerald-dark);
   --wn-link: var(--wn-emerald);
 
@@ -181,11 +212,13 @@
   --wn-mobile-bar-h: 72px;        /* sticky bar height incl. padding */
 
   /* ── Certificate PDF palette (canvas/jsPDF need resolved values) ─ */
-  --wn-certificate-paper: #ffffff;
-  --wn-certificate-header: #059669;
-  --wn-certificate-ink: #1e1e1e;
-  --wn-certificate-name: #0d7a52;
-  --wn-certificate-muted: #3c3c3c;
+  --wn-certificate-paper: #faf7f0;
+  --wn-certificate-header: #041e16;
+  --wn-certificate-gold: #c8a04b;
+  --wn-certificate-gold-light: #e7ca7e;
+  --wn-certificate-ink: #14231c;
+  --wn-certificate-name: #07382a;
+  --wn-certificate-muted: #485850;
 
   /* ═══ Legacy aliases → one token each (do not use in new code) ═══ */
   --athar-navy: var(--wn-emerald-deep);
@@ -248,22 +281,22 @@
    Dark theme — deep emerald night (kept for the existing ThemeToggle)
    ═══════════════════════════════════════════════════════════════════ */
 [data-theme='dark'] {
-  --wn-text-primary: #e9efe9;
-  --wn-text-secondary: #a9b8b0;
-  --wn-text-tertiary: #8a9a92;
-  --wn-heading: #dcefe6;
-  --wn-link: var(--wn-teal);
-  --wn-bg: #0b1612;
-  --wn-surface: #12211b;
-  --wn-surface-soft: #152620;
-  --wn-surface-mint: #163028;
-  --wn-surface-sunken: #0e1c17;
-  --wn-border: #23392f;
-  --wn-border-strong: #2f4a3e;
-  --wn-border-mint: #2a4a3f;
-  --wn-focus: var(--wn-teal);
+  --wn-text-primary: #eef2ee;
+  --wn-text-secondary: #adbab2;
+  --wn-text-tertiary: #8d9c94;
+  --wn-heading: #e4f1ea;
+  --wn-link: var(--wn-gold-luminous);
+  --wn-bg: #071410;
+  --wn-surface: #0d1f19;
+  --wn-surface-soft: #11261f;
+  --wn-surface-mint: #132c24;
+  --wn-surface-sunken: #091914;
+  --wn-border: #1e382e;
+  --wn-border-strong: #2c4c3f;
+  --wn-border-mint: #25463a;
+  --wn-focus: var(--wn-gold-luminous);
   --wn-focus-ring: 0 0 0 2px var(--wn-surface-canvas), 0 0 0 4px var(--wn-focus);
-  --wn-text-gold: #d4af6b;        /* 8.92:1 on the dark canvas — AAA */
+  --wn-text-gold: #e7ca7e;        /* >9:1 on dark emerald canvas — AAA */
   --wn-text-accent: var(--wn-teal);
   --wn-text-danger: #fca5a5;      /* 8.51:1 on --wn-danger-soft, 9.86:1 on --wn-bg */
   --wn-danger-soft: #3b1619;

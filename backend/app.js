@@ -307,6 +307,7 @@ app.use(morgan(
       return (
         rawUrl.startsWith('/api/teachers/admin-media-range/')
         || /^\/api\/teacher-updates\/[^/]+\/videos\/\d+\/stream/.test(rawUrl)
+        || rawUrl.startsWith('/api/teacher-portfolio/media/')
       );
     },
   }
@@ -479,6 +480,7 @@ app.use('/api/student-dashboard', require('./routes/studentDashboard'));
 app.use('/api/students', require('./routes/students'));
 app.use('/api/teachers/dashboard', require('./routes/teacherDashboard'));
 app.use('/api/teacher-updates', require('./routes/teacherUpdates'));
+app.use('/api/teacher-portfolio', require('./routes/teacherPortfolio'));
 app.use('/api/teachers', require('./routes/teachers'));
 app.use('/api/translate', require('./routes/translate'));
 app.use('/api/sessions', require('./routes/sessions'));

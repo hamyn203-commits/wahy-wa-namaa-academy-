@@ -78,7 +78,22 @@ const PURPOSES = Object.freeze({
   },
   'teacher-public': {
     roles: ['teacher', 'admin', 'teacher-registration'],
-    types: ['image/jpeg', 'image/png', 'video/mp4', 'video/webm', 'video/quicktime', 'audio/mpeg', 'audio/wav'],
+    types: [
+      'image/jpeg',
+      'image/png',
+      'image/webp',
+      'video/mp4',
+      'video/webm',
+      'video/quicktime',
+      'audio/mpeg',
+      'audio/wav',
+      'audio/ogg',
+      'audio/webm',
+      'audio/mp4',
+      'audio/aac',
+      'audio/m4a',
+      'audio/x-m4a',
+    ],
     maxBytes: 100 * 1024 * 1024,
   },
   'teacher-private': {

@@ -1,7 +1,7 @@
 import { useId, useState } from 'react';
 import { CheckCircle2, Loader2 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
-import Logo from '../../components/Logo';
+import BrandLogo from '../../components/BrandLogo';
 import SEOHead from '../../components/SEOHead';
 import { useI18n } from '../../i18n';
 import { localizedPath } from '../../lib/locale';
@@ -44,8 +44,8 @@ export default function SetupAdmin() {
     <div className="min-h-screen flex items-center justify-center bg-[var(--wn-bg)] p-4 text-[var(--wn-text-primary)]" dir={dir}>
       <SEOHead page={{ title: sa.seoTitle, description: sa.seoDesc, noindex: true, canonical: false }} />
       <div className="bg-[var(--wn-surface)] border border-[var(--wn-border)] rounded-xl shadow-lg p-8 w-full max-w-md">
-        <div className="text-center mb-6">
-          <Logo size={60} showText={false} />
+        <div className="text-center mb-6 flex flex-col items-center">
+          <BrandLogo size={60} showText={false} to="" />
           <h1 className="text-xl font-bold mt-4 text-[var(--wn-heading)]">{sa.title}</h1>
           <p className="text-sm text-[var(--wn-text-secondary)] mt-1">{sa.subtitle}</p>
         </div>
