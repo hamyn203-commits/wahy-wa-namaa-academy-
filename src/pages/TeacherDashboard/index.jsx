@@ -21,6 +21,7 @@ import Modal from '../../components/shared/Modal';
 import EmptyState from '../../components/shared/EmptyState';
 import Skeleton from '../../components/shared/Skeleton';
 import TeacherAvatar from '../../components/shared/TeacherAvatar';
+import { safeTeacherAvatarSrc } from '../../lib/teacherMedia';
 import { sessionJoinWindow, formatSessionDateTime, sessionTimeZone } from '../../lib/sessionTime';
 import { useI18n } from '../../i18n';
 import { localizedPath, resolveIntlLocale } from '../../lib/locale';
@@ -35,6 +36,7 @@ import TeacherWalletPanel from './TeacherWalletPanel';
 import TeacherSchedulePanel from './TeacherSchedulePanel';
 import TeacherAnalyticsPanel from './TeacherAnalyticsPanel';
 import TeacherProfileTab from './TeacherProfileTab';
+import TeacherPortfolioStudio from './TeacherPortfolioStudio';
 import TeacherHomeworkPanel from './TeacherHomeworkPanel';
 import TeacherPreClassBriefModal from './TeacherPreClassBriefModal';
 import TeacherRetentionRadarCard from './TeacherRetentionRadarCard';
@@ -104,6 +106,9 @@ export default function TeacherDashboard() {
   const [profile, setProfile] = useState(null);
   const [stats, setStats] = useState({});
   const [trials, setTrials] = useState([]);
+  const [trialNegotiations, setTrialNegotiations] = useState([]);
+  const [negotiationDrafts, setNegotiationDrafts] = useState({});
+  const [sendingNegId, setSendingNegId] = useState('');
   const [pendingRegular, setPendingRegular] = useState([]);
   const [sessions, setSessions] = useState([]);
   const [completedSessions, setCompletedSessions] = useState([]);
@@ -283,11 +288,12 @@ export default function TeacherDashboard() {
         api.get('/api/teacher-updates/teacher', { auth: true }),
         api.get('/api/teachers/dashboard/profile-change', { auth: true }),
         api.get('/api/teachers/dashboard/circles', { auth: true }),
+        api.get('/api/trials?status=pending&limit=20', { auth: true }),
       ]);
 
       const [
         profRes, stRes, trRes, pendRegRes, sessRes, doneRes, studRes,
-        tskRes, balanceRes, txRes, analyticsRes, updateRes, profileChangeRes, circlesRes,
+        tskRes, balanceRes, txRes, analyticsRes, updateRes, profileChangeRes, circlesRes, trialNegRes,
       ] = results;
 
       if (profRes.status === 'fulfilled' && profRes.value) setProfile(profRes.value);
@@ -295,6 +301,11 @@ export default function TeacherDashboard() {
 
       const tr = trRes.status === 'fulfilled' ? trRes.value : null;
       setTrials(tr?.sessions || []);
+
+      const negRows = trialNegRes?.status === 'fulfilled' && Array.isArray(trialNegRes.value?.trials)
+        ? trialNegRes.value.trials.filter((item) => item.scheduleMode === 'negotiate_with_teacher' || (Array.isArray(item.negotiationMessages) && item.negotiationMessages.length > 0))
+        : [];
+      setTrialNegotiations(negRows);
 
       const pendReg = pendRegRes.status === 'fulfilled' ? pendRegRes.value : null;
       setPendingRegular(pendReg?.sessions || []);
@@ -604,7 +615,7 @@ export default function TeacherDashboard() {
 
   useEffect(() => {
     const requestedTab = searchParams.get('tab');
-    const allowedTabs = ['overview', 'requests', 'sessions', 'messages', 'students', 'homework', 'updates', 'schedule', 'wallet', 'analytics', 'reviews', 'account'];
+    const allowedTabs = ['overview', 'requests', 'sessions', 'messages', 'students', 'homework', 'portfolio', 'updates', 'schedule', 'wallet', 'analytics', 'reviews', 'account'];
     if (requestedTab && allowedTabs.includes(requestedTab)) {
       setTab(requestedTab);
     }
@@ -1432,7 +1443,7 @@ export default function TeacherDashboard() {
   const tabDescs = tabsDict.descriptions || {};
   const primaryNavItems = [
     { id: 'overview', label: tabsDict.overview || 'الرئيسية', icon: Sparkles },
-    { id: 'requests', label: tabsDict.requests || 'الطلبات', icon: ClipboardList, badge: trials.length + pendingRegular.length },
+    { id: 'requests', label: tabsDict.requests || 'الطلبات', icon: ClipboardList, badge: trials.length + pendingRegular.length + trialNegotiations.length },
     { id: 'sessions', label: tabsDict.sessions || 'حصصي', icon: Calendar, badge: sessions.length },
     { id: 'messages', label: tabsDict.messages || (locale === 'ar' ? 'المحادثات' : 'Messages'), icon: MessageSquare, badge: unreadChatCount },
     { id: 'students', label: tabsDict.students || 'طلابي', icon: Users, badge: activeStudents.length },
@@ -1440,6 +1451,7 @@ export default function TeacherDashboard() {
   ];
 
   const secondaryNavItems = [
+    { id: 'portfolio', label: tabsDict.portfolio || (locale === 'ar' ? 'معرض أعمالي ومشاركته' : 'My Portfolio & Share'), icon: Video, description: tabDescs.portfolio || (locale === 'ar' ? 'تلاواتك وفيديوهاتك ورابطك المختصر والـ QR' : 'Your recitations, lessons, short link & QR') },
     { id: 'updates', label: tabsDict.updates || 'رسائل لطلابي', icon: Megaphone, description: tabDescs.updates || 'فيديوهات ورسائل تعليمية لطلابك' },
     { id: 'schedule', label: tabsDict.schedule || 'الجدول', icon: CalendarDays, description: tabDescs.schedule || 'أوقات التوفر الأسبوعية' },
     { id: 'wallet', label: tabsDict.wallet || 'المحفظة', icon: Wallet, description: tabDescs.wallet || 'الرصيد والسحب والمعاملات' },
@@ -1511,7 +1523,7 @@ export default function TeacherDashboard() {
             <div className="wn-teacher-welcome__main">
               <div className="flex items-center gap-3 mb-3">
                 <TeacherAvatar
-                  src={teacher?.media?.profilePhoto}
+                  src={safeTeacherAvatarSrc(teacher)}
                   name={teacherDisplayName}
                   alt={teacherDisplayName}
                   size="md"
@@ -1593,6 +1605,13 @@ export default function TeacherDashboard() {
                 <button type="button" onClick={() => setTab('updates')} className="wn-teacher-secondary-action min-h-[44px]">
                   <Megaphone size={17} aria-hidden="true" />
                   {wl.messageStudentsBtn || 'رسالة لطلابي'}
+                </button>
+                <button type="button" onClick={() => setTab('portfolio')} className="wn-teacher-secondary-action min-h-[44px]">
+                  <Video size={17} aria-hidden="true" />
+                  {locale === 'ar' ? 'معرض أعمالي ومشاركته' : 'Portfolio & Share'}
+                  {Number(teacher?.portfolioCounts?.pending || 0) > 0 ? (
+                    <b>{teacher.portfolioCounts.pending}</b>
+                  ) : null}
                 </button>
                 <button type="button" onClick={() => setTab('account')} className="wn-teacher-secondary-action min-h-[44px]">
                   <UserRound size={17} aria-hidden="true" />
@@ -1787,6 +1806,18 @@ export default function TeacherDashboard() {
                         <span><strong>{ov.awaitingCloseTitle || 'حصص تحتاج إغلاق'}</strong><small>{ov.awaitingCloseDesc || 'انتهى موعدها ولم تُعتمد بعد'}</small></span>
                         <b>{awaitingCompletion.length}</b>
                       </button>
+                      <button type="button" onClick={() => setTab('portfolio')} className="min-h-[44px]">
+                        <span className="wn-teacher-action-icon is-emerald"><Video size={18} aria-hidden="true" /></span>
+                        <span>
+                          <strong>{locale === 'ar' ? 'معرض أعمالي والرابط الخاص' : 'My Portfolio & Share Link'}</strong>
+                          <small dir="ltr">
+                            {teacher?.slug
+                              ? `/t/${teacher.slug} · ${Number(teacher?.portfolioCounts?.approved || 0)} ${locale === 'ar' ? 'منشور' : 'live'}`
+                              : (locale === 'ar' ? 'ارفع تلاواتك واحصل على رابطك وبطاقة QR' : 'Upload recitations & get your QR card')}
+                          </small>
+                        </span>
+                        <b>{Number(teacher?.portfolioCounts?.approved || 0)}</b>
+                      </button>
                     </div>
                   </aside>
                 </div>
@@ -1874,6 +1905,15 @@ export default function TeacherDashboard() {
               </div>
             )}
 
+            {tab === 'portfolio' && teacher && (
+              <TeacherPortfolioStudio
+                teacher={teacher}
+                locale={locale}
+                isRTL={isRTL}
+                toast={toast}
+              />
+            )}
+
             {tab === 'account' && teacher && (
               <TeacherProfileTab
                 teacher={teacher}
@@ -1887,6 +1927,7 @@ export default function TeacherDashboard() {
                 savingProfileChange={savingProfileChange}
                 submitProfileChange={submitProfileChange}
                 onOpenAi={() => setAiModal(true)}
+                onOpenPortfolio={() => setTab('portfolio')}
                 locale={locale}
                 t={t}
               />
@@ -2065,12 +2106,92 @@ export default function TeacherDashboard() {
                     <p>{rq.subtitle || 'اقبل الموعد، اقترح وقتًا آخر، أو اعتذر. الطالب يتلقى القرار فورًا.'}</p>
                   </div>
                   <div className="wn-teacher-request-count">
-                    <strong>{trials.length + pendingRegular.length}</strong>
+                    <strong>{trials.length + pendingRegular.length + trialNegotiations.length}</strong>
                     <small>{rq.pendingCountLabel || 'طلب معلق'}</small>
                   </div>
                 </div>
 
-                {(trials.length + pendingRegular.length) === 0 ? (
+                {trialNegotiations.length > 0 && (
+                  <div className="mb-5 space-y-3">
+                    <h4 className="text-sm font-extrabold text-[var(--wn-heading)]">
+                      {locale === 'ar'
+                        ? `طلبات اقتراح موعد بديل وتنسيق (${trialNegotiations.length})`
+                        : `Alternate schedule proposals (${trialNegotiations.length})`}
+                    </h4>
+                    {trialNegotiations.map((negTrial) => {
+                      const replyText = negotiationDrafts[negTrial._id] || '';
+                      const isSending = sendingNegId === String(negTrial._id);
+                      const submitReply = async (e) => {
+                        e.preventDefault();
+                        if (!replyText.trim() || isSending) return;
+                        setSendingNegId(String(negTrial._id));
+                        try {
+                          const res = await api.post(`/api/trials/${negTrial._id}/negotiate`, { text: replyText.trim() }, { auth: true });
+                          setTrialNegotiations((prev) => prev.map((row) => (
+                            String(row._id) === String(negTrial._id)
+                              ? { ...row, negotiationMessages: res?.negotiationMessages || row.negotiationMessages }
+                              : row
+                          )));
+                          setNegotiationDrafts((prev) => ({ ...prev, [negTrial._id]: '' }));
+                          toast.success(locale === 'ar' ? 'تم إرسال ردك المقترح بنجاح' : 'Reply sent');
+                        } catch (err) {
+                          toast.error(err?.message || (locale === 'ar' ? 'تعذّر إرسال الرد' : 'Could not send reply'));
+                        } finally {
+                          setSendingNegId('');
+                        }
+                      };
+                      return (
+                        <article key={negTrial._id} className="rounded-2xl border border-[var(--wn-border-mint)] bg-[var(--wn-surface)] p-4 space-y-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <span className="inline-block rounded-full bg-[var(--wn-gold-soft)] px-2.5 py-0.5 text-xs font-bold text-[var(--wn-badge-gold-text)] mb-1">
+                                {locale === 'ar' ? 'اقتراح موعد بديل من وليّ أمر / زائر' : 'Proposed alternate time'}
+                              </span>
+                              <h5 className="m-0 text-base font-extrabold text-[var(--wn-heading)]">
+                                {negTrial.studentName}
+                                {negTrial.age ? ` (${negTrial.age})` : ''}
+                              </h5>
+                              <p className="m-0 text-xs text-[var(--wn-text-secondary)]">
+                                {negTrial.preferredDay || ''}{negTrial.preferredTimeExact ? ` · ${negTrial.preferredTimeExact}` : ''}
+                                {negTrial.preferredTimezone ? ` (${negTrial.preferredTimezone})` : ''}
+                              </p>
+                            </div>
+                          </div>
+                          {Array.isArray(negTrial.negotiationMessages) && negTrial.negotiationMessages.length > 0 && (
+                            <div className="space-y-1.5">
+                              {negTrial.negotiationMessages.map((m, idx) => (
+                                <div key={m._id || idx} className="rounded-lg border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] px-3 py-2 text-xs">
+                                  <strong className="text-[var(--wn-heading)]">{m.senderName || (m.sender === 'teacher' ? (locale === 'ar' ? 'أنت' : 'You') : (locale === 'ar' ? 'وليّ الأمر' : 'Parent'))}: </strong>
+                                  <span>{m.text}</span>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                          <form onSubmit={submitReply} className="flex flex-wrap gap-2">
+                            <input
+                              type="text"
+                              maxLength={400}
+                              value={replyText}
+                              onChange={(e) => setNegotiationDrafts((prev) => ({ ...prev, [negTrial._id]: e.target.value }))}
+                              placeholder={locale === 'ar' ? 'اقترح موعداً بديلاً مناسباً (بدون أرقام هواتف)...' : 'Propose a suitable slot (no phone numbers)...'}
+                              className="flex-1 min-w-[200px] min-h-[42px] rounded-lg border border-[var(--wn-border-strong)] bg-[var(--wn-surface)] px-3 text-sm"
+                            />
+                            <button
+                              type="submit"
+                              disabled={isSending || !replyText.trim()}
+                              className="wn-btn wn-btn--primary min-h-[42px] text-xs disabled:opacity-50"
+                            >
+                              {isSending ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : <MessageSquare size={14} aria-hidden="true" />}
+                              <span>{locale === 'ar' ? 'إرسال الرد' : 'Send reply'}</span>
+                            </button>
+                          </form>
+                        </article>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {(trials.length + pendingRegular.length + trialNegotiations.length) === 0 ? (
                   <EmptyState
                     icon={CheckCircle2}
                     title={rq.emptyTitle || 'صندوق الطلبات فارغ'}

@@ -185,7 +185,7 @@ const STICKY_COPY = {
   },
 };
 
-export default function MobileStickyBar() {
+export default function MobileStickyBar({ trialPath = '/free-trial' }) {
   const { locale, isRTL, t } = useI18n();
   const { user, isAuthenticated } = useAuth();
   const location = useLocation();
@@ -199,7 +199,8 @@ export default function MobileStickyBar() {
 
   // Inside the enrollment funnel (/start, /register, /login, etc.) the bar would
   // cover form fields or distort onboarding pages for both guests and signed-in users.
-  if (isOnboardingPath(location.pathname)) return null;
+  if (isOnboardingPath(location.pathname) || /\/free-trial\/?$/.test(location.pathname)) return null;
+  const showChat = ['/', lp('/'), '/' + activeLocale, lp('/plans'), '/plans'].includes(location.pathname.replace(/\/$/, '') || '/');
 
   const isManagedKid = Boolean(user?.isManagedChild || user?.managedByGuardian);
 
@@ -309,25 +310,36 @@ export default function MobileStickyBar() {
           <GraduationCap size={19} aria-hidden="true" />
         </Link>
         <Link
-          to={lp('/start')}
-          onClick={() => trackIntent('trial_cta', { targetId: 'mobile_sticky_start' })}
-          onTouchStart={() => prefetchRoute('/start')}
-          onMouseEnter={() => prefetchRoute('/start')}
+          to={lp(trialPath)}
+          onClick={() => trackIntent('trial_cta', { targetId: 'mobile_sticky_trial' })}
+          onTouchStart={() => prefetchRoute('/free-trial')}
+          onMouseEnter={() => prefetchRoute('/free-trial')}
           className="wn-mobile-sticky__primary"
         >
           <Sparkles size={16} aria-hidden="true" />
-          <span>{t.common?.start || copy.getStarted}</span>
+          <span>{showChat && locale === 'ar' ? 'اطلب حصّة مجانية' : t.common?.start || copy.getStarted}</span>
         </Link>
-        <Link
-          to={lp('/contact')}
-          onClick={() => trackIntent('whatsapp_click', { targetId: 'mobile_sticky_contact' })}
-          onTouchStart={() => prefetchRoute('/contact')}
-          onMouseEnter={() => prefetchRoute('/contact')}
-          className="wn-mobile-sticky__secondary"
-          aria-label={copy.contactAcademy}
-        >
-          <MessageCircleMore size={20} aria-hidden="true" />
-        </Link>
+        {showChat ? (
+          <button
+            type="button"
+            className="wn-mobile-sticky__secondary"
+            aria-label={t.live.quranWidget.launcherAria}
+            onClick={() => window.dispatchEvent(new Event('wn:open-chat'))}
+          >
+            <MessageCircleMore size={20} aria-hidden="true" />
+          </button>
+        ) : (
+          <Link
+            to={lp('/contact')}
+            onClick={() => trackIntent('whatsapp_click', { targetId: 'mobile_sticky_contact' })}
+            onTouchStart={() => prefetchRoute('/contact')}
+            onMouseEnter={() => prefetchRoute('/contact')}
+            className="wn-mobile-sticky__secondary"
+            aria-label={copy.contactAcademy}
+          >
+            <MessageCircleMore size={20} aria-hidden="true" />
+          </Link>
+        )}
       </div>
     </aside>
   );

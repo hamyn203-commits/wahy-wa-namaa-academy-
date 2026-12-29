@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { ShieldCheck, Star, Users, ArrowLeft, ArrowRight, BookOpen, RefreshCw } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { localizedPath } from '../../lib/locale';
+import { teacherProfileRoute } from '../../lib/teacherMedia';
 import { formatCourseRegionalDisplay } from '../../lib/regionalPricing';
 import GlobalHeader from '../../components/GlobalHeader';
 import GlobalFooter from '../../components/GlobalFooter';
@@ -344,7 +345,12 @@ export default function WomenPortal() {
               ) : (
                 <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-6">
                   {teachers.map((teacher) => (
-                    <Link key={teacher._id} to={localizedPath(`/teachers/${teacher._id}`, locale)} className="wn-program-card p-6">
+                    <Link
+                      key={teacher._id}
+                      to={localizedPath(teacherProfileRoute(teacher), locale)}
+                      state={{ prefetchedTeacher: teacher }}
+                      className="wn-program-card p-6"
+                    >
                       <div className="flex items-center gap-4 mb-4">
                         <div className="w-14 h-14 rounded-full bg-[var(--wn-women-soft)] border border-[var(--wn-women-border)] flex items-center justify-center text-[var(--wn-women-accent)] font-bold text-xl">
                           {(teacher.user?.name || teacher.personalInfo?.fullName || '?')[0]}
@@ -357,7 +363,12 @@ export default function WomenPortal() {
                           </p>
                         </div>
                       </div>
-                      <p className="text-sm text-[var(--wn-text-secondary)]">{teacher.personalInfo?.country} · {teacher.quranInfo?.teachingExperience || 0} {copy.yrs}</p>
+                      <p className="text-sm text-[var(--wn-text-secondary)]">
+                        {teacher.personalInfo?.country} · {teacher.quranInfo?.teachingExperience || 0} {copy.yrs}
+                        {Number(teacher.portfolioApprovedCount || 0) > 0
+                          ? ` · ${teacher.portfolioApprovedCount} ${isRTL ? 'أعمال منشورة' : 'works'}`
+                          : ''}
+                      </p>
                       <span className="min-h-[44px] inline-flex items-center gap-1 text-[var(--wn-women-accent)] text-sm mt-2 font-medium">
                         {copy.viewProfile} <ArrowIcon size={14} aria-hidden="true" />
                       </span>

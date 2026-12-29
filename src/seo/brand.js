@@ -6,7 +6,7 @@ const envSiteUrl = typeof import.meta !== 'undefined' && import.meta.env
   : '';
 
 export const SITE_URL = (envSiteUrl || DEFAULT_SITE_URL).replace(/\/$/, '');
-export const DEFAULT_OG_IMAGE = `${SITE_URL}/images/hero-wahy-namaa.jpg`;
+export const DEFAULT_OG_IMAGE = `${SITE_URL}/assets/og-brand-card.png`;
 export const LOGO_URL = `${SITE_URL}/assets/logo.png`;
 
 export function toAbsoluteUrl(pathOrUrl = '') {
@@ -19,17 +19,20 @@ export function toAbsoluteUrl(pathOrUrl = '') {
 export { SEO_LOCALES, RTL_LOCALES, OG_LOCALE, ALTERNATE_NAMES, LOCALE_BRAND };
 
 export const ALTERNATE_SLOGANS = [
+  'وَحْيٌ يُتلى… وأثرٌ ينمو',
+  'وحي يتلى وأثر ينمو',
+  'Rooted in Revelation. Alive in Growth.',
   'نتعلم القرآن، نحفظه، وننمو به.',
   'نتعلم القران نحفظه وننمو به',
   'Learn the Quran. Memorize it. Grow through it.',
   'Quranic Learning. Lifelong Growth.',
-  'Apprendre le Coran, le mémoriser, et grandir avec lui.',
-  'Lerne den Koran, bewahre ihn, und wachse durch ihn.',
-  'Kuran\'ı öğreniyoruz, ezberliyoruz ve onunla büyüyoruz.',
-  'قرآن سیکھیں، حفظ کریں اور اس کے ذریعے نمو پائیں۔',
-  'Pelajari Al-Quran, hafalkan, dan bertumbuh dengannya.',
-  'Pelajari Al-Quran, hafalkannya, dan berkembang melaluinya.',
-  'فێری قورئان دەبین، لەبەری دەکەین، و گەشەی پێ دەکەین.',
+  'Enraciné dans la Révélation. Vivant dans la croissance.',
+  'Verwurzelt in der Offenbarung. Lebendig im Wachstum.',
+  'Vahiy ile köklü, gelişimle diri.',
+  'وحی کی تلاوت… اور نمو پاتا اثر۔',
+  'Berakar pada Wahyu. Tumbuh dalam Makna.',
+  'Berakar pada Wahyu. Mekar dalam Pertumbuhan.',
+  'وەحی دەخوێنرێتەوە… و کاریگەرییەکەی گەشە دەکات.',
 ];
 
 export function localePath(locale, path = '/') {

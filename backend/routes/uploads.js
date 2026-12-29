@@ -6,6 +6,7 @@ const rateLimit = require('express-rate-limit');
 const router = express.Router();
 const User = require('../models/User');
 const Teacher = require('../models/Teacher');
+const TeacherPortfolioItem = require('../models/TeacherPortfolioItem');
 const { protect, getAccessSecret, verifyAccessTokenString } = require('../middleware/auth');
 const { getTeacherAccessDecision } = require('../utils/teacherAccess');
 const storage = require('../services/objectStorage');
@@ -62,7 +63,9 @@ const SAFE_PUBLIC_CONTENT_TYPES = new Set([
   'audio/mpeg',
   'audio/wav',
   'audio/ogg',
+  'audio/webm',
   'audio/mp4',
+  'audio/aac',
   'application/pdf',
 ]);
 
@@ -78,7 +81,9 @@ const EXTENSION_MIME_FALLBACKS = Object.freeze({
   '.mp3': 'audio/mpeg',
   '.wav': 'audio/wav',
   '.ogg': 'audio/ogg',
+  '.oga': 'audio/ogg',
   '.m4a': 'audio/mp4',
+  '.aac': 'audio/aac',
   '.pdf': 'application/pdf',
 });
 
@@ -351,7 +356,17 @@ router.get('/public', async (req, res) => {
             { 'media.audioRecordings': { $in: candidateRefs } },
           ],
         });
-        if (!isPublishedTeacherMedia) {
+        const canQueryPortfolio = Boolean(mongoose.connection?.db) || TeacherPortfolioItem.exists !== mongoose.Model.exists;
+        const isApprovedPortfolioMedia = (!isPublishedTeacherMedia && canQueryPortfolio)
+          ? await TeacherPortfolioItem.exists({
+              status: 'approved',
+              $or: [
+                { mediaUrl: { $in: candidateRefs } },
+                { thumbnailUrl: { $in: candidateRefs } },
+              ],
+            })
+          : false;
+        if (!isPublishedTeacherMedia && !isApprovedPortfolioMedia) {
           return res.status(404).end();
         }
       } else if (pathname.startsWith('uploads/student-avatar/')) {
@@ -369,7 +384,7 @@ router.get('/public', async (req, res) => {
     // (browser CORP blocks private Blob responses) and must NEVER stream unbounded full files
     // (> 4.5 MB crashes Vercel Serverless Functions). Stream bounded 2 MiB HTTP 206 byte ranges
     // directly from same-origin /api/uploads/public with Cache-Control: no-store + Vary: Range.
-    const isStreamableMedia = /\.(?:mp4|m4v|mov|webm|mp3|wav|m4a|ogg)$/i.test(pathname);
+    const isStreamableMedia = /\.(?:mp4|m4v|mov|webm|mp3|wav|m4a|ogg|oga|aac)$/i.test(pathname);
     const rawRange = String(req.headers.range || '').trim();
 
     res.setHeader('Accept-Ranges', 'bytes');

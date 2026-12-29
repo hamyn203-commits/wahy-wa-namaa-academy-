@@ -1,6 +1,5 @@
 import { createContext, useContext, useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import { CheckCircle, AlertCircle, Info, AlertTriangle, X } from 'lucide-react';
-import { motion, AnimatePresence } from 'framer-motion';
 import { useI18n } from '../i18n';
 
 const ToastContext = createContext(null);
@@ -227,11 +226,9 @@ function ToastContainer({ toasts, removeToast }) {
             ...positions[position]
           }}
         >
-          <AnimatePresence>
-            {positionToasts.map(toast => (
-              <ToastItem key={toast.id} toast={toast} onClose={() => removeToast(toast.id)} />
-            ))}
-          </AnimatePresence>
+          {positionToasts.map(toast => (
+            <ToastItem key={toast.id} toast={toast} onClose={() => removeToast(toast.id)} />
+          ))}
         </div>
       ))}
     </>
@@ -245,19 +242,8 @@ function ToastItem({ toast, onClose }) {
   const Icon = TOAST_ICONS[toast.type] || Info;
   const color = TOAST_COLORS[toast.type] || TOAST_COLORS.info;
 
-  const pos = toast.position || 'bottom-right';
-  const isCenter = pos.includes('center');
-  const isStart = pos.includes('left') || pos.includes('start');
-  const exitX = isCenter ? 0 : (isStart ? (isRTL ? 80 : -80) : (isRTL ? -80 : 80));
-  const exitY = isCenter ? (pos.startsWith('top') ? -24 : 24) : 0;
-
   return (
-    <motion.div
-      layout
-      initial={{ opacity: 0, y: 24, scale: 0.96 }}
-      animate={{ opacity: 1, y: 0, scale: 1 }}
-      exit={{ opacity: 0, x: exitX, y: exitY, scale: 0.96 }}
-      transition={{ type: 'spring', damping: 22, stiffness: 320 }}
+    <div
       style={{
         background: 'var(--wn-surface)',
         borderTop: `1px solid color-mix(in srgb, ${color.border} 45%, var(--wn-border))`,
@@ -358,19 +344,17 @@ function ToastItem({ toast, onClose }) {
       </button>
 
       {toast.duration > 0 && (
-        <motion.div
-          initial={{ width: '100%' }}
-          animate={{ width: '0%' }}
-          transition={{ duration: toast.duration / 1000, ease: 'linear' }}
+        <div
           style={{
             position: 'absolute',
             bottom: 0,
             insetInlineStart: 0,
             height: '3px',
+            width: '100%',
             background: color.border
           }}
         />
       )}
-    </motion.div>
+    </div>
   );
 }

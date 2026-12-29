@@ -1,1880 +1,2313 @@
-import { useState, useEffect, useMemo } from 'react';
-import { Link, useParams, useSearchParams } from 'react-router-dom';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
-  BookOpen,
-  Award,
-  GraduationCap,
-  User,
-  Mail,
-  ShieldCheck,
-  CheckCircle2,
-  ArrowRight,
   ArrowLeft,
-  Sparkles,
-  MessageCircle,
-  Copy,
+  ArrowRight,
+  Baby,
+  CalendarDays,
   Check,
-  Star,
-  Users,
-  FileCheck,
-  Sun,
-  Sunset,
+  CheckCircle2,
   Clock,
-  Lock,
-  Phone
+  Copy,
+  Eye,
+  Gift,
+  Globe,
+  HeartHandshake,
+  Loader2,
+  MessageCircle,
+  MessageSquare,
+  Plus,
+  Send,
+  ShieldCheck,
+  Sparkles,
+  Star,
+  Trash2,
+  UserRound,
+  Users,
 } from 'lucide-react';
 import GlobalHeader from '../../components/GlobalHeader';
 import GlobalFooter from '../../components/GlobalFooter';
+import LocalizedLink from '../../components/LocalizedLink';
 import SEOHead from '../../components/SEOHead';
-import { useSEO } from '../../hooks/useSEO';
+import TeacherAvatar from '../../components/shared/TeacherAvatar';
+import TeacherPortfolioModal from './TeacherPortfolioModal';
 import { useI18n } from '../../i18n';
-import { localizedPath, DEFAULT_LOCALE } from '../../lib/locale';
-import { SOCIAL_LINKS } from '../../config/social';
-import {
-  getStoredAttribution,
-  getVisitorIdentity,
-  trackGuardianDraft,
-  trackIntent,
-} from '../../lib/analytics';
+import { useMarket } from '../../context/MarketProvider';
+import { formatRegionalMoney } from '../../lib/regionalPricing';
+import { intentPayload, readTrialIntent } from './trialIntent';
+import { clearTrialJourney, mergeTrialJourney, readTrialJourney } from '../../lib/trialJourney';
+import { getStoredAttribution, getVisitorIdentity, trackIntent } from '../../lib/analytics';
 import { openWhatsAppCta } from '../../lib/whatsapp';
+import { dialCodeForCountry } from '../../lib/countryDialCodes';
+import { createMetaEventId, readMetaBrowserIds, trackMetaEvent } from '../../lib/metaPixel';
+import { resolveIntlLocale } from '../../lib/locale';
+import { teacherPublicImage } from '../../lib/teacherMedia';
+import { prefetchTeacherBundle } from '../../lib/teacherProfileCache';
 import api from '../../lib/api';
 import '../../styles/public-experience.css';
+import './free-trial.css';
 
-const COUNTRY_CODES = [
-  { code: '+966', nameAr: 'المملكة العربية السعودية', nameEn: 'Saudi Arabia' },
-  { code: '+20', nameAr: 'مصر', nameEn: 'Egypt' },
-  { code: '+971', nameAr: 'الإمارات العربية المتحدة', nameEn: 'United Arab Emirates' },
-  { code: '+965', nameAr: 'الكويت', nameEn: 'Kuwait' },
-  { code: '+974', nameAr: 'قطر', nameEn: 'Qatar' },
-  { code: '+968', nameAr: 'سلطنة عُمان', nameEn: 'Oman' },
-  { code: '+973', nameAr: 'البحرين', nameEn: 'Bahrain' },
-  { code: '+962', nameAr: 'الأردن', nameEn: 'Jordan' },
-  { code: '+1', nameAr: 'الولايات المتحدة / كندا', nameEn: 'USA / Canada' },
-  { code: '+44', nameAr: 'المملكة المتحدة', nameEn: 'United Kingdom' },
-  { code: '+49', nameAr: 'ألمانيا', nameEn: 'Germany' },
-  { code: '+33', nameAr: 'فرنسا', nameEn: 'France' },
-  { code: '+90', nameAr: 'تركيا', nameEn: 'Turkey' },
-  { code: '+60', nameAr: 'ماليزيا', nameEn: 'Malaysia' },
-  { code: '+62', nameAr: 'إندونيسيا', nameEn: 'Indonesia' },
-  { code: '+212', nameAr: 'المغرب', nameEn: 'Morocco' },
-  { code: '+213', nameAr: 'الجزائر', nameEn: 'Algeria' },
-  { code: '+216', nameAr: 'تونس', nameEn: 'Tunisia' },
-  { code: '+249', nameAr: 'السودان', nameEn: 'Sudan' },
-  { code: '+964', nameAr: 'العراق', nameEn: 'Iraq' },
-  { code: '+961', nameAr: 'لبنان', nameEn: 'Lebanon' },
-  { code: '+970', nameAr: 'فلسطين', nameEn: 'Palestine' },
-  { code: '+967', nameAr: 'اليمن', nameEn: 'Yemen' },
-  { code: '+31', nameAr: 'هولندا', nameEn: 'Netherlands' },
-  { code: '+46', nameAr: 'السويد', nameEn: 'Sweden' },
-  { code: '+61', nameAr: 'أستراليا', nameEn: 'Australia' },
+const RESUME_STORAGE_KEY = 'wn_trial_resume_v1';
+const RESUME_TTL_MS = 24 * 60 * 60 * 1000;
+const MAX_CHILDREN_IN_REQUEST = 5;
+
+const RELATIONS = [
+  {
+    id: 'self_male',
+    icon: UserRound,
+    ar: 'لنفسي (رجل)',
+    en: 'For myself (man)',
+    subAr: 'تلاوة أو حفظ مع معلّم متقن (ويمكن إضافة أطفالك)',
+    subEn: 'Study with a male tutor (optional children too)',
+  },
+  {
+    id: 'self_female',
+    icon: HeartHandshake,
+    ar: 'لنفسي (سيدة)',
+    en: 'For myself (woman)',
+    subAr: 'قسم السيدات — معلمات فقط (ويمكن إضافة أطفالك)',
+    subEn: 'Women’s section — female tutors (optional children too)',
+  },
+  {
+    id: 'child',
+    icon: Baby,
+    ar: 'لطفلي / لأطفالي',
+    en: 'For my child / children',
+    subAr: 'طفل واحد أو عدة إخوة (ويمكن إضافة نفسك معهم)',
+    subEn: '1 or more children (optional parent lesson too)',
+  },
+  {
+    id: 'parent_gift',
+    icon: Gift,
+    ar: 'هدية برّ الوالدين',
+    en: 'Parents gift',
+    subAr: 'ننسّق معك ويدخل الوالدان بضغطة واحدة',
+    subEn: 'We coordinate with you; 1-tap entry for parents',
+  },
 ];
 
-const LOCALE_CHROME = {
-  ar: {
-    home: 'الرئيسية',
-    docTitle: 'احجز حصتك التجريبية المجانية 100% | أكاديمية وَحْيٌ وَنَمَاء',
-    studentLabel: 'الطالب',
-    ageYears: 'سنة',
-    maleShort: 'ذكر',
-    femaleShort: 'أنثى',
-    trackLabel: 'المسار',
-    contactLabel: 'المتواصل',
-    whatsappSummaryLabel: 'الواتساب',
-    trackNames: { memorization: 'التحفيظ والمراجعة', ijaza: 'الإجازة والتجويد', foundation: 'تأسيس الأطفال' },
-    contactTeam: 'تواصل مع فريق الأكاديمية',
-    trust1Title: 'معلمون ومعلمات متخصصون',
-    trust1Desc: 'اختيار المعلم أو المعلمة يتم وفق التخصص والخبرة المتاحة لكل مسار',
-    trust2Title: 'معلمات متخصصات للأخوات',
-    trust2Desc: 'خصوصية وأمان تام للأخوات والبنات مع معلمات مجازات',
-    trust3Title: 'تقرير قياس مستوى فوري',
-    trust3Desc: 'تقرير شامل ومخصص بعد الحصة وخطة دراسية مقترحة مجاناً',
-    errTrack: 'يرجى اختيار مسار تعليمي',
-    errName: 'يرجى إدخال اسم الطالب',
-    errAge: 'يرجى إدخال سن صالح (4-99 سنة)',
-    errGender: 'يرجى اختيار جنس الطالب',
-    errGuardian: 'يرجى إدخال اسم ولي الأمر أو المتواصل',
-    errWhatsapp: 'يرجى إدخال رقم واتساب صحيح',
-    errCustomDate: 'يرجى تحديد التاريخ المفضل',
-    errSubmit: 'تعذر تسجيل الطلب الآن. حاول مرة أخرى أو استخدم نموذج التواصل.',
-  },
-  en: {
-    home: 'Home',
-    docTitle: 'Book 100% Free Trial Class | Wahy Wa Namaa Academy',
-    studentLabel: 'Student',
-    ageYears: 'yrs',
-    maleShort: 'Male',
-    femaleShort: 'Female',
-    trackLabel: 'Track',
-    contactLabel: 'Contact',
-    whatsappSummaryLabel: 'WhatsApp',
-    trackNames: { memorization: 'Memorization & Revision', ijaza: 'Ijaza & Tajweed', foundation: 'Kids Foundation' },
-    contactTeam: 'Contact the academy team',
-    trust1Title: 'Specialized Quran Teachers',
-    trust1Desc: 'Handpicked certified scholars matched to your path and experience level',
-    trust2Title: 'Female Tutors for Sisters',
-    trust2Desc: 'Full privacy and comfort with dedicated female instructors',
-    trust3Title: 'Instant Level Assessment',
-    trust3Desc: 'Receive an individualized evaluation report and study roadmap',
-    errTrack: 'Please select a track',
-    errName: 'Student name is required',
-    errAge: 'Please enter a valid age (4-99)',
-    errGender: 'Please select gender',
-    errGuardian: 'Contact name is required',
-    errWhatsapp: 'Valid WhatsApp number is required',
-    errCustomDate: 'Please select a date',
-    errSubmit: 'We could not save the request. Please try again or use the contact form.',
-  },
-  fr: {
-    home: 'Accueil',
-    docTitle: 'Réserver un cours d’essai 100 % gratuit | Académie Wahy Wa Namaa',
-    studentLabel: 'Élève',
-    ageYears: 'ans',
-    maleShort: 'Homme',
-    femaleShort: 'Femme',
-    trackLabel: 'Parcours',
-    contactLabel: 'Contact',
-    whatsappSummaryLabel: 'WhatsApp',
-    trackNames: { memorization: 'Mémorisation & Révision', ijaza: 'Ijazah & Tajwid', foundation: 'Initiation Enfants' },
-    contactTeam: 'Contacter l’équipe de l’académie',
-    trust1Title: 'Enseignants spécialisés du Coran',
-    trust1Desc: 'Des enseignants certifiés choisis selon le parcours et le niveau',
-    trust2Title: 'Enseignantes dédiées aux sœurs',
-    trust2Desc: 'Confidentialité totale avec des enseignantes qualifiées',
-    trust3Title: 'Évaluation immédiate du niveau',
-    trust3Desc: 'Recevez un bilan personnalisé et un plan d’étude après la séance',
-    errTrack: 'Veuillez choisir un parcours',
-    errName: 'Le nom de l’élève est requis',
-    errAge: 'Veuillez saisir un âge valide (3-99)',
-    errGender: 'Veuillez sélectionner le genre',
-    errGuardian: 'Le nom du responsable est requis',
-    errWhatsapp: 'Un numéro WhatsApp valide est requis',
-    errCustomDate: 'Veuillez choisir une date',
-    errSubmit: 'Impossible d’enregistrer la demande. Veuillez réessayer.',
-  },
-  de: {
-    home: 'Startseite',
-    docTitle: '100 % kostenlose Probestunde buchen | Wahy Wa Namaa Akademie',
-    studentLabel: 'Schüler',
-    ageYears: 'Jahre',
-    maleShort: 'Männlich',
-    femaleShort: 'Weiblich',
-    trackLabel: 'Lernpfad',
-    contactLabel: 'Kontakt',
-    whatsappSummaryLabel: 'WhatsApp',
-    trackNames: { memorization: 'Auswendiglernen & Wiederholung', ijaza: 'Idschaza & Tadschwid', foundation: 'Kinder-Grundlagen' },
-    contactTeam: 'Akademieteam kontaktieren',
-    trust1Title: 'Qualifizierte Koran-Lehrkräfte',
-    trust1Desc: 'Sorgfältig ausgewählte Lehrkräfte passend zum jeweiligen Pfad',
-    trust2Title: 'Lehrerinnen für Schwestern',
-    trust2Desc: 'Volle Privatsphäre mit zertifizierten weiblichen Lehrkräften',
-    trust3Title: 'Sofortige Einstufung',
-    trust3Desc: 'Individueller Auswertungsbericht und Lernplan nach der Stunde',
-    errTrack: 'Bitte wählen Sie einen Lernpfad',
-    errName: 'Name des Schülers erforderlich',
-    errAge: 'Bitte gültiges Alter angeben (3-99)',
-    errGender: 'Bitte Geschlecht auswählen',
-    errGuardian: 'Kontaktname erforderlich',
-    errWhatsapp: 'Gültige WhatsApp-Nummer erforderlich',
-    errCustomDate: 'Bitte Datum auswählen',
-    errSubmit: 'Anfrage konnte nicht gespeichert werden. Bitte erneut versuchen.',
-  },
-  tr: {
-    home: 'Ana Sayfa',
-    docTitle: '%100 Ücretsiz Deneme Dersi Ayırt | Wahy Wa Namaa Akademisi',
-    studentLabel: 'Öğrenci',
-    ageYears: 'yaş',
-    maleShort: 'Erkek',
-    femaleShort: 'Kadın',
-    trackLabel: 'Eğitim Yolu',
-    contactLabel: 'İletişim',
-    whatsappSummaryLabel: 'WhatsApp',
-    trackNames: { memorization: 'Ezber ve Tekrar', ijaza: 'İcazet ve Tecvid', foundation: 'Çocuk Temel Eğitimi' },
-    contactTeam: 'Akademi ekibiyle iletişime geçin',
-    trust1Title: 'Uzman Kur’an Öğretmenleri',
-    trust1Desc: 'Her eğitim yoluna uygun sertifikalı eğitmen eşleştirmesi',
-    trust2Title: 'Hanımlara Özel Kadın Hocalar',
-    trust2Desc: 'Bayan öğrenciler için tam mahremiyet ve uzman eğitmenler',
-    trust3Title: 'Anında Seviye Değerlendirmesi',
-    trust3Desc: 'Ders sonrası ücretsiz seviye raporu ve çalışma planı',
-    errTrack: 'Lütfen bir eğitim yolu seçin',
-    errName: 'Öğrenci adı zorunludur',
-    errAge: 'Geçerli bir yaş girin (3-99)',
-    errGender: 'Lütfen cinsiyet seçin',
-    errGuardian: 'İletişim kişisi adı zorunludur',
-    errWhatsapp: 'Geçerli bir WhatsApp numarası girin',
-    errCustomDate: 'Lütfen tarih seçin',
-    errSubmit: 'Talep kaydedilemedi. Lütfen tekrar deneyin.',
-  },
-  ur: {
-    home: 'صفحہ اول',
-    docTitle: '100% مفت آزمائشی کلاس بک کریں | وحی و نما اکیڈمی',
-    studentLabel: 'طالب علم',
-    ageYears: 'سال',
-    maleShort: 'مرد',
-    femaleShort: 'خاتون',
-    trackLabel: 'راستہ',
-    contactLabel: 'رابطہ کنندہ',
-    whatsappSummaryLabel: 'واٹس ایپ',
-    trackNames: { memorization: 'حفظ و دہرائی', ijaza: 'اجازہ و تجوید', foundation: 'بچوں کی بنیاد' },
-    contactTeam: 'اکیڈمی ٹیم سے رابطہ کریں',
-    trust1Title: 'ماہر اساتذہ کرام',
-    trust1Desc: 'ہر تعلیمی راستے کے لیے تجربہ کار اور مستند معلمین و معلمات',
-    trust2Title: 'خواتین کے لیے مخصوص معلمات',
-    trust2Desc: 'طالبات اور بچیوں کے لیے مکمل رازداری اور محفوظ ماحول',
-    trust3Title: 'فوری تعلیمی جائزہ رپورٹ',
-    trust3Desc: 'سبق کے بعد مفت سطح کا جائزہ اور تجویز کردہ تعلیمی منصوبہ',
-    errTrack: 'براہ کرم تعلیمی راستہ منتخب کریں',
-    errName: 'طالب علم کا نام درکار ہے',
-    errAge: 'درست عمر درج کریں (3-99)',
-    errGender: 'جنس منتخب کریں',
-    errGuardian: 'سرپرست یا رابطہ کنندہ کا نام درکار ہے',
-    errWhatsapp: 'درست واٹس ایپ نمبر درج کریں',
-    errCustomDate: 'براہ کرم تاریخ منتخب کریں',
-    errSubmit: 'درخواست محفوظ نہیں ہو سکی۔ براہ کرم دوبارہ کوشش کریں۔',
-  },
-  id: {
-    home: 'Beranda',
-    docTitle: 'Pesan Kelas Percobaan 100% Gratis | Akademi Wahy Wa Namaa',
-    studentLabel: 'Siswa',
-    ageYears: 'thn',
-    maleShort: 'Laki-laki',
-    femaleShort: 'Perempuan',
-    trackLabel: 'Jalur',
-    contactLabel: 'Kontak',
-    whatsappSummaryLabel: 'WhatsApp',
-    trackNames: { memorization: 'Tahfidz & Murajaah', ijaza: 'Ijazah & Tajwid', foundation: 'Dasar Anak' },
-    contactTeam: 'Hubungi tim akademi',
-    trust1Title: 'Pengajar Al-Qur’an Spesialis',
-    trust1Desc: 'Dipilih sesuai jalur belajar dan tingkat pengalaman siswa',
-    trust2Title: 'Pengajar Wanita untuk Muslimah',
-    trust2Desc: 'Privasi penuh dan kenyamanan dengan pengajar wanita bersertifikat',
-    trust3Title: 'Laporan Evaluasi Level Langsung',
-    trust3Desc: 'Dapatkan laporan evaluasi dan rencana belajar pribadi gratis',
-    errTrack: 'Silakan pilih jalur belajar',
-    errName: 'Nama siswa wajib diisi',
-    errAge: 'Masukkan usia yang valid (3-99)',
-    errGender: 'Silakan pilih jenis kelamin',
-    errGuardian: 'Nama wali/kontak wajib diisi',
-    errWhatsapp: 'Nomor WhatsApp yang valid wajib diisi',
-    errCustomDate: 'Silakan pilih tanggal',
-    errSubmit: 'Permintaan tidak dapat disimpan. Silakan coba lagi.',
-  },
-  ms: {
-    home: 'Utama',
-    docTitle: 'Tempah Kelas Percubaan 100% Percuma | Akademi Wahy Wa Namaa',
-    studentLabel: 'Pelajar',
-    ageYears: 'thn',
-    maleShort: 'Lelaki',
-    femaleShort: 'Perempuan',
-    trackLabel: 'Laluan',
-    contactLabel: 'Hubungan',
-    whatsappSummaryLabel: 'WhatsApp',
-    trackNames: { memorization: 'Hafazan & Ulang Kaji', ijaza: 'Ijazah & Tajwid', foundation: 'Asas Kanak-Kanak' },
-    contactTeam: 'Hubungi pasukan akademi',
-    trust1Title: 'Guru Al-Quran Bertauliah',
-    trust1Desc: 'Dipilih mengikut kesesuaian laluan dan pengalaman pelajar',
-    trust2Title: 'Guru Wanita untuk Muslimat',
-    trust2Desc: 'Privasi penuh dengan guru wanita bertauliah dan berpengalaman',
-    trust3Title: 'Laporan Penilaian Serta-Merta',
-    trust3Desc: 'Terima laporan penilaian tahap dan pelan pengajian percuma',
-    errTrack: 'Sila pilih laluan pembelajaran',
-    errName: 'Nama pelajar diperlukan',
-    errAge: 'Sila masukkan umur yang sah (3-99)',
-    errGender: 'Sila pilih jantina',
-    errGuardian: 'Nama penjaga atau penghubung diperlukan',
-    errWhatsapp: 'Nombor WhatsApp yang sah diperlukan',
-    errCustomDate: 'Sila pilih tarikh',
-    errSubmit: 'Permintaan tidak dapat disimpan. Sila cuba lagi.',
-  },
-  ku: {
-    home: 'سەرەتا',
-    docTitle: 'وانەی تاقیکاری 100% خۆڕایی حەجز بکە | ئەکادیمیای وەحی و نەما',
-    studentLabel: 'فێرخواز',
-    ageYears: 'ساڵ',
-    maleShort: 'نێر',
-    femaleShort: 'مێ',
-    trackLabel: 'ڕێڕەو',
-    contactLabel: 'پەیوەندیکار',
-    whatsappSummaryLabel: 'واتساپ',
-    trackNames: { memorization: 'لەبەرکردن و پێداچوونەوە', ijaza: 'ئیجازە و تەجوید', foundation: 'بنەمای منداڵان' },
-    contactTeam: 'پەیوەندی بە تیمی ئەکادیمیاوە بکە',
-    trust1Title: 'مامۆستایانی پسپۆڕی قورئان',
-    trust1Desc: 'هەڵبژاردنی مامۆستا بەپێی پسپۆڕی و ئەزموون بۆ هەر ڕێڕەوێک',
-    trust2Title: 'مامۆستایانی ئافرەت بۆ خوشکان',
-    trust2Desc: 'تایبەتمەندی و ئاسایشی تەواو بۆ خوشکان و کچان لەگەڵ مامۆستایانی مۆڵەتپێدراو',
-    trust3Title: 'ڕاپۆرتی خێرای هەڵسەنگاندنی ئاست',
-    trust3Desc: 'ڕاپۆرتی تەواو و پلانی خوێندنی پێشنیارکراو بە خۆڕایی دوای وانەکە',
-    errTrack: 'تکایە ڕێڕەوێکی فێرکاری هەڵبژێرە',
-    errName: 'تکایە ناوی فێرخواز بنووسە',
-    errAge: 'تکایە تەمەنێکی دروست بنووسە (3-99)',
-    errGender: 'تکایە ڕەگەز هەڵبژێرە',
-    errGuardian: 'تکایە ناوی بەخێوکار یان پەیوەندیکار بنووسە',
-    errWhatsapp: 'تکایە ژمارەیەکی دروستی واتساپ بنووسە',
-    errCustomDate: 'تکایە بەروار هەڵبژێرە',
-    errSubmit: 'تۆمارکردنی داواکاری سەرکەوتوو نەبوو. تکایە دووبارە هەوڵبدەرەوە.',
-  },
+const TRACKS = [
+  { id: 'assessment', ar: 'أحتاج إلى تحديد المستوى (الأنسب للبداية)', en: 'Help me find my level (recommended)' },
+  { id: 'memorization', ar: 'الحفظ والمراجعة', en: 'Memorization & revision' },
+  { id: 'tajweed', ar: 'التلاوة والتجويد', en: 'Recitation & Tajweed' },
+  { id: 'foundation', ar: 'تأسيس القراءة', en: 'Reading foundations' },
+  { id: 'ijaza', ar: 'الإجازة بالسند', en: 'Sanad Ijazah' },
+];
+
+const CHILD_TRACK_SHORT = [
+  { id: '', ar: 'نفس المسار العام', en: 'Same main track' },
+  { id: 'foundation', ar: 'تأسيس القراءة', en: 'Reading foundations' },
+  { id: 'memorization', ar: 'الحفظ والمراجعة', en: 'Memorization' },
+  { id: 'tajweed', ar: 'التلاوة والتجويد', en: 'Tajweed' },
+  { id: 'assessment', ar: 'تحديد المستوى', en: 'Assessment' },
+];
+
+const TIME_PERIODS = [
+  { id: 'morning', ar: 'صباحاً', en: 'Morning', rangeAr: '9 ص – 12 م', rangeEn: '9am–12pm', hours: ['09:00', '10:00', '11:00'] },
+  { id: 'noon', ar: 'ظهراً', en: 'Midday', rangeAr: '12 م – 3 م', rangeEn: '12pm–3pm', hours: ['12:00', '13:00', '14:00'] },
+  { id: 'afternoon', ar: 'عصراً', en: 'Afternoon', rangeAr: '3 م – 6 م', rangeEn: '3pm–6pm', hours: ['15:00', '16:00', '17:00'] },
+  { id: 'evening', ar: 'مساءً', en: 'Evening', rangeAr: '6 م – 9 م', rangeEn: '6pm–9pm', hours: ['18:00', '19:00', '20:00'] },
+  { id: 'night', ar: 'ليلاً', en: 'Night', rangeAr: '9 م – 11 م', rangeEn: '9pm–11pm', hours: ['21:00', '22:00'] },
+  { id: 'flexible', ar: 'وقت مرن', en: 'Flexible', rangeAr: 'حسب التوافر', rangeEn: 'Any open time', hours: [] },
+];
+
+const AUDIENCE_TO_RELATION = {
+  men: 'self_male',
+  women: 'self_female',
+  kids: 'child',
+  gift: 'parent_gift',
+  parents: 'parent_gift',
 };
 
-/**
- * The mobile funnel is deliberately two screens:
- *   1) name + WhatsApp + section (≈15 seconds),
- *   2) the rest of the trial details, then submit.
- * These strings live outside the long-form copy above so the two-step wording
- * stays together and cannot drift per locale.
- */
-const QUICK_STEP_TEXT = {
-  ar: {
-    title: 'بيانات سريعة — 15 ثانية',
-    subtitle: 'اسم الطالب ورقم واتساب ولي الأمر والقسم فقط، ثم نكمل معك تحديد الموعد والمسار.',
-    studentNameLabel: 'اسم الطالب',
-    namePlaceholder: 'مثال: محمد أحمد / فاطمة الزهراء',
-    whatsappLabel: 'رقم واتساب ولي الأمر',
-    sectionLabel: 'القسم',
-    sectionMen: 'أبناء ورجال',
-    sectionMenDesc: 'معلمون متخصصون',
-    sectionLadies: 'نساء وفتيات',
-    sectionLadiesDesc: 'معلمات متخصصات',
-    sectionRequired: 'يرجى تحديد القسم للمتابعة',
-    next: 'المتابعة لتحديد الموعد والمسار',
-    detailsTitle: 'تفاصيل التجربة',
-    detailsSubtitle: 'خطوات بسيطة لاختيار المعلم المناسب وتحديد الموعد المفضل.',
-    back: 'رجوع لتعديل البيانات الأساسية',
-    contactWhatsapp: 'تواصل عبر واتساب',
-    contactMessage: 'السلام عليكم، أرغب في الاستفسار عن الحصة التجريبية المجانية',
-    step1: 'بياناتك الأساسية',
-    step1Desc: 'الاسم والواتساب والقسم',
-    step2: 'تفاصيل التجربة',
-    step2Desc: 'المسار والموعد',
-    phoneEdit: 'تعديل',
-    phoneLabel: 'رقم الواتساب',
-  },
-  en: {
-    title: 'Quick details — 15 seconds',
-    subtitle: 'The student name, your WhatsApp number and the section. We finish the slot and the track with you.',
-    studentNameLabel: 'Student name',
-    namePlaceholder: 'e.g. Mohamed Ahmed / Fatima Al-Zahra',
-    whatsappLabel: 'Guardian WhatsApp number',
-    sectionLabel: 'Section',
-    sectionMen: 'Boys & men',
-    sectionMenDesc: 'Specialist male teachers',
-    sectionLadies: 'Girls & women',
-    sectionLadiesDesc: 'Specialist female teachers',
-    sectionRequired: 'Please choose a section to continue',
-    next: 'Continue to pick the slot and track',
-    detailsTitle: 'Trial details',
-    detailsSubtitle: 'A few answers so we match the right teacher and time.',
-    back: 'Back to basic details',
-    contactWhatsapp: 'Chat on WhatsApp',
-    contactMessage: 'Assalamu Alaikum, I would like to ask about the free trial class',
-    step1: 'Basic details',
-    step1Desc: 'Name, WhatsApp, section',
-    step2: 'Trial details',
-    step2Desc: 'Track and slot',
-    phoneEdit: 'Edit',
-    phoneLabel: 'WhatsApp number',
-  },
-  fr: {
-    title: 'Informations rapides — 15 secondes',
-    subtitle: "Le nom de l'élève, votre numéro WhatsApp et la section. Nous finalisons le créneau et le parcours avec vous.",
-    studentNameLabel: "Nom de l'élève",
-    namePlaceholder: 'Ex. : Mohamed Ahmed / Fatima Al-Zahra',
-    whatsappLabel: 'Numéro WhatsApp du tuteur',
-    sectionLabel: 'Section',
-    sectionMen: 'Garçons et hommes',
-    sectionMenDesc: 'Enseignants spécialisés',
-    sectionLadies: 'Filles et femmes',
-    sectionLadiesDesc: 'Enseignantes spécialisées',
-    sectionRequired: 'Veuillez choisir une section pour continuer',
-    next: 'Continuer pour choisir le créneau et le parcours',
-    detailsTitle: "Détails de l'essai",
-    detailsSubtitle: 'Quelques réponses pour choisir le bon enseignant et le bon horaire.',
-    back: 'Revenir aux informations de base',
-    contactWhatsapp: 'Discuter sur WhatsApp',
-    contactMessage: "Assalamu Alaikum, je souhaite des informations sur le cours d'essai gratuit",
-    step1: 'Informations de base',
-    step1Desc: 'Nom, WhatsApp, section',
-    step2: "Détails de l'essai",
-    step2Desc: 'Parcours et créneau',
-    phoneEdit: 'Modifier',
-    phoneLabel: 'Numéro WhatsApp',
-  },
-  de: {
-    title: 'Kurzangaben — 15 Sekunden',
-    subtitle: 'Name des Schülers, Ihre WhatsApp-Nummer und der Bereich. Termin und Lernpfad klären wir mit Ihnen.',
-    studentNameLabel: 'Name des Schülers',
-    namePlaceholder: 'z. B. Mohamed Ahmed / Fatima Al-Zahra',
-    whatsappLabel: 'WhatsApp-Nummer des Erziehungsberechtigten',
-    sectionLabel: 'Bereich',
-    sectionMen: 'Jungen & Männer',
-    sectionMenDesc: 'Spezialisierte Lehrer',
-    sectionLadies: 'Mädchen & Frauen',
-    sectionLadiesDesc: 'Spezialisierte Lehrerinnen',
-    sectionRequired: 'Bitte wählen Sie einen Bereich, um fortzufahren',
-    next: 'Weiter zu Termin und Lernpfad',
-    detailsTitle: 'Details zur Probestunde',
-    detailsSubtitle: 'Ein paar Angaben, damit wir Lehrer und Uhrzeit passend wählen.',
-    back: 'Zurück zu den Basisdaten',
-    contactWhatsapp: 'Über WhatsApp schreiben',
-    contactMessage: 'Assalamu Alaikum, ich möchte mich nach der kostenlosen Probestunde erkundigen',
-    step1: 'Basisdaten',
-    step1Desc: 'Name, WhatsApp, Bereich',
-    step2: 'Details zur Probestunde',
-    step2Desc: 'Lernpfad und Termin',
-    phoneEdit: 'Ändern',
-    phoneLabel: 'WhatsApp-Nummer',
-  },
-  tr: {
-    title: 'Hızlı bilgiler — 15 saniye',
-    subtitle: 'Öğrenci adı, WhatsApp numaranız ve bölüm. Ders saatini ve programı birlikte belirliyoruz.',
-    studentNameLabel: 'Öğrenci adı',
-    namePlaceholder: 'Örn. Mohamed Ahmed / Fatima Al-Zahra',
-    whatsappLabel: 'Veli WhatsApp numarası',
-    sectionLabel: 'Bölüm',
-    sectionMen: 'Erkek öğrenciler',
-    sectionMenDesc: 'Uzman erkek hocalar',
-    sectionLadies: 'Kız öğrenciler',
-    sectionLadiesDesc: 'Uzman kadın hocalar',
-    sectionRequired: 'Devam etmek için bir bölüm seçin',
-    next: 'Saat ve program seçimine geç',
-    detailsTitle: 'Deneme dersi ayrıntıları',
-    detailsSubtitle: 'Doğru hocayı ve saati seçmemiz için birkaç bilgi.',
-    back: 'Temel bilgilere geri dön',
-    contactWhatsapp: "WhatsApp'tan yazın",
-    contactMessage: 'Selamün aleyküm, ücretsiz deneme dersi hakkında bilgi almak istiyorum',
-    step1: 'Temel bilgiler',
-    step1Desc: 'Ad, WhatsApp, bölüm',
-    step2: 'Deneme dersi ayrıntıları',
-    step2Desc: 'Program ve saat',
-    phoneEdit: 'Değiştir',
-    phoneLabel: 'WhatsApp numarası',
-  },
-  ur: {
-    title: 'مختصر معلومات — 15 سیکنڈ',
-    subtitle: 'طلبہ کا نام، آپ کا واٹس ایپ نمبر اور شعبہ۔ وقت اور مسار ہم آپ کے ساتھ طے کریں گے۔',
-    studentNameLabel: 'طلبہ کا نام',
-    namePlaceholder: 'مثال: محمد احمد / فاطمہ الزہرا',
-    whatsappLabel: 'سرپرست کا واٹس ایپ نمبر',
-    sectionLabel: 'شعبہ',
-    sectionMen: 'بچے اور مرد',
-    sectionMenDesc: 'ماہر اساتذہ',
-    sectionLadies: 'بچیاں اور خواتین',
-    sectionLadiesDesc: 'ماہر اساتذہ (خواتین)',
-    sectionRequired: 'جاری رکھنے کے لیے شعبہ منتخب کریں',
-    next: 'وقت اور مسار منتخب کرنے کے لیے آگے بڑھیں',
-    detailsTitle: 'ٹرائل کی تفصیلات',
-    detailsSubtitle: 'چند معلومات تاکہ ہم مناسب استاد اور وقت کا انتخاب کریں۔',
-    back: 'بنیادی معلومات میں واپس',
-    contactWhatsapp: 'واٹس ایپ پر رابطہ',
-    contactMessage: 'السلام علیکم، مجھے مفت ٹرائل حصہ کے بارے میں معلومات درکار ہیں',
-    step1: 'بنیادی معلومات',
-    step1Desc: 'نام، واٹس ایپ، شعبہ',
-    step2: 'ٹرائل کی تفصیلات',
-    step2Desc: 'مسار اور وقت',
-    phoneEdit: 'تبدیل کریں',
-    phoneLabel: 'واٹس ایپ نمبر',
-  },
-  id: {
-    title: 'Data singkat — 15 detik',
-    subtitle: 'Nama siswa, nomor WhatsApp Anda, dan bagian. Jadwal serta jalur belajar kami tuntaskan bersama Anda.',
-    studentNameLabel: 'Nama siswa',
-    namePlaceholder: 'Contoh: Mohamed Ahmed / Fatima Al-Zahra',
-    whatsappLabel: 'Nomor WhatsApp wali',
-    sectionLabel: 'Bagian',
-    sectionMen: 'Putra & pria',
-    sectionMenDesc: 'Pengajar pria khusus',
-    sectionLadies: 'Putri & wanita',
-    sectionLadiesDesc: 'Pengajar wanita khusus',
-    sectionRequired: 'Pilih bagian untuk melanjutkan',
-    next: 'Lanjut pilih jadwal dan jalur',
-    detailsTitle: 'Detail kelas percobaan',
-    detailsSubtitle: 'Beberapa jawaban agar kami memilih pengajar dan waktu yang tepat.',
-    back: 'Kembali ke data dasar',
-    contactWhatsapp: 'Chat via WhatsApp',
-    contactMessage: 'Assalamualaikum, saya ingin bertanya tentang kelas percobaan gratis',
-    step1: 'Data dasar',
-    step1Desc: 'Nama, WhatsApp, bagian',
-    step2: 'Detail kelas percobaan',
-    step2Desc: 'Jalur dan jadwal',
-    phoneEdit: 'Ubah',
-    phoneLabel: 'Nomor WhatsApp',
-  },
-  ms: {
-    title: 'Maklumat ringkas — 15 saat',
-    subtitle: 'Nama pelajar, nombor WhatsApp anda dan bahagian. Jadual serta laluan kami selesaikan bersama anda.',
-    studentNameLabel: 'Nama pelajar',
-    namePlaceholder: 'Contoh: Mohamed Ahmed / Fatima Al-Zahra',
-    whatsappLabel: 'Nombor WhatsApp penjaga',
-    sectionLabel: 'Bahagian',
-    sectionMen: 'Putera & lelaki',
-    sectionMenDesc: 'Guru lelaki khusus',
-    sectionLadies: 'Puteri & wanita',
-    sectionLadiesDesc: 'Guru wanita khusus',
-    sectionRequired: 'Sila pilih bahagian untuk meneruskan',
-    next: 'Teruskan pilih jadual dan laluan',
-    detailsTitle: 'Butiran kelas percubaan',
-    detailsSubtitle: 'Beberapa jawapan supaya kami memilih guru dan masa yang sesuai.',
-    back: 'Kembali ke maklumat asas',
-    contactWhatsapp: 'Sembang di WhatsApp',
-    contactMessage: 'Assalamualaikum, saya ingin bertanya tentang kelas percubaan percuma',
-    step1: 'Maklumat asas',
-    step1Desc: 'Nama, WhatsApp, bahagian',
-    step2: 'Butiran kelas percubaan',
-    step2Desc: 'Laluan dan jadual',
-    phoneEdit: 'Ubah',
-    phoneLabel: 'Nombor WhatsApp',
-  },
-  ku: {
-    title: 'زانیاری خێرا — 15 چرکە',
-    subtitle: 'ناوی خوێندکار، ژمارەی واتساپ و بەش. کات و ڕێڕەو لەگەڵت تەواو دەکەین.',
-    studentNameLabel: 'ناوی خوێندکار',
-    namePlaceholder: 'بۆ نموونە: محەمەد ئەحمەد / فاتیمە زەهرا',
-    whatsappLabel: 'ژمارەی واتساپی سەرپەرشتیار',
-    sectionLabel: 'بەش',
-    sectionMen: 'کوڕان و پیاوان',
-    sectionMenDesc: 'مامۆستای پسپۆڕ',
-    sectionLadies: 'کچان و ژنان',
-    sectionLadiesDesc: 'مامۆستای پسپۆڕی ژن',
-    sectionRequired: 'تکایە بەشێک هەڵبژێرە بۆ بەردەوامبوون',
-    next: 'بەردەوامبە بۆ دیاریکردنی کات و ڕێڕەو',
-    detailsTitle: 'وردەکاری تاقیکردنەوە',
-    detailsSubtitle: 'چەند وەڵامێک بۆ هەڵبژاردنی مامۆستا و کاتی گونجاو.',
-    back: 'گەڕانەوە بۆ زانیاری بنەڕەتی',
-    contactWhatsapp: 'پەیوەندی لە ڕێگەی واتساپ',
-    contactMessage: 'سڵاو، دەمەوێت دەربارەی وانەی تاقیکردنەوەی بێبەرامبەر زانیاری بزانم',
-    step1: 'زانیاری بنەڕەتی',
-    step1Desc: 'ناو، واتساپ، بەش',
-    step2: 'وردەکاری تاقیکردنەوە',
-    step2Desc: 'ڕێڕەو و کات',
-    phoneEdit: 'دەستکاری',
-    phoneLabel: 'ژمارەی واتساپ',
-  },
-};
+let childSeq = 1;
+function createChildEntry() {
+  childSeq += 1;
+  return {
+    uid: `child-${childSeq}`,
+    name: '',
+    age: '',
+    gender: '',
+    track: '',
+    preferredTeacherGender: 'any',
+    guardianMaleTeacherConsent: false,
+  };
+}
 
-/** The public section selector is the only gender signal the funnel asks for. */
-function sectionGender(section) {
-  return section === 'ladies' ? 'female' : 'male';
+function resolveChildTeacherGender(child) {
+  const ageNum = Number(child.age);
+  const girlTenPlus = child.gender === 'female' && Number.isInteger(ageNum) && ageNum >= 10;
+  if (girlTenPlus) {
+    return child.guardianMaleTeacherConsent ? 'male' : 'female';
+  }
+  return child.preferredTeacherGender || (child.gender === 'female' ? 'female' : 'any');
+}
+
+function makeTrialReference() {
+  return `WAHY-TR-${Math.floor(100000 + Math.random() * 900000)}`;
+}
+
+function dateKeyInZone(value, zone) {
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: zone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(new Date(value));
+    const get = (type) => parts.find((part) => part.type === type)?.value || '';
+    return `${get('year')}-${get('month')}-${get('day')}`;
+  } catch {
+    return '';
+  }
+}
+
+function buildUpcomingDays(intlLocale, isRTL) {
+  const days = [];
+  const base = new Date();
+  base.setHours(12, 0, 0, 0);
+  for (let i = 0; i < 7; i += 1) {
+    const d = new Date(base);
+    d.setDate(base.getDate() + i);
+    const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const weekday = d.toLocaleDateString(intlLocale, { weekday: 'long' });
+    const shortDate = d.toLocaleDateString(intlLocale, { day: 'numeric', month: 'short' });
+    const label = i === 0
+      ? (isRTL ? 'اليوم' : 'Today')
+      : i === 1
+        ? (isRTL ? 'غداً' : 'Tomorrow')
+        : weekday;
+    days.push({ iso, label, shortDate, weekday });
+  }
+  return days;
+}
+
+function formatHourLabel(hour24, isRTL) {
+  const [hStr, mStr = '00'] = String(hour24 || '').split(':');
+  const h = Number(hStr);
+  if (!Number.isFinite(h)) return hour24;
+  const suffix = isRTL ? (h >= 12 ? 'م' : 'ص') : (h >= 12 ? 'PM' : 'AM');
+  const h12 = h % 12 || 12;
+  return `${h12}:${mStr} ${suffix}`;
+}
+
+function resolveTeacherGender(teacher) {
+  const raw = String(
+    teacher?.personalInfo?.gender
+    || teacher?.user?.gender
+    || teacher?.gender
+    || '',
+  ).toLowerCase();
+  if (raw === 'female' || raw === 'women') return 'female';
+  if (raw === 'male' || raw === 'men') return 'male';
+  const specs = teacher?.quranInfo?.specializations;
+  if (Array.isArray(specs) && specs.includes('women')) return 'female';
+  return 'unknown';
+}
+
+function teacherIsIjazahCertified(teacher) {
+  if (!teacher || typeof teacher !== 'object') return false;
+  if (teacher.documents?.ijazatAvailable === true) return true;
+  if (teacher.quranInfo?.ijazatAvailable === true) return true;
+  const specs = teacher.quranInfo?.specializations;
+  return Array.isArray(specs) && specs.includes('ijaza');
+}
+
+function scoreTeacherRelevance(teacher, { relation, track }) {
+  const specs = Array.isArray(teacher?.quranInfo?.specializations) ? teacher.quranInfo.specializations : [];
+  let score = 0;
+  if (relation === 'child' && specs.includes('children')) score += 4;
+  if (relation === 'self_female' && specs.includes('women')) score += 4;
+  if (relation === 'self_male' && specs.includes('adults')) score += 3;
+  if (track === 'ijaza' && teacherIsIjazahCertified(teacher)) score += 6;
+  if (track === 'tajweed' && specs.includes('tajweed')) score += 4;
+  if (track === 'foundation' && specs.includes('children')) score += 3;
+  score += Number(teacher?.rating?.average || 0) * 0.4;
+  return score;
+}
+
+function readResumeSession() {
+  try {
+    const raw = window.sessionStorage.getItem(RESUME_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed?.trialId || !parsed?.completionToken || !parsed?.referenceNumber) return null;
+    if (Date.now() - Number(parsed.savedAt || 0) > RESUME_TTL_MS) {
+      window.sessionStorage.removeItem(RESUME_STORAGE_KEY);
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function writeResumeSession(payload) {
+  try {
+    if (!payload) {
+      window.sessionStorage.removeItem(RESUME_STORAGE_KEY);
+      return;
+    }
+    window.sessionStorage.setItem(RESUME_STORAGE_KEY, JSON.stringify({
+      trialId: payload.trialId,
+      completionToken: payload.completionToken,
+      referenceNumber: payload.referenceNumber,
+      beneficiaryRelation: payload.beneficiaryRelation || '',
+      track: payload.track || 'assessment',
+      savedAt: Date.now(),
+    }));
+  } catch { /* ignore storage errors */ }
 }
 
 export default function FreeTrial() {
-  const { locale, isRTL, dir } = useI18n();
-  const { locale: paramLocale } = useParams();
   const [searchParams] = useSearchParams();
-  const { createWebPageSchema, createBreadcrumbSchema } = useSEO();
-  const activeLocale = paramLocale || locale || DEFAULT_LOCALE;
-  const lp = (path) => localizedPath(path, activeLocale);
+  return <TrialFlow key={searchParams.toString()} searchParams={searchParams} />;
+}
+
+function TrialFlow({ searchParams }) {
+  const { locale, isRTL } = useI18n();
+  const intlLocale = resolveIntlLocale(locale);
+  const { regionalPricing } = useMarket();
+
+  // Merge persisted journey context with explicit URL search params (URL always wins)
+  const mergedParams = useMemo(() => {
+    const saved = readTrialJourney();
+    const combined = new URLSearchParams();
+    Object.entries(saved).forEach(([k, v]) => {
+      if (v) combined.set(k, v);
+    });
+    searchParams.forEach((v, k) => {
+      if (v) combined.set(k, v);
+    });
+    return combined;
+  }, [searchParams]);
+
+  const intent = readTrialIntent(mergedParams, regionalPricing);
+  const [skipPlan, setSkipPlan] = useState(false);
+  const [skipTeacher, setSkipTeacher] = useState(false);
+  const plan = skipPlan ? null : intent.plan;
+  const initialTeacherPref = skipTeacher ? '' : (intent.teacherPreference || '');
+
+  const presetRelation = AUDIENCE_TO_RELATION[String(mergedParams.get('audience') || '').toLowerCase()]
+    || (['self_male', 'self_female', 'child', 'parent_gift'].includes(mergedParams.get('relation'))
+      ? mergedParams.get('relation')
+      : intent.plan?.id === 'mini'
+        ? 'child'
+        : intent.plan?.section === 'ladies' ? 'self_female' : '');
+  const rawTrackParam = String(mergedParams.get('program') || mergedParams.get('track') || '').trim();
+  const normalizedTrackParam = rawTrackParam === 'ijazah' ? 'ijaza' : rawTrackParam;
+  const presetSlotIso = String(mergedParams.get('slot') || '').trim();
+  const presetModeParam = String(mergedParams.get('mode') || '').trim();
+  const presetLearnersCount = Math.min(MAX_CHILDREN_IN_REQUEST, Math.max(1, Number(mergedParams.get('learners') || intent.plan?.learners || 1) || 1));
+
+  const localTimezone = useMemo(() => {
+    try {
+      return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Africa/Cairo';
+    } catch {
+      return 'Africa/Cairo';
+    }
+  }, []);
+
+  const upcomingDays = useMemo(() => buildUpcomingDays(intlLocale, isRTL), [intlLocale, isRTL]);
+  const ArrowNext = isRTL ? ArrowLeft : ArrowRight;
+  const ArrowBack = isRTL ? ArrowRight : ArrowLeft;
+  const formTopRef = useRef(null);
 
   const [step, setStep] = useState(1);
-  const [availableTeachers, setAvailableTeachers] = useState([]);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState('');
+  const [copied, setCopied] = useState(false);
+  const [capturedLead, setCapturedLead] = useState(null);
+  const [resumeCandidate, setResumeCandidate] = useState(() => readResumeSession());
+  const [completedSchedule, setCompletedSchedule] = useState(false);
+  const [directTeacherAssigned, setDirectTeacherAssigned] = useState(false);
 
-  const [formData, setFormData] = useState(() => ({
-    track: 'memorization',
+  // Step 3 compatible tutors, portfolio modal, real teacher slots & negotiation chat
+  const [tutors, setTutors] = useState([]);
+  const [tutorsLoading, setTutorsLoading] = useState(false);
+  const [selectedTeacherId, setSelectedTeacherId] = useState(initialTeacherPref);
+  const [portfolioTeacher, setPortfolioTeacher] = useState(null);
+  const [teacherSlots, setTeacherSlots] = useState([]);
+  const [slotsLoading, setSlotsLoading] = useState(false);
+  const [selectedSlotDay, setSelectedSlotDay] = useState('');
+  const [selectedSlotIso, setSelectedSlotIso] = useState(presetSlotIso);
+  const [scheduleMode, setScheduleMode] = useState(() => {
+    if (presetModeParam === 'negotiate') return 'negotiate_with_teacher';
+    if (presetSlotIso && initialTeacherPref) return 'teacher_slot';
+    return 'academy_match';
+  });
+  const [negotiationMessage, setNegotiationMessage] = useState('');
+  const [negotiationThread, setNegotiationThread] = useState([]);
+  const [followUpText, setFollowUpText] = useState('');
+  const [sendingFollowUp, setSendingFollowUp] = useState(false);
+
+  // Multi-child & Parent+Children state — auto-initialized from calculator/plans learners count!
+  const [children, setChildren] = useState(() => {
+    const initialCount = (presetRelation === 'child' || intent.plan?.id === 'mini') && presetLearnersCount > 1
+      ? presetLearnersCount
+      : 1;
+    return Array.from({ length: initialCount }, () => createChildEntry());
+  });
+  const [includeChildrenWithSelf, setIncludeChildrenWithSelf] = useState(false);
+  const [includeParentWithChild, setIncludeParentWithChild] = useState(false);
+  const [parentSelfGender, setParentSelfGender] = useState('male');
+  const [parentSelfTrack, setParentSelfTrack] = useState('');
+  const [familyStudyMode, setFamilyStudyMode] = useState(intent.plan?.id === 'mini' ? 'shared_siblings' : 'separate');
+
+  const [form, setForm] = useState({
+    beneficiaryRelation: presetRelation,
+    track: TRACKS.some((item) => item.id === normalizedTrackParam) ? normalizedTrackParam : 'assessment',
+    giftRecipientRelation: intent.plan?.section === 'ladies' ? 'mother' : 'father',
+    wantsGiftCard: true,
     studentName: '',
-    // Section is asked once, in step 1; the teacher-gender field is derived from it.
-    section: 'men_children',
-    age: '',
-    gender: 'male',
-    currentLevel: 'beginner',
-    teacherId: String(searchParams.get('teacherId') || '').trim(),
     guardianName: '',
-    countryCode: '+966',
+    dialEdited: false,
+    countryCode: '+20',
     whatsapp: '',
-    email: '',
+    companyWebsite: '',
+    preferredDay: presetSlotIso ? dateKeyInZone(presetSlotIso, localTimezone) : (upcomingDays[1]?.iso || ''),
     preferredPeriod: 'evening',
-    preferredDay: 'tomorrow',
-    customDate: '',
-    notes: ''
-  }));
+    preferredTimeExact: '',
+    learnerNote: '',
+  });
+
+  const isChild = form.beneficiaryRelation === 'child';
+  const isGift = form.beneficiaryRelation === 'parent_gift';
+  const isSelf = form.beneficiaryRelation === 'self_male' || form.beneficiaryRelation === 'self_female';
+  const hasChildrenList = isChild || (isSelf && includeChildrenWithSelf);
+  const hasParentAlso = isChild && includeParentWithChild;
+  const activeChildren = useMemo(
+    () => (hasChildrenList ? children : []),
+    [hasChildrenList, children],
+  );
+
+  const totalLearners = isChild
+    ? activeChildren.length + (hasParentAlso ? 1 : 0)
+    : isSelf
+      ? 1 + (includeChildrenWithSelf ? activeChildren.length : 0)
+      : 1;
+  const isFamilyBooking = totalLearners > 1;
+
+  const primaryTeacherGender = useMemo(() => {
+    if (form.beneficiaryRelation === 'self_female' || (isGift && form.giftRecipientRelation === 'mother')) {
+      return 'female';
+    }
+    if (form.beneficiaryRelation === 'self_male' || (isGift && form.giftRecipientRelation === 'father')) {
+      return 'male';
+    }
+    if (isChild && activeChildren[0]) {
+      return resolveChildTeacherGender(activeChildren[0]);
+    }
+    return 'any';
+  }, [form.beneficiaryRelation, form.giftRecipientRelation, isGift, isChild, activeChildren]);
+
+  const needsMultipleTutors = useMemo(() => {
+    if (!isFamilyBooking) return false;
+    if (familyStudyMode === 'separate' || hasParentAlso || includeChildrenWithSelf) return true;
+    const reqGenders = new Set(
+      activeChildren.map((ch) => resolveChildTeacherGender(ch)).filter((g) => g !== 'any')
+    );
+    return reqGenders.size > 1;
+  }, [isFamilyBooking, familyStudyMode, hasParentAlso, includeChildrenWithSelf, activeChildren]);
 
   useEffect(() => {
     let active = true;
-    api.get('/api/teachers?limit=50')
-      .then((res) => {
+    api.get('/api/system/geo')
+      .then((geo) => {
         if (!active) return;
-        const list = Array.isArray(res?.teachers) ? res.teachers : [];
-        setAvailableTeachers(list);
+        const dial = geo?.dialCode || dialCodeForCountry(geo?.countryCode);
+        setForm((current) => current.dialEdited ? current : { ...current, countryCode: dial || current.countryCode });
       })
       .catch(() => {});
     return () => { active = false; };
   }, []);
 
-  const compatibleTeachers = useMemo(() => {
-    const parsedAge = Number(formData.age);
-    const isYoungChild = Number.isFinite(parsedAge) && parsedAge > 0 && parsedAge < 12;
-    return availableTeachers.filter((tItem) => {
-      const tGender = tItem?.personalInfo?.gender;
-      if (!tGender) return true;
-      if (isYoungChild) return true;
-      return tGender === formData.gender;
-    });
-  }, [availableTeachers, formData.age, formData.gender]);
-
-  const [errors, setErrors] = useState({});
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [bookingRef, setBookingRef] = useState('');
-  const [copiedRef, setCopiedRef] = useState(false);
-
-  const chrome = LOCALE_CHROME[activeLocale] || (isRTL ? LOCALE_CHROME.ar : LOCALE_CHROME.en);
-  const quickText = QUICK_STEP_TEXT[activeLocale] || (isRTL ? QUICK_STEP_TEXT.ar : QUICK_STEP_TEXT.en);
-
-  const wizardSteps = [
-    { num: 1, title: quickText.step1, desc: quickText.step1Desc },
-    { num: 2, title: quickText.step2, desc: quickText.step2Desc },
-  ];
-
+  // Load safeguarding-compatible & track-ranked tutors when entering Step 3
   useEffect(() => {
-    // The section is the only gender signal the parent gives; keep the payload honest.
-    setFormData((current) => (current.gender === sectionGender(current.section)
-      ? current
-      : { ...current, gender: sectionGender(current.section) }));
-  }, [formData.section]);
-
-  useEffect(() => {
-    document.title = chrome.docTitle;
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  }, [step, chrome.docTitle]);
-
-  const strings = {
-    ar: {
-      badge: 'هدية الأكاديمية — حصة تجريبية مجانية 100%',
-      title: 'احجز حصتك التجريبية المجانية في رحاب القرآن',
-      subtitle: 'جلسة تعريفية مباشرة تساعدنا على فهم مستوى الطالب وهدفه واقتراح المسار المناسب — مجانية وبدون التزام.',
-      guarantee: 'مجانية 100% • بدون بطاقة دفع • خصوصية تامة للطالبات والأطفال',
-      steps: [
-        { num: 1, title: 'المسار التعليمي', desc: 'اختر التخصص' },
-        { num: 2, title: 'بيانات الطالب', desc: 'السن والمعلم المناسب' },
-        { num: 3, title: 'بيانات التواصل', desc: 'الواتساب والتأكيد' },
-        { num: 4, title: 'الموعد المفضل', desc: 'تحديد التوقيت' },
-      ],
-      step1Title: 'اختر المسار التعليمي المناسب للطالب',
-      step1Subtitle: 'كل مسار مبني على مستويات متدرجة ويقدمه معلمون ومعلمات متخصصون',
-      tracks: [
-        {
-          id: 'memorization',
-          icon: BookOpen,
-          title: 'مسار التحفيظ والمراجعة المتقنة',
-          subtitle: 'حفظ جديد وتثبيت متين',
-          desc: 'خطة حفظ فردية متدرجة مع مراجعة تراكمية يومية لضبط الآيات وتثبيت الحفظ في الصدور تحت إشراف نخبة مجازة.',
-          badge: 'الأكثر إقبالاً',
-          features: ['حفظ وتسميع فردي مباشر', 'تثبيت بالمتشابهات القرآنية', 'تقرير إنجاز أسبوعي']
-        },
-        {
-          id: 'ijaza',
-          icon: Award,
-          title: 'مسار الإجازة وأحكام التجويد',
-          subtitle: 'مسار متقدم للإقراء والإجازة عند توفر معلم مؤهل',
-          desc: 'دراسة عملية ونظرية دقيقة لمخارج وصفات الحروف، وأحكام التجويد، مع تدريب متقدم على الإقراء وأحكام التجويد وفق مستوى الطالب والمعلم المتاح.',
-          badge: 'إتقان وإسناد',
-          features: ['تصحيح متقدم للتلاوة', 'تصحيح دقيق لمخارج الحروف', 'شرح الجزرية وتحفة الأطفال']
-        },
-        {
-          id: 'foundation',
-          icon: GraduationCap,
-          title: 'مسار تأسيس الأطفال ونور البيان',
-          subtitle: 'من سن 4 إلى 12 سنة',
-          desc: 'منهج تفاعلي شيق لتعليم القراءة العربية السليمة، حفظ قصار السور، وغرس القيم الإسلامية والقصص النبوية بأسلوب مرح.',
-          badge: 'للأطفال والبراعم',
-          features: ['طريقة نور البيان التفاعلية', 'معلمات متخصصات في تربية الأطفال', 'أنشطة وألعاب تحفيزية']
-        }
-      ],
-      step2Title: 'بيانات الطالب والمستوى',
-      step2Subtitle: 'هذه البيانات تتيح لنا اختيار المعلم أو المعلمة الأنسب لسن الطالب ومستواه',
-      studentNameLabel: 'اسم الطالب كاملاً',
-      studentNamePlaceholder: 'مثال: محمد أحمد إبراهيم / فاطمة الزهراء',
-      ageLabel: 'سن الطالب (بالسنوات)',
-      agePlaceholder: 'مثال: 9',
-      genderLabel: 'جنس الطالب (لتعيين المعلم أو المعلمة الأنسب)',
-      male: 'ذكر (ولد / رجل)',
-      maleSub: 'سيتم تعيين شيخ / معلم مجاز',
-      female: 'أنثى (بنت / سيدة)',
-      femaleSub: 'سيتم تعيين شيخة / معلمة مجازة',
-      genderNotice: 'خصوصية تامة وأمان: نلتزم بتعيين معلمات متخصصات لجميع الطالبات والبنات، ومعلمين متخصصين للطلاب والرجال.',
-      levelLabel: 'مستوى الحفظ الحالي للطالب',
-      levels: [
-        { id: 'beginner', title: 'مبتدئ تماماً', desc: 'من الحروف أو قصار السور فقط' },
-        { id: 'some_juz', title: 'يحفظ 1 - 3 أجزاء', desc: 'لديه أساسيات القراءة والحفظ' },
-        { id: 'intermediate', title: 'يحفظ 4 - 10 أجزاء', desc: 'مستوى متوسط يحتاج مراجعة وتجويد' },
-        { id: 'advanced', title: 'متقدم / أكثر من 10 أجزاء', desc: 'متقن ويرغب في الإتمام أو الإجازة' },
-      ],
-      step3Title: 'بيانات ولي الأمر ووسيلة التواصل',
-      step3Subtitle: 'سنرسل لك عبر الواتساب رابط القاعة الافتراضية وموعد الحصة وتقرير التقييم',
-      guardianNameLabel: 'اسم ولي الأمر / المتواصل',
-      guardianNamePlaceholder: 'مثال: أبو محمد / أحمد عبد الله',
-      countryLabel: 'الدولة ومفتاح الاتصال الدولي',
-      whatsappLabel: 'رقم الواتساب الفعّال',
-      whatsappPlaceholder: '501234567',
-      whatsappHint: 'نرجو كتابة الرقم بدون الصفر الأول وبدون رمز الدولة (تم تحديده تلقائياً). سنرسل رابط القاعة والتأكيد عبر الواتساب.',
-      emailLabel: 'البريد الإلكتروني (اختياري)',
-      emailPlaceholder: 'example@gmail.com',
-      step4Title: 'حدد الموعد الأنسب للحصة التجريبية',
-      step4Subtitle: 'اختر الفترة واليوم المفضل، وسنقوم بتنسيق الوقت الدقيق معك عبر الواتساب فوراً',
-      periodLabel: 'الفترة المفضلة',
-      morningPeriod: 'الفترة الصباحية (08:00 ص - 01:00 م)',
-      eveningPeriod: 'الفترة المسائية (04:00 م - 10:00 م)',
-      flexiblePeriod: 'أي وقت يناسب الأكاديمية (مرن)',
-      dayLabel: 'اليوم المفضل لبدء الحصة',
-      days: [
-        { id: 'today', title: 'اليوم إن أمكن', desc: 'أقرب موعد متاح' },
-        { id: 'tomorrow', title: 'غداً', desc: 'في التوقيت المحدد' },
-        { id: 'weekend', title: 'عطلة نهاية الأسبوع', desc: 'الجمعة أو السبت' },
-        { id: 'custom', title: 'تاريخ محدد', desc: 'اختر من التقويم' }
-      ],
-      customDateLabel: 'حدد التاريخ المفضل',
-      notesLabel: 'ملاحظات أو أهداف خاصة ترغب بالتركيز عليها (اختياري)',
-      notesPlaceholder: 'مثال: نريد التركيز على مخارج الحروف، أو البدء من جزء عم...',
-      summaryTitle: 'ملخص بيانات حجز الحصة التجريبية',
-      next: 'المتابعة للخطوة التالية',
-      prev: 'الرجوع للخلف',
-      submitBtn: 'تأكيد حجز الحصة التجريبية مجاناً',
-      submittingBtn: 'جاري تسجيل وتأكيد الحصة...',
-      successTitle: 'تهانينا! تم تسجيل طلب حصتك التجريبية بنجاح',
-      successSubtitle: 'أهلاً بكم في رحاب أكاديمية وَحْيٌ وَنَمَاء. طلبكم قيد المعالجة السريعة الآن من فريق الشؤون التعليمية.',
-      refNumber: 'رقم الحجز المرجعي الخاص بك',
-      copyRef: 'نسخ الرقم',
-      copied: 'تم النسخ!',
-      freeNoticeBadge: 'الحصة مجانية 100% بدون أي التزام مالي',
-      whatHappensNext: 'ماذا يحدث بعد تأكيد الحجز الآن؟',
-      stepsNext: [
-        {
-          num: '1',
-          title: 'تعيين المعلم المناسب',
-          desc: 'يقوم منسق التعليم بمطابقة رغباتكم واختيار معلم أو معلمة مناسبين لسن الطالب ومستواه وهدفه.'
-        },
-        {
-          num: '2',
-          title: 'التواصل عبر الواتساب',
-          desc: 'يتواصل معكم مستشار الأكاديمية لتأكيد الساعة وإرسال رابط القاعة الافتراضية المباشرة.'
-        },
-        {
-          num: '3',
-          title: 'حضور الحصة والتقييم',
-          desc: 'حضور الجلسة الفردية التفاعلية، والحصول على تقرير قياس مستوى وخطة حفظ مقترحة مجاناً.'
-        }
-      ],
-      whatsappBtn: 'تأكيد موعد الحصة فوراً عبر الواتساب',
-      homeBtn: 'العودة للرئيسية',
-      exploreBtn: 'استكشاف دورات الأكاديمية'
-    },
-    en: {
-      badge: 'Academy Gift — 100% Free Trial Class',
-      title: 'Book Your 100% Free Trial Quran Class',
-      subtitle: 'A live introductory session to understand the learner’s level and goals and recommend a suitable learning path — free with no commitment.',
-      guarantee: '100% Free • No Credit Card Required • Complete Privacy for Sisters & Children',
-      steps: [
-        { num: 1, title: 'Learning Track', desc: 'Select track' },
-        { num: 2, title: 'Student Info', desc: 'Age & teacher' },
-        { num: 3, title: 'Contact Info', desc: 'WhatsApp & details' },
-        { num: 4, title: 'Preferred Time', desc: 'Schedule timing' },
-      ],
-      step1Title: 'Select the Learning Track for the Student',
-      step1Subtitle: 'Each track is supervised by specialized certified Quran teachers with systematic curricula',
-      tracks: [
-        {
-          id: 'memorization',
-          icon: BookOpen,
-          title: 'Memorization & Revision Track',
-          subtitle: 'Solid Hifz & Retention',
-          desc: 'A structured personalized memorization plan with daily cumulative review to firmly root the Quran in the heart.',
-          badge: 'Most Popular',
-          features: ['One-on-one live recitation', 'Mutashabihat retention techniques', 'Weekly progress reporting']
-        },
-        {
-          id: 'ijaza',
-          icon: Award,
-          title: 'Ijaza & Tajweed Rules Track',
-          subtitle: 'Continuous Sanad to the Prophet ﷺ',
-          desc: 'Deep theoretical and practical study of articulation points, letter characteristics, and recitation for high Sanad certification.',
-          badge: 'High Isnad',
-          features: ['Sanad-linked recitation', 'Precision phonetics correction', 'Al-Jazariyyah & Tuhfat Al-Atfal']
-        },
-        {
-          id: 'foundation',
-          icon: GraduationCap,
-          title: 'Kids Foundation & Noor Al-Bayan',
-          subtitle: 'For Ages 4 to 12',
-          desc: 'Engaging interactive program teaching Arabic reading from scratch, short Surahs, and Islamic manners with fun storytelling.',
-          badge: 'For Kids & Youth',
-          features: ['Interactive Noor Al-Bayan method', 'Patient teachers skilled with children', 'Educational games & badges']
-        }
-      ],
-      step2Title: 'Student Details & Experience',
-      step2Subtitle: 'This info helps us match the student with the most suitable male or female teacher',
-      studentNameLabel: 'Student Full Name',
-      studentNamePlaceholder: 'e.g. Zaid Mohammed / Maryam Ali',
-      ageLabel: 'Student Age (in years)',
-      agePlaceholder: 'e.g. 8',
-      genderLabel: 'Student Gender (for teacher assignment)',
-      male: 'Male (Boy / Man)',
-      maleSub: 'Will be assigned a certified male Sheikh',
-      female: 'Female (Girl / Woman)',
-      femaleSub: 'Will be assigned a certified female Teacher',
-      genderNotice: 'Full Privacy: Female students and young girls are exclusively taught by certified female instructors.',
-      levelLabel: 'Current Quran Level',
-      levels: [
-        { id: 'beginner', title: 'Complete Beginner', desc: 'Starting from alphabet or short surahs' },
-        { id: 'some_juz', title: 'Memorized 1 - 3 Juz', desc: 'Basic reading and memorization' },
-        { id: 'intermediate', title: 'Memorized 4 - 10 Juz', desc: 'Intermediate level needing revision' },
-        { id: 'advanced', title: 'Advanced / 10+ Juz', desc: 'Fluent, aiming for completion or Ijaza' },
-      ],
-      step3Title: 'Guardian & Contact Details',
-      step3Subtitle: 'We will send the virtual classroom link, confirmation, and assessment report via WhatsApp',
-      guardianNameLabel: 'Guardian / Contact Name',
-      guardianNamePlaceholder: 'e.g. Mohammed Ali',
-      countryLabel: 'Country & Dialing Code',
-      whatsappLabel: 'Active WhatsApp Number',
-      whatsappPlaceholder: '501234567',
-      whatsappHint: 'Please enter the number without the leading zero and without country code (selected above). We will send the room link via WhatsApp.',
-      emailLabel: 'Email Address (Optional)',
-      emailPlaceholder: 'example@gmail.com',
-      step4Title: 'Choose Your Preferred Timing',
-      step4Subtitle: 'Select your preferred time slot and day; we will confirm the exact appointment via WhatsApp',
-      periodLabel: 'Preferred Time Period',
-      morningPeriod: 'Morning (08:00 AM - 01:00 PM)',
-      eveningPeriod: 'Evening (04:00 PM - 10:00 PM)',
-      flexiblePeriod: 'Flexible / Any time suitable for Academy',
-      dayLabel: 'Preferred Day for Trial',
-      days: [
-        { id: 'today', title: 'Today if possible', desc: 'Earliest available' },
-        { id: 'tomorrow', title: 'Tomorrow', desc: 'At chosen slot' },
-        { id: 'weekend', title: 'Weekend', desc: 'Friday or Saturday' },
-        { id: 'custom', title: 'Specific Date', desc: 'Choose from calendar' }
-      ],
-      customDateLabel: 'Select Date',
-      notesLabel: 'Special goals or requests (Optional)',
-      notesPlaceholder: 'e.g. Focus on Tajweed articulation, or start from Juz Amma...',
-      summaryTitle: 'Trial Reservation Summary',
-      next: 'Continue to Next Step',
-      prev: 'Previous Step',
-      submitBtn: 'Confirm 100% Free Trial Now',
-      submittingBtn: 'Registering your trial session...',
-      successTitle: 'Congratulations! Free Trial Session Reserved',
-      successSubtitle: 'Welcome to Wahy Wa Namaa Academy. Your request is now being processed by our academic advisory team.',
-      refNumber: 'Your Booking Reference ID',
-      copyRef: 'Copy Code',
-      copied: 'Copied!',
-      freeNoticeBadge: '100% Free Session — No Financial Obligation',
-      whatHappensNext: 'What Happens Next?',
-      stepsNext: [
-        {
-          num: '1',
-          title: 'Matching the Ideal Teacher',
-          desc: 'Our academic advisor pairs the student with the best certified teacher fitting their age and level.'
-        },
-        {
-          num: '2',
-          title: 'WhatsApp Confirmation',
-          desc: 'We reach out via WhatsApp to confirm the exact hour and send the direct virtual classroom link.'
-        },
-        {
-          num: '3',
-          title: 'Attend Class & Get Report',
-          desc: 'Attend the 1-on-1 session and receive a complimentary level assessment and personalized study plan.'
-        }
-      ],
-      whatsappBtn: 'Confirm Appointment Now via WhatsApp',
-      homeBtn: 'Back to Home',
-      exploreBtn: 'Explore Courses'
-    }
-  };
-
-  const text = strings[activeLocale] || (isRTL ? strings.ar : strings.en);
-
-  const validateQuickStep = () => {
-    const errs = {};
-    if (!formData.studentName.trim()) errs.studentName = chrome.errName;
-    const cleanPhone = formData.whatsapp.replace(/\D/g, '');
-    if (!cleanPhone || cleanPhone.length < 6) errs.whatsapp = chrome.errWhatsapp;
-    if (!['men_children', 'ladies'].includes(formData.section)) {
-      errs.section = quickText.sectionRequired;
-    }
-    setErrors(errs);
-    return Object.keys(errs).length === 0;
-  };
-
-  const validateDetailsStep = () => {
-    const errs = {};
-    if (!formData.age || isNaN(formData.age) || Number(formData.age) < 4 || Number(formData.age) > 99) {
-      errs.age = chrome.errAge;
-    }
-    if (!formData.guardianName.trim()) errs.guardianName = chrome.errGuardian;
-    if (formData.preferredDay === 'custom' && !formData.customDate) {
-      errs.customDate = chrome.errCustomDate;
-    }
-    setErrors(errs);
-    return Object.keys(errs).length === 0;
-  };
-
-  const buildWhatsAppNumber = () =>
-    `${formData.countryCode}${formData.whatsapp.trim().replace(/^0+/, '')}`;
-
-  /**
-   * Step 1 → 2. The draft is stored *before* the second screen, so a parent who
-   * stops halfway still leaves a reachable lead (and analytics sees the drop-off).
-   */
-  const handleQuickNext = async (e) => {
-    if (e) e.preventDefault();
-    if (!validateQuickStep()) return;
-
-    trackIntent('trial_step1_completed', {
-      targetId: formData.section,
-      pathname: '/free-trial',
-    });
-
-    try {
-      const attribution = getStoredAttribution() || {};
-      const identity = getVisitorIdentity();
-      await api.post('/api/trials/draft', {
-        visitorId: identity.visitorId,
-        sessionId: identity.sessionId,
-        studentName: formData.studentName.trim(),
-        whatsappPhone: buildWhatsAppNumber(),
-        section: formData.section,
-        locale: activeLocale,
-        path: window.location.pathname,
-        hasChildAge: Boolean(formData.age),
-        utm: {
-          source: attribution.source || '',
-          medium: attribution.medium || '',
-          campaign: attribution.campaign || '',
-          content: attribution.content || '',
-        },
+    if (step !== 3) return undefined;
+    let active = true;
+    setTutorsLoading(true);
+    const genderQuery = primaryTeacherGender === 'female'
+      ? 'gender=female&'
+      : primaryTeacherGender === 'male'
+        ? 'gender=male&'
+        : '';
+    fetch(`/api/teachers?${genderQuery}limit=12&sortBy=rating&sortOrder=desc`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active) return;
+        const rawList = Array.isArray(data?.teachers) ? data.teachers : [];
+        const filtered = rawList.filter((tc) => {
+          const tGender = resolveTeacherGender(tc);
+          if (primaryTeacherGender === 'female' && tGender && tGender !== 'female') return false;
+          if (primaryTeacherGender === 'male' && tGender && tGender !== 'male') return false;
+          if (form.track === 'ijaza' && !teacherIsIjazahCertified(tc)) return false;
+          return true;
+        });
+        filtered.sort((a, b) => {
+          if (selectedTeacherId) {
+            if (String(a._id) === selectedTeacherId) return -1;
+            if (String(b._id) === selectedTeacherId) return 1;
+          }
+          return scoreTeacherRelevance(b, { relation: form.beneficiaryRelation, track: form.track })
+            - scoreTeacherRelevance(a, { relation: form.beneficiaryRelation, track: form.track });
+        });
+        setTutors(filtered.slice(0, 4));
+      })
+      .catch(() => {
+        if (active) setTutors([]);
+      })
+      .finally(() => {
+        if (active) setTutorsLoading(false);
       });
-    } catch { /* a draft that cannot be stored must never block the funnel */ }
+    return () => { active = false; };
+  }, [step, primaryTeacherGender, form.beneficiaryRelation, form.track, selectedTeacherId]);
 
+  // Load real open slots from teacher's schedule whenever a tutor is selected in Step 3
+  useEffect(() => {
+    if (step !== 3 || !selectedTeacherId) {
+      setTeacherSlots([]);
+      setSlotsLoading(false);
+      return undefined;
+    }
+    let active = true;
+    setSlotsLoading(true);
+    api.get(`/api/sessions/available-slots/${encodeURIComponent(selectedTeacherId)}?days=14&duration=30`)
+      .then((res) => {
+        if (!active) return;
+        const list = Array.isArray(res?.slots) ? res.slots : [];
+        setTeacherSlots(list);
+      })
+      .catch(() => {
+        if (active) setTeacherSlots([]);
+      })
+      .finally(() => {
+        if (active) setSlotsLoading(false);
+      });
+    return () => { active = false; };
+  }, [step, selectedTeacherId]);
+
+  // Group real teacher slots by local calendar day
+  const groupedTeacherDays = useMemo(() => {
+    if (!teacherSlots.length) return [];
+    const map = new Map();
+    for (const slot of teacherSlots) {
+      const key = dateKeyInZone(slot.startsAt, localTimezone);
+      if (!key) continue;
+      if (!map.has(key)) map.set(key, []);
+      map.get(key).push(slot);
+    }
+    return Array.from(map.entries()).slice(0, 6).map(([dayKey, slots]) => ({
+      dayKey,
+      slots: slots.slice(0, 10),
+    }));
+  }, [teacherSlots, localTimezone]);
+
+  const activeTeacherDayKey = groupedTeacherDays.some((item) => item.dayKey === selectedSlotDay)
+    ? selectedSlotDay
+    : (selectedSlotIso ? dateKeyInZone(selectedSlotIso, localTimezone) : (groupedTeacherDays[0]?.dayKey || ''));
+  const activeTeacherDaySlots = groupedTeacherDays.find((item) => item.dayKey === activeTeacherDayKey)?.slots || [];
+
+  const update = (patch) => setForm((current) => ({ ...current, ...patch }));
+
+  const updateChild = (uid, patch) => {
+    setChildren((list) => list.map((ch) => (ch.uid === uid ? { ...ch, ...patch } : ch)));
+  };
+
+  const addChild = () => {
+    if (children.length >= MAX_CHILDREN_IN_REQUEST) return;
+    setChildren((list) => [...list, createChildEntry()]);
+  };
+
+  const removeChild = (uid) => {
+    setChildren((list) => (list.length <= 1 ? list : list.filter((ch) => ch.uid !== uid)));
+  };
+
+  const scrollToFormTop = () => {
+    formTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  const handleChooseTutor = (tid) => {
+    if (String(selectedTeacherId) === String(tid)) {
+      setSelectedTeacherId('');
+      setSelectedSlotIso('');
+      setScheduleMode('academy_match');
+      return;
+    }
+    setSelectedTeacherId(String(tid));
+    setSelectedSlotIso('');
+    setSelectedSlotDay('');
+    setScheduleMode('teacher_slot');
+  };
+
+  const handleChooseTutorAndSlot = (tid, slotIso) => {
+    setSelectedTeacherId(String(tid));
+    setSelectedSlotIso(slotIso);
+    const dayKey = dateKeyInZone(slotIso, localTimezone);
+    setSelectedSlotDay(dayKey);
+    const dt = new Date(slotIso);
+    const hhmm = `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
+    update({ preferredDay: dayKey, preferredTimeExact: hhmm });
+    setScheduleMode('teacher_slot');
+  };
+
+  const handleStartNegotiation = (tid) => {
+    if (tid) setSelectedTeacherId(String(tid));
+    setSelectedSlotIso('');
+    setScheduleMode('negotiate_with_teacher');
+  };
+
+  const learnerRoster = useMemo(() => {
+    const items = [];
+    if (isSelf) {
+      items.push({
+        key: 'self-adult',
+        label: form.studentName.trim() || (form.beneficiaryRelation === 'self_female' ? (isRTL ? 'لنفسي (سيدة)' : 'Myself (woman)') : (isRTL ? 'لنفسي (رجل)' : 'Myself (man)')),
+        meta: TRACKS.find((tr) => tr.id === form.track)?.[isRTL ? 'ar' : 'en'] || '',
+      });
+    }
+    if (hasChildrenList) {
+      activeChildren.forEach((ch, idx) => {
+        const gLabel = ch.gender === 'female' ? (isRTL ? 'بنت' : 'Girl') : ch.gender === 'male' ? (isRTL ? 'ولد' : 'Boy') : '';
+        const ageLabel = ch.age ? (isRTL ? `${ch.age} سنة` : `${ch.age} yrs`) : '';
+        const trId = ch.track || form.track;
+        const trLabel = TRACKS.find((tr) => tr.id === trId)?.[isRTL ? 'ar' : 'en'] || '';
+        items.push({
+          key: ch.uid,
+          label: ch.name.trim() || (isRTL ? `الطفل ${idx + 1}` : `Child ${idx + 1}`),
+          meta: [gLabel, ageLabel, trLabel].filter(Boolean).join(' · '),
+        });
+      });
+    }
+    if (hasParentAlso) {
+      const pTrackId = parentSelfTrack || form.track;
+      const pTrack = TRACKS.find((tr) => tr.id === pTrackId)?.[isRTL ? 'ar' : 'en'] || '';
+      items.push({
+        key: 'parent-extra',
+        label: form.guardianName.trim() || (parentSelfGender === 'female' ? (isRTL ? 'الأم (سيدة)' : 'Mother') : (isRTL ? 'الأب (رجل)' : 'Father')),
+        meta: [parentSelfGender === 'female' ? (isRTL ? 'قسم السيدات' : 'Women') : (isRTL ? 'قسم الرجال' : 'Men'), pTrack].filter(Boolean).join(' · '),
+      });
+    }
+    if (isGift) {
+      items.push({
+        key: 'gift-parent',
+        label: form.studentName.trim() || (form.giftRecipientRelation === 'mother' ? (isRTL ? 'الوالدة الكريمة' : 'Mother') : (isRTL ? 'الوالد الكريم' : 'Father')),
+        meta: TRACKS.find((tr) => tr.id === form.track)?.[isRTL ? 'ar' : 'en'] || '',
+      });
+    }
+    return items;
+  }, [isSelf, hasChildrenList, hasParentAlso, isGift, form.studentName, form.guardianName, form.beneficiaryRelation, form.giftRecipientRelation, form.track, activeChildren, parentSelfGender, parentSelfTrack, isRTL]);
+
+  const handleStep1Next = (event) => {
+    event.preventDefault();
+    setError('');
+    if (!form.beneficiaryRelation) {
+      setError(isRTL ? 'اختر لمن الحصّة أولاً' : 'Choose who the lesson is for first');
+      return;
+    }
+    if (hasChildrenList) {
+      for (let i = 0; i < activeChildren.length; i += 1) {
+        const ch = activeChildren[i];
+        const ageNum = Number(ch.age);
+        const childLabel = activeChildren.length > 1
+          ? (isRTL ? `الطفل ${i + 1}` : `child #${i + 1}`)
+          : (isRTL ? 'الطفل' : 'the child');
+        if (!(Number.isInteger(ageNum) && ageNum >= 4 && ageNum <= 17)) {
+          setError(isRTL ? `أدخل عمر ${childLabel} بين 4 و 17 سنة` : `Enter age between 4 and 17 for ${childLabel}`);
+          return;
+        }
+        if (!ch.gender) {
+          setError(isRTL ? `حدّد جنس ${childLabel} لاختيار الحلقة المناسبة` : `Select gender for ${childLabel}`);
+          return;
+        }
+      }
+    }
+    mergeTrialJourney({
+      audience: form.beneficiaryRelation === 'self_female' ? 'women' : form.beneficiaryRelation === 'self_male' ? 'men' : form.beneficiaryRelation === 'child' ? 'kids' : 'gift',
+      program: form.track,
+      learners: totalLearners,
+    });
+    trackIntent('trial_step1_completed', {
+      relation: form.beneficiaryRelation,
+      track: form.track,
+      learnersCount: totalLearners,
+    });
     setStep(2);
+    scrollToFormTop();
   };
 
-  /** Back from step 2 to step 1 — every typed value stays in state. */
-  const handleBackToBasics = () => {
-    setErrors({});
-    setStep(1);
-  };
+  // Step 2: Guaranteed DB capture (saves contact_captured lead immediately)
+  const handleStep2Capture = async (event) => {
+    event.preventDefault();
+    if (submitting) return;
+    setError('');
 
-  const generateReferenceNumber = () => {
-    const randomNum = Math.floor(100000 + Math.random() * 900000);
-    return `WAHY-TR-${randomNum}`;
-  };
+    if ((isSelf || isGift) && form.studentName.trim().length < 2) {
+      setError(isRTL ? 'أدخل الاسم بشكل واضح' : 'Please enter the learner’s name');
+      return;
+    }
+    if (isGift && form.guardianName.trim().length < 2) {
+      setError(isRTL ? 'أدخل اسم مُقدّم الهدية بشكل مستقل' : 'Please enter the gift giver’s name');
+      return;
+    }
+    if (isChild && form.guardianName.trim().length < 2) {
+      setError(isRTL ? 'أدخل اسم وليّ الأمر' : 'Please enter the guardian’s name');
+      return;
+    }
+    if (hasChildrenList) {
+      for (let i = 0; i < activeChildren.length; i += 1) {
+        const ch = activeChildren[i];
+        if (ch.name.trim().length < 2) {
+          const label = activeChildren.length > 1
+            ? (isRTL ? `اسم الطفل ${i + 1}` : `name for child #${i + 1}`)
+            : (isRTL ? 'اسم الطفل' : 'the child’s name');
+          setError(isRTL ? `أدخل ${label}` : `Please enter ${label}`);
+          return;
+        }
+      }
+    }
+    if (!/^\+?\d{1,4}$/.test(form.countryCode.trim()) || form.whatsapp.replace(/\D/g, '').length < 6) {
+      setError(isRTL ? 'راجع مفتاح الدولة ورقم الواتساب' : 'Please check your country code and WhatsApp number');
+      return;
+    }
 
-  const handleSubmit = async (e) => {
-    if (e) e.preventDefault();
-    if (isSubmitting) return;
-    if (!validateDetailsStep()) return;
+    let primaryPayload;
+    const additionalLearners = [];
 
-    setIsSubmitting(true);
+    if (isChild) {
+      const first = activeChildren[0];
+      const firstAge = Number(first.age);
+      const firstGirl10 = first.gender === 'female' && firstAge >= 10;
+      primaryPayload = {
+        studentName: first.name.trim(),
+        guardianName: form.guardianName.trim(),
+        beneficiaryRelation: 'child',
+        age: firstAge,
+        gender: first.gender,
+        track: first.track || form.track,
+        preferredTrack: first.track || form.track,
+        preferredTeacherGender: resolveChildTeacherGender(first),
+        guardianMaleTeacherConsent: firstGirl10 ? Boolean(first.guardianMaleTeacherConsent) : false,
+      };
+      activeChildren.slice(1).forEach((ch) => {
+        const cAge = Number(ch.age);
+        const cGirl10 = ch.gender === 'female' && cAge >= 10;
+        additionalLearners.push({
+          name: ch.name.trim(),
+          relation: 'child',
+          age: cAge,
+          gender: ch.gender,
+          learningGoal: ch.track || form.track,
+          preferredTeacherGender: resolveChildTeacherGender(ch),
+          guardianMaleTeacherConsent: cGirl10 ? Boolean(ch.guardianMaleTeacherConsent) : false,
+        });
+      });
+      if (hasParentAlso) {
+        additionalLearners.push({
+          name: form.guardianName.trim(),
+          relation: parentSelfGender === 'female' ? 'self_female' : 'self_male',
+          age: 30,
+          gender: parentSelfGender,
+          learningGoal: parentSelfTrack || form.track,
+          preferredTeacherGender: parentSelfGender,
+          guardianMaleTeacherConsent: false,
+        });
+      }
+    } else if (isSelf) {
+      primaryPayload = {
+        studentName: form.studentName.trim(),
+        guardianName: includeChildrenWithSelf ? form.studentName.trim() : undefined,
+        beneficiaryRelation: form.beneficiaryRelation,
+        gender: form.beneficiaryRelation === 'self_female' ? 'female' : 'male',
+        track: form.track,
+        preferredTrack: form.track,
+        preferredTeacherGender: form.beneficiaryRelation === 'self_female' ? 'female' : 'male',
+        guardianMaleTeacherConsent: false,
+      };
+      if (includeChildrenWithSelf) {
+        activeChildren.forEach((ch) => {
+          const cAge = Number(ch.age);
+          const cGirl10 = ch.gender === 'female' && cAge >= 10;
+          additionalLearners.push({
+            name: ch.name.trim(),
+            relation: 'child',
+            age: cAge,
+            gender: ch.gender,
+            learningGoal: ch.track || form.track,
+            preferredTeacherGender: resolveChildTeacherGender(ch),
+            guardianMaleTeacherConsent: cGirl10 ? Boolean(ch.guardianMaleTeacherConsent) : false,
+          });
+        });
+      }
+    } else {
+      primaryPayload = {
+        studentName: form.studentName.trim(),
+        guardianName: form.guardianName.trim(),
+        beneficiaryRelation: 'parent_gift',
+        giftRecipientRelation: form.giftRecipientRelation,
+        wantsGiftCard: form.wantsGiftCard,
+        gender: form.giftRecipientRelation === 'mother' ? 'female' : 'male',
+        track: form.track,
+        preferredTrack: form.track,
+        preferredTeacherGender: form.giftRecipientRelation === 'mother' ? 'female' : 'male',
+        guardianMaleTeacherConsent: false,
+      };
+    }
 
-    const ref = generateReferenceNumber();
-    setBookingRef(ref);
-
-    const payload = {
-      referenceNumber: ref,
-      track: formData.track,
-      studentName: formData.studentName.trim(),
-      age: Number(formData.age),
-      gender: sectionGender(formData.section),
-      currentLevel: formData.currentLevel,
-      guardianName: formData.guardianName.trim(),
-      teacherId: formData.teacherId || undefined,
-      countryCode: formData.countryCode,
-      whatsapp: buildWhatsAppNumber(),
-      email: formData.email.trim() || undefined,
-      preferredPeriod: formData.preferredPeriod,
-      preferredDay: formData.preferredDay,
-      customDate: formData.customDate || undefined,
-      notes: formData.notes.trim() || undefined,
-      locale: activeLocale,
-      createdAt: new Date().toISOString(),
-      // Visitor identity → backend links this lead to the ad campaign at confidence 1.0.
-      ...getVisitorIdentity(),
-    };
+    setSubmitting(true);
+    const attribution = getStoredAttribution() || {};
+    const eventId = createMetaEventId();
+    const browserIds = readMetaBrowserIds();
 
     try {
-      await api.post('/api/trials', payload);
-      setErrors((current) => ({ ...current, submit: undefined }));
-      setStep('success');
+      const response = await api.post('/api/trials', {
+        bookingStage: 'contact_captured',
+        ...primaryPayload,
+        additionalLearners,
+        familyStudyMode: additionalLearners.length > 0 ? familyStudyMode : '',
+        whatsapp: `+${form.countryCode.replace(/\D/g, '')}${form.whatsapp.replace(/\D/g, '').replace(/^0+/, '')}`,
+        countryCode: form.countryCode,
+        preferredTimezone: localTimezone,
+        ...intentPayload(plan, selectedTeacherId || initialTeacherPref || null),
+        referralSlug: String(mergedParams.get('referralSlug') || mergedParams.get('ref') || '').trim().toLowerCase(),
+        companyWebsite: form.companyWebsite,
+        utm_source: attribution.source || '',
+        utm_medium: attribution.medium || '',
+        utm_campaign: attribution.campaign || '',
+        utm_content: attribution.content || '',
+        fbclid: attribution.clickIdType === 'fbclid' ? attribution.clickIdValue : '',
+        ttclid: attribution.clickIdType === 'ttclid' ? attribution.clickIdValue : '',
+        gclid: attribution.clickIdType === 'gclid' ? attribution.clickIdValue : '',
+        metaEventId: eventId,
+        eventSourceUrl: window.location.href,
+        fbp: browserIds.fbp,
+        fbc: browserIds.fbc,
+        locale,
+        ...getVisitorIdentity(),
+      });
+
+      const lead = {
+        trialId: response?.trialId || response?.trial?._id || '',
+        referenceNumber: response?.referenceNumber || response?.trial?.referenceNumber || makeTrialReference(),
+        completionToken: response?.completionToken || '',
+      };
+
+      if (!capturedLead?.trialId && !response?.resumed) {
+        trackMetaEvent('Lead', { content_name: form.track }, eventId);
+      }
+
+      setCapturedLead(lead);
+      setResumeCandidate(null);
+      writeResumeSession({
+        ...lead,
+        beneficiaryRelation: form.beneficiaryRelation,
+        track: form.track,
+      });
+      setStep(3);
+      scrollToFormTop();
     } catch (err) {
-      setErrors((current) => ({
-        ...current,
-        submit: err?.message || chrome.errSubmit,
-      }));
+      setError(err?.message || (isRTL ? 'تعذّر حفظ بياناتك الآن، حاول مرة أخرى' : 'Could not save your request right now'));
     } finally {
-      setIsSubmitting(false);
+      setSubmitting(false);
     }
   };
 
-  const sectionLabel = formData.section === 'ladies' ? quickText.sectionLadies : quickText.sectionMen;
+  // Step 3: Complete schedule (Direct Teacher Slot OR Negotiation Chat OR Academy Match)
+  const handleStep3Complete = async (event) => {
+    event.preventDefault();
+    if (submitting) return;
+    setError('');
 
-  const buildWhatsAppMessage = () => {
-    if (!bookingRef) {
-      return `${quickText.contactMessage} (${sectionLabel}).`;
+    const effectiveMode = selectedTeacherId
+      ? (scheduleMode === 'negotiate_with_teacher'
+          ? 'negotiate_with_teacher'
+          : (selectedSlotIso && !needsMultipleTutors ? 'teacher_slot' : 'academy_match'))
+      : 'academy_match';
+
+    if (effectiveMode === 'negotiate_with_teacher' && negotiationMessage.trim().length < 3) {
+      setError(isRTL ? 'اكتب رسالة قصيرة للمعلّم بالموعد البديل المناسب لك' : 'Please write a short message with your proposed time for the tutor');
+      return;
     }
-    const trackNames = chrome.trackNames;
-    const periodNames = {
-      morning: isRTL ? 'الفترة الصباحية' : 'Morning',
-      evening: isRTL ? 'الفترة المسائية' : 'Evening',
-      flexible: isRTL ? 'أي وقت مناسب' : 'Flexible'
-    };
 
-    return isRTL
-      ? `السلام عليكم ورحمة الله وبركاته\nأكاديمية وَحْيٌ وَنَمَاء — أود تأكيد موعد الحصة التجريبية المجانية:\n• رقم الحجز: ${bookingRef}\n• اسم الطالب: ${formData.studentName}\n• السن: ${formData.age} ${chrome.ageYears} (${formData.gender === 'male' ? chrome.maleShort : chrome.femaleShort})\n• القسم: ${sectionLabel}\n• المسار: ${trackNames[formData.track]}\n• الفترة المفضلة: ${periodNames[formData.preferredPeriod]}\n• رقم التواصل: ${formData.countryCode} ${formData.whatsapp}\n\nأرجو تأكيد الموعد وإرسال رابط القاعة الافتراضية، جزاكم الله خيراً.`
-      : `Assalamu Alaikum,\nWahy Wa Namaa Academy — I would like to confirm my Free Trial Class:\n• Booking Ref: ${bookingRef}\n• Student Name: ${formData.studentName}\n• Age: ${formData.age} (${formData.gender})\n• Section: ${sectionLabel}\n• Track: ${trackNames[formData.track]}\n• Preferred Time: ${periodNames[formData.preferredPeriod]}\n\nPlease confirm our slot and send the virtual class link. Jazakum Allah Khair.`;
+    if (!capturedLead?.trialId || !capturedLead?.completionToken) {
+      setCompletedSchedule(false);
+      setStep('success');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const res = await api.patch(`/api/trials/${encodeURIComponent(capturedLead.trialId)}/preferences`, {
+        completionToken: capturedLead.completionToken,
+        scheduleMode: effectiveMode,
+        requestedSlotIso: effectiveMode === 'teacher_slot' ? selectedSlotIso : undefined,
+        preferredDay: form.preferredDay || 'flexible',
+        preferredPeriod: form.preferredPeriod,
+        preferredTimeExact: form.preferredTimeExact,
+        preferredTimezone: localTimezone,
+        teacherPreference: selectedTeacherId || '',
+        learnerNote: form.learnerNote.trim(),
+        negotiationMessage: effectiveMode === 'negotiate_with_teacher' ? negotiationMessage.trim() : '',
+      });
+      writeResumeSession(null);
+      clearTrialJourney();
+      setDirectTeacherAssigned(Boolean(res?.directTeacherAssigned));
+      setNegotiationThread(Array.isArray(res?.trial?.negotiationMessages) ? res.trial.negotiationMessages : []);
+      setScheduleMode(effectiveMode);
+      setCompletedSchedule(true);
+      setStep('success');
+      scrollToFormTop();
+    } catch (err) {
+      setError(err?.message || (isRTL ? 'تعذّر حفظ الموعد المختار الآن' : 'Could not save your schedule preference'));
+    } finally {
+      setSubmitting(false);
+    }
   };
 
-  /**
-   * One WhatsApp hand-off for the whole page: the click is recorded with the
-   * visitor's `WA-…` reference, which is also written into the message.
-   */
-  const handleWhatsAppContact = () => {
-    openWhatsAppCta({
-      message: buildWhatsAppMessage(),
-      surface: 'free_trial',
-      target: bookingRef || formData.section,
+  const handleSendFollowUpMessage = async (event) => {
+    event.preventDefault();
+    if (sendingFollowUp || !capturedLead?.trialId || !capturedLead?.completionToken) return;
+    const text = followUpText.trim();
+    if (text.length < 2) return;
+    setSendingFollowUp(true);
+    setError('');
+    try {
+      const res = await api.post(`/api/trials/${encodeURIComponent(capturedLead.trialId)}/negotiate`, {
+        completionToken: capturedLead.completionToken,
+        text,
+        proposedDay: form.preferredDay,
+        proposedTime: form.preferredTimeExact || form.preferredPeriod,
+      });
+      if (Array.isArray(res?.negotiationMessages)) {
+        setNegotiationThread(res.negotiationMessages);
+      }
+      setFollowUpText('');
+    } catch (err) {
+      setError(err?.message || (isRTL ? 'تعذّر إرسال الرسالة الآن' : 'Could not send message'));
+    } finally {
+      setSendingFollowUp(false);
+    }
+  };
+
+  const handleSkipStep3 = () => {
+    writeResumeSession(null);
+    clearTrialJourney();
+    setCompletedSchedule(false);
+    setStep('success');
+    scrollToFormTop();
+  };
+
+  const handleResumePrevious = () => {
+    if (!resumeCandidate) return;
+    setCapturedLead({
+      trialId: resumeCandidate.trialId,
+      referenceNumber: resumeCandidate.referenceNumber,
+      completionToken: resumeCandidate.completionToken,
     });
+    if (resumeCandidate.beneficiaryRelation && !form.beneficiaryRelation) {
+      update({
+        beneficiaryRelation: resumeCandidate.beneficiaryRelation,
+        track: resumeCandidate.track || form.track,
+      });
+    }
+    setResumeCandidate(null);
+    setStep(3);
   };
 
-  const handleCopyRef = () => {
-    if (!bookingRef) return;
-    navigator.clipboard?.writeText(bookingRef);
-    setCopiedRef(true);
-    setTimeout(() => setCopiedRef(false), 3000);
+  const handleAddAnotherBooking = () => {
+    setError('');
+    setCopied(false);
+    setCapturedLead(null);
+    setCompletedSchedule(false);
+    setDirectTeacherAssigned(false);
+    setNegotiationThread([]);
+    setNegotiationMessage('');
+    setSelectedTeacherId('');
+    setSelectedSlotIso('');
+    setScheduleMode('academy_match');
+    setChildren([createChildEntry()]);
+    setIncludeParentWithChild(false);
+    setIncludeChildrenWithSelf(false);
+    writeResumeSession(null);
+    clearTrialJourney();
+    setForm((current) => ({
+      ...current,
+      beneficiaryRelation: 'child',
+      studentName: '',
+      preferredTimeExact: '',
+      learnerNote: '',
+    }));
+    setStep(1);
+    scrollToFormTop();
   };
 
-  const fieldCls = (hasError) =>
-    `w-full min-h-[44px] rounded-xl border bg-[var(--wn-surface)] text-[var(--wn-text-primary)] px-4 py-2.5 text-sm focus:outline-none focus:ring-2 transition ${
-      hasError
-        ? 'border-[var(--wn-danger)] focus:ring-[var(--wn-danger)]/20'
-        : 'border-[var(--wn-border-strong)] focus:border-[var(--wn-emerald)] focus:ring-[var(--wn-emerald)]/20'
-    }`;
+  const selectedRelationObj = RELATIONS.find((r) => r.id === form.beneficiaryRelation);
+  const selectedTrackObj = TRACKS.find((item) => item.id === form.track);
+  const selectedPeriodObj = TIME_PERIODS.find((p) => p.id === form.preferredPeriod) || TIME_PERIODS[3];
+  const selectedDayObj = upcomingDays.find((d) => d.iso === form.preferredDay);
+  const selectedTutorObj = tutors.find((tc) => String(tc._id) === String(selectedTeacherId));
+  const selectedTutorName = selectedTutorObj
+    ? (selectedTutorObj.personalInfo?.fullName || selectedTutorObj.user?.name || '')
+    : (selectedTeacherId && selectedTeacherId === intent.teacherPreference ? (intent.teacherName || '') : '');
 
-  return (
-    <div className="wn-trial-surface min-h-screen flex flex-col" dir={dir}>
-      <SEOHead page={{
-        title: text.title,
-        description: text.subtitle,
-        url: '/free-trial',
-        type: 'website',
-        schema: [
-          createWebPageSchema({
-            name: text.title,
-            description: text.subtitle,
-            url: '/free-trial',
-            type: 'WebPage',
-          }),
-          createBreadcrumbSchema([
-            { name: chrome.home, url: '/' },
-            { name: text.title, url: '/free-trial' },
-          ]),
-        ],
-      }} />
-      <GlobalHeader />
+  const copy = useMemo(() => (isRTL ? {
+    title: form.track === 'ijaza' ? 'اطلب جلسة تقييم للإجازة' : 'اطلب حصّة تجريبية مجانية',
+    subtitle: 'اختر الفئة والمسار (لفرد أو لأسرة كاملة)، سجّل واتسابك، ثم تصفّح بورتفوليو المعلّمين ومواعيدهم الحقيقية أو اقترح موعدك.',
+    steps: ['المتعلّم والمسار', 'بيانات التواصل', 'المعلّم والموعد'],
+    notePlaceholder: isFamilyBooking
+      ? 'اختياري: مثال (مستوى كل طفل أو رغبة في أوقات متتالية للإخوة)'
+      : isChild
+        ? 'اختياري: مثال (عمره 7 سنوات ويبدأ من الحروف / حافظ جزء عمّ)'
+        : isGift
+          ? 'اختياري: مثال (يقرأ بالتشكيل ويفضّل وتيرة هادئة)'
+          : 'اختياري: مثال (أريد مراجعة آخر 5 أجزاء أو تحسين المخارج)',
+  } : {
+    title: form.track === 'ijaza' ? 'Request a free Ijazah assessment' : 'Request your free trial lesson',
+    subtitle: 'Choose learner & track (individual or family), save your WhatsApp, then inspect tutor portfolios & real slots or propose a time.',
+    steps: ['Learner & track', 'Contact info', 'Tutor & schedule'],
+    notePlaceholder: 'Optional note for the tutor (e.g. beginner, revising Juz Amma, back-to-back slots for siblings)',
+  }), [form.track, isFamilyBooking, isChild, isGift, isRTL]);
 
-      <main id="main-content" tabIndex={-1} className="relative overflow-hidden bg-[var(--wn-bg)] pt-8 pb-16 flex-1">
-        <div className="absolute inset-0 azhar-star-pattern opacity-40 pointer-events-none" aria-hidden="true" />
-        <div className="absolute -top-24 end-1/4 w-96 h-96 rounded-full bg-[var(--wn-gold)]/10 blur-3xl pointer-events-none" aria-hidden="true" />
-        <div className="absolute top-1/3 start-10 w-80 h-80 rounded-full bg-[var(--wn-emerald-soft)]/60 blur-2xl pointer-events-none" aria-hidden="true" />
+  const scheduleSummaryText = useMemo(() => {
+    if (selectedSlotIso) {
+      const dt = new Date(selectedSlotIso);
+      if (!Number.isNaN(dt.getTime())) {
+        return dt.toLocaleString(intlLocale, {
+          timeZone: localTimezone,
+          weekday: 'short',
+          day: 'numeric',
+          month: 'short',
+          hour: '2-digit',
+          minute: '2-digit',
+        });
+      }
+    }
+    const dayPart = selectedDayObj
+      ? `${selectedDayObj.label} (${selectedDayObj.shortDate})`
+      : (isRTL ? 'أي يوم قريب' : 'Any upcoming day');
+    const timePart = form.preferredTimeExact
+      ? formatHourLabel(form.preferredTimeExact, isRTL)
+      : (isRTL ? selectedPeriodObj.ar : selectedPeriodObj.en);
+    return `${dayPart} · ${timePart}`;
+  }, [selectedSlotIso, intlLocale, localTimezone, selectedDayObj, form.preferredTimeExact, selectedPeriodObj, isRTL]);
 
-        <div className="page-container relative z-10">
-          {/* Header */}
-          <div className="text-center max-w-3xl mx-auto mb-10">
-            <div className="inline-flex items-center gap-2 rounded-full border border-[var(--wn-border-strong)] bg-[var(--wn-gold-soft)] px-4 py-1.5 text-xs md:text-sm font-semibold text-[var(--wn-text-gold)] shadow-sm mb-4">
-              <Sparkles size={16} className="text-[var(--wn-text-gold)]" aria-hidden="true" />
-              <span>{text.badge}</span>
-            </div>
-
-            <h1 className="font-amiri text-3xl md:text-5xl font-bold text-[var(--wn-heading)] leading-tight mb-4">
-              {text.title}
-            </h1>
-
-            <p className="text-[var(--wn-text-secondary)] text-base md:text-lg leading-relaxed max-w-2xl mx-auto">
-              {text.subtitle}
-            </p>
-
-            <div className="mt-4 inline-flex items-center justify-center gap-2 text-xs md:text-sm text-[var(--wn-heading)] font-medium bg-[var(--wn-emerald-soft)] border border-[var(--wn-border-mint)] rounded-full py-1.5 px-4 mx-auto">
-              <ShieldCheck size={16} className="text-[var(--wn-link)] shrink-0" aria-hidden="true" />
-              <span>{text.guarantee}</span>
-            </div>
-
-            {SOCIAL_LINKS.whatsapp ? (
-              <div className="mt-4 flex justify-center">
-                <button
-                  type="button"
-                  onClick={handleWhatsAppContact}
-                  className="min-h-[44px] inline-flex items-center gap-2 rounded-full border border-[var(--wn-border-strong)] bg-[var(--wn-surface)] px-4 py-2 text-xs md:text-sm font-semibold text-[var(--wn-heading)] transition hover:bg-[var(--wn-surface-soft)]"
-                >
-                  <MessageCircle size={16} className="text-[var(--wn-link)]" aria-hidden="true" />
-                  <span>{quickText.contactWhatsapp}</span>
-                </button>
-              </div>
-            ) : null}
+  const intentSummaryContent = (plan || initialTeacherPref) ? (
+    <div className="space-y-2.5 text-sm leading-6">
+      {plan && (
+        <div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <strong>
+              {isRTL ? plan.ar : plan.en}
+              {plan.count ? (isRTL ? ` · ${plan.count} حصة` : ` · ${plan.count} lessons`) : ''}
+            </strong>
+            <button type="button" className="wn-ft-link-btn" onClick={() => setSkipPlan(true)}>
+              {isRTL ? 'إلغاء الباقة' : 'Remove'}
+            </button>
           </div>
-
-          {/* Stepper */}
-          {step !== 'success' && (
-            <div className="max-w-4xl mx-auto mb-8">
-              <div className="rounded-2xl bg-[var(--wn-surface)] p-3 md:p-5 border border-[var(--wn-border)] shadow-md">
-                <div className="grid grid-cols-2 gap-2 md:gap-4 relative">
-                  {wizardSteps.map((s) => {
-                    const isCompleted = step > s.num;
-                    const isActive = step === s.num;
-                    const canJump = s.num < step;
-                    return (
-                      <button
-                        key={s.num}
-                        type="button"
-                        disabled={!canJump && !isActive}
-                        aria-current={isActive ? 'step' : undefined}
-                        onClick={() => {
-                          if (canJump) setStep(s.num);
-                        }}
-                        className={`min-h-[44px] flex flex-col items-center text-center p-2.5 rounded-xl transition select-none ${
-                          isActive
-                            ? 'bg-[var(--wn-emerald-soft)] text-[var(--wn-heading)] ring-2 ring-[var(--wn-gold)]/70'
-                            : isCompleted
-                            ? 'text-[var(--wn-link)] hover:bg-[var(--wn-surface-mint)] cursor-pointer'
-                            : 'text-[var(--wn-text-tertiary)] opacity-75 cursor-not-allowed'
-                        }`}
-                      >
-                        <div
-                          className={`w-8 h-8 md:w-10 md:h-10 rounded-full flex items-center justify-center text-sm md:text-base font-bold mb-1.5 transition ${
-                            isActive
-                              ? 'bg-[var(--wn-emerald)] text-[var(--wn-text-inverse)] shadow-md ring-2 ring-[var(--wn-gold)]'
-                              : isCompleted
-                              ? 'bg-[var(--wn-emerald)] text-[var(--wn-text-inverse)]'
-                              : 'bg-[var(--wn-surface-sunken)] text-[var(--wn-text-secondary)] border border-[var(--wn-border)]'
-                          }`}
-                        >
-                          {isCompleted ? <Check size={18} strokeWidth={2.5} aria-hidden="true" /> : s.num}
-                        </div>
-                        <span className="text-xs md:text-sm font-bold truncate w-full">
-                          {s.title}
-                        </span>
-                        <span className="hidden md:inline text-xs text-[var(--wn-text-secondary)] truncate w-full">
-                          {s.desc}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            </div>
+          {plan.total ? (
+            <p className="m-0 text-[var(--wn-text-secondary)]">
+              {isRTL ? 'التكلفة التقديرية: ' : 'Estimated total: '}
+              <strong><bdi>{formatRegionalMoney(plan.total, regionalPricing.currency, locale)}</bdi></strong>
+            </p>
+          ) : null}
+          <p className="m-0 text-xs text-[var(--wn-text-secondary)]">
+            {isRTL ? 'هذا الطلب لحصّة تجريبية مجانية تماماً ولا يُلزمك بالاشتراك.' : 'This free trial carries zero subscription commitment.'}
+          </p>
+        </div>
+      )}
+      {initialTeacherPref && (
+        <div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <strong>{isRTL ? 'المعلّم المختار: ' : 'Selected tutor: '}<bdi>{selectedTutorName || intent.teacherName || (isRTL ? 'من الدليل' : 'From directory')}</bdi></strong>
+            <button type="button" className="wn-ft-link-btn" onClick={() => { setSkipTeacher(true); setSelectedTeacherId(''); setSelectedSlotIso(''); setScheduleMode('academy_match'); }}>
+              {isRTL ? 'أفضّل ترشيحاً' : 'Auto-match'}
+            </button>
+          </div>
+          {selectedSlotIso && (
+            <p className="m-0 text-xs text-[var(--wn-emerald-dark)] font-semibold">
+              {isRTL ? `الموعد المختار من جدوله: ${scheduleSummaryText}` : `Selected slot: ${scheduleSummaryText}`}
+            </p>
           )}
+        </div>
+      )}
+    </div>
+  ) : null;
 
-          {/* Wizard Form Card */}
-          <div className="max-w-3xl mx-auto">
-            {step !== 'success' ? (
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  if (step === 1) handleQuickNext(e);
-                  else handleSubmit(e);
-                }}
-                noValidate
-                className="rounded-3xl p-6 md:p-10 shadow-xl bg-[var(--wn-surface)] border border-[var(--wn-border)]"
-              >
-                {/* Step 1 — the 15-second card: student name, WhatsApp, section */}
-                {step === 1 && (
-                  <div className="space-y-6">
-                    <div className="border-b border-[var(--wn-border)] pb-4">
-                      <h2 className="text-xl md:text-2xl font-bold font-amiri text-[var(--wn-heading)]">
-                        {quickText.title}
-                      </h2>
-                      <p className="text-sm text-[var(--wn-text-secondary)] mt-1">
-                        {quickText.subtitle}
-                      </p>
-                    </div>
+  const renderChildrenBuilder = () => (
+    <div className="wn-ft-subpanel">
+      <div className="wn-ft-child-list">
+        {children.map((ch, idx) => {
+          const cAge = Number(ch.age);
+          const cGirl10 = ch.gender === 'female' && Number.isInteger(cAge) && cAge >= 10;
+          const showHeader = children.length > 1 || includeChildrenWithSelf;
+          return (
+            <div key={ch.uid} className="wn-ft-child-box">
+              {showHeader && (
+                <div className="wn-ft-child-box__head">
+                  <span>{isRTL ? `بيانات الطفل ${idx + 1}` : `Child #${idx + 1}`}</span>
+                  {children.length > 1 && (
+                    <button type="button" className="wn-ft-remove-btn" onClick={() => removeChild(ch.uid)}>
+                      <Trash2 size={12} aria-hidden="true" />
+                      <span>{isRTL ? 'حذف' : 'Remove'}</span>
+                    </button>
+                  )}
+                </div>
+              )}
 
-                    <div>
-                      <label htmlFor="trial-student-name" className="block text-sm font-semibold text-[var(--wn-text-primary)] mb-1.5">
-                        {quickText.studentNameLabel} <span className="text-[var(--wn-text-danger,var(--wn-danger))]">*</span>
-                      </label>
-                      <div className="relative">
-                        <User className="absolute start-3 top-3.5 text-[var(--wn-text-tertiary)] pointer-events-none" size={18} aria-hidden="true" />
-                        <input
-                          id="trial-student-name"
-                          type="text"
-                          autoComplete="name"
-                          value={formData.studentName}
-                          onChange={(e) => setFormData({ ...formData, studentName: e.target.value })}
-                          placeholder={quickText.namePlaceholder}
-                          aria-invalid={Boolean(errors.studentName)}
-                          aria-describedby={errors.studentName ? 'err-student-name' : undefined}
-                          className={`${fieldCls(errors.studentName)} ps-10`}
-                        />
-                      </div>
-                      {errors.studentName && (
-                        <p id="err-student-name" role="alert" className="text-xs text-[var(--wn-text-danger,var(--wn-danger))] mt-1">{errors.studentName}</p>
-                      )}
-                    </div>
+              <div className="wn-ft-inline-grid">
+                <div className="wn-ft-field">
+                  <label className="wn-ft-label" htmlFor={`child-age-${ch.uid}`}>
+                    {isRTL ? 'عمر الطفل (4 – 17)' : 'Child’s age (4–17)'}
+                  </label>
+                  <input
+                    id={`child-age-${ch.uid}`}
+                    className="wn-ft-input"
+                    type="number"
+                    min="4"
+                    max="17"
+                    placeholder={isRTL ? 'مثال: 9' : 'e.g. 9'}
+                    value={ch.age}
+                    onChange={(e) => {
+                      const nextAge = e.target.value;
+                      const nextNum = Number(nextAge);
+                      const patch = { age: nextAge };
+                      if (ch.gender === 'female' && Number.isInteger(nextNum) && nextNum >= 10 && !ch.guardianMaleTeacherConsent) {
+                        patch.preferredTeacherGender = 'female';
+                      }
+                      updateChild(ch.uid, patch);
+                    }}
+                  />
+                </div>
 
-                    <div>
-                      <label htmlFor="trial-country-code" className="block text-sm font-semibold text-[var(--wn-text-primary)] mb-1.5">
-                        {text.countryLabel}
-                      </label>
-                      <select
-                        id="trial-country-code"
-                        value={formData.countryCode}
-                        onChange={(e) => setFormData({ ...formData, countryCode: e.target.value })}
-                        className={fieldCls(false)}
-                      >
-                        {COUNTRY_CODES.map((c) => (
-                          <option key={c.code + c.nameEn} value={c.code}>
-                            {isRTL ? c.nameAr : c.nameEn} ({c.code})
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-
-                    <div>
-                      <label htmlFor="trial-whatsapp" className="block text-sm font-semibold text-[var(--wn-text-primary)] mb-1.5">
-                        {quickText.whatsappLabel} <span className="text-[var(--wn-text-danger,var(--wn-danger))]">*</span>
-                      </label>
-                      <div className="flex gap-2" dir="ltr">
-                        <div className="min-h-[44px] rounded-xl border border-[var(--wn-border-strong)] bg-[var(--wn-surface-sunken)] px-3 py-2.5 text-sm font-bold text-[var(--wn-text-primary)] flex items-center justify-center min-w-[70px]">
-                          {formData.countryCode}
-                        </div>
-                        <div className="relative flex-1">
-                          <MessageCircle className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--wn-link)] pointer-events-none" size={18} aria-hidden="true" />
-                          <input
-                            id="trial-whatsapp"
-                            type="tel"
-                            inputMode="tel"
-                            autoComplete="tel"
-                            value={formData.whatsapp}
-                            onChange={(e) => {
-                              const nextWhatsapp = e.target.value;
-                              setFormData({ ...formData, whatsapp: nextWhatsapp });
-                              // Draft capture: adult contact only — a parent who types
-                              // their number and stops is a hot lead, not lost traffic.
-                              trackGuardianDraft({
-                                form: 'free-trial',
-                                phone: nextWhatsapp,
-                                whatsapp: `${formData.countryCode}${String(nextWhatsapp).replace(/^0+/, '')}`,
-                                countryCode: formData.countryCode,
-                                step: 1,
-                                hasChildAge: Boolean(formData.age),
-                                hasName: Boolean(formData.studentName),
-                              });
-                            }}
-                            placeholder={text.whatsappPlaceholder}
-                            aria-invalid={Boolean(errors.whatsapp)}
-                            aria-describedby={errors.whatsapp ? 'err-whatsapp trial-whatsapp-hint' : 'trial-whatsapp-hint'}
-                            className={`${fieldCls(errors.whatsapp)} pl-10 pr-4 text-left`}
-                          />
-                        </div>
-                      </div>
-                      <p id="trial-whatsapp-hint" className="text-xs text-[var(--wn-text-secondary)] mt-1.5 leading-relaxed flex items-start gap-1.5">
-                        <Phone size={14} className="shrink-0 mt-0.5 text-[var(--wn-link)]" aria-hidden="true" />
-                        <span>{text.whatsappHint}</span>
-                      </p>
-                      {errors.whatsapp && (
-                        <p id="err-whatsapp" role="alert" className="text-xs text-[var(--wn-text-danger,var(--wn-danger))] mt-1">{errors.whatsapp}</p>
-                      )}
-                    </div>
-
-                    <fieldset>
-                      <legend className="block text-sm font-semibold text-[var(--wn-text-primary)] mb-2">
-                        {quickText.sectionLabel} <span className="text-[var(--wn-text-danger,var(--wn-danger))]">*</span>
-                      </legend>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3" role="group" aria-label={quickText.sectionLabel}>
-                        {[
-                          { id: 'men_children', title: quickText.sectionMen, desc: quickText.sectionMenDesc, Icon: User },
-                          { id: 'ladies', title: quickText.sectionLadies, desc: quickText.sectionLadiesDesc, Icon: ShieldCheck },
-                        ].map(({ id, title, desc, Icon }) => {
-                          const active = formData.section === id;
-                          return (
-                            <button
-                              key={id}
-                              type="button"
-                              aria-pressed={active}
-                              onClick={() => setFormData({ ...formData, section: id, gender: sectionGender(id) })}
-                              className={`min-h-[44px] text-start p-4 rounded-xl border-2 cursor-pointer transition flex items-center gap-3 ${
-                                active
-                                  ? 'border-[var(--wn-emerald)] bg-[var(--wn-emerald-soft)] ring-2 ring-[var(--wn-gold)]/40 shadow-sm'
-                                  : 'border-[var(--wn-border)] hover:border-[var(--wn-border-strong)] bg-[var(--wn-surface)]'
-                              }`}
-                            >
-                              <div className="w-10 h-10 rounded-lg bg-[var(--wn-surface-mint)] text-[var(--wn-heading)] flex items-center justify-center shrink-0">
-                                <Icon size={20} aria-hidden="true" />
-                              </div>
-                              <div>
-                                <div className="font-bold text-sm text-[var(--wn-heading)]">{title}</div>
-                                <div className="text-xs text-[var(--wn-text-secondary)]">{desc}</div>
-                              </div>
-                            </button>
-                          );
-                        })}
-                      </div>
-                      {errors.section && (
-                        <p role="alert" className="text-xs text-[var(--wn-text-danger,var(--wn-danger))] mt-1">{errors.section}</p>
-                      )}
-                    </fieldset>
-                  </div>
-                )}
-
-                {/* Step 2 — the rest of the trial details, then submit */}
-                {step === 2 && (
-                  <div className="space-y-6">
-                    <div className="border-b border-[var(--wn-border)] pb-4">
-                      <h2 className="text-xl md:text-2xl font-bold font-amiri text-[var(--wn-heading)]">
-                        {quickText.detailsTitle}
-                      </h2>
-                      <p className="text-sm text-[var(--wn-text-secondary)] mt-1">
-                        {quickText.detailsSubtitle}
-                      </p>
-                    </div>
-
-                    <fieldset>
-                      <legend className="block text-sm font-semibold text-[var(--wn-text-primary)] mb-2">
-                        {text.step1Title}
-                      </legend>
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5" role="group" aria-label={text.step1Title}>
-                        {text.tracks.map((trackItem) => {
-                          const isSelected = formData.track === trackItem.id;
-                          return (
-                            <button
-                              key={trackItem.id}
-                              type="button"
-                              aria-pressed={isSelected}
-                              onClick={() => setFormData({ ...formData, track: trackItem.id })}
-                              className={`min-h-[44px] text-start p-3 rounded-xl border cursor-pointer transition ${
-                                isSelected
-                                  ? 'border-[var(--wn-emerald)] bg-[var(--wn-emerald-soft)] text-[var(--wn-heading)] font-semibold ring-1 ring-[var(--wn-gold)]/40'
-                                  : 'border-[var(--wn-border)] hover:border-[var(--wn-border-strong)] bg-[var(--wn-surface)] text-[var(--wn-text-primary)]'
-                              }`}
-                            >
-                              <div className="text-sm font-bold">{trackItem.title}</div>
-                              <div className="text-xs text-[var(--wn-text-secondary)] mt-0.5">{trackItem.subtitle}</div>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </fieldset>
-
-                    <div>
-                      <label htmlFor="trial-student-age" className="block text-sm font-semibold text-[var(--wn-text-primary)] mb-1.5">
-                        {text.ageLabel} <span className="text-[var(--wn-text-danger,var(--wn-danger))]">*</span>
-                      </label>
-                      <input
-                        id="trial-student-age"
-                        type="number"
-                        min="3"
-                        max="99"
-                        inputMode="numeric"
-                        value={formData.age}
-                        onChange={(e) => setFormData({ ...formData, age: e.target.value })}
-                        placeholder={text.agePlaceholder}
-                        aria-invalid={Boolean(errors.age)}
-                        aria-describedby={errors.age ? 'err-student-age' : undefined}
-                        className={fieldCls(errors.age)}
-                      />
-                      {errors.age && (
-                        <p id="err-student-age" role="alert" className="text-xs text-[var(--wn-text-danger,var(--wn-danger))] mt-1">{errors.age}</p>
-                      )}
-                    </div>
-
-                    <div className="p-3 rounded-xl bg-[var(--wn-gold-soft)] border border-[var(--wn-border)] text-xs text-[var(--wn-text-primary)] flex items-start gap-2">
-                      <Lock size={16} className="text-[var(--wn-text-gold)] flex-shrink-0 mt-0.5" aria-hidden="true" />
-                      <span>{text.genderNotice}</span>
-                    </div>
-
-                    {compatibleTeachers.length > 0 && (
-                      <div>
-                        <label htmlFor="trial-teacher-select" className="block text-sm font-semibold text-[var(--wn-text-primary)] mb-1.5">
-                          {isRTL ? 'اختيار معلم أو معلمة محددة (اختياري — يصل الطلب للمعلم مباشرة)' : 'Choose a Specific Teacher (Optional — routed directly to teacher)'}
-                        </label>
-                        <select
-                          id="trial-teacher-select"
-                          value={compatibleTeachers.some((tItem) => String(tItem._id) === String(formData.teacherId)) ? formData.teacherId : ''}
-                          onChange={(e) => setFormData({ ...formData, teacherId: e.target.value })}
-                          className={fieldCls(false)}
-                        >
-                          <option value="">
-                            {isRTL ? 'دع الأكاديمية ترشح لي المعلم الأنسب تلقائياً' : 'Let the Academy match the ideal teacher for me'}
-                          </option>
-                          {compatibleTeachers.map((tItem) => {
-                            const tName = tItem?.personalInfo?.fullName || tItem?.user?.name || (isRTL ? 'معلم قرآن' : 'Quran Teacher');
-                            return (
-                              <option key={tItem._id} value={tItem._id}>
-                                {tName}
-                              </option>
-                            );
-                          })}
-                        </select>
-                        {formData.teacherId && compatibleTeachers.some((tItem) => String(tItem._id) === String(formData.teacherId)) && (
-                          <p className="text-xs text-[var(--wn-emerald)] font-semibold mt-1.5">
-                            {isRTL
-                              ? '✓ سيصل طلب الحصة التجريبية مباشرة إلى المعلم المختار فور الإرسال دون انتظار تعيين يدوي.'
-                              : '✓ Your trial class will be sent directly to your selected teacher immediately.'}
-                          </p>
-                        )}
-                      </div>
-                    )}
-
-                    <fieldset>
-                      <legend className="block text-sm font-semibold text-[var(--wn-text-primary)] mb-2">
-                        {text.levelLabel}
-                      </legend>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                        {text.levels.map((lvl) => {
-                          const isSelected = formData.currentLevel === lvl.id;
-                          return (
-                            <button
-                              key={lvl.id}
-                              type="button"
-                              aria-pressed={isSelected}
-                              onClick={() => setFormData({ ...formData, currentLevel: lvl.id })}
-                              className={`min-h-[44px] text-start p-3 rounded-xl border cursor-pointer transition ${
-                                isSelected
-                                  ? 'border-[var(--wn-emerald)] bg-[var(--wn-emerald-soft)] text-[var(--wn-heading)] font-semibold ring-1 ring-[var(--wn-gold)]/40'
-                                  : 'border-[var(--wn-border)] hover:border-[var(--wn-border-strong)] bg-[var(--wn-surface)] text-[var(--wn-text-primary)]'
-                              }`}
-                            >
-                              <div className="text-sm font-bold">{lvl.title}</div>
-                              <div className="text-xs text-[var(--wn-text-secondary)] mt-0.5">{lvl.desc}</div>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </fieldset>
-                  </div>
-                )}
-
-                {/* Step 2 (continued) — guardian contact; the WhatsApp number came from step 1 */}
-                {step === 2 && (
-                  <div className="space-y-6">
-                    <div className="border-t border-[var(--wn-border)] pt-5">
-                      <h3 className="text-lg font-bold font-amiri text-[var(--wn-heading)]">
-                        {text.step3Title}
-                      </h3>
-                      <p className="text-sm text-[var(--wn-text-secondary)] mt-1">
-                        {text.step3Subtitle}
-                      </p>
-                    </div>
-
-                    <div>
-                      <label htmlFor="trial-guardian-name" className="block text-sm font-semibold text-[var(--wn-text-primary)] mb-1.5">
-                        {text.guardianNameLabel} <span className="text-[var(--wn-text-danger,var(--wn-danger))]">*</span>
-                      </label>
-                      <div className="relative">
-                        <Users className="absolute start-3 top-3.5 text-[var(--wn-text-tertiary)] pointer-events-none" size={18} aria-hidden="true" />
-                        <input
-                          id="trial-guardian-name"
-                          type="text"
-                          value={formData.guardianName}
-                          onChange={(e) => setFormData({ ...formData, guardianName: e.target.value })}
-                          placeholder={text.guardianNamePlaceholder}
-                          aria-invalid={Boolean(errors.guardianName)}
-                          aria-describedby={errors.guardianName ? 'err-guardian-name' : undefined}
-                          className={`${fieldCls(errors.guardianName)} ps-10`}
-                        />
-                      </div>
-                      {errors.guardianName && (
-                        <p id="err-guardian-name" role="alert" className="text-xs text-[var(--wn-text-danger,var(--wn-danger))] mt-1">{errors.guardianName}</p>
-                      )}
-                    </div>
-
-                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--wn-border-strong)] bg-[var(--wn-surface-sunken)] px-4 py-3">
-                      <div className="text-sm">
-                        <span className="text-[var(--wn-text-secondary)]">{quickText.phoneLabel}: </span>
-                        <span className="font-bold text-[var(--wn-text-primary)]" dir="ltr">
-                          {formData.countryCode} {formData.whatsapp || '—'}
-                        </span>
-                      </div>
+                <fieldset className="wn-ft-fieldset">
+                  <legend className="wn-ft-label mb-1.5">{isRTL ? 'جنس الطفل' : 'Gender'}</legend>
+                  <div className="grid grid-cols-2 gap-2">
+                    {['male', 'female'].map((gender) => (
                       <button
+                        key={gender}
                         type="button"
-                        onClick={handleBackToBasics}
-                        className="min-h-[44px] px-2 text-xs font-semibold text-[var(--wn-link)] underline underline-offset-2"
+                        aria-pressed={ch.gender === gender}
+                        className="wn-ft-chip"
+                        onClick={() => updateChild(
+                          ch.uid,
+                          gender === 'female'
+                            ? { gender: 'female', preferredTeacherGender: 'female', guardianMaleTeacherConsent: false }
+                            : { gender: 'male', guardianMaleTeacherConsent: false }
+                        )}
                       >
-                        {quickText.phoneEdit}
+                        {gender === 'male' ? (isRTL ? 'ولد' : 'Boy') : (isRTL ? 'بنت' : 'Girl')}
                       </button>
-                    </div>
-
-                    <div>
-                      <label htmlFor="trial-email" className="block text-sm font-semibold text-[var(--wn-text-primary)] mb-1.5">
-                        {text.emailLabel}
-                      </label>
-                      <div className="relative">
-                        <Mail className="absolute start-3 top-3.5 text-[var(--wn-text-tertiary)] pointer-events-none" size={18} aria-hidden="true" />
-                        <input
-                          id="trial-email"
-                          type="email"
-                          inputMode="email"
-                          autoComplete="email"
-                          value={formData.email}
-                          onChange={(e) => setFormData({ ...formData, email: e.target.value })}
-                          placeholder={text.emailPlaceholder}
-                          className={`${fieldCls(false)} ps-10`}
-                        />
-                      </div>
-                    </div>
+                    ))}
                   </div>
-                )}
+                </fieldset>
+              </div>
 
-                {/* Step 2 (continued) — preferred timing and notes */}
-                {step === 2 && (
-                  <div className="space-y-6">
-                    <div className="border-t border-[var(--wn-border)] pt-5">
-                      <h3 className="text-lg font-bold font-amiri text-[var(--wn-heading)]">
-                        {text.step4Title}
-                      </h3>
-                      <p className="text-sm text-[var(--wn-text-secondary)] mt-1">
-                        {text.step4Subtitle}
-                      </p>
-                    </div>
-
-                    <fieldset>
-                      <legend className="block text-sm font-semibold text-[var(--wn-text-primary)] mb-2">
-                        {text.periodLabel}
-                      </legend>
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                        {[
-                          { id: 'morning', label: text.morningPeriod, Icon: Sun },
-                          { id: 'evening', label: text.eveningPeriod, Icon: Sunset },
-                          { id: 'flexible', label: text.flexiblePeriod, Icon: Clock },
-                        ].map(({ id, label, Icon }) => {
-                          const active = formData.preferredPeriod === id;
-                          return (
-                            <button
-                              key={id}
-                              type="button"
-                              aria-pressed={active}
-                              onClick={() => setFormData({ ...formData, preferredPeriod: id })}
-                              className={`min-h-[44px] p-3.5 rounded-xl border-2 cursor-pointer transition text-center flex flex-col items-center justify-center gap-1.5 ${
-                                active
-                                  ? 'border-[var(--wn-emerald)] bg-[var(--wn-emerald-soft)] text-[var(--wn-heading)] font-bold ring-1 ring-[var(--wn-gold)]/40 shadow-sm'
-                                  : 'border-[var(--wn-border)] hover:border-[var(--wn-border-strong)] bg-[var(--wn-surface)] text-[var(--wn-text-primary)]'
-                              }`}
-                            >
-                              <Icon size={20} className="text-[var(--wn-text-gold)]" aria-hidden="true" />
-                              <span className="text-sm">{label}</span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </fieldset>
-
-                    <fieldset>
-                      <legend className="block text-sm font-semibold text-[var(--wn-text-primary)] mb-2">
-                        {text.dayLabel}
-                      </legend>
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                        {text.days.map((d) => {
-                          const active = formData.preferredDay === d.id;
-                          return (
-                            <button
-                              key={d.id}
-                              type="button"
-                              aria-pressed={active}
-                              onClick={() => setFormData({ ...formData, preferredDay: d.id })}
-                              className={`min-h-[44px] p-3 rounded-xl border text-center cursor-pointer transition ${
-                                active
-                                  ? 'border-[var(--wn-emerald)] bg-[var(--wn-emerald-soft)] text-[var(--wn-heading)] font-bold ring-1 ring-[var(--wn-gold)]/30'
-                                  : 'border-[var(--wn-border)] hover:border-[var(--wn-border-strong)] bg-[var(--wn-surface)] text-[var(--wn-text-primary)]'
-                              }`}
-                            >
-                              <div className="text-sm font-bold">{d.title}</div>
-                              <div className="text-xs text-[var(--wn-text-secondary)] mt-0.5">{d.desc}</div>
-                            </button>
-                          );
-                        })}
-                      </div>
-
-                      {formData.preferredDay === 'custom' && (
-                        <div className="mt-3">
-                          <label htmlFor="trial-custom-date" className="block text-xs font-semibold text-[var(--wn-text-secondary)] mb-1">
-                            {text.customDateLabel}
-                          </label>
-                          <input
-                            id="trial-custom-date"
-                            type="date"
-                            value={formData.customDate}
-                            onChange={(e) => setFormData({ ...formData, customDate: e.target.value })}
-                            aria-invalid={Boolean(errors.customDate)}
-                            aria-describedby={errors.customDate ? 'err-custom-date' : undefined}
-                            className={fieldCls(errors.customDate)}
-                          />
-                          {errors.customDate && (
-                            <p id="err-custom-date" role="alert" className="text-xs text-[var(--wn-text-danger,var(--wn-danger))] mt-1">{errors.customDate}</p>
-                          )}
-                        </div>
-                      )}
-                    </fieldset>
-
-                    <div>
-                      <label htmlFor="trial-notes" className="block text-sm font-semibold text-[var(--wn-text-primary)] mb-1.5">
-                        {text.notesLabel}
-                      </label>
-                      <textarea
-                        id="trial-notes"
-                        rows={2}
-                        value={formData.notes}
-                        onChange={(e) => setFormData({ ...formData, notes: e.target.value })}
-                        placeholder={text.notesPlaceholder}
-                        className="w-full rounded-xl border border-[var(--wn-border-strong)] bg-[var(--wn-surface)] text-[var(--wn-text-primary)] px-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:border-[var(--wn-emerald)] focus:ring-[var(--wn-emerald)]/20"
-                      />
-                    </div>
-
-                    {/* Localized Summary Box */}
-                    <div className="rounded-2xl border border-[var(--wn-border-strong)] bg-[var(--wn-gold-soft)] p-4 space-y-2 text-sm">
-                      <div className="font-bold text-[var(--wn-text-gold)] flex items-center gap-1.5 mb-2">
-                        <CheckCircle2 size={16} className="text-[var(--wn-link)]" aria-hidden="true" />
-                        <span>{text.summaryTitle}</span>
-                      </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs md:text-sm text-[var(--wn-text-primary)]">
-                        <div>
-                          <span className="text-[var(--wn-text-secondary)]">{chrome.studentLabel}:</span>{' '}
-                          <span className="font-semibold">{formData.studentName || '—'}</span>{' '}
-                          ({formData.age} {chrome.ageYears} / {formData.gender === 'male' ? chrome.maleShort : chrome.femaleShort})
-                        </div>
-                        <div>
-                          <span className="text-[var(--wn-text-secondary)]">{chrome.trackLabel}:</span>{' '}
-                          <span className="font-semibold">
-                            {chrome.trackNames[formData.track] || formData.track}
-                          </span>
-                        </div>
-                        <div>
-                          <span className="text-[var(--wn-text-secondary)]">{chrome.contactLabel}:</span>{' '}
-                          <span className="font-semibold">{formData.guardianName || '—'}</span>
-                        </div>
-                        <div>
-                          <span className="text-[var(--wn-text-secondary)]">{chrome.whatsappSummaryLabel}:</span>{' '}
-                          <span className="font-semibold" dir="ltr">{formData.countryCode} {formData.whatsapp || '—'}</span>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {errors.submit ? (
-                  <div role="alert" className="mt-6 rounded-xl border border-[var(--wn-danger)]/40 bg-[var(--wn-danger-soft)] px-4 py-3 text-sm text-[var(--wn-text-danger,var(--wn-danger))]">
-                    {errors.submit}
-                  </div>
-                ) : null}
-
-                <div className="mt-8 pt-6 border-t border-[var(--wn-border)] flex flex-wrap items-center justify-between gap-4">
-                  {step === 2 ? (
-                    <button
-                      type="button"
-                      onClick={handleBackToBasics}
-                      className="btn-secondary min-h-[44px] !py-2.5 !px-5 text-sm font-semibold flex items-center gap-2"
-                    >
-                      {isRTL ? <ArrowRight size={16} aria-hidden="true" /> : <ArrowLeft size={16} aria-hidden="true" />}
-                      <span>{quickText.back}</span>
-                    </button>
-                  ) : (
-                    <div />
-                  )}
-
-                  {step === 1 ? (
-                    <button
-                      type="submit"
-                      className="btn-primary min-h-[44px] !py-2.5 !px-6 text-sm font-semibold flex items-center gap-2"
-                    >
-                      <span>{quickText.next}</span>
-                      {isRTL ? <ArrowLeft size={16} aria-hidden="true" /> : <ArrowRight size={16} aria-hidden="true" />}
-                    </button>
-                  ) : (
-                    <button
-                      type="submit"
-                      disabled={isSubmitting}
-                      aria-busy={isSubmitting}
-                      className="btn-gold min-h-[44px] !py-3 !px-7 text-sm md:text-base font-bold flex items-center gap-2 disabled:opacity-50"
-                    >
-                      {isSubmitting ? (
-                        <>
-                          <span className="w-5 h-5 border-2 border-[var(--wn-emerald-deep)] border-t-transparent rounded-full animate-spin" aria-hidden="true" />
-                          <span>{text.submittingBtn}</span>
-                        </>
-                      ) : (
-                        <>
-                          <Sparkles size={18} aria-hidden="true" />
-                          <span>{text.submitBtn}</span>
-                        </>
-                      )}
-                    </button>
-                  )}
-                </div>
-              </form>
-            ) : (
-              /* Success State */
-              <div className="rounded-3xl !p-8 md:!p-12 text-center bg-[var(--wn-surface)] border-2 border-[var(--wn-border-strong)] shadow-2xl relative overflow-hidden">
-                <div className="absolute top-0 inset-x-0 h-2 bg-gradient-to-r from-[var(--wn-emerald-deep)] via-[var(--wn-gold)] to-[var(--wn-emerald-deep)]" />
-
-                <div className="w-20 h-20 md:w-24 md:h-24 mx-auto rounded-full bg-[var(--wn-emerald-soft)] border-4 border-[var(--wn-border-mint)] flex items-center justify-center text-[var(--wn-heading)] shadow-xl mb-6">
-                  <CheckCircle2 size={48} strokeWidth={2.5} aria-hidden="true" />
-                </div>
-
-                <div className="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-[var(--wn-emerald-soft)] text-[var(--wn-heading)] text-xs md:text-sm font-bold mb-3">
-                  <Sparkles size={14} className="text-[var(--wn-text-gold)]" aria-hidden="true" />
-                  <span>{text.freeNoticeBadge}</span>
-                </div>
-
-                <h2 className="text-2xl md:text-4xl font-bold font-amiri text-[var(--wn-heading)] mb-3">
-                  {text.successTitle}
-                </h2>
-
-                <p className="text-[var(--wn-text-secondary)] text-sm md:text-base max-w-xl mx-auto leading-relaxed mb-6">
-                  {text.successSubtitle}
-                </p>
-
-                <div className="rounded-2xl border-2 border-dashed border-[var(--wn-border-strong)] bg-[var(--wn-gold-soft)] p-4 md:p-5 max-w-md mx-auto mb-8 shadow-sm">
-                  <div className="text-xs text-[var(--wn-text-secondary)] font-semibold mb-1">
-                    {text.refNumber}
-                  </div>
-                  <div className="flex flex-wrap items-center justify-center gap-3">
-                    <span className="text-xl md:text-2xl font-mono font-extrabold text-[var(--wn-heading)] tracking-wider" dir="ltr">
-                      {bookingRef}
+              {cGirl10 ? (
+                <div className="space-y-2 pt-0.5">
+                  <p className="wn-ft-privacy-note font-semibold">
+                    <ShieldCheck size={17} className="shrink-0 mt-0.5" aria-hidden="true" />
+                    <span>
+                      {isRTL
+                        ? 'للفتيات من 10 سنوات فأكثر: نرشّح معلمة بشكل افتراضي حفظًا للخصوصية.'
+                        : 'For girls aged 10+, we match a female teacher by default for privacy.'}
                     </span>
-                    <button
-                      type="button"
-                      onClick={handleCopyRef}
-                      title={text.copyRef}
-                      className="min-h-[44px] min-w-[44px] px-3 py-2 rounded-lg bg-[var(--wn-surface)] border border-[var(--wn-border-strong)] hover:bg-[var(--wn-surface-soft)] text-[var(--wn-text-primary)] transition flex items-center gap-1.5 text-xs font-semibold"
-                    >
-                      {copiedRef ? (
-                        <>
-                          <Check size={14} className="text-[var(--wn-link)]" aria-hidden="true" />
-                          <span className="text-[var(--wn-heading)]">{text.copied}</span>
-                        </>
-                      ) : (
-                        <>
-                          <Copy size={14} aria-hidden="true" />
-                          <span>{text.copyRef}</span>
-                        </>
-                      )}
-                    </button>
-                  </div>
+                  </p>
+                  <label className="flex items-start gap-2 cursor-pointer text-xs text-[var(--wn-text-secondary)]">
+                    <input
+                      type="checkbox"
+                      className="mt-0.5"
+                      checked={ch.guardianMaleTeacherConsent}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        updateChild(ch.uid, {
+                          guardianMaleTeacherConsent: checked,
+                          preferredTeacherGender: checked ? 'male' : 'female',
+                        });
+                      }}
+                    />
+                    <span>
+                      {isRTL
+                        ? 'رغبة صريحة من وليّ الأمر: أفضّل معلّماً رجلاً لحلقة أبنائي (مثل حلقة إخوة مشتركة أو معلم مختار)'
+                        : 'Explicit guardian preference: I request a male teacher (e.g. shared siblings circle)'}
+                    </span>
+                  </label>
                 </div>
-
-                <div className="text-start max-w-lg mx-auto mb-8 bg-[var(--wn-surface-soft)] p-5 rounded-2xl border border-[var(--wn-border)]">
-                  <h3 className="font-bold text-[var(--wn-heading)] text-sm md:text-base mb-3 flex items-center gap-2">
-                    <FileCheck size={18} className="text-[var(--wn-link)]" aria-hidden="true" />
-                    <span>{text.whatHappensNext}</span>
-                  </h3>
-                  <div className="space-y-3">
-                    {text.stepsNext.map((st) => (
-                      <div key={st.num} className="flex items-start gap-3 text-xs md:text-sm">
-                        <div className="w-6 h-6 rounded-full bg-[var(--wn-emerald)] text-[var(--wn-text-inverse)] font-bold flex items-center justify-center flex-shrink-0 text-xs">
-                          {st.num}
-                        </div>
-                        <div>
-                          <span className="font-bold text-[var(--wn-text-primary)]">{st.title}: </span>
-                          <span className="text-[var(--wn-text-secondary)]">{st.desc}</span>
-                        </div>
-                      </div>
+              ) : (
+                <div className="space-y-1.5">
+                  <span className="wn-ft-label">{isRTL ? 'تفضيل المعلّم' : 'Tutor preference'}</span>
+                  <div className="wn-ft-pill-row">
+                    {[
+                      ['female', isRTL ? 'معلمة' : 'Female teacher'],
+                      ['male', isRTL ? 'معلم' : 'Male teacher'],
+                      ['any', isRTL ? 'الأنسب' : 'Best match'],
+                    ].map(([id, label]) => (
+                      <button
+                        key={id}
+                        type="button"
+                        aria-pressed={ch.preferredTeacherGender === id}
+                        className="wn-ft-chip"
+                        onClick={() => updateChild(ch.uid, { preferredTeacherGender: id })}
+                      >
+                        {label}
+                      </button>
                     ))}
                   </div>
                 </div>
+              )}
 
-                <div className="space-y-3 max-w-md mx-auto">
-                  {Number(formData.age) > 0 && Number(formData.age) < 18 && (
-                    <div className="rounded-2xl border border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)] p-4 text-start space-y-2.5">
-                      <p className="text-sm font-bold text-[var(--wn-heading)]">
-                        {isRTL
-                          ? `👨‍👩‍👧 تابع حصة ${formData.studentName.trim() || 'طفلك'} وتقارير المعلم من حساب الأسرة`
-                          : `👨‍👩‍👧 Follow ${formData.studentName.trim() || 'your child'}'s trial & teacher reports`}
+              {children.length > 1 && (
+                <div className="wn-ft-field">
+                  <label className="wn-ft-label" htmlFor={`child-track-${ch.uid}`}>
+                    {isRTL ? 'مسار هذا الطفل (اختياري)' : 'Track for this child (optional)'}
+                  </label>
+                  <select
+                    id={`child-track-${ch.uid}`}
+                    className="wn-ft-input"
+                    value={ch.track}
+                    onChange={(e) => updateChild(ch.uid, { track: e.target.value })}
+                  >
+                    {CHILD_TRACK_SHORT.map((opt) => (
+                      <option key={opt.id} value={opt.id}>{isRTL ? opt.ar : opt.en}</option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      {children.length < MAX_CHILDREN_IN_REQUEST && (
+        <button type="button" className="wn-ft-add-btn" onClick={addChild}>
+          <Plus size={16} aria-hidden="true" />
+          <span>
+            {isRTL
+              ? `إضافة طفل آخر (${children.length}/${MAX_CHILDREN_IN_REQUEST})`
+              : `Add another child (${children.length}/${MAX_CHILDREN_IN_REQUEST})`}
+          </span>
+        </button>
+      )}
+
+      {children.length >= 2 && (
+        <fieldset className="wn-ft-fieldset pt-1">
+          <legend className="wn-ft-label mb-1.5">{isRTL ? 'كيف تفضّل تقييم الأبناء؟' : 'How would you like the children assessed?'}</legend>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <button
+              type="button"
+              aria-pressed={familyStudyMode === 'separate'}
+              className="wn-ft-chip"
+              onClick={() => setFamilyStudyMode('separate')}
+            >
+              {isRTL ? 'حصة تقييم مستقلة لكل طفل (موصى به)' : 'Separate evaluation per child (recommended)'}
+            </button>
+            <button
+              type="button"
+              aria-pressed={familyStudyMode === 'shared_siblings'}
+              className="wn-ft-chip"
+              onClick={() => setFamilyStudyMode('shared_siblings')}
+            >
+              {isRTL ? 'حلقة إخوة مشتركة معاً إن أمكن' : 'Shared siblings circle if suitable'}
+            </button>
+          </div>
+        </fieldset>
+      )}
+    </div>
+  );
+
+  // Reusable 7-day + local timezone + period/hour selector (used for academy_match AND negotiate_with_teacher)
+  const renderGeneralTimePicker = (headingText) => (
+    <>
+      <fieldset className="wn-ft-fieldset">
+        <legend className="wn-ft-legend">
+          <span className="inline-flex items-center gap-1.5">
+            <CalendarDays size={16} aria-hidden="true" />
+            <span>{headingText}</span>
+          </span>
+        </legend>
+        <div className="wn-ft-days-grid">
+          {upcomingDays.map((day) => (
+            <button
+              key={day.iso}
+              type="button"
+              aria-pressed={form.preferredDay === day.iso}
+              className="wn-ft-day-card"
+              onClick={() => update({ preferredDay: day.iso })}
+            >
+              <strong>{day.label}</strong>
+              <small>{day.shortDate}</small>
+            </button>
+          ))}
+          <button
+            type="button"
+            aria-pressed={form.preferredDay === ''}
+            className="wn-ft-day-card"
+            onClick={() => update({ preferredDay: '' })}
+          >
+            <strong>{isRTL ? 'أي يوم' : 'Flexible'}</strong>
+            <small>{isRTL ? 'أقرب موعد' : 'Earliest'}</small>
+          </button>
+        </div>
+      </fieldset>
+
+      <fieldset className="wn-ft-fieldset">
+        <div className="wn-ft-tz-row">
+          <legend className="wn-ft-legend m-0">
+            <span className="inline-flex items-center gap-1.5">
+              <Clock size={16} aria-hidden="true" />
+              <span>{isRTL ? 'الفترة والوقت المفضّل' : 'Preferred time'}</span>
+            </span>
+          </legend>
+          <span className="wn-ft-tz-badge">
+            <Globe size={13} aria-hidden="true" />
+            <span>{isRTL ? 'بتوقيتك المحلي: ' : 'Your timezone: '}<bdi>{localTimezone}</bdi></span>
+          </span>
+        </div>
+
+        <div className="wn-ft-pill-row">
+          {TIME_PERIODS.map((period) => (
+            <button
+              key={period.id}
+              type="button"
+              aria-pressed={form.preferredPeriod === period.id}
+              className="wn-ft-chip"
+              onClick={() => update({ preferredPeriod: period.id, preferredTimeExact: '' })}
+            >
+              <span>{isRTL ? period.ar : period.en}</span>
+              <small className="opacity-80 font-normal">({isRTL ? period.rangeAr : period.rangeEn})</small>
+            </button>
+          ))}
+        </div>
+
+        {selectedPeriodObj.hours.length > 0 && (
+          <div className="wn-ft-hours-strip">
+            <span className="wn-ft-hours-strip__label">
+              {isRTL ? 'تفضّل ساعة محددة داخل هذه الفترة؟ (اختياري)' : 'Prefer a specific hour? (optional)'}
+            </span>
+            <div className="wn-ft-pill-row">
+              <button
+                type="button"
+                aria-pressed={form.preferredTimeExact === ''}
+                className="wn-ft-chip"
+                onClick={() => update({ preferredTimeExact: '' })}
+              >
+                {isRTL ? 'أي ساعة في الفترة' : 'Any hour'}
+              </button>
+              {selectedPeriodObj.hours.map((hr) => (
+                <button
+                  key={hr}
+                  type="button"
+                  aria-pressed={form.preferredTimeExact === hr}
+                  className="wn-ft-chip"
+                  onClick={() => update({ preferredTimeExact: hr })}
+                >
+                  {formatHourLabel(hr, isRTL)}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+      </fieldset>
+    </>
+  );
+
+  return (
+    <div className="wn-ft-page" dir={isRTL ? 'rtl' : 'ltr'}>
+      <SEOHead page={{ title: copy.title, description: copy.subtitle, url: '/free-trial', type: 'website' }} />
+      <GlobalHeader />
+
+      <section className="wn-ft-hero">
+        <div className="wn-ft-hero__inner">
+          <div className="wn-ft-pill">
+            <Sparkles size={14} aria-hidden="true" />
+            <span>{isRTL ? '٣ خطوات سريعة · بدون كلمة مرور أو دفع' : '3 quick steps · no password or payment'}</span>
+          </div>
+          <h1>{copy.title}</h1>
+          <p className="wn-ft-hero__sub">{copy.subtitle}</p>
+
+          {step !== 'success' && (
+            <ol className="wn-ft-stepper" aria-label={isRTL ? 'مراحل حجز الحصة المجانية' : 'Trial booking steps'}>
+              {copy.steps.map((label, idx) => {
+                const num = idx + 1;
+                const isDone = typeof step === 'number' && step > num;
+                const isActive = step === num;
+                return (
+                  <li
+                    key={label}
+                    aria-current={isActive ? 'step' : undefined}
+                    className={`wn-ft-step ${isActive ? 'is-active' : ''} ${isDone ? 'is-done' : ''}`}
+                  >
+                    <span className="wn-ft-step__num" aria-hidden="true">
+                      {isDone ? <Check size={13} /> : num}
+                    </span>
+                    <span>{label}</span>
+                  </li>
+                );
+              })}
+            </ol>
+          )}
+        </div>
+      </section>
+
+      <main id="main-content" className="wn-ft-main" ref={formTopRef}>
+        {step !== 'success' ? (
+          <div className="wn-ft-layout">
+            <form
+              onSubmit={step === 1 ? handleStep1Next : step === 2 ? handleStep2Capture : handleStep3Complete}
+              className="wn-ft-card"
+            >
+              {resumeCandidate && step === 1 && (
+                <div className="wn-ft-resume" role="status">
+                  <span>
+                    {isRTL
+                      ? `لديك طلب محفوظ برقم ${resumeCandidate.referenceNumber} — هل تود استكمال اختيار المعلّم والموعد؟`
+                      : `You have a saved request (${resumeCandidate.referenceNumber}) — ready to pick your tutor and schedule?`}
+                  </span>
+                  <div className="wn-ft-resume__actions">
+                    <button type="button" className="wn-btn wn-btn--primary min-h-[38px]" onClick={handleResumePrevious}>
+                      {isRTL ? 'استكمال الطلب' : 'Resume request'}
+                    </button>
+                    <button
+                      type="button"
+                      className="wn-ft-link-btn"
+                      onClick={() => { writeResumeSession(null); setResumeCandidate(null); }}
+                    >
+                      {isRTL ? 'بدء طلب جديد' : 'Start fresh'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {(intent.invalidPlan || intent.invalidTeacher) && (
+                <p role="status" className="wn-ft-subpanel wn-ft-subpanel--gold m-0 text-sm">
+                  {isRTL
+                    ? 'تعذّر استعادة أحد اختيارات الرابط، يمكنك متابعة الحجز المجاني ومراجعة التفاصيل مع المنسّق.'
+                    : 'Some link preferences were unavailable. Continue freely and review options with the coordinator.'}
+                </p>
+              )}
+
+              {intentSummaryContent && (
+                <details className="wn-ft-mobile-intent wn-ft-subpanel" open={step === 1}>
+                  <summary className="cursor-pointer font-bold text-sm text-[var(--wn-heading)]">
+                    {plan
+                      ? `${isRTL ? plan.ar : plan.en}${plan.total ? ` · ${formatRegionalMoney(plan.total, regionalPricing.currency, locale)}` : ''}`
+                      : (isRTL ? 'تفضيلات الرابط المختارة' : 'Selected link preferences')}
+                  </summary>
+                  <div className="mt-2">{intentSummaryContent}</div>
+                </details>
+              )}
+
+              {/* ════════════ STEP 1: LEARNER(S) & TRACK ════════════ */}
+              {step === 1 && (
+                <>
+                  <div className="wn-ft-card__head">
+                    <h2>{isRTL ? '١. لمن الحصّة وما المسار المطلوب؟' : '1. Who is learning and what is the goal?'}</h2>
+                    <p>{isRTL ? 'يمكنك الحجز لشخص واحد، أو لعدة أطفال (أولاد وبنات)، أو لك ولأطفالك في نفس الطلب.' : 'Book for yourself, multiple children, or both yourself and your children in one request.'}</p>
+                  </div>
+
+                  <fieldset className="wn-ft-fieldset">
+                    <legend className="wn-ft-legend">{isRTL ? 'لمن التعلّم؟' : 'Who is learning?'}</legend>
+                    <div className="wn-ft-audience-grid">
+                      {RELATIONS.map(({ id, icon: Icon, ar, en, subAr, subEn }) => (
+                        <button
+                          key={id}
+                          type="button"
+                          aria-pressed={form.beneficiaryRelation === id}
+                          className="wn-ft-choice"
+                          onClick={() => {
+                            update({ beneficiaryRelation: id });
+                            if (id !== 'self_male' && id !== 'self_female') setIncludeChildrenWithSelf(false);
+                            if (id !== 'child') setIncludeParentWithChild(false);
+                          }}
+                        >
+                          <span className="wn-ft-choice__icon" aria-hidden="true">
+                            <Icon size={19} />
+                          </span>
+                          <span className="wn-ft-choice__body">
+                            <strong>{isRTL ? ar : en}</strong>
+                            <small>{isRTL ? subAr : subEn}</small>
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </fieldset>
+
+                  {form.beneficiaryRelation === 'self_female' && (
+                    <div className="wn-ft-subpanel wn-ft-subpanel--gold">
+                      <p className="wn-ft-privacy-note">
+                        <ShieldCheck size={18} className="shrink-0 mt-0.5" aria-hidden="true" />
+                        <span>{isRTL ? 'خصوصية كاملة في قسم السيدات: معلمات سيدات فقط، وبدون اشتراط تشغيل الكاميرا.' : 'Full privacy in the women’s section: female teachers only, camera optional.'}</span>
                       </p>
-                      <p className="text-xs leading-5 text-[var(--wn-text-secondary)]">
-                        {isRTL
-                          ? 'أنشئ حساب ولي الأمر الآن في 20 ثانية بنفس رقم الواتساب — بيانات طفلك جاهزة تلقائياً ولن تعيد كتابتها.'
-                          : 'Create your Family Guardian account in 20 seconds — your WhatsApp and child details are pre-filled automatically.'}
-                      </p>
-                      <Link
-                        to={`${lp('/register/guardian')}?${new URLSearchParams({
-                          guardianName: formData.guardianName.trim(),
-                          phone: buildWhatsAppNumber(),
-                          ...(formData.email.trim() ? { email: formData.email.trim() } : {}),
-                          childName: formData.studentName.trim(),
-                          childAge: String(formData.age || ''),
-                          childGender: sectionGender(formData.section),
-                          childTrack: formData.track || 'foundation',
-                        }).toString()}`}
-                        className="min-h-[44px] w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--wn-heading)] px-4 py-2.5 text-xs md:text-sm font-bold text-[var(--wn-text-inverse)] hover:opacity-95 transition"
-                      >
-                        <ShieldCheck size={17} aria-hidden="true" />
-                        <span>
-                          {isRTL ? 'إنشاء حساب ولي الأمر لمتابعة الطفل' : 'Create Guardian Account to Track Trial'}
-                        </span>
-                      </Link>
                     </div>
                   )}
 
-                  {SOCIAL_LINKS.whatsapp ? (
-                    <button
-                      type="button"
-                      onClick={handleWhatsAppContact}
-                      className="min-h-[44px] w-full inline-flex items-center justify-center gap-3 rounded-xl py-3.5 px-6 font-bold text-[var(--wn-text-inverse)] text-base shadow-lg transition bg-[var(--wn-emerald)] hover:brightness-110"
-                    >
-                      <MessageCircle size={22} aria-hidden="true" />
-                      <span>{text.whatsappBtn}</span>
-                    </button>
-                  ) : (
-                    <Link
-                      to={lp('/contact')}
-                      className="btn-primary min-h-[44px] w-full inline-flex items-center justify-center gap-2 !py-3.5"
-                    >
-                      <MessageCircle size={20} aria-hidden="true" />
-                      <span>{chrome.contactTeam}</span>
-                    </Link>
+                  {isSelf && (
+                    <div className="space-y-3">
+                      <label className="wn-ft-family-toggle">
+                        <input
+                          type="checkbox"
+                          checked={includeChildrenWithSelf}
+                          onChange={(e) => setIncludeChildrenWithSelf(e.target.checked)}
+                        />
+                        <Users size={17} className="text-[var(--wn-emerald)] shrink-0" aria-hidden="true" />
+                        <span>
+                          {isRTL
+                            ? 'أريد أيضاً إضافة طفلي أو أطفالي لحصة تجريبية في نفس الطلب'
+                            : 'I also want to add my child or children in the same request'}
+                        </span>
+                      </label>
+                      {includeChildrenWithSelf && renderChildrenBuilder()}
+                    </div>
                   )}
 
-                  <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
-                    <Link
-                      to={lp('/')}
-                      className="btn-secondary min-h-[44px] inline-flex items-center justify-center !py-2.5 !px-5 text-xs md:text-sm font-semibold"
-                    >
-                      {text.homeBtn}
-                    </Link>
-                    <Link
-                      to={lp('/courses')}
-                      className="btn-primary min-h-[44px] inline-flex items-center justify-center !py-2.5 !px-5 text-xs md:text-sm font-semibold"
-                    >
-                      {text.exploreBtn}
-                    </Link>
+                  {isChild && (
+                    <div className="space-y-3">
+                      {renderChildrenBuilder()}
+
+                      <label className="wn-ft-family-toggle">
+                        <input
+                          type="checkbox"
+                          checked={includeParentWithChild}
+                          onChange={(e) => setIncludeParentWithChild(e.target.checked)}
+                        />
+                        <Users size={17} className="text-[var(--wn-emerald)] shrink-0" aria-hidden="true" />
+                        <span>
+                          {isRTL
+                            ? 'أريد أيضاً حصة تقييم مجانية لنفسي (كأب أو كأم) في نفس الطلب'
+                            : 'I also want a free trial lesson for myself (parent)'}
+                        </span>
+                      </label>
+
+                      {includeParentWithChild && (
+                        <div className="wn-ft-subpanel wn-ft-subpanel--gold">
+                          <div className="grid grid-cols-2 gap-2">
+                            <button
+                              type="button"
+                              aria-pressed={parentSelfGender === 'male'}
+                              className="wn-ft-chip"
+                              onClick={() => setParentSelfGender('male')}
+                            >
+                              {isRTL ? 'لنفسي (أب — معلّم)' : 'Myself (Father — male tutor)'}
+                            </button>
+                            <button
+                              type="button"
+                              aria-pressed={parentSelfGender === 'female'}
+                              className="wn-ft-chip"
+                              onClick={() => setParentSelfGender('female')}
+                            >
+                              {isRTL ? 'لنفسي (أم — معلّمة)' : 'Myself (Mother — female tutor)'}
+                            </button>
+                          </div>
+                          <div className="wn-ft-field">
+                            <label className="wn-ft-label" htmlFor="parent-self-track">
+                              {isRTL ? 'المسار المطلوب لك (اختياري)' : 'Your own track (optional)'}
+                            </label>
+                            <select
+                              id="parent-self-track"
+                              className="wn-ft-input"
+                              value={parentSelfTrack}
+                              onChange={(e) => setParentSelfTrack(e.target.value)}
+                            >
+                              <option value="">{isRTL ? 'نفس المسار الرئيسي المختار أدناه' : 'Same main track below'}</option>
+                              {TRACKS.map((tr) => (
+                                <option key={tr.id} value={tr.id}>{isRTL ? tr.ar : tr.en}</option>
+                              ))}
+                            </select>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {isGift && (
+                    <div className="wn-ft-subpanel">
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          aria-pressed={form.giftRecipientRelation === 'father'}
+                          className="wn-ft-chip"
+                          onClick={() => update({ giftRecipientRelation: 'father' })}
+                        >
+                          {isRTL ? 'للوالد — معلّم' : 'For father — male tutor'}
+                        </button>
+                        <button
+                          type="button"
+                          aria-pressed={form.giftRecipientRelation === 'mother'}
+                          className="wn-ft-chip"
+                          onClick={() => update({ giftRecipientRelation: 'mother' })}
+                        >
+                          {isRTL ? 'للوالدة — معلّمة' : 'For mother — female tutor'}
+                        </button>
+                      </div>
+                      <label className="flex items-center gap-2 text-sm text-[var(--wn-heading)] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={form.wantsGiftCard}
+                          onChange={(e) => update({ wantsGiftCard: e.target.checked })}
+                        />
+                        <span>{isRTL ? 'أريد بطاقة إهداء رقمية باسمه/اسمها بعد التأكيد' : 'Include a digital gift card after confirmation'}</span>
+                      </label>
+                    </div>
+                  )}
+
+                  <fieldset className="wn-ft-fieldset">
+                    <legend className="wn-ft-legend">
+                      {isFamilyBooking
+                        ? (isRTL ? 'المسار الرئيسي المطلوب' : 'Main learning program')
+                        : (isRTL ? 'المسار المطلوب' : 'Learning program')}
+                    </legend>
+                    <div className="wn-ft-tracks">
+                      {TRACKS.map((track) => (
+                        <button
+                          key={track.id}
+                          type="button"
+                          aria-pressed={form.track === track.id}
+                          onClick={() => update({ track: track.id })}
+                          className={`wn-ft-track-btn ${track.id === 'assessment' ? 'wn-ft-track-btn--wide' : ''}`}
+                        >
+                          <span>{isRTL ? track.ar : track.en}</span>
+                          {form.track === track.id && <Check size={16} className="text-[var(--wn-emerald)] shrink-0" aria-hidden="true" />}
+                        </button>
+                      ))}
+                    </div>
+                  </fieldset>
+                </>
+              )}
+
+              {/* ════════════ STEP 2: CONTACT CAPTURE (SAVED TO DB IMMEDIATELY) ════════════ */}
+              {step === 2 && (
+                <>
+                  <div className="wn-ft-card__head">
+                    <h2>{isRTL ? '٢. بيانات التواصل لحفظ طلبك' : '2. Contact details to reserve your trial'}</h2>
+                    <p>
+                      {isFamilyBooking
+                        ? (isRTL
+                          ? `برقم واتساب واحد نحفظ طلب أسرتكم (${totalLearners} متعلّمين) ثم تستعرض المعلّمين ومواعيدهم.`
+                          : `One WhatsApp number saves your entire family request (${totalLearners} learners).`)
+                        : (isRTL
+                          ? 'نحفظ طلبك فوراً ثم تستعرض بورتفوليو المعلّمين المتوافقين ومواعيدهم الحقيقية.'
+                          : 'We save your request right away so you can inspect tutors and their real availability next.')}
+                    </p>
                   </div>
+
+                  <div className="wn-ft-step-recap">
+                    <span>
+                      <strong>
+                        {isFamilyBooking
+                          ? (isRTL ? `طلب عائلي (${totalLearners} متعلّمين)` : `Family request (${totalLearners} learners)`)
+                          : selectedRelationObj?.[isRTL ? 'ar' : 'en']}
+                      </strong>
+                      {' · '}
+                      {selectedTrackObj?.[isRTL ? 'ar' : 'en']}
+                    </span>
+                    <button type="button" className="wn-ft-link-btn" onClick={() => setStep(1)}>
+                      {isRTL ? 'تعديل الاختيار' : 'Edit'}
+                    </button>
+                  </div>
+
+                  {(isSelf || isGift) && (
+                    <div className="wn-ft-field">
+                      <label className="wn-ft-label" htmlFor="trial-name">
+                        {isGift
+                          ? (form.giftRecipientRelation === 'mother' ? (isRTL ? 'اسم الوالدة الكريمة' : 'Mother’s name') : (isRTL ? 'اسم الوالد الكريم' : 'Father’s name'))
+                          : (includeChildrenWithSelf ? (isRTL ? 'اسمك الكامل (وليّ الأمر والمتعلّم)' : 'Your full name (parent & learner)') : (isRTL ? 'اسمك الكامل' : 'Your full name'))}
+                      </label>
+                      <input
+                        id="trial-name"
+                        className="wn-ft-input"
+                        placeholder={isGift ? (isRTL ? 'مثال: الحاج محمد / أم أحمد' : 'Parent’s name') : (isRTL ? 'اكتب اسمك الأول واسم الأب' : 'Enter your full name')}
+                        value={form.studentName}
+                        onChange={(e) => update({ studentName: e.target.value })}
+                      />
+                    </div>
+                  )}
+
+                  {(isChild || isGift) && (
+                    <div className="wn-ft-field">
+                      <label className="wn-ft-label" htmlFor="trial-contact">
+                        {isChild
+                          ? (hasParentAlso ? (isRTL ? 'اسم وليّ الأمر (وسيُحجز لك أيضاً)' : 'Guardian’s name (also enrolling)') : (isRTL ? 'اسم وليّ الأمر' : 'Guardian’s name'))
+                          : (isRTL ? 'اسم مُقدّم الهدية (أنت)' : 'Gift giver’s name')}
+                      </label>
+                      <input
+                        id="trial-contact"
+                        className="wn-ft-input"
+                        maxLength={120}
+                        placeholder={isRTL ? 'الاسم الذي سنتواصل معه عبر واتساب' : 'Name of person we will contact'}
+                        value={form.guardianName}
+                        onChange={(e) => update({ guardianName: e.target.value })}
+                      />
+                    </div>
+                  )}
+
+                  {hasChildrenList && (
+                    <div className="space-y-3">
+                      {activeChildren.map((ch, idx) => {
+                        const gText = ch.gender === 'female' ? (isRTL ? 'بنت' : 'Girl') : (isRTL ? 'ولد' : 'Boy');
+                        return (
+                          <div key={ch.uid} className="wn-ft-field">
+                            <label className="wn-ft-label" htmlFor={`child-name-${ch.uid}`}>
+                              {activeChildren.length > 1
+                                ? (isRTL ? `اسم الطفل ${idx + 1} (${gText} · ${ch.age} سنة)` : `Child #${idx + 1} name (${gText}, age ${ch.age})`)
+                                : (isRTL ? `اسم الطفل (${gText} · ${ch.age} سنة)` : `Child’s name (${gText}, age ${ch.age})`)}
+                            </label>
+                            <input
+                              id={`child-name-${ch.uid}`}
+                              className="wn-ft-input"
+                              maxLength={120}
+                              placeholder={isRTL ? 'مثال: عمر / مريم' : 'e.g. Omar / Maryam'}
+                              value={ch.name}
+                              onChange={(e) => updateChild(ch.uid, { name: e.target.value })}
+                            />
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  <div className="wn-ft-field">
+                    <label className="wn-ft-label" htmlFor="trial-whatsapp">{isRTL ? 'رقم الواتساب' : 'WhatsApp number'}</label>
+                    <div className="wn-ft-phone-row">
+                      <input
+                        aria-label={isRTL ? 'مفتاح الدولة' : 'Country dial code'}
+                        inputMode="tel"
+                        className="wn-ft-input wn-ft-phone-code"
+                        value={form.countryCode}
+                        onChange={(e) => update({ countryCode: e.target.value, dialEdited: true })}
+                      />
+                      <input
+                        id="trial-whatsapp"
+                        className="wn-ft-input"
+                        inputMode="tel"
+                        placeholder={isRTL ? '10xxxxxxxx' : 'Phone number'}
+                        value={form.whatsapp}
+                        onChange={(e) => update({ whatsapp: e.target.value })}
+                      />
+                    </div>
+                    <p className="wn-ft-hint">
+                      <ShieldCheck size={14} aria-hidden="true" />
+                      <span>{isRTL ? 'نستخدم رقمك فقط لإرسال رابط الحصة وتأكيد الموعد — لا إزعاج ولا رسائل تسويقية.' : 'Used only for confirming your class and sending the meeting link.'}</span>
+                    </p>
+                  </div>
+
+                  <div className="absolute -left-[9999px] h-0 w-0 overflow-hidden" aria-hidden="true">
+                    <label htmlFor="company-website">Company website</label>
+                    <input
+                      id="company-website"
+                      tabIndex={-1}
+                      autoComplete="off"
+                      value={form.companyWebsite}
+                      onChange={(e) => update({ companyWebsite: e.target.value })}
+                    />
+                  </div>
+                </>
+              )}
+
+              {/* ════════════ STEP 3: PORTFOLIO + REAL TUTOR SLOTS + NEGOTIATION CHAT ════════════ */}
+              {step === 3 && (
+                <>
+                  <div className="wn-ft-card__head">
+                    <h2>{isRTL ? '٣. اختر المعلّم وشاهد مواعيده المتاحة' : '3. Choose your tutor & see their live availability'}</h2>
+                    <p>{isRTL ? 'استعرض البورتفوليو والفيديوهات ومواعيد المعلّم الحقيقية — وإذا لم تناسبك مواعيده يمكنك اقتراح موعد بديل والتواصل معه.' : 'Inspect tutor portfolios, videos, and real open slots — or propose an alternate time directly.'}</p>
+                  </div>
+
+                  {capturedLead?.referenceNumber && (
+                    <div className="wn-ft-saved-banner" role="status">
+                      <CheckCircle2 size={18} className="shrink-0 mt-0.5" aria-hidden="true" />
+                      <span>
+                        {isRTL
+                          ? `تم حفظ بياناتك بنجاح (رقم الطلب: ${capturedLead.referenceNumber}). اختر معلّماً وموعداً الآن أو اترك الترشيح لنا.`
+                          : `Contact saved (Ref: ${capturedLead.referenceNumber}). Choose a tutor and time below or let us match you.`}
+                      </span>
+                    </div>
+                  )}
+
+                  {/* 1) Compatible tutors FIRST so selecting a tutor immediately loads their real schedule! */}
+                  <fieldset className="wn-ft-fieldset">
+                    <legend className="wn-ft-legend">
+                      {needsMultipleTutors
+                        ? (isRTL ? 'ترشيح المعلّمين للأسرة' : 'Family tutor matching')
+                        : (isRTL ? 'اختر معلّماً (لمشاهدة بورتفوليوه ومواعيده) أو اترك الترشيح لنا' : 'Pick a tutor (view portfolio & slots) or let us match you')}
+                    </legend>
+                    <div className="wn-ft-tutors">
+                      {needsMultipleTutors && (
+                        <div className="wn-ft-subpanel">
+                          <p className="wn-ft-privacy-note">
+                            <Users size={17} className="shrink-0 mt-0.5" aria-hidden="true" />
+                            <span>
+                              {isRTL
+                                ? `بما أن طلبكم يضم ${totalLearners} متعلّمين، سيقوم المنسّق بترشيح المعلّم أو المعلّمة الأنسب لكل فرد وفق العمر والجنس وضوابط الخصوصية.`
+                                : `Since your request includes ${totalLearners} learners, our coordinator will match the right teacher for each family member with full privacy.`}
+                            </span>
+                          </p>
+                        </div>
+                      )}
+
+                      <button
+                        type="button"
+                        aria-pressed={!selectedTeacherId}
+                        className="wn-ft-tutor-auto"
+                        onClick={() => {
+                          setSelectedTeacherId('');
+                          setSelectedSlotIso('');
+                          setScheduleMode('academy_match');
+                        }}
+                      >
+                        <div>
+                          <strong className="block text-sm text-[var(--wn-heading)]">
+                            {needsMultipleTutors
+                              ? (isRTL ? 'رشّحوا لكل فرد في الأسرة المعلّم الأنسب (موصى به)' : 'Match the best tutor for each family member (recommended)')
+                              : (isRTL ? 'رشّحوا لي المعلّم الأنسب في موعدي (الأسرع)' : 'Match me with the best tutor for my time (fastest)')}
+                          </strong>
+                          <small className="text-xs text-[var(--wn-text-secondary)]">
+                            {isRTL
+                              ? 'تحدّد اليوم والساعة المناسبة لك ويختار المنسّق معلماً متقناً متاحاً فيها.'
+                              : 'Pick your preferred day & hour and we assign an available verified tutor.'}
+                          </small>
+                        </div>
+                        {!selectedTeacherId && <Check size={18} className="text-[var(--wn-emerald)] shrink-0" aria-hidden="true" />}
+                      </button>
+
+                      {tutorsLoading ? (
+                        <p className="text-xs text-[var(--wn-text-secondary)] inline-flex items-center gap-1.5 m-0">
+                          <Loader2 size={14} className="animate-spin" aria-hidden="true" />
+                          <span>{isRTL ? 'جارٍ تحميل المعلّمين المتوافقين مع مسارك...' : 'Loading compatible tutors...'}</span>
+                        </p>
+                      ) : tutors.length > 0 ? (
+                        <div className="wn-ft-tutor-grid">
+                          {tutors.map((tc) => {
+                            const tid = String(tc._id || tc.id);
+                            const name = tc.personalInfo?.fullName || tc.user?.name || (isRTL ? 'معلّم معتمد' : 'Verified tutor');
+                            const isFemale = resolveTeacherGender(tc) === 'female';
+                            const photo = isFemale ? '' : teacherPublicImage(tc.media?.profilePhoto || tc.user?.avatar);
+                            const isSelected = String(selectedTeacherId) === tid;
+                            const rating = Number(tc.rating?.average);
+                            const exp = Number(tc.quranInfo?.teachingExperience);
+                            const university = tc.academicInfo?.university || '';
+
+                            return (
+                              <div
+                                key={tid}
+                                className={`wn-ft-tutor-card ${isSelected ? 'is-selected' : ''}`}
+                                onMouseEnter={() => prefetchTeacherBundle(tid)}
+                              >
+                                <div className="wn-ft-tutor-card__head">
+                                  <TeacherAvatar src={photo} name={name} alt="" size="md" />
+                                  <div className="wn-ft-tutor-card__meta">
+                                    <strong><bdi>{name}</bdi></strong>
+                                    {university && <small>{university}</small>}
+                                    <small>
+                                      {rating > 0 ? (
+                                        <span className="inline-flex items-center gap-0.5 me-1.5">
+                                          <Star size={11} fill="currentColor" aria-hidden="true" />
+                                          {rating.toFixed(1)}
+                                        </span>
+                                      ) : null}
+                                      {exp > 0 ? (isRTL ? `${exp} سنوات خبرة` : `${exp} yrs exp`) : (isRTL ? 'معلّم معتمد' : 'Certified tutor')}
+                                    </small>
+                                  </div>
+                                </div>
+                                <div className="wn-ft-tutor-card__actions">
+                                  <button
+                                    type="button"
+                                    aria-pressed={isSelected}
+                                    className={`wn-ft-tutor-btn ${isSelected ? 'wn-ft-tutor-btn--selected' : ''}`}
+                                    onClick={() => handleChooseTutor(tid)}
+                                  >
+                                    {isSelected && <Check size={13} aria-hidden="true" />}
+                                    <span>{isSelected ? (isRTL ? 'مختار' : 'Selected') : (isRTL ? 'اختيار ومواعيده' : 'Select & slots')}</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="wn-ft-tutor-btn wn-ft-tutor-btn--sample"
+                                    onClick={() => setPortfolioTeacher({ id: tid, preview: tc })}
+                                  >
+                                    <Eye size={13} aria-hidden="true" />
+                                    <span>{isRTL ? 'البورتفوليو والفيديو' : 'Portfolio & video'}</span>
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ) : null}
+                    </div>
+                  </fieldset>
+
+                  {/* 2) Dynamic Schedule Section driven by whether a tutor is selected */}
+                  {selectedTeacherId ? (
+                    scheduleMode === 'negotiate_with_teacher' ? (
+                      <div className="wn-ft-negotiate-box">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <strong className="text-sm text-[var(--wn-heading)] inline-flex items-center gap-1.5">
+                            <MessageSquare size={16} className="text-[var(--wn-emerald)]" aria-hidden="true" />
+                            <span>
+                              {isRTL
+                                ? `اقتراح موعد بديل وتواصل مع ${selectedTutorName || 'المعلّم'}`
+                                : `Propose an alternate time & message ${selectedTutorName || 'tutor'}`}
+                            </span>
+                          </strong>
+                          <button
+                            type="button"
+                            className="wn-ft-link-btn"
+                            onClick={() => setScheduleMode('teacher_slot')}
+                          >
+                            {isRTL ? 'العودة لجدول المعلّم المتاح' : 'Back to tutor’s open slots'}
+                          </button>
+                        </div>
+
+                        {renderGeneralTimePicker(isRTL ? 'اختر اليوم المقترح الجديد' : 'Pick your proposed day')}
+
+                        <div className="wn-ft-field">
+                          <label className="wn-ft-label" htmlFor="negotiation-msg">
+                            {isRTL ? 'رسالتك للمعلّم لتنسيق الموعد' : 'Your scheduling message to the tutor'}
+                          </label>
+                          <textarea
+                            id="negotiation-msg"
+                            className="wn-ft-textarea"
+                            maxLength={600}
+                            placeholder={isRTL
+                              ? 'مثال: السلام عليكم، المواعيد المعروضة لا تناسب وقت عملنا، هل يناسبكم يوم الإثنين الساعة 8 مساءً بتوقيت الرياض؟'
+                              : 'e.g. Assalamu alaikum, the listed slots don’t fit our schedule. Would Monday at 8:00 PM work?'}
+                            value={negotiationMessage}
+                            onChange={(e) => setNegotiationMessage(e.target.value)}
+                          />
+                          <p className="wn-ft-hint">
+                            <ShieldCheck size={14} aria-hidden="true" />
+                            <span>
+                              {isRTL
+                                ? 'تصل رسالتك وموعدك المقترح مباشرة إلى حساب المعلّم وتحت إشراف الأكاديمية (يُمنع مشاركة أرقام الهواتف أو الروابط الخارجية).'
+                                : 'Your proposal goes directly to the tutor’s dashboard under academy oversight (no phone numbers or external links).'}
+                            </span>
+                          </p>
+                        </div>
+
+                        <div>
+                          <button
+                            type="button"
+                            className="wn-ft-link-btn"
+                            onClick={() => {
+                              setSelectedTeacherId('');
+                              setSelectedSlotIso('');
+                              setScheduleMode('academy_match');
+                            }}
+                          >
+                            {isRTL ? 'أو دع الأكاديمية ترشّح لي معلّماً آخر متاحاً في هذا الموعد' : 'Or let the academy match another tutor available at this time'}
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="wn-ft-subpanel">
+                        <div className="wn-ft-tz-row m-0">
+                          <strong className="text-sm text-[var(--wn-heading)] inline-flex items-center gap-1.5">
+                            <CalendarDays size={16} className="text-[var(--wn-emerald)]" aria-hidden="true" />
+                            <span>
+                              {isRTL
+                                ? `المواعيد المتاحة في حساب ${selectedTutorName || 'المعلّم'}`
+                                : `Live availability for ${selectedTutorName || 'selected tutor'}`}
+                            </span>
+                          </strong>
+                          <span className="wn-ft-tz-badge">
+                            <Globe size={13} aria-hidden="true" />
+                            <span><bdi>{localTimezone}</bdi></span>
+                          </span>
+                        </div>
+
+                        {slotsLoading ? (
+                          <p className="text-xs text-[var(--wn-text-secondary)] inline-flex items-center gap-1.5 m-0">
+                            <Loader2 size={14} className="animate-spin" aria-hidden="true" />
+                            <span>{isRTL ? 'جارٍ تحميل مواعيد المعلّم الحقيقية...' : 'Loading live teacher slots...'}</span>
+                          </p>
+                        ) : groupedTeacherDays.length > 0 ? (
+                          <div className="space-y-3">
+                            <div className="wn-ft-pill-row">
+                              {groupedTeacherDays.map(({ dayKey, slots }) => {
+                                const first = new Date(slots[0].startsAt);
+                                const active = dayKey === activeTeacherDayKey;
+                                return (
+                                  <button
+                                    key={dayKey}
+                                    type="button"
+                                    aria-pressed={active}
+                                    className="wn-ft-chip"
+                                    onClick={() => { setSelectedSlotDay(dayKey); setSelectedSlotIso(''); }}
+                                  >
+                                    {first.toLocaleDateString(intlLocale, {
+                                      timeZone: localTimezone,
+                                      weekday: 'short',
+                                      day: 'numeric',
+                                      month: 'short',
+                                    })}
+                                  </button>
+                                );
+                              })}
+                            </div>
+
+                            {activeTeacherDaySlots.length > 0 && (
+                              <div className="wn-ft-pill-row">
+                                {activeTeacherDaySlots.map((slot) => {
+                                  const isPicked = selectedSlotIso === slot.startsAt;
+                                  return (
+                                    <button
+                                      key={slot.startsAt}
+                                      type="button"
+                                      aria-pressed={isPicked}
+                                      className="wn-ft-chip"
+                                      onClick={() => {
+                                        if (isPicked) {
+                                          setSelectedSlotIso('');
+                                        } else {
+                                          handleChooseTutorAndSlot(selectedTeacherId, slot.startsAt);
+                                        }
+                                      }}
+                                    >
+                                      {new Date(slot.startsAt).toLocaleTimeString(intlLocale, {
+                                        timeZone: localTimezone,
+                                        hour: '2-digit',
+                                        minute: '2-digit',
+                                      })}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            )}
+
+                            {selectedSlotIso && !needsMultipleTutors && (
+                              <p className="m-0 text-xs font-bold text-[var(--wn-emerald-dark)] inline-flex items-center gap-1.5">
+                                <CheckCircle2 size={14} aria-hidden="true" />
+                                <span>
+                                  {isRTL
+                                    ? `سيُرسل هذا الموعد (${scheduleSummaryText}) مباشرةً إلى حساب المعلّم لتأكيده.`
+                                    : `This slot (${scheduleSummaryText}) will be sent directly to the tutor’s dashboard.`}
+                                </span>
+                              </p>
+                            )}
+                          </div>
+                        ) : (
+                          <p className="m-0 text-xs text-[var(--wn-text-secondary)]">
+                            {isRTL
+                              ? 'لا توجد أوقات ثابتة مفتوحة في جدول المعلّم حالياً — يمكنك اقتراح موعد مناسب ومراسلته مباشرة من الزر أدناه.'
+                              : 'No preset open slots listed — propose a convenient time and message the tutor below.'}
+                          </p>
+                        )}
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--wn-border-mint)]">
+                          <button
+                            type="button"
+                            className="wn-btn wn-btn--secondary min-h-[40px] text-xs"
+                            onClick={() => handleStartNegotiation(selectedTeacherId)}
+                          >
+                            <MessageSquare size={15} aria-hidden="true" />
+                            <span>
+                              {isRTL
+                                ? 'مواعيد المعلّم لا تناسبني — اقترح موعداً جديداً وتواصل معه'
+                                : 'Slots don’t fit — propose a new time & message tutor'}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            className="wn-ft-link-btn"
+                            onClick={() => setPortfolioTeacher({ id: selectedTeacherId, preview: selectedTutorObj })}
+                          >
+                            {isRTL ? 'فتح بورتفوليو المعلّم' : 'View tutor portfolio'}
+                          </button>
+                        </div>
+                      </div>
+                    )
+                  ) : (
+                    renderGeneralTimePicker(isRTL ? 'اختر اليوم المناسب' : 'Preferred day')
+                  )}
+
+                  {scheduleMode !== 'negotiate_with_teacher' && (
+                    <div className="wn-ft-field">
+                      <label className="wn-ft-label" htmlFor="trial-note">
+                        {isRTL ? 'ملاحظة قصيرة للمعلّم (اختياري)' : 'Quick note for the tutor (optional)'}
+                      </label>
+                      <input
+                        id="trial-note"
+                        className="wn-ft-input"
+                        maxLength={350}
+                        placeholder={copy.notePlaceholder}
+                        value={form.learnerNote}
+                        onChange={(e) => update({ learnerNote: e.target.value })}
+                      />
+                    </div>
+                  )}
+                </>
+              )}
+
+              {error ? <p role="alert" className="wn-ft-error">{error}</p> : null}
+
+              <div className="wn-ft-actions">
+                {step === 2 && (
+                  <button type="button" className="wn-btn wn-btn--secondary min-h-[48px]" onClick={() => { setError(''); setStep(1); }}>
+                    <ArrowBack size={16} aria-hidden="true" />
+                    <span>{isRTL ? 'رجوع' : 'Back'}</span>
+                  </button>
+                )}
+                <button type="submit" className="wn-btn wn-btn--primary wn-ft-actions__main" disabled={submitting}>
+                  {submitting ? <Loader2 size={18} className="animate-spin" aria-hidden="true" /> : null}
+                  <span>
+                    {step === 1
+                      ? (isRTL ? 'متابعة إلى بيانات التواصل' : 'Continue to contact details')
+                      : step === 2
+                        ? (submitting ? (isRTL ? 'جارٍ حفظ بياناتك...' : 'Saving...') : (isRTL ? 'حفظ البيانات واختيار المعلّم والموعد' : 'Save & pick tutor & time'))
+                        : scheduleMode === 'negotiate_with_teacher'
+                          ? (submitting ? (isRTL ? 'جارٍ إرسال الاقتراح...' : 'Sending...') : (isRTL ? 'إرسال الموعد المقترح والرسالة للمعلّم' : 'Send time proposal to tutor'))
+                          : (submitting ? (isRTL ? 'جارٍ تأكيد الحجز...' : 'Confirming...') : (isRTL ? 'تأكيد حجز الحصة المجانية' : 'Confirm free trial'))}
+                  </span>
+                  {!submitting && <ArrowNext size={17} aria-hidden="true" />}
+                </button>
+              </div>
+
+              {step === 3 && (
+                <div className="wn-ft-skip-row">
+                  <button type="button" className="wn-ft-link-btn" onClick={handleSkipStep3}>
+                    {isRTL ? 'تخطّي اختيار الموعد الآن — تواصلوا معي للتنسيق' : 'Skip schedule for now — contact me to arrange'}
+                  </button>
                 </div>
+              )}
+            </form>
+
+            {/* ── Side Trust & Live Summary Rail ── */}
+            <aside className="wn-ft-rail" aria-label={isRTL ? 'ملخص الطلب وضمانات الأكاديمية' : 'Request summary & assurances'}>
+              <div className="wn-ft-rail-card">
+                <h3>
+                  {isFamilyBooking
+                    ? (isRTL ? `ملخص الطلب العائلي (${totalLearners} متعلّمين)` : `Family summary (${totalLearners} learners)`)
+                    : (isRTL ? 'ملخص طلبك المجاني' : 'Your free trial summary')}
+                </h3>
+                <ul className="wn-ft-summary-list">
+                  <li>
+                    <span>{isRTL ? 'الفئة' : 'Learner'}</span>
+                    <strong>
+                      {isFamilyBooking
+                        ? (isRTL ? `أسرة (${totalLearners} متعلّمين)` : `Family (${totalLearners})`)
+                        : (selectedRelationObj?.[isRTL ? 'ar' : 'en'] || (isRTL ? 'لم تُحدّد بعد' : 'Not selected yet'))}
+                    </strong>
+                  </li>
+                  <li>
+                    <span>{isRTL ? 'المسار الرئيسي' : 'Program'}</span>
+                    <strong>{selectedTrackObj?.[isRTL ? 'ar' : 'en']}</strong>
+                  </li>
+                  {(step >= 3 || selectedTeacherId || selectedSlotIso) && (
+                    <>
+                      <li>
+                        <span>{isRTL ? 'الموعد المفضّل' : 'Preferred slot'}</span>
+                        <strong>{scheduleSummaryText}</strong>
+                      </li>
+                      <li>
+                        <span>{isRTL ? 'المعلّم' : 'Tutor'}</span>
+                        <strong>{selectedTutorName || (isRTL ? 'ترشيح الأكاديمية (الأسرع)' : 'Academy match')}</strong>
+                      </li>
+                    </>
+                  )}
+                </ul>
+
+                {isFamilyBooking && learnerRoster.length > 0 && (
+                  <ul className="wn-ft-family-roster">
+                    {learnerRoster.map((item) => (
+                      <li key={item.key}>
+                        <strong>{item.label}</strong>
+                        <span>{item.meta}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+
+                {intentSummaryContent && (
+                  <div className="wn-ft-desktop-intent pt-2 border-t border-[var(--wn-border)]">
+                    {intentSummaryContent}
+                  </div>
+                )}
               </div>
-            )}
+
+              <div className="wn-ft-rail-card">
+                <h3>{isRTL ? 'لماذا يثق بنا أولياء الأمور والطلاب؟' : 'Why families trust us'}</h3>
+                <ul className="wn-ft-trust-list">
+                  <li>
+                    <CheckCircle2 size={17} aria-hidden="true" />
+                    <span>{isRTL ? 'حصة تقييم مجانية تماماً — بدون بطاقة بنكية أو كلمة مرور.' : '100% free evaluation lesson — no card or password.'}</span>
+                  </li>
+                  <li>
+                    <ShieldCheck size={17} aria-hidden="true" />
+                    <span>{isRTL ? 'خصوصية تامة: معلمات سيدات فقط لقسم السيدات والفتيات.' : 'Strict privacy: female teachers only for women and girls.'}</span>
+                  </li>
+                  <li>
+                    <Clock size={17} aria-hidden="true" />
+                    <span>{isRTL ? 'مواعيد حقيقية من جدول المعلّم، أو اقتراح موعد بديل وتواصل آمن داخل المنصة.' : 'Real live teacher availability, or safe schedule negotiation inside the platform.'}</span>
+                  </li>
+                </ul>
+              </div>
+            </aside>
           </div>
+        ) : (
+          /* ════════════ CONFIRMATION TICKET ════════════ */
+          <section className="wn-ft-success" aria-live="polite">
+            <div className="wn-ft-success__badge">
+              <CheckCircle2 size={32} aria-hidden="true" />
+            </div>
+            <h2>
+              {directTeacherAssigned
+                ? (isRTL ? 'تم إرسال حجزك مباشرةً إلى حساب المعلّم' : 'Your trial slot was sent directly to the tutor')
+                : scheduleMode === 'negotiate_with_teacher'
+                  ? (isRTL ? 'تم إرسال اقتراح الموعد ورسالتك للمعلّم بنجاح' : 'Your proposed time & message were sent to the tutor')
+                  : completedSchedule
+                    ? (isRTL ? 'تم استلام طلبك وتفضيلات الموعد بنجاح' : 'Your trial request & schedule are confirmed')
+                    : (isRTL ? 'تم حفظ طلبك بنجاح — وسننسّق معك الموعد' : 'Your request is saved — we will arrange a time')}
+            </h2>
+            <p className="m-0 max-w-lg text-sm leading-7 text-[var(--wn-text-secondary)]">
+              {directTeacherAssigned
+                ? (isRTL
+                  ? `وصل موعدك المختار (${scheduleSummaryText}) مباشرة إلى حساب ${selectedTutorName || 'المعلّم'} لتأكيده، وسنرسل لك رسالة التأكيد ورابط الدخول عبر واتساب.`
+                  : `Your selected slot (${scheduleSummaryText}) has been sent to ${selectedTutorName || 'your tutor'} for confirmation.`)
+                : scheduleMode === 'negotiate_with_teacher'
+                  ? (isRTL
+                    ? `وصلت رسالتك واقتراح الموعد البديل إلى ${selectedTutorName || 'المعلّم'} وإدارة الأكاديمية، وسنتواصل معك فور رد المعلّم لتثبيت الموعد.`
+                    : `Your message and proposed time were delivered to ${selectedTutorName || 'the tutor'} and our coordinator.`)
+                  : (isRTL
+                    ? 'لا حاجة لاتخاذ أي خطوة إضافية الآن. سيتواصل معك منسّق الأكاديمية عبر واتساب على رقمك خلال ساعتين لتأكيد الموعد وإرسال رابط الدخول للحصّة.'
+                    : 'Nothing else needed right now. Our coordinator will message your WhatsApp within 2 hours to confirm the time and send your class link.')}
+            </p>
 
-          {/* Trust Badges */}
-          <div className="mt-16 max-w-4xl mx-auto grid grid-cols-1 sm:grid-cols-3 gap-6 text-center">
-            <div className="p-5 rounded-2xl bg-[var(--wn-surface)] border border-[var(--wn-border)] shadow-sm">
-              <div className="w-12 h-12 rounded-xl bg-[var(--wn-emerald-soft)] text-[var(--wn-heading)] flex items-center justify-center mx-auto mb-3">
-                <Award size={24} aria-hidden="true" />
+            <div className="wn-ft-ticket">
+              <div className="wn-ft-ticket__ref">
+                <div>
+                  <span className="block text-xs text-[var(--wn-text-secondary)]">{isRTL ? 'رقم الحجز المرجعي' : 'Reference number'}</span>
+                  <strong className="wn-ft-ticket__code" dir="ltr">{capturedLead?.referenceNumber || ''}</strong>
+                </div>
+                <button
+                  type="button"
+                  className="wn-ft-chip"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(capturedLead?.referenceNumber || '');
+                    setCopied(true);
+                  }}
+                >
+                  <Copy size={14} aria-hidden="true" />
+                  <span>{copied ? (isRTL ? 'تم النسخ' : 'Copied') : (isRTL ? 'نسخ الرقم' : 'Copy ref')}</span>
+                </button>
               </div>
-              <h3 className="font-bold text-[var(--wn-heading)] text-sm mb-1">
-                {chrome.trust1Title}
-              </h3>
-              <p className="text-xs text-[var(--wn-text-secondary)] leading-relaxed">
-                {chrome.trust1Desc}
-              </p>
+              <ul className="wn-ft-summary-list">
+                <li>
+                  <span>{isFamilyBooking ? (isRTL ? 'عدد المتعلّمين' : 'Learners') : (isRTL ? 'المتعلّم' : 'Learner')}</span>
+                  <strong>
+                    {isFamilyBooking
+                      ? (isRTL ? `${totalLearners} متعلّمين (${familyStudyMode === 'shared_siblings' ? 'حلقة إخوة إن أمكن' : 'تقييم مستقل لكل فرد'})` : `${totalLearners} learners`)
+                      : (learnerRoster[0]?.label || form.studentName)}
+                  </strong>
+                </li>
+                <li>
+                  <span>{isRTL ? 'المسار الرئيسي' : 'Program'}</span>
+                  <strong>{selectedTrackObj?.[isRTL ? 'ar' : 'en']}</strong>
+                </li>
+                {completedSchedule && (
+                  <>
+                    <li>
+                      <span>{scheduleMode === 'negotiate_with_teacher' ? (isRTL ? 'الموعد المقترح' : 'Proposed time') : (isRTL ? 'الموعد المفضّل' : 'Preferred time')}</span>
+                      <strong>{scheduleSummaryText} ({localTimezone})</strong>
+                    </li>
+                    <li>
+                      <span>{isRTL ? 'المعلّم' : 'Tutor'}</span>
+                      <strong>{selectedTutorName || (isRTL ? 'ترشيح الأكاديمية (الأسرع)' : 'Academy match')}</strong>
+                    </li>
+                  </>
+                )}
+              </ul>
+
+              {isFamilyBooking && learnerRoster.length > 0 && (
+                <ul className="wn-ft-family-roster mt-3">
+                  {learnerRoster.map((item) => (
+                    <li key={item.key}>
+                      <strong>{item.label}</strong>
+                      <span>{item.meta}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+
+              {/* Live Safe Negotiation Thread on Confirmation Ticket */}
+              {negotiationThread.length > 0 && (
+                <div className="mt-4 pt-3 border-t border-[var(--wn-border)] space-y-2.5">
+                  <strong className="text-xs text-[var(--wn-heading)] inline-flex items-center gap-1.5">
+                    <MessageSquare size={14} aria-hidden="true" />
+                    <span>{isRTL ? 'محادثة تنسيق الموعد المرسلة للمعلّم:' : 'Scheduling messages sent to tutor:'}</span>
+                  </strong>
+                  <div className="wn-ft-negotiate-thread">
+                    {negotiationThread.map((msg, idx) => (
+                      <div key={msg._id || idx} className="wn-ft-negotiate-msg">
+                        <div className="wn-ft-negotiate-msg__meta">
+                          <strong>{msg.senderName || (isRTL ? 'أنت' : 'You')}</strong>
+                          {msg.proposedDay && <span>{msg.proposedDay}{msg.proposedTime ? ` · ${msg.proposedTime}` : ''}</span>}
+                        </div>
+                        <p className="m-0">{msg.text}</p>
+                      </div>
+                    ))}
+                  </div>
+                  <form onSubmit={handleSendFollowUpMessage} className="flex gap-2">
+                    <input
+                      className="wn-ft-input"
+                      maxLength={400}
+                      placeholder={isRTL ? 'أضف رسالة توضيحية أخرى للمعلّم...' : 'Add another note for the tutor...'}
+                      value={followUpText}
+                      onChange={(e) => setFollowUpText(e.target.value)}
+                    />
+                    <button type="submit" disabled={sendingFollowUp || !followUpText.trim()} className="wn-btn wn-btn--primary min-h-[44px]">
+                      {sendingFollowUp ? <Loader2 size={15} className="animate-spin" aria-hidden="true" /> : <Send size={15} aria-hidden="true" />}
+                      <span>{isRTL ? 'إرسال' : 'Send'}</span>
+                    </button>
+                  </form>
+                  {error ? <p role="alert" className="wn-ft-error">{error}</p> : null}
+                </div>
+              )}
+
+              {isGift && form.wantsGiftCard && (
+                <p className="mt-3 mb-0 text-xs text-[var(--wn-emerald-dark)] font-semibold">
+                  {isRTL ? 'سنجهّز لك بطاقة الإهداء الرقمية، وتبقى الفواتير والتنسيق معك بهدوء.' : 'We will prepare the digital gift card while billing stays privately with you.'}
+                </p>
+              )}
             </div>
 
-            <div className="p-5 rounded-2xl bg-[var(--wn-surface)] border border-[var(--wn-border)] shadow-sm">
-              <div className="w-12 h-12 rounded-xl bg-[var(--wn-gold-soft)] text-[var(--wn-text-gold)] flex items-center justify-center mx-auto mb-3">
-                <ShieldCheck size={24} aria-hidden="true" />
-              </div>
-              <h3 className="font-bold text-[var(--wn-heading)] text-sm mb-1">
-                {chrome.trust2Title}
-              </h3>
-              <p className="text-xs text-[var(--wn-text-secondary)] leading-relaxed">
-                {chrome.trust2Desc}
-              </p>
+            <div className="wn-ft-success__actions">
+              <button type="button" className="wn-btn wn-btn--secondary min-h-[46px]" onClick={handleAddAnotherBooking}>
+                <Plus size={16} aria-hidden="true" />
+                <span>{isRTL ? 'تسجيل طلب جديد آخر' : 'Submit another request'}</span>
+              </button>
+              <LocalizedLink to="/" locale={locale} className="wn-btn wn-btn--primary min-h-[46px]">
+                {isRTL ? 'العودة للصفحة الرئيسية' : 'Back to home'}
+              </LocalizedLink>
             </div>
 
-            <div className="p-5 rounded-2xl bg-[var(--wn-surface)] border border-[var(--wn-border)] shadow-sm">
-              <div className="w-12 h-12 rounded-xl bg-[var(--wn-surface-mint)] text-[var(--wn-link)] flex items-center justify-center mx-auto mb-3">
-                <Star size={24} aria-hidden="true" />
-              </div>
-              <h3 className="font-bold text-[var(--wn-heading)] text-sm mb-1">
-                {chrome.trust3Title}
-              </h3>
-              <p className="text-xs text-[var(--wn-text-secondary)] leading-relaxed">
-                {chrome.trust3Desc}
-              </p>
+            <div className="wn-ft-secondary-wa">
+              <span>{isRTL ? 'لديك استفسار عاجل قبل تواصل المنسّق؟' : 'Have an urgent question?'}</span>
+              <button
+                type="button"
+                className="wn-ft-link-btn inline-flex items-center gap-1"
+                onClick={() => openWhatsAppCta({
+                  surface: 'free_trial_optional_wa',
+                  target: capturedLead?.referenceNumber || '',
+                  message: isRTL
+                    ? `السلام عليكم، أود متابعة طلبي للحصة التجريبية.\nرقم الطلب: ${capturedLead?.referenceNumber || ''}\nالاسم: ${form.guardianName || form.studentName}`
+                    : `Assalamu alaikum, following up on my trial request.\nRef: ${capturedLead?.referenceNumber || ''}\nName: ${form.guardianName || form.studentName}`,
+                })}
+              >
+                <MessageCircle size={13} aria-hidden="true" />
+                <span>{isRTL ? 'راسلنا عبر واتساب (اختياري)' : 'Message on WhatsApp (optional)'}</span>
+              </button>
             </div>
-          </div>
-        </div>
+          </section>
+        )}
       </main>
+
+      {portfolioTeacher && (
+        <TeacherPortfolioModal
+          teacherId={portfolioTeacher.id}
+          previewTeacher={portfolioTeacher.preview}
+          localTimezone={localTimezone}
+          onSelectTeacher={(tid) => handleChooseTutor(tid)}
+          onSelectSlot={(tid, slotIso) => handleChooseTutorAndSlot(tid, slotIso)}
+          onNegotiate={(tid) => handleStartNegotiation(tid)}
+          onClose={() => setPortfolioTeacher(null)}
+        />
+      )}
 
       <GlobalFooter />
     </div>

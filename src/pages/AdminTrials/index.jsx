@@ -58,24 +58,115 @@ function normalizeWhatsAppDigits(raw = '') {
   return digits;
 }
 
+const RELATION_LABELS = {
+  ar: {
+    self_male: 'لنفسي (رجل)',
+    self_female: 'لنفسي (سيدة)',
+    child: 'لطفلي',
+    parent_gift: 'هدية بر الوالدين',
+  },
+  en: {
+    self_male: 'Adult (man)',
+    self_female: 'Adult (woman)',
+    child: 'Child',
+    parent_gift: 'Parents gift',
+  },
+};
+
+const GOAL_LABELS = {
+  ar: {
+    assessment: 'تحديد المستوى',
+    memorization: 'الحفظ والمراجعة',
+    tajweed: 'التلاوة والتجويد',
+    foundation: 'تأسيس القراءة',
+    ijaza: 'الإجازة بالسند',
+    tajweed_ijazah: 'التجويد والإجازة',
+  },
+  en: {
+    assessment: 'Level assessment',
+    memorization: 'Memorization',
+    tajweed: 'Tajweed',
+    foundation: 'Reading foundations',
+    ijaza: 'Ijazah (Sanad)',
+    tajweed_ijazah: 'Tajweed & Ijazah',
+  },
+};
+
+const PLAN_LABELS = {
+  ar: {
+    focused: 'جماعية مركّزة',
+    mini: 'الإخوة والثنائية',
+    private: 'فردية (30د)',
+    private_intensive: 'فردية مكثّفة / إجازة (60د)',
+  },
+  en: {
+    focused: 'Focused group',
+    mini: 'Siblings & dual',
+    private: 'Private (30m)',
+    private_intensive: 'Intensive / Ijazah (60m)',
+  },
+};
+
+function teacherIsIjazahCertifiedClient(teacher) {
+  if (!teacher || typeof teacher !== 'object') return false;
+  if (teacher.documents?.ijazatAvailable === true) return true;
+  if (teacher.quranInfo?.ijazatAvailable === true) return true;
+  const specs = teacher.quranInfo?.specializations;
+  return Array.isArray(specs) && specs.includes('ijaza');
+}
+
+function formatRelativeElapsed(isoValue, isRTL) {
+  if (!isoValue) return '';
+  const diffMs = Date.now() - new Date(isoValue).getTime();
+  if (!Number.isFinite(diffMs) || diffMs < 0) return '';
+  const mins = Math.floor(diffMs / 60000);
+  if (mins < 2) return isRTL ? 'الآن' : 'just now';
+  if (mins < 60) return isRTL ? `منذ ${mins} دقيقة` : `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return isRTL ? `منذ ${hrs} ساعة` : `${hrs}h ago`;
+  const days = Math.floor(hrs / 24);
+  return isRTL ? `منذ ${days} يوم` : `${days}d ago`;
+}
+
 function buildTrialWhatsAppUrl(trial, session, isRTL, intlLocale, teacherFallback) {
   const digits = normalizeWhatsAppDigits(trial.whatsappPhone || trial.phone);
   if (!digits) return '';
   const student = trial.studentName || '';
+  const contactName = trial.guardianName || student;
   const assignedName = trial.assignedTeacher ? teacherName(trial.assignedTeacher, teacherFallback) : '';
+  const isGift = trial.beneficiaryRelation === 'parent_gift';
+  const isFemale = trial.gender === 'female';
+  const isIncomplete = trial.bookingStage === 'contact_captured' && trial.status === 'pending';
+  const extraCount = Array.isArray(trial.additionalLearners) ? trial.additionalLearners.length : 0;
+  const totalFamily = 1 + extraCount;
+  const giftLabel = trial.giftRecipientRelation === 'mother' ? 'لوالدتكم الكريمة' : 'لوالدكم الكريم';
+  const targetAr = extraCount > 0
+    ? `لأسرتكم الكريمة (${totalFamily} متعلّمين)`
+    : isGift
+      ? `الهدية ${giftLabel} (${student})`
+      : isFemale
+        ? `للطالبة (${student})`
+        : `للطالب (${student})`;
+  const goalLabel = (isRTL ? GOAL_LABELS.ar : GOAL_LABELS.en)[trial.learningGoal]
+    || (isRTL ? 'القرآن الكريم' : 'Quran learning');
+
   let text;
-  if (trial.status === 'scheduled' && session?.scheduledAt) {
+  if (isIncomplete) {
+    text = isRTL
+      ? `السلام عليكم ورحمة الله ${contactName ? `أهلاً بك يا ${contactName}` : 'أهلاً بكم'}، لاحظنا أنك بدأت طلب حصة تجريبية مجانية في مسار (${goalLabel}) ${targetAr} في أكاديمية وَحْيٌ وَنَمَاء وتوقفت قبل اختيار الموعد. يسعدنا تنسيق الموعد الأنسب لك اليوم أو غداً — ما الوقت المناسب لك؟`
+      : `Assalamu Alaikum ${contactName || ''}! We noticed you started requesting a free trial for (${goalLabel}) at Wahy Wa Namaa Academy and paused before picking a time. Would you like us to arrange a convenient slot today or tomorrow?`;
+  } else if (trial.status === 'scheduled' && session?.scheduledAt) {
     const when = formatDate(session.scheduledAt, intlLocale, '', true);
     text = isRTL
-      ? `السلام عليكم ورحمة الله، أهلاً بكم من أكاديمية وَحْيٌ وَنَمَاء. تم تأكيد موعد الحصة التجريبية المجانية للطالب (${student}) يوم ${when}${assignedName ? ` مع ${assignedName}` : ''}. نسعد بحضوركم قبل الموعد بـ 5 دقائق.`
+      ? `السلام عليكم ورحمة الله، أهلاً بكم من أكاديمية وَحْيٌ وَنَمَاء. تم تأكيد موعد الحصة التجريبية المجانية ${targetAr} يوم ${when}${assignedName ? ` مع ${assignedName}` : ''}. نسعد بحضوركم قبل الموعد بـ 5 دقائق.`
       : `Assalamu Alaikum from Wahy Wa Namaa Academy! The free trial class for ${student} is confirmed for ${when}${assignedName ? ` with ${assignedName}` : ''}.`;
   } else if (trial.status === 'completed') {
     text = isRTL
-      ? `السلام عليكم ورحمة الله، سعدنا بحضور الطالب (${student}) للحصة التجريبية في أكاديمية وَحْيٌ وَنَمَاء. يسعدنا مساعدتكم في اختيار الباقة والحلقة الأنسب للبدء فوراً.`
+      ? `السلام عليكم ورحمة الله، سعدنا بحضور الحصة التجريبية ${targetAr} في أكاديمية وَحْيٌ وَنَمَاء. يسعدنا مساعدتكم في اختيار الباقة والحلقة الأنسب للبدء فوراً.`
       : `Assalamu Alaikum! Thank you for attending ${student}'s trial class at Wahy Wa Namaa Academy. Let us help you choose the best subscription package to get started.`;
   } else {
     text = isRTL
-      ? `السلام عليكم ورحمة الله، أهلاً بكم من أكاديمية وَحْيٌ وَنَمَاء. نتواصل معكم لتنسيق وتأكيد الموعد الأنسب للحصة التجريبية المجانية للطالب (${student}).`
+      ? `السلام عليكم ورحمة الله، أهلاً بكم من أكاديمية وَحْيٌ وَنَمَاء. نتواصل معكم لتنسيق وتأكيد الموعد الأنسب للحصة التجريبية المجانية ${targetAr}.`
       : `Assalamu Alaikum from Wahy Wa Namaa Academy! Reaching out to coordinate the best time for ${student}'s free trial class.`;
   }
   return `https://wa.me/${digits}?text=${encodeURIComponent(text)}`;
@@ -91,27 +182,48 @@ function AssignPanel({ trial, teachers, onDone, onCancel }) {
   const scheduledInputId = useId();
   const notesInputId = useId();
   const [teacherId, setTeacherId] = useState(trial.assignedTeacher?._id || '');
-  const [scheduledAt, setScheduledAt] = useState('');
+  const [scheduledAt, setScheduledAt] = useState(() => toDatetimeLocalValue(trial.requestedSlotIso || ''));
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
   const [slotsLoading, setSlotsLoading] = useState(false);
   const [slotsData, setSlotsData] = useState({ configured: false, slots: [], teacherTimezone: '' });
   const slotsReqRef = useRef(0);
 
-  // Filter safeguarding-compatible teachers for adults (>=12) and sort requested gender first.
+  // Filter safeguarding-compatible teachers (18+ strict separation, 10-17 girls default female unless guardian consented, Ijazah certified for ijaza goal).
   const compatibleTeachers = useMemo(() => {
-    const isSafeguardedAge = Number(trial.age || 0) >= 12 && ['male', 'female'].includes(trial.gender);
-    const list = isSafeguardedAge
-      ? teachers.filter((tc) => !tc.personalInfo?.gender || tc.personalInfo.gender === trial.gender)
-      : teachers;
+    const age = Number(trial.age || 0);
+    const isFemale = trial.gender === 'female';
+    const isMale = trial.gender === 'male';
+    const requiresIjazah = trial.learningGoal === 'ijaza';
+    const list = teachers.filter((tc) => {
+      const tGender = tc.personalInfo?.gender;
+      if (isFemale && age >= 18 && tGender && tGender !== 'female') return false;
+      if (isMale && age >= 18 && tGender && tGender !== 'male') return false;
+      if (isFemale && age >= 10 && age < 18 && !trial.guardianMaleTeacherConsent && tGender && tGender !== 'female') return false;
+      if (requiresIjazah && !teacherIsIjazahCertifiedClient(tc)) return false;
+      return true;
+    });
     const wanted = trial.preferredTeacherGender;
-    if (!wanted || wanted === 'any') return list;
+    const prefId = String(trial.teacherPreference || '');
     return [...list].sort((a, b) => {
+      if (prefId) {
+        const aPref = String(a._id) === prefId ? 0 : 1;
+        const bPref = String(b._id) === prefId ? 0 : 1;
+        if (aPref !== bPref) return aPref - bPref;
+      }
+      if (!wanted || wanted === 'any') return 0;
       const aMatch = a.personalInfo?.gender === wanted ? 0 : 1;
       const bMatch = b.personalInfo?.gender === wanted ? 0 : 1;
       return aMatch - bMatch;
     });
-  }, [teachers, trial.age, trial.gender, trial.preferredTeacherGender]);
+  }, [teachers, trial.age, trial.gender, trial.preferredTeacherGender, trial.guardianMaleTeacherConsent, trial.learningGoal, trial.teacherPreference]);
+
+  useEffect(() => {
+    if (!teacherId && trial.teacherPreference) {
+      const match = compatibleTeachers.find((tc) => String(tc._id) === String(trial.teacherPreference));
+      if (match) setTeacherId(match._id);
+    }
+  }, [compatibleTeachers, teacherId, trial.teacherPreference]);
 
   useEffect(() => {
     if (!teacherId) {
@@ -286,6 +398,7 @@ export default function AdminTrials() {
   const dossierRef = useRef(null);
   const showLoadError = toast.error;
   const [filter, setFilter] = useState('all');
+  const [stageFilter, setStageFilter] = useState('all');
   const [trackFilter, setTrackFilter] = useState('all');
   const [genderFilter, setGenderFilter] = useState('all');
   const [searchInput, setSearchInput] = useState('');
@@ -306,6 +419,7 @@ export default function AdminTrials() {
   const [loadError, setLoadError] = useState('');
   const [activeId, setActiveId] = useState('');
   const [working, setWorking] = useState('');
+  const [adminNegDrafts, setAdminNegDrafts] = useState({});
   const [cancelModal, setCancelModal] = useState(null);
   const [noShowModal, setNoShowModal] = useState(null);
 
@@ -326,6 +440,7 @@ export default function AdminTrials() {
         limit: '50',
       });
       if (filter !== 'all') params.set('status', filter);
+      if (stageFilter !== 'all') params.set('stage', stageFilter);
       if (trackFilter !== 'all') params.set('track', trackFilter);
       if (genderFilter !== 'all') params.set('gender', genderFilter);
       if (searchQuery) params.set('q', searchQuery);
@@ -346,7 +461,7 @@ export default function AdminTrials() {
     } finally {
       setLoading(false);
     }
-  }, [filter, trackFilter, genderFilter, searchQuery, page, showLoadError, pt.loadError]);
+  }, [filter, stageFilter, trackFilter, genderFilter, searchQuery, page, showLoadError, pt.loadError]);
 
   useEffect(() => {
     if (ready) load();
@@ -354,8 +469,13 @@ export default function AdminTrials() {
 
   const openConvert = (trial) => {
     setConvertResult(null);
-    setConvertPlan('focused');
-    setConvertPack(8);
+    const validPlans = ['focused', 'mini', 'private', 'private_intensive'];
+    const nextPlan = validPlans.includes(trial.interestedPlanId) ? trial.interestedPlanId : 'focused';
+    const allowedPacks = nextPlan.startsWith('private') ? [4, 8, 12, 24] : [8, 12, 24];
+    const requestedPack = Number(trial.interestedSessionCount);
+    const nextPack = allowedPacks.includes(requestedPack) ? requestedPack : (nextPlan.startsWith('private') ? 4 : 8);
+    setConvertPlan(nextPlan);
+    setConvertPack(nextPack);
     setConvertModal({ trial });
   };
 
@@ -484,6 +604,38 @@ export default function AdminTrials() {
     }
   };
 
+  const splitFamilyTrial = async (trial) => {
+    if (working) return;
+    setWorking(trial._id);
+    try {
+      const res = await api.post(`/api/trials/admin/${trial._id}/split-family`, {}, { auth: true });
+      toast.success(isRTL
+        ? `تم إنشاء ${res?.createdCount || 0} طلب مستقل لبقية أفراد الأسرة بنجاح`
+        : `Created ${res?.createdCount || 0} individual trial requests for the family`);
+      await load();
+    } catch (error) {
+      toast.error(error?.message || (isRTL ? 'تعذّر فصل طلبات الأسرة الآن' : 'Could not split family trial'));
+    } finally {
+      setWorking('');
+    }
+  };
+
+  const sendAdminNegotiationReply = async (trialId) => {
+    const text = String(adminNegDrafts[trialId] || '').trim();
+    if (!text || working) return;
+    setWorking(trialId);
+    try {
+      await api.post(`/api/trials/${trialId}/negotiate`, { text }, { auth: true });
+      setAdminNegDrafts((prev) => ({ ...prev, [trialId]: '' }));
+      toast.success(isRTL ? 'تمت إضافة رسالة التنسيق على الطلب' : 'Coordination reply added');
+      await load();
+    } catch (error) {
+      toast.error(error?.message || (isRTL ? 'تعذّر إرسال الرسالة' : 'Could not send reply'));
+    } finally {
+      setWorking('');
+    }
+  };
+
   if (!ready) return null;
 
   const isCancelling = Boolean(cancelModal && working === cancelModal.trial._id);
@@ -499,7 +651,18 @@ export default function AdminTrials() {
 
   const kpiCards = [
     {
+      id: 'incomplete',
+      stage: 'incomplete',
+      label: isRTL ? 'توقّف قبل الموعد (استرداد)' : 'Incomplete Leads (Recover)',
+      value: summary
+        ? Number(summary.incompleteLeads || 0)
+        : trials.filter((r) => r.bookingStage === 'contact_captured' && r.status === 'pending').length,
+      icon: MessageCircle,
+      tone: 'border-[var(--wn-status-danger-border)] bg-[var(--wn-status-danger-bg)] text-[var(--wn-status-danger-text)]',
+    },
+    {
       id: 'pending',
+      stage: 'all',
       label: isRTL ? 'بانتظار تعيين معلم' : 'Awaiting Teacher',
       value: summary ? summary.pending : trials.filter((r) => r.status === 'pending').length,
       icon: Clock,
@@ -507,6 +670,7 @@ export default function AdminTrials() {
     },
     {
       id: 'scheduled',
+      stage: 'all',
       label: isRTL ? 'مجدولة وقادمة' : 'Scheduled',
       value: summary ? summary.scheduled : trials.filter((r) => r.status === 'scheduled').length,
       icon: CalendarClock,
@@ -514,6 +678,7 @@ export default function AdminTrials() {
     },
     {
       id: 'completed',
+      stage: 'all',
       label: isRTL ? 'مكتملة ومقيّمة' : 'Completed & Assessed',
       value: summary ? summary.completed : trials.filter((r) => r.status === 'completed').length,
       icon: CheckCircle,
@@ -521,6 +686,7 @@ export default function AdminTrials() {
     },
     {
       id: 'no_show',
+      stage: 'all',
       label: isRTL ? 'غياب للطالب' : 'Student No-Show',
       value: summary ? summary.no_show : trials.filter((r) => r.status === 'no_show').length,
       icon: AlertTriangle,
@@ -528,6 +694,7 @@ export default function AdminTrials() {
     },
     {
       id: 'all',
+      stage: 'all',
       label: isRTL ? 'مرتبطة بحساب طالب' : 'Linked Student Accounts',
       value: summary ? summary.linkedStudents : trials.filter((r) => Boolean(r.studentUser)).length,
       icon: Users,
@@ -574,16 +741,27 @@ export default function AdminTrials() {
         </div>
       </div>
 
-      {/* 5 KPI Pulse Cards */}
-      <section className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 mb-5">
+      {/* 6 KPI Pulse Cards */}
+      <section className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 mb-5">
         {kpiCards.map((card) => {
           const Icon = card.icon;
-          const selected = filter === card.id;
+          const selected = card.stage === 'incomplete'
+            ? stageFilter === 'incomplete'
+            : (stageFilter === 'all' && filter === card.id);
           return (
             <button
               key={card.id + card.label}
               type="button"
-              onClick={() => { setPage(1); setFilter(card.id); }}
+              onClick={() => {
+                setPage(1);
+                if (card.stage === 'incomplete') {
+                  setStageFilter('incomplete');
+                  setFilter('pending');
+                } else {
+                  setStageFilter('all');
+                  setFilter(card.id);
+                }
+              }}
               className={`rounded-2xl border p-3.5 text-start transition ${
                 selected
                   ? 'ring-2 ring-[var(--wn-emerald)] border-[var(--wn-emerald)] bg-[var(--wn-surface)]'
@@ -629,6 +807,17 @@ export default function AdminTrials() {
           <option value="completed">{pt.statuses.completed}</option>
           <option value="no_show">{pt.statuses.no_show}</option>
           <option value="cancelled">{pt.statuses.cancelled}</option>
+        </select>
+
+        <select
+          value={stageFilter}
+          onChange={(event) => { setPage(1); setStageFilter(event.target.value); }}
+          aria-label={isRTL ? 'تصفية حسب اكتمال الخطوات' : 'Filter by funnel stage'}
+          className="min-h-[44px] border border-[var(--wn-border)] bg-[var(--wn-surface)] text-[var(--wn-text-primary)] rounded-lg px-3 py-2 text-sm"
+        >
+          <option value="all">{isRTL ? 'كل مراحل الحجز' : 'All funnel stages'}</option>
+          <option value="incomplete">{isRTL ? 'توقّف قبل الموعد (استرداد)' : 'Incomplete (needs follow-up)'}</option>
+          <option value="completed">{isRTL ? 'مكتمل بالموعد' : 'Completed schedule'}</option>
         </select>
 
         <select
@@ -691,12 +880,22 @@ export default function AdminTrials() {
             const session = trial.scheduledSession && typeof trial.scheduledSession === 'object' ? trial.scheduledSession : null;
             const canSchedule = ['pending', 'scheduled', 'no_show'].includes(trial.status);
             const isBusy = working === trial._id;
+            const isIncompleteLead = trial.bookingStage === 'contact_captured' && trial.status === 'pending';
             const waFollowUpUrl = buildTrialWhatsAppUrl(trial, session, isRTL, intlLocale, pt.card.teacherFallback);
 
             return (
               <div key={trial._id} className="wn-dashboard-surface">
                 <div className="flex flex-wrap justify-between gap-4">
                   <div className="space-y-1">
+                    {isIncompleteLead ? (
+                      <div className="inline-flex items-center gap-1.5 rounded-full border border-[var(--wn-status-danger-border)] bg-[var(--wn-status-danger-bg)] text-[var(--wn-status-danger-text)] px-2.5 py-0.5 text-xs font-bold mb-1">
+                        <AlertTriangle size={12} aria-hidden="true" />
+                        <span>
+                          {isRTL ? 'توقّف قبل اختيار الموعد — جاهز لمتابعة واتساب' : 'Stopped before schedule — ready for WhatsApp follow-up'}
+                          {trial.createdAt ? ` · ${formatRelativeElapsed(trial.createdAt, isRTL)}` : ''}
+                        </span>
+                      </div>
+                    ) : null}
                     <h3 className="font-bold text-lg text-[var(--wn-heading)]">
                       {trial.studentName}
                       <span className="text-sm font-normal text-[var(--wn-text-secondary)]">
@@ -719,18 +918,116 @@ export default function AdminTrials() {
                           className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-[var(--wn-emerald-soft)] text-[var(--wn-badge-emerald-text)] border border-[var(--wn-border-mint)] hover:opacity-90"
                         >
                           <MessageCircle size={12} aria-hidden="true" />
-                          <span>{isRTL ? 'رسالة تنسيق واتساب جاهزة' : 'Quick WhatsApp template'}</span>
+                          <span>
+                            {isIncompleteLead
+                              ? (isRTL ? 'رسالة استرداد ومتابعة واتساب' : 'WhatsApp recovery follow-up')
+                              : (isRTL ? 'رسالة تنسيق واتساب جاهزة' : 'Quick WhatsApp template')}
+                          </span>
                           <ExternalLink size={10} aria-hidden="true" />
                         </a>
                       ) : null}
                     </p>
                     <p className="text-sm text-[var(--wn-text-primary)]">
-                      {pt.card.track}: <strong>{pt.tracks[trial.preferredTrack] || trial.preferredTrack}</strong>
+                      {pt.card.track}: <strong>{(isRTL ? GOAL_LABELS.ar : GOAL_LABELS.en)[trial.learningGoal] || pt.tracks[trial.preferredTrack] || trial.preferredTrack || (isRTL ? 'تحديد المستوى' : 'Assessment')}</strong>
                       {trial.currentLevel ? <> · {pt.card.level}: <strong>{trial.currentLevel}</strong></> : null}
                     </p>
+                    {(trial.beneficiaryRelation || trial.interestedPlanId || trial.teacherPreference || trial.guardianMaleTeacherConsent) ? (
+                      <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-xs">
+                        {trial.beneficiaryRelation ? (
+                          <span className="inline-flex items-center rounded-full border border-[var(--wn-border-mint)] bg-[var(--wn-surface-mint)] text-[var(--wn-heading)] px-2.5 py-0.5 font-semibold">
+                            {(isRTL ? RELATION_LABELS.ar : RELATION_LABELS.en)[trial.beneficiaryRelation] || trial.beneficiaryRelation}
+                            {trial.beneficiaryRelation === 'parent_gift' && trial.giftRecipientRelation
+                              ? (isRTL ? (trial.giftRecipientRelation === 'mother' ? ' · للوالدة' : ' · للوالد') : ` · ${trial.giftRecipientRelation}`)
+                              : ''}
+                            {trial.beneficiaryRelation === 'parent_gift' && trial.wantsGiftCard
+                              ? (isRTL ? ' · بطاقة إهداء' : ' · Gift card')
+                              : ''}
+                          </span>
+                        ) : null}
+                        {trial.interestedPlanId ? (
+                          <span className="inline-flex items-center rounded-full border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] text-[var(--wn-text-primary)] px-2.5 py-0.5 font-semibold">
+                            {(isRTL ? PLAN_LABELS.ar : PLAN_LABELS.en)[trial.interestedPlanId] || trial.interestedPlanId}
+                            {trial.interestedSessionCount ? ` · ${trial.interestedSessionCount} ${isRTL ? 'حصة' : 'sessions'}` : ''}
+                            {trial.interestedLearners > 1 ? ` · ×${trial.interestedLearners}` : ''}
+                            {trial.interestedCountryCode ? ` · ${trial.interestedCountryCode}` : ''}
+                          </span>
+                        ) : null}
+                        {trial.teacherPreference ? (
+                          <span className="inline-flex items-center rounded-full border border-[var(--wn-status-info-border)] bg-[var(--wn-status-info-bg)] text-[var(--wn-status-info-text)] px-2.5 py-0.5 font-semibold">
+                            {isRTL ? 'تفضيل معلم: ' : 'Preferred tutor: '}
+                            <span dir="ltr">{teacherName(teachers.find((tc) => String(tc._id) === String(trial.teacherPreference)), trial.teacherPreference)}</span>
+                          </span>
+                        ) : null}
+                        {trial.guardianMaleTeacherConsent ? (
+                          <span className="inline-flex items-center rounded-full border border-[var(--wn-status-warn-border)] bg-[var(--wn-status-warn-bg)] text-[var(--wn-status-warn-text)] px-2.5 py-0.5 font-semibold">
+                            {isRTL ? 'موافقة ولي الأمر الصريحة لمعلم رجل' : 'Explicit guardian consent for male teacher'}
+                          </span>
+                        ) : null}
+                      </div>
+                    ) : null}
+                    {Array.isArray(trial.additionalLearners) && trial.additionalLearners.length > 0 ? (
+                      <div className="mt-2 rounded-xl border border-[var(--wn-border-mint)] bg-[var(--wn-surface-mint)] p-2.5 space-y-1.5 text-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-bold text-[var(--wn-heading)] inline-flex items-center gap-1.5">
+                            <Users size={13} aria-hidden="true" />
+                            <span>
+                              {isRTL
+                                ? `طلب عائلي (${1 + trial.additionalLearners.length} متعلّمين)`
+                                : `Family request (${1 + trial.additionalLearners.length} learners)`}
+                              {trial.familyStudyMode === 'shared_siblings'
+                                ? (isRTL ? ' · حلقة إخوة مشتركة إن أمكن' : ' · Shared siblings preferred')
+                                : (isRTL ? ' · تقييم مستقل لكل فرد' : ' · Separate evaluations')}
+                              {trial.familyGroupId ? ` · ${trial.familyGroupId}` : ''}
+                            </span>
+                          </span>
+                          {!trial.familySplitDone ? (
+                            <button
+                              type="button"
+                              disabled={Boolean(working)}
+                              onClick={() => splitFamilyTrial(trial)}
+                              className="min-h-[32px] px-2.5 rounded-lg bg-[var(--wn-emerald)] text-[var(--wn-text-inverse)] font-bold inline-flex items-center gap-1 disabled:opacity-50"
+                            >
+                              {isBusy ? <Loader2 size={12} className="animate-spin" aria-hidden="true" /> : <Users size={12} aria-hidden="true" />}
+                              <span>
+                                {isRTL
+                                  ? `فصل ${trial.additionalLearners.length} متعلّم كطلبات مستقلة`
+                                  : `Split ${trial.additionalLearners.length} into separate trials`}
+                              </span>
+                            </button>
+                          ) : (
+                            <span className="rounded-full bg-[var(--wn-status-success-bg)] text-[var(--wn-status-success-text)] px-2 py-0.5 font-semibold">
+                              {isRTL ? 'تم الفصل لطلبات مستقلة ✓' : 'Split into separate trials ✓'}
+                            </span>
+                          )}
+                        </div>
+                        <ul className="space-y-1 m-0 ps-4 list-disc text-[var(--wn-text-primary)]">
+                          {trial.additionalLearners.map((member, mIdx) => (
+                            <li key={`${trial._id}-m-${mIdx}`}>
+                              <strong>{member.name || (isRTL ? `متعلّم ${mIdx + 2}` : `Learner #${mIdx + 2}`)}</strong>
+                              {' — '}
+                              {member.age} {pt.card.yearsSuffix}، {member.gender === 'female' ? pt.card.female : pt.card.male}
+                              {' · '}
+                              {(isRTL ? GOAL_LABELS.ar : GOAL_LABELS.en)[member.learningGoal] || member.learningGoal}
+                              {member.guardianMaleTeacherConsent
+                                ? (isRTL ? ' · موافقة ولي الأمر لمعلم رجل' : ' · Guardian consent for male tutor')
+                                : ''}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    ) : trial.familyGroupId ? (
+                      <div className="pt-0.5 text-xs">
+                        <span className="inline-flex items-center gap-1 rounded-full border border-[var(--wn-border-mint)] bg-[var(--wn-surface-mint)] text-[var(--wn-heading)] px-2.5 py-0.5 font-semibold">
+                          <Users size={11} aria-hidden="true" />
+                          <span>{isRTL ? `مجموعة عائلية: ${trial.familyGroupId}` : `Family group: ${trial.familyGroupId}`}</span>
+                        </span>
+                      </div>
+                    ) : null}
                     <p className="text-sm text-[var(--wn-text-primary)]">
                       {pt.card.preference}: <strong>{pt.slots[trial.preferredTimeSlot] || trial.preferredTimeSlot || dash}</strong>
+                      {trial.preferredTimeExact ? <> · <strong dir="ltr">{trial.preferredTimeExact}</strong></> : null}
                       {trial.preferredDate ? <> · {formatDate(trial.preferredDate, intlLocale, dash)}</> : null}
+                      {trial.preferredTimezone ? <> · <span className="text-xs text-[var(--wn-text-secondary)]" dir="ltr">{trial.preferredTimezone}</span></> : null}
                       {trial.preferredTeacherGender && trial.preferredTeacherGender !== 'any'
                         ? <> · {trial.preferredTeacherGender === 'female' ? pt.card.prefersFemaleTeacher : pt.card.prefersMaleTeacher}</>
                         : null}
@@ -767,6 +1064,40 @@ export default function AdminTrials() {
                       {' · '}{formatDate(trial.createdAt, intlLocale, dash, true)}
                     </p>
                     {trial.notes ? <p className="text-xs text-[var(--wn-text-secondary)] whitespace-pre-line">{pt.card.notes}: {trial.notes}</p> : null}
+                    {Array.isArray(trial.negotiationMessages) && trial.negotiationMessages.length > 0 ? (
+                      <div className="mt-2 rounded-xl border border-[var(--wn-status-info-border)] bg-[var(--wn-status-info-bg)] p-2.5 space-y-2 text-xs">
+                        <strong className="text-[var(--wn-status-info-text)] inline-flex items-center gap-1.5">
+                          <MessageCircle size={13} aria-hidden="true" />
+                          <span>{isRTL ? 'محادثة اقتراح موعد بديل مع المعلّم' : 'Schedule negotiation thread'}</span>
+                        </strong>
+                        <div className="space-y-1">
+                          {trial.negotiationMessages.map((msg, mIdx) => (
+                            <div key={msg._id || mIdx} className="rounded-lg bg-[var(--wn-surface)] border border-[var(--wn-border)] px-2.5 py-1.5 text-[var(--wn-text-primary)]">
+                              <strong>{msg.senderName || msg.sender}: </strong>
+                              <span>{msg.text}</span>
+                              {msg.proposedDay ? <span className="text-[var(--wn-text-secondary)]"> ({msg.proposedDay}{msg.proposedTime ? ` · ${msg.proposedTime}` : ''})</span> : null}
+                            </div>
+                          ))}
+                        </div>
+                        <div className="flex gap-1.5">
+                          <input
+                            type="text"
+                            value={adminNegDrafts[trial._id] || ''}
+                            onChange={(e) => setAdminNegDrafts((prev) => ({ ...prev, [trial._id]: e.target.value }))}
+                            placeholder={isRTL ? 'أضف ملاحظة تنسيق إداري...' : 'Add coordinator note...'}
+                            className="flex-1 min-h-[36px] rounded-lg border border-[var(--wn-border)] bg-[var(--wn-surface)] px-2.5 text-xs"
+                          />
+                          <button
+                            type="button"
+                            disabled={Boolean(working) || !(adminNegDrafts[trial._id] || '').trim()}
+                            onClick={() => sendAdminNegotiationReply(trial._id)}
+                            className="min-h-[36px] px-3 rounded-lg bg-[var(--wn-emerald)] text-[var(--wn-text-inverse)] font-bold disabled:opacity-50"
+                          >
+                            {isRTL ? 'إرسال' : 'Send'}
+                          </button>
+                        </div>
+                      </div>
+                    ) : null}
                     {trial.assignedTeacher ? (
                       <div className="space-y-1">
                         <p className="text-sm text-[var(--wn-text-primary)]">
@@ -999,6 +1330,11 @@ export default function AdminTrials() {
                   {convertResult.subscriptionId ? (
                     <p>{isRTL ? 'اشتراك مبدئي بانتظار الدفع: ' : 'Pending subscription: '}<span className="font-mono" dir="ltr">{convertResult.subscriptionId}</span></p>
                   ) : null}
+                  {convertResult.guardianUserId ? (
+                    <p className="font-semibold">
+                      {isRTL ? '✓ تم إنشاء وربط حساب وليّ الأمر بالطفل تلقائياً لمتابعة لوحة الأسرة.' : '✓ Guardian account automatically linked to the child.'}
+                    </p>
+                  ) : null}
                   <p className="font-semibold">
                     {convertResult.createdAccount
                       ? (isRTL
@@ -1038,6 +1374,18 @@ export default function AdminTrials() {
                     ? `سيتم تحويل طلب «${convertModal.trial.studentName}» إلى حساب طالب، مع اشتراك مبدئي بانتظار الدفع.`
                     : `This will convert "${convertModal.trial.studentName}" into a student account with a pending subscription.`}
                 </p>
+
+                {convertModal.trial.assessment?.level ? (
+                  <div className="rounded-lg border border-[var(--wn-border-mint)] bg-[var(--wn-surface-mint)] p-3 text-xs space-y-1 text-[var(--wn-heading)]">
+                    <strong>{isRTL ? 'توصية تقييم المعلّم بعد الحصة التجريبية:' : 'Teacher assessment recommendation:'}</strong>
+                    <p className="m-0">
+                      {pt.card.level}: <strong>{convertModal.trial.assessment.level}</strong>
+                      {' · '}
+                      {pt.card.recommendedTrack}: <strong>{pt.tracks[convertModal.trial.assessment.recommendedTrack] || convertModal.trial.assessment.recommendedTrack}</strong>
+                    </p>
+                    {convertModal.trial.assessment.notes ? <p className="m-0 text-[var(--wn-text-secondary)]">{convertModal.trial.assessment.notes}</p> : null}
+                  </div>
+                ) : null}
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <label className="block text-xs font-bold text-[var(--wn-heading)] space-y-1">

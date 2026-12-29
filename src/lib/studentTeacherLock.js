@@ -21,6 +21,7 @@ export function teacherLockFromSubscriptions(subscriptions = []) {
   const teacher = locked.preferredTeacher;
   return {
     teacherId: String(teacher?._id || teacher),
+    teacherSlug: typeof teacher === 'object' ? (teacher?.slug || null) : null,
     teacher: typeof teacher === 'object' ? teacher : null,
     subscriptionId: String(locked._id || ''),
     status: locked.status,

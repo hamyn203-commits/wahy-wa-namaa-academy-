@@ -1,0 +1,67 @@
+// Lead text falls back to the existing translated hero in landingI18n.
+export const welcomeCopy = {
+  ar: {
+    eyebrow: 'وَحْيٌ يُتلى… وأثرٌ ينمو · حصص مباشرة فردية بالسند المتصل',
+    first: 'تعلّم القرآن الكريم', second: 'مع معلّمٍ متقن يناسبك',
+    description: 'للرجال، والسيدات بخصوصية تامة، والأطفال، ومبادرة برّ الوالدين — ابدأ بحصّة تقييم مجانية تحدّد مستواك وخارطة حفظك.',
+    homeMotto: 'البيتُ الذي فيه وَحْيٌ… دائمًا في نَمَاء',
+    trial: 'اطلب حصّة مجانية', cost: 'البرامج والأسعار', tutor: 'اختر معلّمك', courses: 'استكشف البرامج',
+    try: 'جرّب درسًا قصيرًا', sample: 'تجويد من سورة الشرح',
+    alt: 'أسرة من أجيال متعددة تجتمع حول المصحف وحصّة قرآنية مباشرة عبر أكاديمية وحي ونماء',
+    choose: 'لمن الحصّة؟', men: 'للرجال', women: 'للسيدات', children: 'لطفلي', gift: 'هدية لوالديّ',
+    faculty: 'من المعلّمين المعتمدين', students: 'من حسابات الطلاب النشطة',
+  },
+  en: {
+    eyebrow: 'Rooted in Revelation. Alive in Growth · Live 1-on-1 Sanad Lessons',
+    first: 'Learn the Quran', second: 'with a certified teacher',
+    description: 'Start at your level with a free assessment lesson. Your teacher listens, sets your clear memorization roadmap, and guides every step.',
+    homeMotto: 'A home alive with Revelation is forever in growth',
+    trial: 'Request a free lesson', cost: 'Courses & pricing', tutor: 'Choose a teacher', courses: 'Explore programmes',
+    try: 'Try a mini lesson', sample: 'Tajweed in Surah Ash-Sharh',
+    alt: 'A multi-generational family gathered around the Quran during a live online session with Wahy Wa Namaa Academy',
+    choose: 'Who is learning?', men: 'Men', women: 'Women', children: 'My child', gift: 'Gift to a parent',
+    faculty: 'approved teachers', students: 'active student accounts',
+  },
+  fr: {
+    homeMotto: 'Un foyer habité par la Révélation grandit toujours',
+    trial: 'Cours d’essai gratuit', cost: 'Calculer le coût', tutor: 'Choisir un enseignant', courses: 'Programmes',
+    try: 'Essayer une leçon', sample: 'Tajwid · Ach-Charh', choose: 'Pour qui ?', men: 'Hommes', women: 'Femmes', children: 'Mon enfant', gift: 'Offrir à un parent',
+    faculty: 'enseignants agréés', students: 'comptes élèves actifs',
+  },
+  de: {
+    homeMotto: 'Ein Haus voller Offenbarung wächst beständig',
+    trial: 'Probestunde anfragen', cost: 'Kosten berechnen', tutor: 'Lehrkraft wählen', courses: 'Kurse ansehen',
+    try: 'Lektion ausprobieren', sample: 'Tadschwīd · Asch-Scharh', choose: 'Wer lernt?', men: 'Männer', women: 'Frauen', children: 'Mein Kind', gift: 'Für ein Elternteil',
+    faculty: 'geprüfte Lehrkräfte', students: 'aktive Lernkonten',
+  },
+  tr: {
+    homeMotto: 'Vahiy bulunan ev daima bereketle büyür',
+    trial: 'Ücretsiz ders iste', cost: 'Ücreti hesapla', tutor: 'Öğretmen seç', courses: 'Programları gör',
+    try: 'Kısa dersi dene', sample: 'Tecvit · İnşirah', choose: 'Kim öğrenecek?', men: 'Erkekler', women: 'Kadınlar', children: 'Çocuğum', gift: 'Ebeveynime hediye',
+    faculty: 'onaylı öğretmen', students: 'aktif öğrenci hesabı',
+  },
+  ur: {
+    homeMotto: 'جس گھر میں وحی ہو، وہ ہمیشہ نمو میں رہتا ہے',
+    trial: 'مفت سبق کی درخواست', cost: 'فیس دیکھیں', tutor: 'استاد منتخب کریں', courses: 'کورسز دیکھیں',
+    try: 'مختصر سبق آزمائیں', sample: 'تجوید · سورۃ الشرح', choose: 'کس کے لیے؟', men: 'مرد', women: 'خواتین', children: 'میرا بچہ', gift: 'والدین کے لیے تحفہ',
+    faculty: 'منظور شدہ اساتذہ', students: 'فعال طلبہ اکاؤنٹ',
+  },
+  id: {
+    homeMotto: 'Rumah yang diterangi Wahyu senantiasa bertumbuh',
+    trial: 'Minta kelas gratis', cost: 'Hitung biaya', tutor: 'Pilih pengajar', courses: 'Lihat program',
+    try: 'Coba pelajaran singkat', sample: 'Tajwid · Asy-Syarh', choose: 'Untuk siapa?', men: 'Pria', women: 'Wanita', children: 'Anak saya', gift: 'Hadiah orang tua',
+    faculty: 'pengajar terverifikasi', students: 'akun pelajar aktif',
+  },
+  ms: {
+    homeMotto: 'Rumah yang disinari Wahyu sentiasa berkembang',
+    trial: 'Mohon kelas percuma', cost: 'Kira yuran', tutor: 'Pilih guru', courses: 'Lihat program',
+    try: 'Cuba pelajaran ringkas', sample: 'Tajwid · Asy-Syarh', choose: 'Untuk siapa?', men: 'Lelaki', women: 'Wanita', children: 'Anak saya', gift: 'Hadiah ibu bapa',
+    faculty: 'guru yang diluluskan', students: 'akaun pelajar aktif',
+  },
+  ku: {
+    homeMotto: 'ئەو ماڵەی وەحی تێدایە، هەمیشە لە گەشەدایە',
+    trial: 'داوای وانەی بەخۆڕایی', cost: 'حیسابکردنی تێچوو', tutor: 'مامۆستا هەڵبژێرە', courses: 'بەرنامەکان',
+    try: 'وانەیەکی کورت تاقی بکەرەوە', sample: 'تەجوید · سورەتی الشرح', choose: 'بۆ کێ؟', men: 'پیاوان', women: 'ژنان', children: 'منداڵەکەم', gift: 'دیاری بۆ دایک و باوک',
+    faculty: 'مامۆستای پەسەندکراو', students: 'هەژماری چالاکی خوێندکاران',
+  },
+};

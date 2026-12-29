@@ -623,7 +623,12 @@ router.get('/children', protect, authorize('guardian'), async (req, res) => {  t
         : Promise.resolve([]),
       circleIds.length > 0
         ? GroupCircle.find({ _id: { $in: circleIds } })
-            .select('name level schedule capacity')
+            .select('name level schedule capacity teacher')
+            .populate({
+              path: 'teacher',
+              select: 'slug personalInfo.fullName personalInfo.gender quranInfo.teachingExperience quranInfo.numberOfIjazat quranInfo.ijazaType media.profilePhoto user',
+              populate: { path: 'user', select: 'name avatar' },
+            })
             .lean()
         : Promise.resolve([]),
       Session.find({
@@ -634,7 +639,12 @@ router.get('/children', protect, authorize('guardian'), async (req, res) => {  t
         ],
         status: { $in: ['pending', 'accepted', 'completed'] },
       })
-        .select('_id student scheduledAt duration type status circle attendance studentReports')
+        .select('_id student teacher scheduledAt duration type status circle attendance studentReports')
+        .populate({
+          path: 'teacher',
+          select: 'slug personalInfo.fullName personalInfo.gender quranInfo.teachingExperience quranInfo.numberOfIjazat quranInfo.ijazaType media.profilePhoto user',
+          populate: { path: 'user', select: 'name avatar' },
+        })
         .sort({ scheduledAt: -1 })
         .limit(Math.max(120, allChildIds.length * 60))
         .lean(),
@@ -777,6 +787,24 @@ router.get('/children', protect, authorize('guardian'), async (req, res) => {  t
         studentUser.email && !isManagedChildEmail(studentUser.email),
       );
 
+      const rawAssignedTeacher = nextSession?.teacher || circleInfo?.teacher || null;
+      const assignedTeacherObj = rawAssignedTeacher && typeof rawAssignedTeacher === 'object' && rawAssignedTeacher._id
+        ? (() => {
+            const isFemale = String(rawAssignedTeacher.personalInfo?.gender || '').toLowerCase() === 'female';
+            return {
+              id: rawAssignedTeacher._id,
+              _id: rawAssignedTeacher._id,
+              slug: rawAssignedTeacher.slug || null,
+              name: rawAssignedTeacher.user?.name || rawAssignedTeacher.personalInfo?.fullName || null,
+              gender: rawAssignedTeacher.personalInfo?.gender || null,
+              avatar: isFemale ? null : (rawAssignedTeacher.media?.profilePhoto || rawAssignedTeacher.user?.avatar || null),
+              experience: Number(rawAssignedTeacher.quranInfo?.teachingExperience || 0),
+              ijazat: Number(rawAssignedTeacher.quranInfo?.numberOfIjazat || 0),
+              ijazaType: rawAssignedTeacher.quranInfo?.ijazaType || '',
+            };
+          })()
+        : null;
+
       return {
         studentId,
         name: studentUser.name,
@@ -796,6 +824,7 @@ router.get('/children', protect, authorize('guardian'), async (req, res) => {  t
         memorizedJuz: studentUser.memorizedJuz,
         relationship: childItem.relationship,
         permissions,
+        assignedTeacher: canViewOverview ? assignedTeacherObj : null,
         nextAction: computeChildNextAction({
           isManagedChild,
           age: studentUser.age,
@@ -894,7 +923,7 @@ router.get('/family-overview', protect, authorize('guardian'), async (req, res) 
       })
         .populate({
           path: 'teacher',
-          select: 'personalInfo.fullName media.profilePhoto user',
+          select: 'slug personalInfo.fullName personalInfo.gender media.profilePhoto user',
           populate: { path: 'user', select: 'name avatar' },
         })
         .populate('circle', 'name')
@@ -1011,6 +1040,9 @@ router.get('/family-overview', protect, authorize('guardian'), async (req, res) 
           scheduledAt: next.scheduledAt,
           status: next.status,
           type: next.type,
+          teacherId: next.teacher?._id || null,
+          teacherSlug: next.teacher?.slug || null,
+          teacherGender: next.teacher?.personalInfo?.gender || null,
           teacherName: nextTeacherName,
           circleName: next.circle?.name || null,
         } : null,
@@ -1539,7 +1571,7 @@ router.get('/upcoming-sessions', protect, authorize('guardian'), async (req, res
     })
     .populate({
       path: 'teacher',
-      select: 'personalInfo.fullName media.profilePhoto user',
+      select: 'slug personalInfo.fullName personalInfo.gender quranInfo.teachingExperience quranInfo.numberOfIjazat quranInfo.ijazaType media.profilePhoto user',
       populate: { path: 'user', select: 'name avatar' }
     })
     .populate('circle', 'name level schedule capacity')
@@ -1604,13 +1636,21 @@ router.get('/upcoming-sessions', protect, authorize('guardian'), async (req, res
             isManagedChild: child.isManagedChild === true,
             age: child.age ?? null,
           },
-          teacher: {
-            id: sess.teacher?._id || null,
-            name: meta.teacherNameAr,
-            isDefaultName: meta.isDefaultTeacherName,
-            nameLocalized: { ar: meta.teacherNameAr, en: meta.teacherNameEn },
-            avatar: sess.teacher?.media?.profilePhoto || sess.teacher?.user?.avatar || null
-          },
+          teacher: (() => {
+            const isFemale = String(sess.teacher?.personalInfo?.gender || '').toLowerCase() === 'female';
+            return {
+              id: sess.teacher?._id || null,
+              slug: sess.teacher?.slug || null,
+              gender: sess.teacher?.personalInfo?.gender || null,
+              experience: Number(sess.teacher?.quranInfo?.teachingExperience || 0),
+              ijazat: Number(sess.teacher?.quranInfo?.numberOfIjazat || 0),
+              ijazaType: sess.teacher?.quranInfo?.ijazaType || '',
+              name: meta.teacherNameAr,
+              isDefaultName: meta.isDefaultTeacherName,
+              nameLocalized: { ar: meta.teacherNameAr, en: meta.teacherNameEn },
+              avatar: isFemale ? null : (sess.teacher?.media?.profilePhoto || sess.teacher?.user?.avatar || null),
+            };
+          })(),
           rsvp: attendancePermissionByChild.get(String(child._id))
             ? (att ? att.status : 'pending')
             : null,

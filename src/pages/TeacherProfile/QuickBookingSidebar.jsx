@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Calendar, CheckCircle2, Clock, ShieldCheck, Sparkles } from 'lucide-react';
+import { Calendar, CheckCircle2, Clock, MessageSquare, ShieldCheck, Sparkles } from 'lucide-react';
 import Skeleton from '../../components/shared/Skeleton';
 import { localizedPath, resolveIntlLocale } from '../../lib/locale';
 import { getBookingPolicySummary } from '../../lib/bookingPolicy';
@@ -30,6 +30,7 @@ export default function QuickBookingSidebar({
   availabilityLoading,
   isLockedToThisTeacher,
   onBookTrial,
+  onNegotiateSchedule,
   copy,
   locale,
 }) {
@@ -106,16 +107,26 @@ export default function QuickBookingSidebar({
   return (
     <>
       <aside className="lg:sticky lg:top-24">
-        <div className="wn-tp-card wn-tp-card--booking p-5 md:p-6 space-y-4">
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--wn-gold-soft)] px-3 py-1 text-xs font-extrabold text-[var(--wn-badge-gold-text)]">
-            <Sparkles size={14} aria-hidden="true" />
-            {copy.freeTrialBadge}
-          </span>
-
-          <div>
-            <h2 className="text-xl font-black text-[var(--wn-heading)]">{copy.bookingHeading}</h2>
-            <p className="mt-1 text-xs leading-relaxed text-[var(--wn-text-secondary)]">{copy.bookingSubheading}</p>
+        <div className="wn-tp-card wn-tp-card--booking overflow-hidden">
+          {/* Sovereign Obsidian-Gold Booking Header */}
+          <div className="wn-tp-booking-head">
+            <div className="flex items-center justify-between gap-2">
+              <span className="wn-tp-booking-badge">
+                <Sparkles size={13} aria-hidden="true" />
+                <span>{copy.freeTrialBadge}</span>
+              </span>
+              {groupedDays.length > 0 && (
+                <span className="wn-tp-live-dot">
+                  <i aria-hidden="true" />
+                  <span>{locale === 'ar' ? 'متاح للحجز' : 'Available'}</span>
+                </span>
+              )}
+            </div>
+            <h2 className="mt-2.5 text-xl font-black text-[var(--wn-white)]">{copy.bookingHeading}</h2>
+            <p className="mt-1 text-xs leading-relaxed text-[var(--wn-mint)]">{copy.bookingSubheading}</p>
           </div>
+
+          <div className="p-5 md:p-6 space-y-4">
 
           {availabilityLoading ? (
             <div className="space-y-2.5" aria-hidden="true">
@@ -229,7 +240,7 @@ export default function QuickBookingSidebar({
             onClick={handleBookClick}
             disabled={policySummary.hasNoSlotsWhenConfigured}
             data-teacher-id={teacherId}
-            className="wn-btn wn-btn--primary wn-btn--lg wn-btn--block min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
+            className="wn-tp-gold-cta wn-btn--block min-h-[48px] disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <Calendar size={17} aria-hidden="true" />
             <span>
@@ -239,20 +250,36 @@ export default function QuickBookingSidebar({
             </span>
           </button>
 
-          <ul className="space-y-2 border-t border-[var(--wn-border)] pt-3 text-xs text-[var(--wn-text-secondary)]">
+          {typeof onNegotiateSchedule === 'function' && (
+            <button
+              type="button"
+              onClick={onNegotiateSchedule}
+              className="wn-btn wn-btn--secondary wn-btn--md wn-btn--block min-h-[44px] text-xs"
+            >
+              <MessageSquare size={15} aria-hidden="true" />
+              <span>
+                {locale === 'ar'
+                  ? 'مواعيد المعلّم لا تناسبك؟ اقترح موعداً وتواصل معه'
+                  : 'Slots don’t fit? Propose a time & message tutor'}
+              </span>
+            </button>
+          )}
+
+          <ul className="space-y-2 border-t border-[var(--wn-border)] pt-3.5 text-xs text-[var(--wn-text-secondary)]">
             <li className="flex items-center gap-2">
-              <CheckCircle2 size={14} className="shrink-0 text-[var(--wn-emerald)]" aria-hidden="true" />
+              <CheckCircle2 size={14} className="shrink-0 text-[var(--wn-text-gold)]" aria-hidden="true" />
               <span>{copy.trustPoint1}</span>
             </li>
             <li className="flex items-center gap-2">
-              <Clock size={14} className="shrink-0 text-[var(--wn-emerald)]" aria-hidden="true" />
+              <Clock size={14} className="shrink-0 text-[var(--wn-text-gold)]" aria-hidden="true" />
               <span>{copy.trustPoint2}</span>
             </li>
             <li className="flex items-center gap-2">
-              <ShieldCheck size={14} className="shrink-0 text-[var(--wn-emerald)]" aria-hidden="true" />
+              <ShieldCheck size={14} className="shrink-0 text-[var(--wn-text-gold)]" aria-hidden="true" />
               <span>{copy.trustPoint3}</span>
             </li>
           </ul>
+          </div>
         </div>
       </aside>
 

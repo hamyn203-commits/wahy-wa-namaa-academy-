@@ -111,7 +111,7 @@ test.describe('Wahy Wa Namaa core academy journey', () => {
     const subscribeStep = studentPage.locator('section.wn-student-next-step');
     await subscribeStep.getByRole('button', { name: 'اشتراك', exact: true }).click();
     await expect(studentPage).toHaveURL(/\/ar\/plans/);
-    await expect(studentPage.getByRole('heading', { name: /ابدأ رحلتك القرآنية من 19/ })).toBeVisible();
+    await expect(studentPage.getByRole('heading', { name: /جرّب حصة تقييم مجانية أولاً، ثم اختر الباقة الأنسب/ })).toBeVisible();
     await expect(studentPage.getByRole('heading', { name: 'الحلقة الجماعية المركّزة' })).toBeVisible();
     await expect(studentPage.getByText('45 دقيقة', { exact: true }).first()).toBeVisible();
     await expect(studentPage.getByText('30 دقيقة', { exact: true }).first()).toBeVisible();
@@ -119,9 +119,9 @@ test.describe('Wahy Wa Namaa core academy journey', () => {
     await expect(studentPage.getByRole('tab', { name: /قسم الرجال والأطفال/ })).toBeVisible();
     await expect(studentPage.getByRole('tab', { name: /قسم السيدات/ })).toBeVisible();
 
-    await studentPage.getByRole('button', { name: /24 حصص/ }).click();
+    await studentPage.getByRole('button', { name: /24 حصة/ }).click();
     const privatePlan = studentPage.locator('article').filter({ hasText: 'الباقة الفردية المركّزة' }).first();
-    await expect(privatePlan.getByText('24 حصص في الباقة')).toBeVisible();
+    await expect(privatePlan.getByText('24 حصة في الباقة')).toBeVisible();
     await expect(privatePlan.getByText(/1440 ج/)).toBeVisible();
 
     const groupPlan = studentPage.locator('article').filter({ hasText: 'الحلقة الجماعية المركّزة' }).first();

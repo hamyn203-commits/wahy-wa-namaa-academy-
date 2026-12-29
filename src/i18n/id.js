@@ -2,7 +2,7 @@ export default {
   common: {
     appName: 'WAHY WA NAMAA',
     appNameFull: 'Akademi WAHY WA NAMAA',
-    slogan: 'Pelajari Al-Quran, hafalkan, dan bertumbuh dengannya.',
+    slogan: 'Berakar pada Wahyu. Tumbuh dalam Makna.',
     seoDescription: 'Akademi WAHY WA NAMAA (Akademi Wahy Wa Namaa | Wahy Wa Namaa) — Akademi global Al-Quran, Tajwid dan Sanad bersambung.',
     seoKeywords: 'Akademi WAHY WA NAMAA, Akademi Wahy Wa Namaa, WAHY WA NAMAA, Wahy Wa Namaa, Akademi Wahyu dan Namaa, Wahyu dan Namaa, Quran online, Tajwid, Sanad, Tahfidz',
     home: 'Beranda',

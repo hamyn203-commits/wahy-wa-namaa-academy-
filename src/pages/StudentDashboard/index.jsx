@@ -30,6 +30,7 @@ import { StudentInspirationStrip, getDailyQuranicDua } from '../../components/da
 import { sessionJoinWindow, formatSessionDateTime, sessionTimeZone } from '../../lib/sessionTime';
 import { getBookingPolicySummary } from '../../lib/bookingPolicy';
 import { teacherLockFromSubscriptions } from '../../lib/studentTeacherLock';
+import { teacherProfileRoute } from '../../lib/teacherMedia';
 import PostTrialRecommendationCard from './PostTrialRecommendationCard';
 import QuranProgressSummary from '../../components/dashboard/QuranProgressSummary';
 import MushafKhatmahBoardCard from '../../components/dashboard/MushafKhatmahBoardCard';
@@ -245,6 +246,7 @@ export default function StudentDashboard() {
   const [certificatesLoaded, setCertificatesLoaded] = useState(false);
   const [recordings, setRecordings] = useState([]);
   const [recordingsLoaded, setRecordingsLoaded] = useState(false);
+  const [activeRecordingId, setActiveRecordingId] = useState('');
   const [referral, setReferral] = useState(null);
   const [teacherUpdates, setTeacherUpdates] = useState([]);
   const [teacherUpdateVideoUrls, setTeacherUpdateVideoUrls] = useState({});
@@ -2465,7 +2467,7 @@ export default function StudentDashboard() {
                       <div className="flex flex-wrap gap-2">
                         <button
                           type="button"
-                          onClick={() => navigate(lp(`/teachers/${tutorItem._id}`))}
+                          onClick={() => navigate(lp(teacherProfileRoute(tutorItem)))}
                           className="min-h-[44px] px-3.5 py-2 border border-[var(--wn-border)] text-[var(--wn-text-primary)] rounded-lg text-sm font-semibold hover:bg-[var(--wn-surface-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wn-focus)]"
                         >
                           {acc.profileBtn || 'Profile'}
@@ -2797,26 +2799,70 @@ export default function StudentDashboard() {
                   </div>
                 ) : recordings.length === 0 ? (
                   <EmptyState icon={Video} title={recT.empty || 'No recordings yet'} />
-                ) : recordings.map((s) => (
-                  <div key={s._id} className="border border-[var(--wn-border)] bg-[var(--wn-surface)] rounded-lg p-4 flex flex-wrap justify-between items-center gap-3">
-                    <div>
-                      <h3 className="font-bold text-[var(--wn-text-primary)]">{s.teacher?.user?.name || recT.tutorFallback || 'Tutor'}</h3>
-                      <p className="text-sm text-[var(--wn-text-secondary)]">{new Date(s.scheduledAt).toLocaleString(intlLocale)}</p>
+                ) : recordings.map((s) => {
+                  const recUrl = String(s.recordingUrl || '').trim();
+                  const hasSafeRec = /^https:\/\//i.test(recUrl) || recUrl.startsWith('/api/');
+                  const isInlineStreamable = hasSafeRec && (
+                    recUrl.startsWith('/api/')
+                    || /\.(?:mp4|webm|mov|m4v|ogv|mp3|wav|ogg|oga|m4a|aac)(?:[?#]|$)/i.test(recUrl)
+                  );
+                  const isAudioOnly = /\.(?:mp3|wav|ogg|oga|m4a|aac)(?:[?#]|$)/i.test(recUrl);
+                  const isPlayingThis = activeRecordingId === String(s._id);
+
+                  return (
+                    <div key={s._id} className="border border-[var(--wn-border)] bg-[var(--wn-surface)] rounded-lg p-4 space-y-3">
+                      <div className="flex flex-wrap justify-between items-center gap-3">
+                        <div>
+                          <h3 className="font-bold text-[var(--wn-text-primary)]">{s.teacher?.user?.name || recT.tutorFallback || 'Tutor'}</h3>
+                          <p className="text-sm text-[var(--wn-text-secondary)]">{new Date(s.scheduledAt).toLocaleString(intlLocale)}</p>
+                        </div>
+                        {isInlineStreamable ? (
+                          <button
+                            type="button"
+                            onClick={() => setActiveRecordingId((cur) => (cur === String(s._id) ? '' : String(s._id)))}
+                            className={`min-h-[44px] inline-flex items-center gap-1.5 rounded-lg px-3.5 text-sm font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wn-focus)] ${
+                              isPlayingThis
+                                ? 'bg-[var(--wn-emerald-deep)] text-[var(--wn-text-inverse)]'
+                                : 'bg-[var(--wn-emerald-soft)] text-[var(--wn-badge-emerald-text)] hover:bg-[var(--wn-surface-mint)]'
+                            }`}
+                          >
+                            <Video size={16} aria-hidden="true" />
+                            <span>{isPlayingThis ? (isRTL ? 'إخفاء المشغّل' : 'Hide player') : (recT.watch || (isRTL ? 'مشاهدة داخل الصفحة' : 'Watch inline'))}</span>
+                          </button>
+                        ) : hasSafeRec ? (
+                          <a
+                            href={recUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="min-h-[44px] inline-flex items-center gap-1.5 px-3 text-sm text-[var(--wn-link)] font-semibold hover:underline"
+                          >
+                            <Video size={16} aria-hidden="true" /> {recT.watch || 'Watch'}
+                          </a>
+                        ) : (
+                          <span className="text-xs text-[var(--wn-text-tertiary)]">{recT.unavailable || 'No recording available'}</span>
+                        )}
+                      </div>
+                      {isPlayingThis && isInlineStreamable && (
+                        <div className="overflow-hidden rounded-xl bg-[var(--wn-emerald-deep)]">
+                          {isAudioOnly ? (
+                            <div className="p-3">
+                              <audio src={recUrl} controls autoPlay preload="metadata" className="w-full" />
+                            </div>
+                          ) : (
+                            <video
+                              src={recUrl}
+                              controls
+                              autoPlay
+                              playsInline
+                              preload="metadata"
+                              className="w-full max-h-96 object-contain"
+                            />
+                          )}
+                        </div>
+                      )}
                     </div>
-                    {(/^https:\/\//i.test(String(s.recordingUrl || '').trim()) || String(s.recordingUrl || '').trim().startsWith('/api/')) ? (
-                      <a
-                        href={String(s.recordingUrl).trim()}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="min-h-[44px] inline-flex items-center gap-1.5 px-3 text-sm text-[var(--wn-link)] font-semibold hover:underline"
-                      >
-                        <Video size={16} aria-hidden="true" /> {recT.watch || 'Watch'}
-                      </a>
-                    ) : (
-                      <span className="text-xs text-[var(--wn-text-tertiary)]">{recT.unavailable || 'No recording available'}</span>
-                    )}
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
 

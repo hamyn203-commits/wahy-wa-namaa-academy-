@@ -17,6 +17,8 @@ function assertGenderAndAgeCompatibility({
   teacher = null,
   section = null,
   circleGender = null,
+  guardianMaleTeacherConsent = false,
+  enforceGirlGuardianConsent = false,
 } = {}) {
   const studentGender = student?.gender ? String(student.gender).trim().toLowerCase() : '';
   const rawAge = student?.age !== undefined && student?.age !== null && student?.age !== ''
@@ -94,6 +96,19 @@ function assertGenderAndAgeCompatibility({
         throw safeguardingError(
           'ADULT_FEMALE_MALE_TEACHER_FORBIDDEN',
           'لا يُسمح للطالبات البالغات بالحجز مع المعلمين الرجال'
+        );
+      }
+      if (
+        enforceGirlGuardianConsent
+        && studentGender === 'female'
+        && studentAge !== null
+        && studentAge >= 10
+        && studentAge < 18
+        && !guardianMaleTeacherConsent
+      ) {
+        throw safeguardingError(
+          'GIRL_MALE_TEACHER_GUARDIAN_CONSENT_REQUIRED',
+          'الفتيات من 10 سنوات فأكثر يُسندن للمعلمات افتراضياً، ولا يُسمح بمعلم رجل إلا برغبة وموافقة صريحة من ولي الأمر'
         );
       }
     }

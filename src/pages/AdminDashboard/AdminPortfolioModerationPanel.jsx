@@ -1,0 +1,249 @@
+import { useCallback, useEffect, useState } from 'react';
+import {
+  Award,
+  CheckCircle2,
+  Clock,
+  GraduationCap,
+  Headphones,
+  Loader2,
+  RefreshCw,
+  ShieldAlert,
+  ShieldCheck,
+  Video,
+  XCircle,
+} from 'lucide-react';
+import api from '../../lib/api';
+import { useI18n } from '../../i18n';
+import { useToast } from '../../context/ToastProvider';
+import EmptyState from '../../components/shared/EmptyState';
+
+const TYPE_LABEL = {
+  video_recitation: { ar: 'تلاوة مرئية', en: 'Video recitation', Icon: Video },
+  audio_recitation: { ar: 'تلاوة صوتية', en: 'Audio recitation', Icon: Headphones },
+  lesson_clip: { ar: 'شرح ودرس', en: 'Lesson clip', Icon: GraduationCap },
+  credential_post: { ar: 'سند / شهادة', en: 'Credential', Icon: Award },
+};
+
+export default function AdminPortfolioModerationPanel({ onCountChange = null }) {
+  const { locale, isRTL } = useI18n();
+  const isAr = locale === 'ar';
+  const toast = useToast();
+
+  const [status, setStatus] = useState('pending');
+  const [items, setItems] = useState([]);
+  const [counts, setCounts] = useState({ pending: 0, approved: 0, rejected: 0 });
+  const [loading, setLoading] = useState(true);
+  const [notes, setNotes] = useState({});
+  const [busyId, setBusyId] = useState('');
+
+  const loadQueue = useCallback(async (targetStatus = status) => {
+    setLoading(true);
+    try {
+      const data = await api.get(`/api/teacher-portfolio/admin/queue?status=${encodeURIComponent(targetStatus)}`, { auth: true });
+      setItems(Array.isArray(data?.items) ? data.items : []);
+      const nextCounts = data?.counts || { pending: 0, approved: 0, rejected: 0 };
+      setCounts(nextCounts);
+      onCountChange?.(nextCounts.pending);
+    } catch (err) {
+      toast?.error?.(err?.message || (isAr ? 'تعذر تحميل طابور مراجعة أعمال المعلمين' : 'Failed to load portfolio queue'));
+    } finally {
+      setLoading(false);
+    }
+  }, [status, isAr, toast, onCountChange]);
+
+  useEffect(() => {
+    loadQueue(status);
+  }, [status, loadQueue]);
+
+  const handleReview = async (itemId, decision) => {
+    if (busyId) return;
+    const note = String(notes[itemId] || '').trim();
+    if (decision === 'rejected' && !note) {
+      toast?.error?.(isAr ? 'اكتب سبب الرفض في خانة الملاحظة ليتمكّن المعلم من التصحيح' : 'Please enter a rejection note');
+      return;
+    }
+
+    setBusyId(itemId);
+    try {
+      await api.patch(`/api/teacher-portfolio/admin/${itemId}/review`, { decision, note }, { auth: true });
+      toast?.success?.(decision === 'approved'
+        ? (isAr ? 'تم اعتماد ونشر العمل في ملف المعلم' : 'Approved & published')
+        : (isAr ? 'تم رفض العمل وإرسال الملاحظة للمعلم' : 'Rejected with note'));
+      await loadQueue(status);
+    } catch (err) {
+      toast?.error?.(err?.message || (isAr ? 'تعذر تنفيذ المراجعة' : 'Review action failed'));
+    } finally {
+      setBusyId('');
+    }
+  };
+
+  return (
+    <section className="wn-dashboard-surface space-y-5" dir={isRTL ? 'rtl' : 'ltr'}>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h3 className="font-black text-base text-[var(--wn-heading)] flex items-center gap-2">
+            <ShieldCheck size={18} className="text-[var(--wn-emerald)]" aria-hidden="true" />
+            <span>{isAr ? 'مراجعة تلاوات وفيديوهات معارض المعلمين' : 'Teacher Portfolio Media Moderation'}</span>
+          </h3>
+          <p className="mt-1 text-xs text-[var(--wn-text-secondary)]">
+            {isAr
+              ? 'لا يظهر أي فيديو أو تسجيل صوتي في ملف المعلم العام إلا بعد مراجعته واعتماده من هنا.'
+              : 'No teacher portfolio video or audio is visible publicly until reviewed and approved here.'}
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => loadQueue(status)}
+          disabled={loading}
+          className="wn-btn wn-btn--secondary min-h-[40px] text-xs"
+        >
+          <RefreshCw size={14} className={loading ? 'animate-spin' : ''} aria-hidden="true" />
+          <span>{isAr ? 'تحديث' : 'Refresh'}</span>
+        </button>
+      </div>
+
+      {/* Filter tabs */}
+      <div className="flex flex-wrap gap-2">
+        {[
+          { id: 'pending', label: `${isAr ? 'بانتظار المراجعة' : 'Pending'} (${counts.pending})`, warn: counts.pending > 0 },
+          { id: 'approved', label: `${isAr ? 'معتمدة ومنشورة' : 'Approved'} (${counts.approved})` },
+          { id: 'rejected', label: `${isAr ? 'مرفوضة' : 'Rejected'} (${counts.rejected})` },
+        ].map((tabItem) => (
+          <button
+            key={tabItem.id}
+            type="button"
+            onClick={() => setStatus(tabItem.id)}
+            className={`min-h-[40px] rounded-xl border px-4 text-xs font-extrabold transition ${
+              status === tabItem.id
+                ? 'border-[var(--wn-emerald)] bg-[var(--wn-emerald)] text-white'
+                : tabItem.warn
+                  ? 'border-[var(--wn-status-warn-border)] bg-[var(--wn-status-warn-bg)] text-[var(--wn-status-warn-text)]'
+                  : 'border-[var(--wn-border)] bg-[var(--wn-surface-soft)] text-[var(--wn-heading)]'
+            }`}
+          >
+            {tabItem.label}
+          </button>
+        ))}
+      </div>
+
+      {loading && !items.length ? (
+        <div className="py-10 text-center text-sm text-[var(--wn-text-secondary)]">
+          <Loader2 size={22} className="mx-auto mb-2 animate-spin text-[var(--wn-emerald)]" aria-hidden="true" />
+          {isAr ? 'جاري تحميل الأعمال…' : 'Loading submissions…'}
+        </div>
+      ) : items.length === 0 ? (
+        <EmptyState
+          icon={CheckCircle2}
+          title={status === 'pending'
+            ? (isAr ? 'لا توجد أعمال بانتظار المراجعة حاليًا' : 'No pending portfolio submissions')
+            : (isAr ? 'لا توجد أعمال في هذا التصنيف' : 'No items in this status')}
+        />
+      ) : (
+        <div className="grid gap-4 lg:grid-cols-2">
+          {items.map((item) => {
+            const meta = TYPE_LABEL[item.type] || TYPE_LABEL.video_recitation;
+            const TypeIcon = meta.Icon;
+            const isFemale = item.teacherInfo?.gender === 'female';
+            return (
+              <article key={item._id} className="rounded-2xl border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] p-4 space-y-3">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="inline-flex items-center gap-1 rounded-full bg-[var(--wn-emerald-soft)] px-2.5 py-0.5 text-xs font-bold text-[var(--wn-badge-emerald-text)]">
+                        <TypeIcon size={12} aria-hidden="true" />
+                        <span>{isAr ? meta.ar : meta.en}</span>
+                      </span>
+                      <span className="text-xs font-extrabold text-[var(--wn-heading)]">
+                        {item.teacherInfo?.fullName || (isAr ? 'معلم' : 'Teacher')}
+                      </span>
+                      {item.teacherInfo?.country && (
+                        <span className="text-xs text-[var(--wn-text-tertiary)]">({item.teacherInfo.country})</span>
+                      )}
+                    </div>
+                    <h4 className="mt-1.5 text-sm font-black text-[var(--wn-heading)]">{item.title}</h4>
+                    {(item.surah || item.riwayah) && (
+                      <p className="mt-0.5 text-xs text-[var(--wn-text-secondary)]">
+                        {[item.surah, item.riwayah].filter(Boolean).join(' · ')}
+                      </p>
+                    )}
+                  </div>
+                  <span className="inline-flex items-center gap-1 text-xs text-[var(--wn-text-tertiary)]">
+                    <Clock size={12} aria-hidden="true" />
+                    {item.createdAt ? new Date(item.createdAt).toLocaleDateString(isAr ? 'ar-EG' : 'en-US') : ''}
+                  </span>
+                </div>
+
+                {isFemale && (
+                  <div className="rounded-xl border border-[var(--wn-status-warn-border)] bg-[var(--wn-status-warn-bg)] px-3 py-2 text-xs font-bold text-[var(--wn-status-warn-text)] flex items-center gap-2">
+                    <ShieldAlert size={15} className="shrink-0" aria-hidden="true" />
+                    <span>
+                      {isAr
+                        ? 'ملف معلمة — تحقّق قبل الاعتماد من عدم ظهور أي صورة أو وجه شخصي أو رقم هاتف.'
+                        : 'Female tutor — verify zero face/personal photo or phone leak before approval.'}
+                    </span>
+                  </div>
+                )}
+
+                {item.description && (
+                  <p className="text-xs leading-relaxed text-[var(--wn-text-secondary)]">{item.description}</p>
+                )}
+
+                {/* Authenticated Secure Preview Player */}
+                {item.mediaUrl && item.mediaKind === 'video' && (
+                  <video src={item.mediaUrl} controls preload="metadata" className="aspect-video w-full rounded-xl bg-[var(--wn-emerald-deep)]" />
+                )}
+                {item.mediaUrl && item.mediaKind === 'audio' && (
+                  <audio src={item.mediaUrl} controls preload="metadata" className="w-full" />
+                )}
+                {item.mediaUrl && item.mediaKind === 'image' && (
+                  <img src={item.mediaUrl} alt={item.title} className="max-h-56 w-full rounded-xl object-contain bg-[var(--wn-surface)]" />
+                )}
+
+                {item.moderationNote && item.status !== 'pending' && (
+                  <p className="rounded-lg bg-[var(--wn-surface)] p-2.5 text-xs text-[var(--wn-text-secondary)]">
+                    <strong>{isAr ? 'ملاحظة المراجعة: ' : 'Review note: '}</strong>{item.moderationNote}
+                  </p>
+                )}
+
+                <div className="space-y-2 border-t border-[var(--wn-border)] pt-3">
+                  <input
+                    type="text"
+                    value={notes[item._id] ?? ''}
+                    onChange={(e) => setNotes((prev) => ({ ...prev, [item._id]: e.target.value }))}
+                    placeholder={isAr ? 'ملاحظة للمعلم (إلزامية عند الرفض، اختيارية عند الاعتماد)…' : 'Note for teacher (required to reject)…'}
+                    className="input-field w-full text-xs"
+                  />
+                  <div className="flex flex-wrap gap-2">
+                    {item.status !== 'approved' && (
+                      <button
+                        type="button"
+                        disabled={busyId === item._id}
+                        onClick={() => handleReview(item._id, 'approved')}
+                        className="wn-btn wn-btn--primary min-h-[40px] flex-1 text-xs font-extrabold"
+                      >
+                        {busyId === item._id ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : <CheckCircle2 size={14} aria-hidden="true" />}
+                        <span>{isAr ? 'اعتماد ونشر' : 'Approve & Publish'}</span>
+                      </button>
+                    )}
+                    {item.status !== 'rejected' && (
+                      <button
+                        type="button"
+                        disabled={busyId === item._id}
+                        onClick={() => handleReview(item._id, 'rejected')}
+                        className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-[var(--wn-status-danger-border)] bg-[var(--wn-status-danger-bg)] px-3 text-xs font-extrabold text-[var(--wn-status-danger-text)] hover:opacity-90"
+                      >
+                        <XCircle size={14} aria-hidden="true" />
+                        <span>{isAr ? 'رفض وإرجاع بملاحظة' : 'Reject with note'}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      )}
+    </section>
+  );
+}

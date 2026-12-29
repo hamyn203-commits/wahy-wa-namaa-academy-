@@ -4,7 +4,9 @@ const path = require('path');
 const router = express.Router();
 const Session = require('../models/Session');
 const Teacher = require('../models/Teacher');
+const TeacherPortfolioItem = require('../models/TeacherPortfolioItem');
 const TeacherProfileChangeRequest = require('../models/TeacherProfileChangeRequest');
+const { findMockTeacherByUserId, portfolioItems: mockPortfolioItems } = require('../mockStore');
 const TeacherTask = require('../models/TeacherTask');
 const GroupCircle = require('../models/GroupCircle');
 const Guardian = require('../models/Guardian');
@@ -98,16 +100,36 @@ router.use((req, res, next) => {
   const key = `${req.method} ${req.path}`;
   if (key === 'GET /profile') {
     return protect(req, res, () => authorize('teacher')(req, res, () => {
-      const teacher = {
+      const seeded = findMockTeacherByUserId(req.user.id);
+      const teacher = seeded ? {
+        ...seeded,
+        earnings: seeded.earnings || { pendingEarnings: 0, totalEarned: 0, withdrawnEarnings: 0 },
+        stats: seeded.stats || { totalStudents: 0, totalHours: 0, totalSessions: 0 },
+        rating: seeded.rating || { average: 0, count: 0 },
+        availability: seeded.availability || [],
+        portfolioStats: seeded.portfolioStats || { viewsCount: 0, totalPlays: 0, totalLikes: 0, referralTrialsCount: 0 },
+      } : {
         _id: `mock-teacher-${req.user.id}`,
+        slug: '',
         personalInfo: { fullName: req.user.name || 'معلم تجريبي', phone: '', country: '' },
         academicInfo: {},
+        quranInfo: {},
         earnings: { pendingEarnings: 0, totalEarned: 0, withdrawnEarnings: 0 },
         stats: { totalStudents: 0, totalHours: 0, totalSessions: 0 },
         rating: { average: 0, count: 0 },
+        portfolioStats: { viewsCount: 0, totalPlays: 0, totalLikes: 0, referralTrialsCount: 0 },
         availability: [],
       };
-      return res.json({ teacher, wallet: { sessionRate: SESSION_RATE, sessionDurationMinutes: 60, pendingEarnings: 0, totalEarned: 0, withdrawn: 0, completedSessions: 0 } });
+      const ownItems = mockPortfolioItems.filter((it) => String(it.teacher) === String(teacher._id));
+      const portfolioCounts = {
+        approved: ownItems.filter((it) => it.status === 'approved').length,
+        pending: ownItems.filter((it) => it.status === 'pending').length,
+        rejected: ownItems.filter((it) => it.status === 'rejected').length,
+      };
+      return res.json({
+        teacher: { ...teacher, portfolioCounts },
+        wallet: { sessionRate: Number(teacher.hourlyRate || SESSION_RATE), sessionDurationMinutes: 60, pendingEarnings: 0, totalEarned: 0, withdrawn: 0, completedSessions: Number(teacher.stats?.completedSessions || 0) },
+      });
     }));
   }
   if (key === 'GET /active-students') return protect(req, res, () => authorize('teacher')(req, res, () => res.json({ students: [] })));
@@ -146,9 +168,25 @@ router.get('/profile', protect, authorize('teacher'), async (req, res) => {
       count: reviewCount,
     };
 
-    const balances = (mongoose.connection.readyState === 1 || TeacherLedger.find !== mongoose.Model.find)
-      ? await calculateTeacherBalance(teacher._id).catch(() => null)
-      : null;
+    const [balances, portfolioAgg] = await Promise.all([
+      (mongoose.connection.readyState === 1 || TeacherLedger.find !== mongoose.Model.find)
+        ? calculateTeacherBalance(teacher._id).catch(() => null)
+        : Promise.resolve(null),
+      (mongoose.connection.readyState === 1 && TeacherPortfolioItem.aggregate)
+        ? TeacherPortfolioItem.aggregate([
+            { $match: { teacher: teacher._id } },
+            { $group: { _id: '$status', count: { $sum: 1 } } },
+          ]).catch(() => [])
+        : Promise.resolve([]),
+    ]);
+
+    const portfolioCounts = { approved: 0, pending: 0, rejected: 0 };
+    for (const row of portfolioAgg || []) {
+      if (row?._id && Object.prototype.hasOwnProperty.call(portfolioCounts, row._id)) {
+        portfolioCounts[row._id] = Number(row.count || 0);
+      }
+    }
+    teacherValue.portfolioCounts = portfolioCounts;
 
     res.json({
       teacher: teacherValue,
@@ -1419,9 +1457,25 @@ router.get('/stats', protect, authorize('teacher'), async (req, res) => {
       status: 'completed' 
     });
 
-    const balances = (mongoose.connection.readyState === 1 || TeacherLedger.find !== mongoose.Model.find)
-      ? await calculateTeacherBalance(teacher._id).catch(() => null)
-      : null;
+    const [balances, portfolioAgg] = await Promise.all([
+      (mongoose.connection.readyState === 1 || TeacherLedger.find !== mongoose.Model.find)
+        ? calculateTeacherBalance(teacher._id).catch(() => null)
+        : Promise.resolve(null),
+      (mongoose.connection.readyState === 1 && TeacherPortfolioItem.aggregate)
+        ? TeacherPortfolioItem.aggregate([
+            { $match: { teacher: teacher._id } },
+            { $group: { _id: '$status', count: { $sum: 1 } } },
+          ]).catch(() => [])
+        : Promise.resolve([]),
+    ]);
+
+    const portfolioCounts = { approved: 0, pending: 0, rejected: 0 };
+    for (const row of portfolioAgg || []) {
+      if (row?._id && Object.prototype.hasOwnProperty.call(portfolioCounts, row._id)) {
+        portfolioCounts[row._id] = Number(row.count || 0);
+      }
+    }
+    teacherValue.portfolioCounts = portfolioCounts;
 
     const totalHours = Math.round(teacher.stats.totalHours);
     const totalEarnings = balances

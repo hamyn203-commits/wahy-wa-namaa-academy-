@@ -37,23 +37,32 @@ async function findStudentTeacherLock(studentId) {
   if (!subscription?.preferredTeacher) return null;
   const lockedTeacherId = teacherIdOf(subscription.preferredTeacher);
 
+  let teacherSlug = null;
   if (Boolean(mongoose.connection?.db) || Teacher.findById !== mongoose.Model.findById) {
-    const teacherDoc = await Teacher.findById(lockedTeacherId).select('status isVerified');
+    const teacherDoc = await Teacher.findById(lockedTeacherId).select('status isVerified slug');
     if (teacherDoc && (teacherDoc.status !== 'approved' || teacherDoc.isVerified === false)) {
       return null;
+    }
+    if (teacherDoc?.slug) {
+      teacherSlug = String(teacherDoc.slug);
     }
   }
 
   return {
     teacherId: lockedTeacherId,
+    ...(teacherSlug ? { teacherSlug } : {}),
     subscriptionId: String(subscription._id),
     status: subscription.status,
   };
 }
 
-function isTeacherAllowedForLock(lock, teacherId) {
+function isTeacherAllowedForLock(lock, teacherIdOrSlug) {
   if (!lock) return true;
-  return lock.teacherId === teacherIdOf(teacherId);
+  const candidate = teacherIdOf(teacherIdOrSlug);
+  if (!candidate) return false;
+  if (lock.teacherId === candidate) return true;
+  if (lock.teacherSlug && lock.teacherSlug.toLowerCase() === candidate.toLowerCase()) return true;
+  return false;
 }
 
 function teacherLockedResponse(lock) {
@@ -61,6 +70,7 @@ function teacherLockedResponse(lock) {
     error: 'تم تسكينك مع معلمك بالفعل. لتغيير المعلم تواصل مع إدارة الأكاديمية.',
     code: 'STUDENT_TEACHER_LOCKED',
     lockedTeacherId: lock?.teacherId || null,
+    lockedTeacherSlug: lock?.teacherSlug || null,
   };
 }
 

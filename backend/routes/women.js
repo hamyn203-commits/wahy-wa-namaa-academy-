@@ -7,7 +7,12 @@ const teachersRouter = require('./teachers');
 function sanitizeWomanTeacher(doc) {
   if (typeof teachersRouter.sanitizePublicTeacher === 'function') {
     const sanitized = teachersRouter.sanitizePublicTeacher(doc);
-    sanitized.media = { profilePhoto: sanitized.media?.profilePhoto || '' };
+    sanitized.media = {
+      profilePhoto: '',
+      recitationAudio: sanitized.media?.recitationAudio || '',
+      audioRecordings: Array.isArray(sanitized.media?.audioRecordings) ? sanitized.media.audioRecordings : [],
+    };
+    if (sanitized.user) sanitized.user.avatar = '';
     return sanitized;
   }
   const raw = typeof doc?.toObject === 'function' ? doc.toObject() : { ...doc };
@@ -28,7 +33,12 @@ function sanitizeWomanTeacher(doc) {
       city: raw.personalInfo.city,
     };
   }
-  raw.media = { profilePhoto: raw.media?.profilePhoto || '' };
+  raw.media = {
+    profilePhoto: '',
+    recitationAudio: raw.media?.recitationAudio || '',
+    audioRecordings: Array.isArray(raw.media?.audioRecordings) ? raw.media.audioRecordings : [],
+  };
+  if (raw.user) raw.user.avatar = '';
   return raw;
 }
 

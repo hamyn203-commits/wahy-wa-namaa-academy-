@@ -2,7 +2,7 @@ export default {
   common: {
     appName: 'WAHY WA NAMAA',
     appNameFull: 'Wahy Wa Namaa Akademisi',
-    slogan: 'Kuran\'ı öğreniyoruz, ezberliyoruz ve onunla büyüyoruz.',
+    slogan: 'Vahiy ile köklü, gelişimle diri.',
     seoDescription: 'Wahy Wa Namaa Akademisi (Wahy Wa Namaa | Vahiy ve Nema Akademisi) — Kuran, Tecvid ve kesintisiz Senet icazeti için küresel akademi.',
     seoKeywords: 'Wahy Wa Namaa Akademisi, WAHY WA NAMAA, Wahy Wa Namaa, Vahiy ve Nema Akademisi, Vahiy ve Nema, Kuran akademisi, online Kuran, Tecvid, Senet, İcazet',
     home: 'Ana Sayfa',

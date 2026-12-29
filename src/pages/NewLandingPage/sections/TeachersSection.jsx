@@ -1,28 +1,29 @@
-import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useState } from 'react';
+import { ArrowLeft, ArrowRight, Award, BookOpenCheck, GraduationCap, Languages, Play, RotateCcw, ShieldCheck, Star, UserRoundCheck, Video, Volume2, X } from 'lucide-react';
 import { useI18n } from '../../../i18n';
-import {
-  GraduationCap,
-  Star,
-  Award,
-  BookOpenCheck,
-  HeartHandshake,
-  ArrowLeft,
-  ArrowRight,
-  UserRoundCheck,
-  CirclePlay,
-  Volume2,
-  Users,
-  RotateCcw,
-} from 'lucide-react';
 import LocalizedLink from '../../../components/LocalizedLink';
 import TeacherAvatar from '../../../components/shared/TeacherAvatar';
+import WahyNamaaEmblem from '../../../components/WahyNamaaEmblem';
 import { prefetchTeacherBundle } from '../../../lib/teacherProfileCache';
 import { prefetchRoute } from '../../../lib/routePrefetch';
-import { teacherPublicVideo } from '../../../lib/teacherMedia';
+import { resolveIntlLocale } from '../../../lib/locale';
+import { teacherPublicAudio, teacherPublicVideo } from '../../../lib/teacherMedia';
+import { languageName, specName } from '../../TeacherProfile/teacherLabels';
 import { TEACHERS_COPY, handleRovingKeyDown, pickLocale } from '../landingI18nPart2';
+import './teacher-cards.css';
 
-const PRINCIPLE_ICONS = [BookOpenCheck, HeartHandshake, GraduationCap];
 const FILTER_KEYS = ['all', 'male', 'female'];
+const MATCHING = {
+  ar: ['اختر معلّمك أو اطلب ترشيحًا', 'أخبرنا بهدفك والوقت المناسب لك لنساعدك في اختيار معلّم أو معلّمة.', 'رشّحوا لي معلّمًا'],
+  en: ['Choose your teacher or ask us for a match', 'Tell us your goal and preferred time so we can help you find a teacher.', 'Help me choose'],
+  fr: ['Choisissez votre enseignant', 'Parlez-nous de votre objectif et de vos disponibilités pour obtenir une recommandation.', 'Aidez-moi à choisir'],
+  de: ['Wähle deine Lehrkraft', 'Nenne uns dein Ziel und deine Wunschzeit. Wir helfen dir bei der Auswahl.', 'Lehrkraft empfehlen'],
+  tr: ['Öğretmenini seç', 'Hedefini ve sana uygun zamanı paylaş, öğretmen seçiminde yardımcı olalım.', 'Öğretmen önerin'],
+  ur: ['اپنا استاد منتخب کریں', 'اپنا مقصد اور مناسب وقت بتائیں، ہم استاد منتخب کرنے میں آپ کی مدد کریں گے۔', 'استاد تجویز کریں'],
+  id: ['Pilih guru Anda', 'Sampaikan tujuan dan waktu yang Anda inginkan agar kami dapat membantu memilih guru.', 'Bantu saya memilih'],
+  ms: ['Pilih guru anda', 'Beritahu kami matlamat dan masa pilihan anda supaya kami boleh membantu memilih guru.', 'Cadangkan guru'],
+  ku: ['مامۆستاکەت هەڵبژێرە', 'ئامانج و کاتی گونجاوت پێمان بڵێ بۆ ئەوەی یارمەتیت بدەین لە هەڵبژاردنی مامۆستا.', 'مامۆستایەکم بۆ پێشنیار بکەن'],
+};
 
 function resolveTeacherGender(teacher) {
   const raw = String(
@@ -38,108 +39,160 @@ function resolveTeacherGender(teacher) {
   return 'unknown';
 }
 
-const TeacherCard = memo(function TeacherCard({ teacher, locale, isRTL, copy }) {
+function resolveRecitationSample(teacher) {
+  const recVideo = teacherPublicVideo(teacher?.media?.recitationVideo);
+  if (recVideo) return { kind: 'video', url: recVideo };
+  const recAudio = teacherPublicAudio(teacher?.media?.recitationAudio || teacher?.media?.audioRecordings?.[0]);
+  if (recAudio) return { kind: 'audio', url: recAudio };
+  return null;
+}
+
+const TeacherCard = memo(function TeacherCard({ teacher, copy, isPlaying, onTogglePlay }) {
+  const { locale, isRTL, t } = useI18n();
   const ArrowIcon = isRTL ? ArrowLeft : ArrowRight;
-  const id = teacher?._id || teacher?.id;
-  const name = teacher?.user?.name || teacher?.personalInfo?.fullName || copy.approvedScholar;
-  const photo = teacher?.media?.profilePhoto;
-  const rating = Number(teacher?.rating?.average || 0);
-  const experience = teacher?.quranInfo?.teachingExperience;
-  const specialties = (teacher?.quranInfo?.specializations || []).slice(0, 3);
-  const hasIntroVideo = Boolean(teacherPublicVideo(teacher?.media?.introductionVideo));
-  const hasAudioSample = Boolean(
-    teacher?.media?.recitationAudio && teacher.media.recitationAudio !== 'not-provided',
-  );
+  const id = teacher._id || teacher.id;
+  const profilePath = teacher.slug
+    ? `/t/${encodeURIComponent(teacher.slug)}`
+    : `/teachers/${encodeURIComponent(id)}`;
+  const name = teacher.user?.name || teacher.personalInfo?.fullName || copy.approvedScholar;
+  const isFemale = resolveTeacherGender(teacher) === 'female';
+  const photo = isFemale ? '' : teacher.media?.profilePhoto;
+  const sample = resolveRecitationSample(teacher);
+  const rating = Number(teacher.rating?.average);
+  const reviewCount = Number(teacher.rating?.count);
+  const experience = Number(teacher.quranInfo?.teachingExperience);
+  const ijazaType = String(teacher.quranInfo?.ijazaType || '').trim();
+  const portfolioCount = Number(teacher.portfolioApprovedCount || 0);
+  const names = (Array.isArray(teacher.languages) ? teacher.languages : [])
+    .filter((item) => typeof item === 'string' && item.trim())
+    .map((item) => languageName(item, locale, t));
+  const topics = teacher.quranInfo?.specializations;
+  const specialties = [...new Set((Array.isArray(topics) ? topics : [])
+    .filter((topic) => typeof topic === 'string' && topic.trim())
+    .map((topic) => copy.specialties[topic] || specName(topic, locale, t)))].slice(0, 3);
+  const intlLocale = resolveIntlLocale(locale);
+  const linkLabel = locale === 'ar' ? 'عرض الملف والمعرض الكامل' : copy.viewProfile;
 
   return (
-    <article
-      className="wn-faculty-card"
-      onMouseEnter={() => id && prefetchTeacherBundle(id)}
-      onFocus={() => id && prefetchTeacherBundle(id)}
-    >
-      <div className="wn-faculty-card__media">
-        <TeacherAvatar
-          src={photo}
-          name={name}
-          alt={name}
-          size="xl"
-          className="h-full w-full"
-        />
-        <span className="wn-badge wn-badge--gold wn-faculty-card__badge">
-          <UserRoundCheck size={13} aria-hidden="true" />
-          {copy.approvedProfile}
-        </span>
-
-        {(hasIntroVideo || hasAudioSample) && (
-          <div className="wn-faculty-card__media-pills">
-            {hasIntroVideo && (
-              <span>
-                <CirclePlay size={12} aria-hidden="true" />
-                {copy.introVideo}
+    <article className={`wn-tutor-card ${isFemale ? 'wn-tutor-card--ladies' : ''}`}>
+      <div className="wn-tutor-card__top">
+        {isFemale ? (
+          <div className="wn-tutor-card__seal" aria-hidden="true">
+            <WahyNamaaEmblem size={44} variant="light" seal decorative />
+          </div>
+        ) : (
+          <div className="wn-tutor-card__arch-frame">
+            <TeacherAvatar src={photo} name={name} alt="" size="lg" className="wn-tutor-card__avatar" />
+          </div>
+        )}
+        <div>
+          <h3><bdi>{name}</bdi></h3>
+          <div className="wn-tutor-card__facts">
+            {isFemale ? (
+              <span className="wn-tutor-card__privacy-pill">
+                <ShieldCheck size={13} aria-hidden="true" />
+                {locale === 'ar' ? 'قسم السيدات · خصوصية تامة' : 'Ladies · Private'}
               </span>
-            )}
-            {hasAudioSample && (
-              <span>
-                <Volume2 size={12} aria-hidden="true" />
-                {copy.audioSample}
+            ) : teacher.isVerified ? (
+              <span><UserRoundCheck size={15} aria-hidden="true" />{copy.approvedProfile}</span>
+            ) : null}
+            {rating > 0 && rating <= 5 && reviewCount > 0 && (
+              <span className="wn-tutor-card__rating-pill"><Star size={14} fill="currentColor" aria-hidden="true" />
+                <bdi>{rating.toLocaleString(intlLocale, { maximumFractionDigits: 1 })} ({reviewCount.toLocaleString(intlLocale)})</bdi>
               </span>
             )}
           </div>
-        )}
+        </div>
       </div>
-
-      <div className="wn-faculty-card__body">
-        <h3>{name}</h3>
-
-        <div className="wn-faculty-card__meta">
-          {rating > 0 && (
-            <span>
-              <Star size={14} fill="currentColor" aria-hidden="true" />
-              {rating.toFixed(1)}
+      {ijazaType && (
+        <div className="wn-tutor-card__ijaza">
+          <Award size={15} aria-hidden="true" />
+          <span>{ijazaType}</span>
+        </div>
+      )}
+      {specialties.length > 0 && (
+        <div className="wn-tutor-card__line">
+          <BookOpenCheck size={17} aria-hidden="true" />
+          <span>{specialties.join(' · ')}</span>
+        </div>
+      )}
+      {names.length > 0 && (
+        <div className="wn-tutor-card__line">
+          <Languages size={17} aria-hidden="true" />
+          <span>{names.join(' · ')}</span>
+        </div>
+      )}
+      {(experience > 0 || portfolioCount > 0) && (
+        <div className="wn-tutor-card__meta-row">
+          {experience > 0 && Number.isFinite(experience) && (
+            <span><Award size={15} aria-hidden="true" />{experience.toLocaleString(intlLocale)} {copy.yearsExp}</span>
+          )}
+          {portfolioCount > 0 && (
+            <span className="wn-tutor-card__works-pill">
+              <Video size={14} aria-hidden="true" />
+              {portfolioCount.toLocaleString(intlLocale)} {locale === 'ar' ? 'أعمال منشورة' : 'published works'}
             </span>
           )}
-          {experience ? (
-            <span>
-              <Award size={14} aria-hidden="true" />
-              {experience} {copy.yearsExp}
-            </span>
-          ) : null}
         </div>
-
-        {specialties.length > 0 && (
-          <div className="wn-faculty-card__tags">
-            {specialties.map((specialty) => (
-              <span key={specialty}>
-                {copy.specialties[specialty] || specialty}
-              </span>
-            ))}
-          </div>
-        )}
-
-        {id ? (
-          <LocalizedLink
-            to={'/teachers/' + id}
-            locale={locale}
-            onMouseEnter={() => prefetchTeacherBundle(id)}
-            className="wn-faculty-card__link"
+      )}
+      {sample && (
+        <div className="space-y-2">
+          <button
+            type="button"
+            className={`wn-tutor-card__sample ${isPlaying ? 'is-playing' : ''}`}
+            aria-expanded={isPlaying}
+            onClick={() => onTogglePlay(isPlaying ? '' : String(id))}
           >
-            <span>{copy.viewProfile}</span>
-            <ArrowIcon size={15} aria-hidden="true" />
-          </LocalizedLink>
-        ) : null}
-      </div>
+            {isPlaying ? <X size={15} aria-hidden="true" /> : (sample.kind === 'video' ? <Play size={15} aria-hidden="true" /> : <Volume2 size={15} aria-hidden="true" />)}
+            <span>
+              {isPlaying
+                ? (locale === 'ar' ? 'إغلاق المشغّل' : 'Close player')
+                : (locale === 'ar' ? (isFemale ? 'استمع لتلاوة المعلّمة' : 'استمع للتلاوة') : 'Listen to recitation')}
+            </span>
+          </button>
+          {isPlaying && (
+            <div className="wn-tutor-card__inline-player">
+              {sample.kind === 'video' ? (
+                <video controls autoPlay playsInline controlsList="nodownload" preload="metadata" src={sample.url} className="wn-tutor-card__inline-video" />
+              ) : (
+                <audio controls autoPlay controlsList="nodownload" preload="metadata" src={sample.url} className="w-full p-2" />
+              )}
+            </div>
+          )}
+        </div>
+      )}
+      <LocalizedLink
+        className="wn-tutor-card__link"
+        to={profilePath}
+        locale={locale}
+        aria-label={linkLabel + ' · ' + name}
+        onMouseEnter={() => prefetchTeacherBundle(teacher.slug || id)}
+        onFocus={() => prefetchTeacherBundle(teacher.slug || id)}
+      >
+        {linkLabel}
+        <ArrowIcon size={17} aria-hidden="true" />
+      </LocalizedLink>
     </article>
   );
 });
 
-export default function TeachersSection() {
+export default function TeachersSection({ trialPath = '/free-trial', audience = '' }) {
   const { locale, isRTL, t } = useI18n();
   const ArrowIcon = isRTL ? ArrowLeft : ArrowRight;
   const copy = pickLocale(TEACHERS_COPY, locale, isRTL);
   const [teachers, setTeachers] = useState([]);
   const [status, setStatus] = useState('loading');
-  const [divisionFilter, setDivisionFilter] = useState('all');
+  const [divisionFilter, setDivisionFilter] = useState(() => (
+    audience === 'women' ? 'female' : audience === 'men' ? 'male' : 'all'
+  ));
   const [retryCount, setRetryCount] = useState(0);
+  const [activeSampleId, setActiveSampleId] = useState('');
+
+  useEffect(() => {
+    if (audience === 'women') setDivisionFilter('female');
+    else if (audience === 'men') setDivisionFilter('male');
+    else setDivisionFilter('all');
+  }, [audience]);
 
   const reloadTeachers = useCallback(() => {
     setStatus('loading');
@@ -151,11 +204,37 @@ export default function TeachersSection() {
 
     async function loadTeachers() {
       try {
-        const response = await fetch('/api/teachers?limit=6&sortBy=rating&sortOrder=desc');
-        if (!response.ok) throw new Error('teachers-unavailable');
-        const payload = await response.json();
+        const requests = divisionFilter === 'all'
+          ? [
+              fetch('/api/teachers?gender=male&limit=3&sortBy=rating&sortOrder=desc'),
+              fetch('/api/teachers?gender=female&limit=3&sortBy=rating&sortOrder=desc'),
+            ]
+          : [fetch(`/api/teachers?gender=${encodeURIComponent(divisionFilter)}&limit=3&sortBy=rating&sortOrder=desc`)];
+        const responses = await Promise.all(requests);
+        if (responses.some((res) => !res.ok)) throw new Error('teachers-unavailable');
+        const payloads = await Promise.all(responses.map((res) => res.json()));
         if (!active) return;
-        setTeachers(Array.isArray(payload?.teachers) ? payload.teachers.slice(0, 6) : []);
+
+        let merged = [];
+        if (divisionFilter === 'all') {
+          const males = Array.isArray(payloads[0]?.teachers) ? payloads[0].teachers : [];
+          const females = Array.isArray(payloads[1]?.teachers) ? payloads[1].teachers : [];
+          for (let i = 0; i < 3; i += 1) {
+            if (males[i]) merged.push(males[i]);
+            if (females[i]) merged.push(females[i]);
+          }
+        } else {
+          merged = Array.isArray(payloads[0]?.teachers) ? payloads[0].teachers : [];
+        }
+
+        const seen = new Set();
+        const unique = merged.filter((teacher) => {
+          const tid = String(teacher?._id || teacher?.id || '');
+          if (!tid || seen.has(tid)) return false;
+          seen.add(tid);
+          return true;
+        });
+        setTeachers(unique.slice(0, 6));
         setStatus('ready');
       } catch {
         if (!active) return;
@@ -166,167 +245,99 @@ export default function TeachersSection() {
 
     loadTeachers();
     return () => { active = false; };
-  }, [retryCount]);
+  }, [divisionFilter, retryCount]);
 
-  const filteredTeachers = useMemo(() => {
-    if (divisionFilter === 'all') return teachers.slice(0, 3);
-    return teachers
-      .filter((teacher) => resolveTeacherGender(teacher) === divisionFilter)
-      .slice(0, 3);
-  }, [teachers, divisionFilter]);
-
-  const selectionPrinciples = useMemo(() => (
-    copy.principles.map((item, idx) => ({
-      ...item,
-      icon: PRINCIPLE_ICONS[idx] || BookOpenCheck,
-    }))
-  ), [copy]);
-
-  const directoryLink = divisionFilter === 'female'
-    ? '/teachers?gender=female'
-    : divisionFilter === 'male'
-      ? '/teachers?gender=male'
-      : '/teachers';
+  const visibleTeachers = teachers.slice(0, 3);
+  const directoryLink = divisionFilter === 'all' ? '/teachers' : '/teachers?gender=' + divisionFilter;
+  const [title, description, matchLabel] = MATCHING[locale] || MATCHING.en;
+  const filters = locale === 'ar'
+    ? ['الكل', 'معلّمون', 'معلّمات']
+    : [copy.filterAll, copy.filterMale, copy.filterFemale];
 
   return (
-    <section aria-labelledby="wn-heading-faculty" className="wn-home-section wn-home-section--white" id="faculty">
-      <div className="page-container">
-        <div className="wn-section-split-heading">
+    <section id="teachers" aria-labelledby="wn-heading-faculty" className="wn-home-section wn-home-section--white wn-tutor-section">
+      <div id="faculty" className="page-container">
+        <div className="wn-tutor-heading">
           <div>
-            <span className="wn-approved-eyebrow">{copy.eyebrow}</span>
-            <h2 id="wn-heading-faculty" className="wn-home-title">{copy.title}</h2>
-            <p className="wn-home-lead">{copy.lead}</p>
+            {teachers.length > 0 && <span className="wn-approved-eyebrow">{copy.eyebrow}</span>}
+            <h2 id="wn-heading-faculty" className="wn-home-title">{status === 'ready' && teachers.length === 0 && divisionFilter === 'all' && locale === 'ar' ? 'نساعدك في اختيار المعلّم' : title}</h2>
           </div>
-
-          <LocalizedLink
+          {teachers.length > 0 && <LocalizedLink
             to={directoryLink}
             locale={locale}
             onMouseEnter={() => prefetchRoute('/teachers')}
-            className="wn-btn wn-btn--secondary"
+            className="wn-tutor-directory"
           >
             <span>{copy.browseAll}</span>
-            <ArrowIcon size={16} className="wn-btn__arrow" aria-hidden="true" />
-          </LocalizedLink>
+            <ArrowIcon size={17} aria-hidden="true" />
+          </LocalizedLink>}
         </div>
-
-        {teachers.length > 0 && (
-          <div className="wn-faculty-filters" role="group" aria-label={copy.filterAria}>
+        <div className="wn-tutor-filters" role="group" aria-label={copy.filterAria}>
+          {FILTER_KEYS.map((key, index) => (
             <button
+              key={key}
               type="button"
-              aria-pressed={divisionFilter === 'all'}
+              aria-pressed={divisionFilter === key}
               aria-controls="wn-faculty-results"
-              onClick={() => setDivisionFilter('all')}
+              onClick={() => setDivisionFilter(key)}
               onKeyDown={(event) => handleRovingKeyDown({
-                event,
-                keys: FILTER_KEYS,
-                currentKey: 'all',
-                onSelect: setDivisionFilter,
-                isRTL,
+                event, keys: FILTER_KEYS, currentKey: key, onSelect: setDivisionFilter, isRTL,
               })}
-              className={`wn-faculty-filter-btn ${divisionFilter === 'all' ? 'is-active' : ''}`}
             >
-              <Users size={15} aria-hidden="true" />
-              <span>{copy.filterAll}</span>
+              {filters[index]}
             </button>
-            <button
-              type="button"
-              aria-pressed={divisionFilter === 'male'}
-              aria-controls="wn-faculty-results"
-              onClick={() => setDivisionFilter('male')}
-              onKeyDown={(event) => handleRovingKeyDown({
-                event,
-                keys: FILTER_KEYS,
-                currentKey: 'male',
-                onSelect: setDivisionFilter,
-                isRTL,
+          ))}
+        </div>
+        <div id="wn-faculty-results" aria-live="polite" aria-busy={status === 'loading'}>
+          {status === 'loading' && (
+            <div className="wn-tutor-status" role="status">{copy.loadingText}</div>
+          )}
+          {status === 'error' && (
+            <div className="wn-tutor-status">
+              <p>{copy.errorText}</p>
+              <button type="button" onClick={reloadTeachers} className="wn-btn wn-btn--secondary">
+                <RotateCcw size={15} aria-hidden="true" />
+                {t.common?.retry || copy.retry}
+              </button>
+            </div>
+          )}
+          {status === 'ready' && visibleTeachers.length > 0 && (
+            <div className="wn-tutor-grid">
+              {visibleTeachers.map((teacher) => {
+                const tid = String(teacher._id || teacher.id);
+                return (
+                  <TeacherCard
+                    key={tid}
+                    teacher={teacher}
+                    copy={copy}
+                    isPlaying={activeSampleId === tid}
+                    onTogglePlay={setActiveSampleId}
+                  />
+                );
               })}
-              className={`wn-faculty-filter-btn ${divisionFilter === 'male' ? 'is-active' : ''}`}
-            >
-              <GraduationCap size={15} aria-hidden="true" />
-              <span>{copy.filterMale}</span>
-            </button>
-            <button
-              type="button"
-              aria-pressed={divisionFilter === 'female'}
-              aria-controls="wn-faculty-results"
-              onClick={() => setDivisionFilter('female')}
-              onKeyDown={(event) => handleRovingKeyDown({
-                event,
-                keys: FILTER_KEYS,
-                currentKey: 'female',
-                onSelect: setDivisionFilter,
-                isRTL,
-              })}
-              className={`wn-faculty-filter-btn wn-faculty-filter-btn--women ${divisionFilter === 'female' ? 'is-active' : ''}`}
-            >
-              <HeartHandshake size={15} aria-hidden="true" />
-              <span>{copy.filterFemale}</span>
-            </button>
-          </div>
-        )}
-
-        <div id="wn-faculty-results">
-          {status === 'loading' ? (
-            <div className="wn-faculty-loading" role="status" aria-label={copy.loadingAria}>
-              <span className="sr-only">{t.common?.loading || copy.loadingText}</span>
-              {[0, 1, 2].map((item) => <span key={item} aria-hidden="true" />)}
             </div>
-          ) : status === 'error' ? (
-            <div className="space-y-6">
-              <div className="wn-faculty-filtered-empty" role="alert">
-                <p>{copy.errorText}</p>
-                <button
-                  type="button"
-                  onClick={reloadTeachers}
-                  className="wn-btn wn-btn--secondary"
-                >
-                  <RotateCcw size={15} aria-hidden="true" />
-                  <span>{t.common?.retry || copy.retry}</span>
-                </button>
-              </div>
-              <div className="wn-faculty-principles">
-                {selectionPrinciples.map(({ icon: Icon, title, text }) => (
-                  <article key={title} className="wn-faculty-principle">
-                    <span className="wn-icon-box wn-icon-box--gold" aria-hidden="true"><Icon size={21} strokeWidth={1.6} /></span>
-                    <h3>{title}</h3>
-                    <p>{text}</p>
-                  </article>
-                ))}
-              </div>
-            </div>
-          ) : filteredTeachers.length > 0 ? (
-            <div className="wn-faculty-grid">
-              {filteredTeachers.map((teacher) => (
-                <TeacherCard key={teacher._id || teacher.id} teacher={teacher} locale={locale} isRTL={isRTL} copy={copy} />
-              ))}
-            </div>
-          ) : teachers.length > 0 ? (
-            <div className="wn-faculty-filtered-empty">
+          )}
+          {status === 'ready' && visibleTeachers.length === 0 && divisionFilter !== 'all' && (
+            <div className="wn-tutor-status">
               <p>{copy.filteredEmpty}</p>
               <LocalizedLink to={directoryLink} locale={locale} className="wn-btn wn-btn--secondary">
-                <span>{copy.openDirectory}</span>
-                <ArrowIcon size={15} aria-hidden="true" />
+                {copy.openDirectory}
               </LocalizedLink>
-            </div>
-          ) : (
-            <div className="wn-faculty-principles">
-              {selectionPrinciples.map(({ icon: Icon, title, text }) => (
-                <article key={title} className="wn-faculty-principle">
-                  <span className="wn-icon-box wn-icon-box--gold" aria-hidden="true"><Icon size={21} strokeWidth={1.6} /></span>
-                  <h3>{title}</h3>
-                  <p>{text}</p>
-                </article>
-              ))}
             </div>
           )}
         </div>
-
-        <div className="wn-faculty-note">
-          <UserRoundCheck size={20} aria-hidden="true" />
-          <div>
-            <strong>{copy.noteTitle}</strong>
-            <span>{copy.noteText}</span>
-          </div>
+        <div className="wn-tutor-matching">
+          <GraduationCap size={30} aria-hidden="true" />
+          <p>{description}</p>
+          <LocalizedLink
+            to={trialPath}
+            locale={locale}
+            onMouseEnter={() => prefetchRoute('/free-trial')}
+            className="wn-btn wn-btn--primary"
+          >
+            {matchLabel}
+            <ArrowIcon size={16} aria-hidden="true" />
+          </LocalizedLink>
         </div>
       </div>
     </section>

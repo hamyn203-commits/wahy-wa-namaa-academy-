@@ -10,7 +10,8 @@ import GlobalFooter from '../../components/GlobalFooter';
 import SEOHead from '../../components/SEOHead';
 import EmptyState from '../../components/shared/EmptyState';
 import Skeleton from '../../components/shared/Skeleton';
-import { teacherPublicImage, teacherImageFallback } from '../../lib/teacherMedia';
+import TeacherAvatar from '../../components/shared/TeacherAvatar';
+import { safeTeacherAvatarSrc, teacherProfileRoute } from '../../lib/teacherMedia';
 
 const TRACK_SPECS = [
   { id: 'memorization', specialties: ['tajweed', 'ijaza', 'adults', 'children'] },
@@ -331,16 +332,19 @@ export default function StudentJourney() {
               )}
 
               <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                {visibleTeachers.map((teacher) => (
+                {visibleTeachers.map((teacher) => {
+                  const displayName = teacher.personalInfo?.fullName || teacher.user?.name || (jt.quranTutor || 'Quran tutor');
+                  return (
                   <div key={teacher._id} className="bg-[var(--wn-surface)] rounded-2xl border border-[var(--wn-border)] p-5">
-                    <img
-                      src={teacherPublicImage(teacher.media?.profilePhoto || teacher.user?.avatar)}
-                      alt=""
-                      className="w-20 h-20 rounded-full object-cover mb-3"
-                      onError={teacherImageFallback}
+                    <TeacherAvatar
+                      src={safeTeacherAvatarSrc(teacher)}
+                      name={displayName}
+                      alt={displayName}
+                      size="md"
+                      className="w-20 h-20 rounded-full mb-3 border border-[var(--wn-border-mint)]"
                     />
                     <h3 className="text-lg font-bold text-[var(--wn-text-primary)]">
-                      {teacher.personalInfo?.fullName || teacher.user?.name || (jt.quranTutor || 'Quran tutor')}
+                      {displayName}
                     </h3>
                     <p className="text-sm text-[var(--wn-link)] mt-2 font-semibold">
                       {jt.matchingSpecialties || 'Matching specialties:'}{' '}
@@ -353,7 +357,8 @@ export default function StudentJourney() {
                     </p>
                     <div className="grid gap-2 mt-5">
                       <Link
-                        to={lp('/teachers/' + teacher._id)}
+                        to={lp(teacherProfileRoute(teacher))}
+                        state={{ prefetchedTeacher: teacher }}
                         className="min-h-[44px] rounded-xl border border-[var(--wn-emerald)] text-[var(--wn-link)] text-center p-3 font-bold flex items-center justify-center gap-2 hover:bg-[var(--wn-emerald-soft)] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wn-focus)]"
                       >
                         <UserRound size={18} aria-hidden="true" />
@@ -368,7 +373,8 @@ export default function StudentJourney() {
                       </Link>
                     </div>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             </>
           )}

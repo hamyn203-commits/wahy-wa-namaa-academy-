@@ -7,6 +7,14 @@ const TeacherSchema = new mongoose.Schema({
     required: true,
     unique: true
   },
+  slug: {
+    type: String,
+    trim: true,
+    lowercase: true,
+    maxlength: 80,
+    unique: true,
+    sparse: true,
+  },
   personalInfo: {
     fullName: { type: String, required: true, trim: true },
     age: { type: Number, required: true, min: 18, max: 80 },
@@ -89,6 +97,12 @@ const TeacherSchema = new mongoose.Schema({
     totalSessions: { type: Number, default: 0 },
     totalHours: { type: Number, default: 0 },
     completionRate: { type: Number, default: 0 }
+  },
+  portfolioStats: {
+    viewsCount: { type: Number, default: 0, min: 0 },
+    totalPlays: { type: Number, default: 0, min: 0 },
+    totalLikes: { type: Number, default: 0, min: 0 },
+    referralTrialsCount: { type: Number, default: 0, min: 0 },
   },
   earnings: {
     totalEarned: { type: Number, default: 0 },

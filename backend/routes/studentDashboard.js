@@ -12,7 +12,7 @@ const GuardianInvitation = require('../models/GuardianInvitation');
 const Guardian = require('../models/Guardian');
 const { protect, authorize } = require('../middleware/auth');
 const { createScopedRateLimiter } = require('../middleware/userRateLimit');
-const { findMockUserById } = require('../mockStore');
+const { findMockUserById, findMockTeacherById, getMockSubscriptions } = require('../mockStore');
 const { isMockMode } = require('../config/runtime');
 const { createGuardianInvitation, expireStaleInvitations, presentStudentInvitation } = require('../services/guardianInvitations');
 const { assertGenderAndAgeCompatibility } = require('../utils/safeguarding');
@@ -531,7 +531,31 @@ router.get('/teachers', protect, authorize('student'), async (req, res) => {
       if (!isMockMode) {
         return res.status(503).json({ error: 'Student data is temporarily unavailable' });
       }
-      return res.json({ teachers: [] });
+      const mockSubs = getMockSubscriptions().filter((s) => String(s.student) === String(req.user.id));
+      const mockEntries = [];
+      const seen = new Set();
+      for (const sub of mockSubs) {
+        const teacherDoc = sub.preferredTeacher ? findMockTeacherById(sub.preferredTeacher) : null;
+        if (!teacherDoc || seen.has(String(teacherDoc._id))) continue;
+        seen.add(String(teacherDoc._id));
+        const isFemale = String(teacherDoc.personalInfo?.gender || '').toLowerCase() === 'female';
+        mockEntries.push({
+          _id: teacherDoc._id,
+          slug: teacherDoc.slug || '',
+          gender: teacherDoc.personalInfo?.gender || '',
+          name: teacherDoc.personalInfo?.fullName || 'معلم الأكاديمية',
+          avatar: isFemale ? '' : normalizePublicAvatarRef(teacherDoc.media?.profilePhoto),
+          media: { profilePhoto: isFemale ? '' : normalizePublicAvatarRef(teacherDoc.media?.profilePhoto) },
+          country: teacherDoc.personalInfo?.country,
+          ijazaType: teacherDoc.quranInfo?.ijazaType || '',
+          rating: Number(teacherDoc.rating?.count || 0) > 0 ? Number(teacherDoc.rating?.average || 0) : 0,
+          ratingCount: Number(teacherDoc.rating?.count || 0),
+          sessionCount: Number(sub.sessionsUsed || 0),
+          lastSession: sub.startedAt || sub.paidAt || null,
+          canBookRegular: true,
+        });
+      }
+      return res.json({ teachers: mockEntries });
     }
 
     const [sessions, circles] = await Promise.all([
@@ -544,7 +568,7 @@ router.get('/teachers', protect, authorize('student'), async (req, res) => {
       })
         .populate({
           path: 'teacher',
-          select: 'personalInfo.fullName personalInfo.country personalInfo.gender media.profilePhoto rating user',
+          select: 'slug personalInfo.fullName personalInfo.country personalInfo.gender quranInfo.ijazaType quranInfo.teachingExperience quranInfo.numberOfIjazat media.profilePhoto rating user',
           populate: { path: 'user', select: 'name avatar' },
         })
         .sort({ scheduledAt: -1 }),
@@ -554,7 +578,7 @@ router.get('/teachers', protect, authorize('student'), async (req, res) => {
       })
         .populate({
           path: 'teacher',
-          select: 'personalInfo.fullName personalInfo.country personalInfo.gender media.profilePhoto rating user',
+          select: 'slug personalInfo.fullName personalInfo.country personalInfo.gender quranInfo.ijazaType quranInfo.teachingExperience quranInfo.numberOfIjazat media.profilePhoto rating user',
           populate: { path: 'user', select: 'name avatar' },
         })
         .select('teacher name')
@@ -565,13 +589,19 @@ router.get('/teachers', protect, authorize('student'), async (req, res) => {
     const ensureTeacherEntry = (teacherDoc, scheduledAt = null) => {
       if (!teacherDoc?._id) return null;
       const id = teacherDoc._id.toString();
+      const isFemale = String(teacherDoc.personalInfo?.gender || '').toLowerCase() === 'female';
       if (!map[id]) {
         map[id] = {
           _id: teacherDoc._id,
+          slug: teacherDoc.slug || '',
+          gender: teacherDoc.personalInfo?.gender || '',
           name: teacherDoc.user?.name || teacherDoc.personalInfo?.fullName,
-          avatar: normalizePublicAvatarRef(teacherDoc.user?.avatar || teacherDoc.media?.profilePhoto),
-          media: teacherDoc.media ? { profilePhoto: normalizePublicAvatarRef(teacherDoc.media.profilePhoto) } : undefined,
+          avatar: isFemale ? '' : normalizePublicAvatarRef(teacherDoc.user?.avatar || teacherDoc.media?.profilePhoto),
+          media: teacherDoc.media ? { profilePhoto: isFemale ? '' : normalizePublicAvatarRef(teacherDoc.media.profilePhoto) } : undefined,
           country: teacherDoc.personalInfo?.country,
+          ijazaType: teacherDoc.quranInfo?.ijazaType || '',
+          teachingExperience: Number(teacherDoc.quranInfo?.teachingExperience || 0),
+          numberOfIjazat: Number(teacherDoc.quranInfo?.numberOfIjazat || 0),
           rating: Number(teacherDoc.rating?.count || 0) > 0 ? Number(teacherDoc.rating?.average || 0) : 0,
           ratingCount: Number(teacherDoc.rating?.count || 0),
           sessionCount: 0,
@@ -629,19 +659,23 @@ function sanitizeSessionForStudentArchive(doc, studentId) {
     teacherEvaluation: s.teacherEvaluation || undefined,
     studentReports: ownReport ? [ownReport] : [],
     teacher: s.teacher
-      ? {
-          _id: s.teacher._id,
-          personalInfo: {
-            fullName: s.teacher.personalInfo?.fullName,
-            country: s.teacher.personalInfo?.country,
-            gender: s.teacher.personalInfo?.gender,
-          },
-          media: s.teacher.media ? { profilePhoto: normalizePublicAvatarRef(s.teacher.media.profilePhoto) } : undefined,
-          rating: s.teacher.rating,
-          user: s.teacher.user
-            ? { _id: s.teacher.user._id, name: s.teacher.user.name, avatar: normalizePublicAvatarRef(s.teacher.user.avatar) }
-            : undefined,
-        }
+      ? (() => {
+          const isFemale = String(s.teacher.personalInfo?.gender || '').toLowerCase() === 'female';
+          return {
+            _id: s.teacher._id,
+            slug: s.teacher.slug || '',
+            personalInfo: {
+              fullName: s.teacher.personalInfo?.fullName,
+              country: s.teacher.personalInfo?.country,
+              gender: s.teacher.personalInfo?.gender,
+            },
+            media: s.teacher.media ? { profilePhoto: isFemale ? '' : normalizePublicAvatarRef(s.teacher.media.profilePhoto) } : undefined,
+            rating: s.teacher.rating,
+            user: s.teacher.user
+              ? { _id: s.teacher.user._id, name: s.teacher.user.name, avatar: isFemale ? '' : normalizePublicAvatarRef(s.teacher.user.avatar) }
+              : undefined,
+          };
+        })()
       : null,
   };
 }
@@ -672,7 +706,7 @@ router.get('/evaluations', protect, authorize('student'), async (req, res) => {
     })
       .populate({
         path: 'teacher',
-        select: 'personalInfo.fullName personalInfo.country personalInfo.gender media.profilePhoto rating user',
+        select: 'slug personalInfo.fullName personalInfo.country personalInfo.gender media.profilePhoto rating user',
         populate: { path: 'user', select: 'name avatar' },
       })
       .populate('circle', 'name')
@@ -702,7 +736,7 @@ router.get('/recordings', protect, authorize('student'), async (req, res) => {
     })
       .populate({
         path: 'teacher',
-        select: 'personalInfo.fullName personalInfo.country personalInfo.gender media.profilePhoto rating user',
+        select: 'slug personalInfo.fullName personalInfo.country personalInfo.gender media.profilePhoto rating user',
         populate: { path: 'user', select: 'name avatar' },
       })
       .populate('circle', 'name')

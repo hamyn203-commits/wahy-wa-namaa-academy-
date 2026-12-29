@@ -12,6 +12,7 @@ import { useRequireAuth } from '../../hooks/useRequireAuth';
 import { useToast } from '../../context/ToastProvider';
 import { useI18n } from '../../i18n';
 import { localizedPath, resolveIntlLocale } from '../../lib/locale';
+import { teacherProfileRoute } from '../../lib/teacherMedia';
 import api from '../../lib/api';
 import { getAccessToken } from '../../lib/authSession';
 import GuardianOverviewCenter from './GuardianOverviewCenter';
@@ -1636,14 +1637,25 @@ export default function GuardianDashboard() {
                                       </strong>
                                     </span>
                                   </div>
-                                  <button
-                                    type="button"
-                                    onClick={() => setTab('messages')}
-                                    className="inline-flex min-h-[44px] items-center gap-1.5 text-xs font-bold text-[var(--wn-badge-emerald-text)] bg-[var(--wn-emerald-soft)] hover:bg-[var(--wn-surface-mint)] px-3 py-1.5 rounded-lg border border-[var(--wn-border-mint)] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wn-focus)]"
-                                  >
-                                    <MessageCircle size={13} aria-hidden="true" />
-                                    <span>{isRTL ? 'مراسلة المعلم' : 'Message tutor'}</span>
-                                  </button>
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    {session.teacher?.id && (
+                                      <Link
+                                        to={localizedPath(teacherProfileRoute(session.teacher), locale)}
+                                        className="inline-flex min-h-[44px] items-center gap-1.5 text-xs font-bold text-[var(--wn-heading)] bg-[var(--wn-surface)] hover:border-[var(--wn-emerald)] px-3 py-1.5 rounded-lg border border-[var(--wn-border)] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wn-focus)]"
+                                      >
+                                        <BookOpen size={13} aria-hidden="true" />
+                                        <span>{isRTL ? 'ملف المعلم' : 'Tutor profile'}</span>
+                                      </Link>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => setTab('messages')}
+                                      className="inline-flex min-h-[44px] items-center gap-1.5 text-xs font-bold text-[var(--wn-badge-emerald-text)] bg-[var(--wn-emerald-soft)] hover:bg-[var(--wn-surface-mint)] px-3 py-1.5 rounded-lg border border-[var(--wn-border-mint)] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wn-focus)]"
+                                    >
+                                      <MessageCircle size={13} aria-hidden="true" />
+                                      <span>{isRTL ? 'مراسلة المعلم' : 'Message tutor'}</span>
+                                    </button>
+                                  </div>
                                 </div>
                               </div>
 

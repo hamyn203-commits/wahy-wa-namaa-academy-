@@ -1,210 +1,191 @@
-import { useMemo } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { ArrowLeft, ArrowRight, Baby, MessageCircle, Calculator, Gift, GraduationCap, Play, Sparkles, UsersRound, Video } from 'lucide-react';
 import { useI18n } from '../../../i18n';
-import { useMarket } from '../../../context/MarketProvider';
-import { formatRegionalMoney } from '../../../lib/regionalPricing';
-import { formatImpactCount, getCommunityImpactMetrics } from '../../../lib/communityCounters';
-import {
-  BookOpen,
-  GraduationCap,
-  MonitorSmartphone,
-  Users,
-  ArrowLeft,
-  ArrowRight,
-  CirclePlay,
-  Sparkles,
-  HeartHandshake,
-  ShieldCheck,
-  CheckCircle2,
-} from 'lucide-react';
+import { useCommunityImpact } from '../../../hooks/useCommunityImpact';
 import LocalizedLink from '../../../components/LocalizedLink';
+import WahyNamaaEmblem from '../../../components/WahyNamaaEmblem';
 import { prefetchRoute } from '../../../lib/routePrefetch';
 import { trackIntent } from '../../../lib/analytics';
 import { HERO_COPY, pickLocale } from '../landingI18n';
+import LessonPreview from './LessonPreview';
+import { welcomeCopy } from '../welcomeCopy';
 
-const TRUST_ICONS = [GraduationCap, BookOpen, MonitorSmartphone, Users];
+export default function HeroSection({ audience, choose, trialPath, onReplayIntro }) {
+  const { locale, isRTL, t } = useI18n();
+  const impact = useCommunityImpact();
+  const actions = useRef(null);
+  const rigRef = useRef(null);
+  const rafRef = useRef(0);
 
-export default function HeroSection() {
-  const { locale, isRTL } = useI18n();
-  const { regionalPricing } = useMarket();
-  const ArrowIcon = isRTL ? ArrowLeft : ArrowRight;
-  const copy = pickLocale(HERO_COPY, locale, isRTL);
-  const startingPrice = formatRegionalMoney(
-    regionalPricing?.minPriceMinor ?? 1900,
-    regionalPricing?.currency || 'EGP',
-    locale
-  );
-  const ctaPrimaryLabel = locale === 'ar' ? 'ابدأ رحلتك الآن' : copy.ctaStart;
-  const impact = useMemo(() => getCommunityImpactMetrics(), []);
-  const teachersCountStr = formatImpactCount(impact.teachers);
-  const subscribersCountStr = formatImpactCount(impact.subscribers);
-  const ribbonText = isRTL
-    ? `انضم إلى ${subscribersCountStr} مشتركاً حول العالم يتعلمون مع ${teachersCountStr} معلماً ومعلمة مجازين • حصة التقييم الأولى مجانية`
-    : `Join ${subscribersCountStr} active learners worldwide with ${teachersCountStr} certified Quran teachers • Free assessment session`;
-  const ribbonCta = isRTL ? 'احجز مجاناً' : 'Book free trial';
+  useEffect(() => {
+    const target = actions.current;
+    if (!target || !window.IntersectionObserver) return;
+    const observer = new IntersectionObserver(([entry]) => {
+      target.classList.toggle('is-in-view', entry.isIntersecting);
+    }, { rootMargin: '-76px 0px 0px', threshold: 0.4 });
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, []);
 
-  const trustItems = copy.trust.map((item, idx) => ({
-    icon: TRUST_ICONS[idx] || GraduationCap,
-    title: item.title,
-    text: item.text,
-  }));
+  useEffect(() => () => {
+    if (rafRef.current) window.cancelAnimationFrame(rafRef.current);
+  }, []);
 
-  const divisionRoutes = [
-    {
-      id: 'men',
-      to: '/start?section=men',
-      icon: GraduationCap,
-      title: copy.menTitle,
-      meta: copy.menMeta,
-      variant: 'men',
-    },
-    {
-      id: 'women',
-      to: '/start?section=women',
-      icon: HeartHandshake,
-      title: copy.womenTitle,
-      meta: copy.womenMeta,
-      variant: 'women',
-    },
+  const handleStageMove = (event) => {
+    const rig = rigRef.current;
+    if (!rig || event.pointerType === 'touch') return;
+    const rect = rig.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const nx = (event.clientX - rect.left) / rect.width - 0.5;
+    const ny = (event.clientY - rect.top) / rect.height - 0.5;
+    if (rafRef.current) window.cancelAnimationFrame(rafRef.current);
+    rafRef.current = window.requestAnimationFrame(() => {
+      rig.style.setProperty('--wn-tilt-y', `${(nx * 10).toFixed(2)}deg`);
+      rig.style.setProperty('--wn-tilt-x', `${(-ny * 8).toFixed(2)}deg`);
+    });
+  };
+
+  const handleStageLeave = () => {
+    const rig = rigRef.current;
+    if (!rig) return;
+    rig.style.setProperty('--wn-tilt-y', '0deg');
+    rig.style.setProperty('--wn-tilt-x', '0deg');
+  };
+  const [preview, setPreview] = useState(false);
+  const common = pickLocale(HERO_COPY, locale, isRTL);
+  const copy = welcomeCopy[locale] || welcomeCopy.en;
+  const Arrow = isRTL ? ArrowLeft : ArrowRight;
+  const counts = [
+    [impact.teachers, copy.faculty],
+    [impact.subscribers, copy.students],
+  ].filter(([value]) => value > 0);
+  const paths = [
+    [UsersRound, 'men', copy.men],
+    [GraduationCap, 'women', copy.women],
+    [Baby, 'kids', copy.children],
+    [Gift, 'gift', copy.gift],
   ];
+  const guidance = {
+    ar: {
+      men: 'اقرأ مع معلّم يصحّح لك المخارج ويحدّد معك مقدار الحفظ والمراجعة المناسب لوقتك.',
+      women: 'تعلّمي مع معلّمة في قسم السيدات، واختاري بين تأسيس القراءة والحفظ وتصحيح التلاوة.',
+      kids: 'يبدأ المعلّم مع طفلك من الحروف أو من آخر ما حفظه، ويحدّد لك ما تراجعانه في البيت.',
+      gift: 'أهدِ والدك أو والدتك حصّة لتعلّم القرآن. سجّل اسم المتعلّم ورقمك أنت لتنسيق الموعد.',
+    },
+    en: {
+      men: 'Read with a teacher and agree on a manageable pace for memorisation and revision.',
+      women: 'Study with a female teacher, from reading foundations to memorisation and Tajweed.',
+      kids: 'Start with letters or familiar verses. Your teacher will suggest what to practise together at home.',
+      gift: 'Give a parent a Quran lesson. Provide their name and your own number to arrange the time.',
+    },
+  };
+  const ctaByAudience = {
+    ar: {
+      men: 'اطلب حصّة مجانية للرجال',
+      women: 'اطلب حصّة مجانية للسيدات',
+      kids: 'اطلب حصّة مجانية لطفلك',
+      gift: 'أهدِ والديك حصّة مجانية',
+    },
+    en: {
+      men: 'Book a free lesson for men',
+      women: 'Book a free lesson for women',
+      kids: 'Book a free lesson for your child',
+      gift: 'Gift a free lesson to your parent',
+    },
+  };
+  const primaryCtaLabel = ctaByAudience[locale]?.[audience] || copy.trial;
 
   return (
-    <>
-      <div className="wn-v3-ribbon" role="region" aria-label={isRTL ? 'إحصاءات الأكاديمية العالمية' : 'Global academy highlights'}>
-        <div className="page-container wn-v3-ribbon__inner">
-          <Sparkles size={14} className="wn-v3-ribbon__icon" aria-hidden="true" />
-          <span>{ribbonText}</span>
-          <LocalizedLink
-            to="/free-trial"
-            locale={locale}
-            onMouseEnter={() => prefetchRoute('/free-trial')}
-            className="wn-v3-ribbon__cta"
-          >
-            <span>{ribbonCta}</span>
-            <ArrowIcon size={12} aria-hidden="true" />
-          </LocalizedLink>
-        </div>
-      </div>
-      <section aria-labelledby="wn-heading-hero" className="wn-approved-hero">
-      <div className="wn-approved-hero__pattern" aria-hidden="true" />
-
-      <div className="page-container wn-approved-hero__layout">
-        <div className="wn-approved-hero__copy">
-          <span className="wn-approved-eyebrow wn-approved-eyebrow--hero">
-            <Sparkles size={14} aria-hidden="true" />
-            {copy.eyebrow}
-          </span>
-
-          <h1 id="wn-heading-hero" className="wn-approved-hero__title">
-            <span>{copy.titleTop}</span>
-            <strong>{copy.titleBottom}</strong>
+    <section className="wn-welcome" aria-labelledby="wn-heading-hero">
+      <div className="page-container wn-welcome__grid">
+        <div className="wn-welcome__text">
+          <div className="wn-welcome-salute">
+            <Sparkles size={16} aria-hidden="true" />
+            <span>{locale === 'ar' ? 'أهلاً بك في رحاب القرآن الكريم' : 'Welcome to the Sanctuary of the Quran'}</span>
+            {onReplayIntro && (
+              <button type="button" className="wn-welcome__replay" onClick={onReplayIntro}>
+                {locale === 'ar' ? '· عرض 3D' : '· 3D Intro'}
+              </button>
+            )}
+          </div>
+          <div className="wn-welcome__intro"><Video size={18} aria-hidden="true" />{copy.eyebrow || common.eyebrow}</div>
+          <h1 id="wn-heading-hero">
+            {copy.first || common.titleTop}
+            <strong>{copy.second || common.titleBottom}</strong>
           </h1>
-
-          <p className="wn-approved-hero__lead">{copy.lead}</p>
-
-          <div className="wn-approved-hero__actions">
-            <LocalizedLink
-              to="/start"
-              locale={locale}
-              onClick={() => trackIntent('trial_cta', { targetId: 'hero_primary_start' })}
-              onMouseEnter={() => prefetchRoute('/start')}
-              className="wn-btn wn-btn--primary wn-btn--lg"
-            >
-              <span>{ctaPrimaryLabel}</span>
-              <ArrowIcon size={18} className="wn-btn__arrow" aria-hidden="true" />
+          <p aria-live="polite">{guidance[locale]?.[audience] || copy.description || common.lead}</p>
+          <div id="learner" className="wn-welcome__paths" role="group" aria-label={copy.choose}>
+            <strong>{copy.choose}</strong>
+            {paths.map(([Icon, key, label]) => (
+              <button key={key} type="button" aria-pressed={key === audience}
+                onClick={() => choose('audience', key === audience ? '' : key)}>
+                <Icon size={19} aria-hidden="true" />{label}
+              </button>
+            ))}
+          </div>
+          <div className="wn-welcome__actions" ref={actions}>
+            <LocalizedLink to={trialPath} locale={locale}
+              onClick={() => trackIntent('trial_cta', { targetId: 'hero_primary_trial' })}
+              onMouseEnter={() => prefetchRoute('/free-trial')}
+              className="wn-btn wn-btn--primary wn-btn--lg">
+              {primaryCtaLabel}<Arrow size={19} aria-hidden="true" />
             </LocalizedLink>
-
-            <a href="#learning-tools" className="wn-btn wn-btn--secondary wn-btn--lg">
-              <CirclePlay size={19} aria-hidden="true" />
-              <span>{copy.ctaPreview}</span>
-            </a>
+            <a href="#programs" className="wn-welcome__cost"><Calculator size={18} aria-hidden="true" />{copy.cost}</a>
           </div>
 
-          <div className="wn-hero-assurance">
-            <span>
-              <CheckCircle2 size={15} aria-hidden="true" />
-              {copy.assuranceFree}
-            </span>
-            <span>
-              <ShieldCheck size={15} aria-hidden="true" />
-              {copy.assurancePrice.replace('{price}', startingPrice)}
-            </span>
-          </div>
-
-          <div className="wn-hero-divisions" aria-label={copy.divisionsAria}>
-            <span className="wn-hero-divisions__label">{copy.divisionsLabel}</span>
-            <div className="wn-hero-divisions__grid">
-              {divisionRoutes.map(({ id, to, icon: Icon, title, meta, variant }) => (
-                <LocalizedLink
-                  key={id}
-                  to={to}
-                  locale={locale}
-                  onMouseEnter={() => prefetchRoute('/start')}
-                  className={`wn-hero-division-card wn-hero-division-card--${variant}`}
-                >
-                  <span className="wn-hero-division-card__icon" aria-hidden="true">
-                    <Icon size={19} strokeWidth={1.75} />
-                  </span>
-                  <span className="wn-hero-division-card__body">
-                    <strong>{title}</strong>
-                    <small>{meta}</small>
-                  </span>
-                  <ArrowIcon size={15} className="wn-hero-division-card__arrow" aria-hidden="true" />
-                </LocalizedLink>
-              ))}
-            </div>
-          </div>
+          {counts.length > 0 && <div className="wn-welcome__stats">
+            {counts.map(([value, label]) => (
+              <span key={label}><bdi>{value.toLocaleString(locale)}</bdi> {label}</span>
+            ))}
+          </div>}
         </div>
-
-        <div className="wn-approved-hero__visual wn-v3-hero-arch">
-          <picture>
-            <source
-              type="image/webp"
-              srcSet="/images/hero-wahy-namaa-800.webp 800w, /images/hero-wahy-namaa.webp 1200w"
-              sizes="(max-width: 767px) 92vw, 1200px"
-            />
-            <img
-              src="/images/hero-wahy-namaa.jpg?v=2"
-              alt={copy.imageAlt}
-              width="1200"
-              height="896"
-              loading="eager"
-              fetchPriority="high"
-            />
-          </picture>
-          <div className="wn-approved-hero__shade" aria-hidden="true" />
-          <div className="wn-hero-orbit wn-hero-orbit--one" aria-hidden="true" />
-          <div className="wn-hero-orbit wn-hero-orbit--two" aria-hidden="true" />
-
-          <aside className="wn-approved-verse-card">
-            <span className="wn-approved-verse-card__ornament" aria-hidden="true">✦</span>
-            <p className="font-quran">وَرَتِّلِ الْقُرْآنَ تَرْتِيلًا</p>
-            <span>{copy.verseRef}</span>
-          </aside>
-
-          <div className="wn-hero-lens-bar">
-            <span className="wn-v3-hero-wave" aria-hidden="true">
-              <i /><i /><i /><i /><i /><i /><i />
-            </span>
-            <div>
-              <strong>{copy.lensReciteBadge}</strong>
-              <span>{copy.lensReciteDetail}</span>
-            </div>
-          </div>
-        </div>
-
-        <div className="wn-approved-hero__trust wn-approved-hero__trust--wide">
-          {trustItems.map(({ icon: Icon, title, text }) => (
-            <div key={title} className="wn-approved-trust-item">
-              <span className="wn-approved-trust-item__icon" aria-hidden="true"><Icon size={19} strokeWidth={1.8} /></span>
-              <span>
-                <strong>{title}</strong>
-                <small>{text}</small>
+        <div className="wn-welcome__scene" onPointerMove={handleStageMove} onPointerLeave={handleStageLeave}>
+          <svg className="wn-arch-defs" width="0" height="0" aria-hidden="true">
+            <defs><clipPath id="wn-arch" clipPathUnits="objectBoundingBox">
+              <path d="M0 1V.476 C0 .17 .34 .165 .5 0 C.66 .165 1 .17 1 .476V1Z" />
+            </clipPath></defs>
+          </svg>
+          <div ref={rigRef} className="wn-hero-3d-rig">
+            <div className="wn-hero-3d-halo" aria-hidden="true" />
+            <div className="wn-medallion-3d" aria-hidden="true">
+              <span className="wn-medallion-3d__orbit" />
+              <span className="wn-medallion-3d__rim wn-medallion-3d__rim--2" />
+              <span className="wn-medallion-3d__rim" />
+              <span className="wn-medallion-3d__face">
+                <WahyNamaaEmblem size={54} variant="light" seal decorative />
+                <span className="wn-medallion-3d__sheen" />
               </span>
             </div>
-          ))}
+            <div className="wn-hero-3d-arch-layer">
+              <div className="wn-hero-arch-frame">
+                <div className="wn-arch-border"><div><picture>
+                  <source type="image/webp" srcSet="/images/hero-wahy-namaa-800.webp 800w, /images/hero-wahy-namaa.webp 1200w" sizes="(max-width: 767px) 92vw, (max-width: 1260px) 48vw, 600px" />
+                  <img src="/images/hero-wahy-namaa.jpg" alt={copy.alt || welcomeCopy.en.alt} fetchPriority="high" width="1200" height="900" />
+                </picture></div></div>
+                <button type="button" aria-haspopup="dialog" className="wn-welcome__lesson" onClick={() => setPreview(true)}>
+                  <span className="wn-welcome__play"><Play size={17} fill="currentColor" aria-hidden="true" /></span>
+                  <span>{copy.try}<small>{copy.sample}</small></span>
+                </button>
+              </div>
+              <p className="wn-hero-plinth">
+                <span className="wn-hero-plinth__ornament" aria-hidden="true">✦</span>
+                <span>{copy.homeMotto || welcomeCopy.en.homeMotto}</span>
+                <span className="wn-hero-plinth__ornament" aria-hidden="true">✦</span>
+              </p>
+            </div>
+          </div>
         </div>
       </div>
+      <div className="wn-welcome__bar">
+        <nav className="page-container" aria-label={common.divisionsAria}>
+          <a href="#teachers"><GraduationCap size={21} />{copy.tutor}<Arrow size={16} /></a>
+          <a href="#pricing-calculator"><Calculator size={20} />{locale === 'ar' ? 'احسب التكلفة' : copy.cost}<Arrow size={16} /></a>
+          <button type="button" onClick={() => window.dispatchEvent(new Event('wn:open-chat'))}>
+            <MessageCircle size={19} />{locale === 'ar' ? 'اسأل المساعد' : t.live.quranWidget.launcherTitle}<Arrow size={16} />
+          </button>
+        </nav>
+      </div>
+      {preview && <LessonPreview onDismiss={() => setPreview(false)} />}
     </section>
-    </>
   );
 }

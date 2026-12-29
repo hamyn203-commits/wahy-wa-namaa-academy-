@@ -7,7 +7,9 @@ const path = require('path');
 const mongoose = require('mongoose');
 const jwt = require('jsonwebtoken');
 const Teacher = require('../models/Teacher');
+const TeacherPortfolioItem = require('../models/TeacherPortfolioItem');
 const TeacherProfileChangeRequest = require('../models/TeacherProfileChangeRequest');
+const { ensureTeacherSlug } = require('../utils/teacherSlug');
 const User = require('../models/User');
 const Session = require('../models/Session');
 const { protect, authorize, getAccessSecret, verifyAccessTokenString, verifyLiveSessionPrincipal } = require('../middleware/auth');
@@ -66,6 +68,7 @@ const {
   getMockTeachers,
   tasks: mockTasks,
   withdrawals: mockWithdrawals,
+  portfolioItems: mockPortfolioItems,
 } = require('../mockStore');
 
 
@@ -329,10 +332,10 @@ function validateDirectUploadList(values, purpose, owner) {
 }
 
 const PUBLIC_TEACHER_SELECT =
-  'user personalInfo.fullName personalInfo.gender personalInfo.country personalInfo.city academicInfo quranInfo languages rating stats hourlyRate isVerified isFeatured media availabilityTimezone availabilityRules createdAt';
+  'user slug personalInfo.fullName personalInfo.gender personalInfo.country personalInfo.city academicInfo quranInfo languages rating stats portfolioStats hourlyRate isVerified isFeatured media availabilityTimezone availabilityRules createdAt';
 
 const PUBLIC_TEACHER_LIST_SELECT =
-  'user personalInfo.fullName personalInfo.gender personalInfo.country personalInfo.city academicInfo.specialization academicInfo.qualification quranInfo languages rating stats hourlyRate isVerified isFeatured media.profilePhoto media.introductionVideo media.recitationVideo availabilityTimezone availabilityRules createdAt';
+  'user slug personalInfo.fullName personalInfo.gender personalInfo.country personalInfo.city academicInfo.university academicInfo.faculty academicInfo.specialization academicInfo.qualification quranInfo languages rating stats portfolioStats hourlyRate isVerified isFeatured media.profilePhoto media.introductionVideo media.recitationVideo media.teachingMethodVideo media.recitationAudio media.audioRecordings availabilityTimezone availabilityRules createdAt';
 
 function normalizePublicMediaField(value) {
   const raw = String(value || '').trim();
@@ -366,12 +369,19 @@ function sanitizePublicTeacher(doc) {
     };
   }
 
+  const isFemaleTeacher = String(teacher.personalInfo?.gender || '').toLowerCase() === 'female';
+
   if (teacher.media && typeof teacher.media === 'object') {
     const nextMedia = { ...teacher.media };
     for (const key of ['profilePhoto', 'introductionVideo', 'recitationVideo', 'teachingMethodVideo']) {
       if (nextMedia[key] !== undefined) {
         nextMedia[key] = normalizePublicMediaField(nextMedia[key]);
       }
+    }
+    if (isFemaleTeacher) {
+      nextMedia.profilePhoto = '';
+      nextMedia.introductionVideo = '';
+      nextMedia.teachingMethodVideo = '';
     }
     if (Array.isArray(nextMedia.additionalVideos)) {
       nextMedia.additionalVideos = nextMedia.additionalVideos.map(normalizePublicMediaField).filter(Boolean);
@@ -386,7 +396,7 @@ function sanitizePublicTeacher(doc) {
     teacher.user = {
       _id: teacher.user._id,
       name: teacher.user.name,
-      avatar: normalizePublicMediaField(teacher.user.avatar),
+      avatar: isFemaleTeacher ? '' : normalizePublicMediaField(teacher.user.avatar),
       bio: teacher.user.bio,
     };
   }
@@ -1122,10 +1132,16 @@ function hydrateMockPublicTeacher(raw) {
       : raw.user,
   };
   const teacher = sanitizePublicTeacher(hydrated);
+  teacher.portfolioApprovedCount = (mockPortfolioItems || []).filter(
+    (item) => String(item.teacher) === String(teacher._id) && item.status === 'approved'
+  ).length;
   teacher.media = {
     profilePhoto: teacher.media?.profilePhoto || '',
     introductionVideo: teacher.media?.introductionVideo || '',
     recitationVideo: teacher.media?.recitationVideo || '',
+    teachingMethodVideo: teacher.media?.teachingMethodVideo || '',
+    recitationAudio: teacher.media?.recitationAudio || '',
+    audioRecordings: Array.isArray(teacher.media?.audioRecordings) ? teacher.media.audioRecordings : [],
   };
   return teacher;
 }
@@ -1265,14 +1281,30 @@ router.get('/', async (req, res) => {
       Teacher.countDocuments(filter)
     ]);
 
+    const teacherIds = teachers.map((item) => item._id).filter(Boolean);
+    const portfolioCountMap = new Map();
+    if (teacherIds.length > 0 && isDBConnected() && TeacherPortfolioItem.aggregate) {
+      const counts = await TeacherPortfolioItem.aggregate([
+        { $match: { teacher: { $in: teacherIds }, status: 'approved' } },
+        { $group: { _id: '$teacher', count: { $sum: 1 } } },
+      ]).catch(() => []);
+      for (const row of counts || []) {
+        if (row?._id) portfolioCountMap.set(String(row._id), Number(row.count || 0));
+      }
+    }
+
     res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
     res.json({
       teachers: teachers.map(item => {
         const teacher = sanitizePublicTeacher(item);
+        teacher.portfolioApprovedCount = portfolioCountMap.get(String(item._id)) || 0;
         teacher.media = {
           profilePhoto: teacher.media?.profilePhoto || '',
           introductionVideo: teacher.media?.introductionVideo || '',
           recitationVideo: teacher.media?.recitationVideo || '',
+          teachingMethodVideo: teacher.media?.teachingMethodVideo || '',
+          recitationAudio: teacher.media?.recitationAudio || '',
+          audioRecordings: Array.isArray(teacher.media?.audioRecordings) ? teacher.media.audioRecordings : [],
         };
         return teacher;
       }),
@@ -1312,8 +1344,24 @@ router.get('/featured', async (req, res) => {
       .limit(6)
       .lean();
 
+    const featuredIds = teachers.map((item) => item._id).filter(Boolean);
+    const featuredPortfolioCounts = new Map();
+    if (featuredIds.length > 0 && isDBConnected() && TeacherPortfolioItem.aggregate) {
+      const counts = await TeacherPortfolioItem.aggregate([
+        { $match: { teacher: { $in: featuredIds }, status: 'approved' } },
+        { $group: { _id: '$teacher', count: { $sum: 1 } } },
+      ]).catch(() => []);
+      for (const row of counts || []) {
+        if (row?._id) featuredPortfolioCounts.set(String(row._id), Number(row.count || 0));
+      }
+    }
+
     res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
-    res.json(teachers.map(sanitizePublicTeacher));
+    res.json(teachers.map((item) => {
+      const sanitized = sanitizePublicTeacher(item);
+      sanitized.portfolioApprovedCount = featuredPortfolioCounts.get(String(item._id)) || 0;
+      return sanitized;
+    }));
   } catch (error) {
     res.status(500).json({ error: safeErrorMessage(error, 500) });
   }
@@ -2735,9 +2783,9 @@ router.get('/admin/:id/document/:kind{/:index}', protect, authorize('admin'), as
 
 router.get('/:id', async (req, res) => {
   try {
-    const teacherId = String(req.params.id || '');
+    const teacherKey = String(req.params.id || '').trim();
     if (isMockMode && !isDBConnected() && Teacher.findOne === mongoose.Model.findOne) {
-      const mockTeacher = findMockTeacherById(teacherId);
+      const mockTeacher = findMockTeacherById(teacherKey);
       if (!mockTeacher || mockTeacher.status !== 'approved' || mockTeacher.isVerified !== true || mockTeacher.isPublic === false) {
         return res.status(404).json({ error: 'Teacher not found' });
       }
@@ -2745,15 +2793,17 @@ router.get('/:id', async (req, res) => {
       return res.json(hydrateMockPublicTeacher(mockTeacher));
     }
 
-    if (!mongoose.Types.ObjectId.isValid(teacherId)) {
+    const isObjectId = mongoose.Types.ObjectId.isValid(teacherKey);
+    const isSlug = /^[a-z0-9-]{3,80}$/i.test(teacherKey);
+    if (!isObjectId && !isSlug) {
       return res.status(404).json({ error: 'Teacher not found' });
     }
 
-    const teacher = await Teacher.findOne({ 
-      _id: teacherId, 
-      status: 'approved', 
+    const teacher = await Teacher.findOne({
+      ...(isObjectId ? { _id: teacherKey } : { slug: teacherKey.toLowerCase() }),
+      status: 'approved',
       isVerified: true,
-      isPublic: { $ne: false }
+      isPublic: { $ne: false },
     })
       .select(PUBLIC_TEACHER_SELECT)
       .populate('user', 'name avatar bio')
@@ -2763,8 +2813,26 @@ router.get('/:id', async (req, res) => {
       return res.status(404).json({ error: 'Teacher not found' });
     }
 
+    if (!isObjectId && String(teacher.slug || '').toLowerCase() !== teacherKey.toLowerCase()) {
+      return res.status(404).json({ error: 'Teacher not found' });
+    }
+
+    if (!teacher.slug && isDBConnected()) {
+      teacher.slug = await ensureTeacherSlug(Teacher, teacher);
+    }
+
+    const portfolioApprovedCount = isDBConnected()
+      ? await TeacherPortfolioItem.countDocuments({
+          teacher: teacher._id,
+          status: 'approved',
+        }).catch(() => 0)
+      : 0;
+
+    const payload = sanitizePublicTeacher(teacher);
+    payload.portfolioApprovedCount = portfolioApprovedCount;
+
     res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
-    res.json(sanitizePublicTeacher(teacher));
+    res.json(payload);
   } catch (error) {
     res.status(500).json({ error: safeErrorMessage(error, 500) });
   }

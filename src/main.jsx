@@ -6,9 +6,11 @@ import './App.css'
 import App from './App.jsx'
 import { initAnalytics } from './utils/analytics'
 import { installVitePreloadRecovery } from './lib/chunkRecovery'
+import { initMetaPixel } from './lib/metaPixel'
 
 installVitePreloadRecovery();
 initAnalytics();
+initMetaPixel();
 
 createRoot(document.getElementById('root')).render(
   <StrictMode>

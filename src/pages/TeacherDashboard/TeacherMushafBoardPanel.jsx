@@ -373,8 +373,6 @@ export default function TeacherMushafBoardPanel({
                   </button>
                   <Link
                     to={localizedPath(lastIssuedCert.verifyPath, locale)}
-                    target="_blank"
-                    rel="noreferrer"
                     className="min-h-[36px] inline-flex items-center gap-1 rounded-lg bg-[var(--wn-emerald)] px-2.5 py-1 font-bold text-[var(--wn-text-inverse)]"
                   >
                     <ExternalLink size={13} aria-hidden="true" />

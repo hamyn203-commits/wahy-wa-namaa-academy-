@@ -18,20 +18,24 @@ const FOOTER_COPY = {
     library: 'المكتبة',
     kids: 'برنامج الأطفال',
     women: 'تعليم السيدات',
-    aboutText: 'نتعلم القرآن، نحفظه، وننمو به. تجربة تعليمية تجمع بين أصالة التلقي ووضوح الأدوات الحديثة.',
+    aboutText: 'وَحْيٌ يُتلى… وأثرٌ ينمو. أكاديمية عالمية تجمع بين أصالة السند الأزهري ووضوح الأدوات الرقمية الحديثة.',
     contactFallback: 'تواصل معنا عبر نموذج الدعم',
     academyName: 'أكاديمية وَحْيٌ وَنَمَاء',
-    tagline: 'الوحي أصل الرحلة، والنماء أثرها.',
+    tagline: 'وَحْيٌ يُتلى… وأثرٌ ينمو',
+    ijazah: 'مسار الإجازة',
+    parentsGift: 'هدية برّ الوالدين',
   },
   en: {
     plans: 'Plans',
     library: 'Library',
     kids: 'Kids',
     women: 'Women',
-    aboutText: 'Learn the Quran, memorize it, and grow through it: Sanad-rooted teaching paired with clear modern tools.',
+    aboutText: 'Rooted in Revelation. Alive in Growth — Sanad-rooted Quranic mastery paired with calm, modern tools.',
     contactFallback: 'Contact us through the support form',
     academyName: 'Wahy Wa Namaa Academy',
-    tagline: 'Revelation at the root. Growth as the outcome.',
+    tagline: 'Rooted in Revelation. Alive in Growth.',
+    ijazah: 'Ijazah Track',
+    parentsGift: 'Gift a Parent',
   },
   fr: {
     plans: 'Formules',
@@ -105,12 +109,12 @@ const FOOTER_COPY = {
   },
 };
 
-export default function GlobalFooter() {
+export default function GlobalFooter({ trialPath = '/free-trial' }) {
   const hidden = usePublicChromeHidden();
-  return hidden ? null : <PublicGlobalFooter />;
+  return hidden ? null : <PublicGlobalFooter trialPath={trialPath} />;
 }
 
-function PublicGlobalFooter() {
+function PublicGlobalFooter({ trialPath }) {
   const { t, locale, isRTL } = useI18n();
   const { locale: paramLocale } = useParams();
   const activeLocale = paramLocale || locale || DEFAULT_LOCALE;
@@ -124,6 +128,8 @@ function PublicGlobalFooter() {
     { to: lp('/plans'), label: t.common?.plans || copy.plans },
     { to: lp('/library'), label: t.common?.library || copy.library },
     { to: lp('/programs/kids'), label: copy.kids },
+    { to: lp('/programs/ijazah'), label: copy.ijazah || (isRTL ? 'مسار الإجازة' : 'Ijazah Track') },
+    { to: lp('/offers/parents-gift'), label: copy.parentsGift || (isRTL ? 'هدية برّ الوالدين' : 'Gift a Parent') },
     { to: lp('/women'), label: t.common?.women || copy.women },
     { to: lp('/blog'), label: t.footer.blog },
     { to: lp('/contact'), label: t.footer.contact },
@@ -141,11 +147,11 @@ function PublicGlobalFooter() {
 
   return (
     <>
-      <MobileStickyBar />
+      <MobileStickyBar trialPath={trialPath} />
       <footer className="wn-approved-footer wn-pattern-geo--gold">
         <div className="page-container relative z-10 py-16">
           <div className="mb-12 flex justify-center">
-            <BrandLogo to={lp('/')} size="lg" showText variant="light" layout="vertical" />
+            <BrandLogo to={lp('/')} size="lg" showText variant="light" layout="vertical" seal />
           </div>
 
           <div className="grid grid-cols-1 gap-10 md:grid-cols-2 lg:grid-cols-4">

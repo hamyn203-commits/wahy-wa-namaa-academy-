@@ -13,9 +13,9 @@ import { prefetchRoute } from '../lib/routePrefetch';
 import { isOnboardingPath } from '../lib/navigation';
 import { usePublicChromeHidden } from '../lib/publicChrome';
 
-export default function GlobalHeader() {
+export default function GlobalHeader({ trialPath = '/free-trial', seamlessHero = false }) {
   const hidden = usePublicChromeHidden();
-  return hidden ? null : <PublicGlobalHeader />;
+  return hidden ? null : <PublicGlobalHeader trialPath={trialPath} seamlessHero={seamlessHero} />;
 }
 
 const HEADER_COPY = {
@@ -24,6 +24,7 @@ const HEADER_COPY = {
     programs: 'البرامج',
     teachers: 'معلمونا',
     plans: 'الباقات',
+    parentsGift: 'برّ الوالدين',
     about: 'عن الأكاديمية',
     contact: 'تواصل معنا',
     resources: 'الموارد',
@@ -36,7 +37,7 @@ const HEADER_COPY = {
     mainNav: 'التنقل الرئيسي',
     mobileNav: 'قائمة الجوال',
     explorePrograms: 'استكشف البرامج',
-    ctaStart: 'ابدأ رحلتك الآن',
+    ctaStart: 'اطلب حصّة مجانية',
     openMenu: 'فتح القائمة',
     closeMenu: 'إغلاق القائمة',
     jumpLabel: 'انتقال سريع داخل الصفحة',
@@ -48,6 +49,7 @@ const HEADER_COPY = {
     programs: 'Programs',
     teachers: 'Teachers',
     plans: 'Plans',
+    parentsGift: 'Gift a Parent',
     about: 'About',
     contact: 'Contact',
     resources: 'Resources',
@@ -60,7 +62,7 @@ const HEADER_COPY = {
     mainNav: 'Main navigation',
     mobileNav: 'Mobile navigation',
     explorePrograms: 'Explore programs',
-    ctaStart: 'Start Your Journey',
+    ctaStart: 'Book a free trial',
     openMenu: 'Open menu',
     closeMenu: 'Close menu',
     jumpLabel: 'Jump to section',
@@ -237,7 +239,7 @@ const HEADER_COPY = {
   },
 };
 
-function PublicGlobalHeader() {
+function PublicGlobalHeader({ trialPath, seamlessHero }) {
   const { t, locale, isRTL } = useI18n();
   const ArrowIcon = isRTL ? ArrowLeft : ArrowRight;
   const { isAuthenticated } = useAuth();
@@ -245,8 +247,22 @@ function PublicGlobalHeader() {
   const activeLocale = paramLocale || locale || DEFAULT_LOCALE;
   const copy = HEADER_COPY[activeLocale] || (activeLocale === 'ar' ? HEADER_COPY.ar : HEADER_COPY.en);
   const [isMenuOpen, setIsMenuOpen] = useState(false);
+  const [isScrolled, setIsScrolled] = useState(false);
   const menuBtnRef = useRef(null);
   const location = useLocation();
+
+  useEffect(() => {
+    if (!seamlessHero) {
+      setIsScrolled(false);
+      return undefined;
+    }
+    const onScroll = () => setIsScrolled(window.scrollY > 36);
+    onScroll();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, [seamlessHero]);
+
+  const darkHeroBar = Boolean(seamlessHero && !isScrolled && !isMenuOpen);
 
   useEffect(() => {
     if (!isMenuOpen) return undefined;
@@ -265,12 +281,10 @@ function PublicGlobalHeader() {
   const inOnboarding = isOnboardingPath(location.pathname);
 
   const navLinks = [
-    { path: lp('/'), label: copy.home || t.common?.home },
-    { path: lp('/courses'), label: copy.programs },
+    { path: lp('/') + '#programs', label: copy.programs },
     { path: lp('/teachers'), label: copy.teachers },
     { path: lp('/plans'), label: copy.plans || t.common?.plans },
-    { path: lp('/about'), label: copy.about || t.common?.about },
-    { path: lp('/contact'), label: copy.contact },
+    { path: lp('/offers/parents-gift'), label: copy.parentsGift || (isRTL ? 'برّ الوالدين' : 'Gift a Parent') },
   ];
 
   const mobileNavLinks = [
@@ -286,10 +300,10 @@ function PublicGlobalHeader() {
   };
 
   return (
-    <header className="wn-approved-header">
+    <header className={'wn-approved-header' + (darkHeroBar ? ' wn-approved-header--hero' : '')}>
       <div className="page-container">
         <div className="wn-approved-header__row">
-          <BrandLogo to={lp('/')} size={46} />
+          <BrandLogo to={lp('/')} size={44} variant={darkHeroBar ? 'light' : 'dark'} />
 
           <nav className="wn-approved-header__nav" aria-label={copy.mainNav}>
             {navLinks.map((link) => {
@@ -340,9 +354,9 @@ function PublicGlobalHeader() {
                 </Link>
                 {!inOnboarding && (
                   <Link
-                    to={lp('/start')}
-                    onMouseEnter={() => prefetchRoute('/start')}
-                    onFocus={() => prefetchRoute('/start')}
+                    to={lp(trialPath)}
+                    onMouseEnter={() => prefetchRoute('/free-trial')}
+                    onFocus={() => prefetchRoute('/free-trial')}
                     className="wn-approved-header__cta"
                   >
                     <span>{copy.ctaStart || t.hero?.cta1}</span>
@@ -405,8 +419,8 @@ function PublicGlobalHeader() {
 
             {!isAuthenticated && !inOnboarding && (
               <Link
-                to={lp('/start')}
-                onTouchStart={() => prefetchRoute('/start')}
+                to={lp(trialPath)}
+                onTouchStart={() => prefetchRoute('/free-trial')}
                 onClick={() => setIsMenuOpen(false)}
                 className="wn-btn wn-btn--primary wn-btn--block"
               >
