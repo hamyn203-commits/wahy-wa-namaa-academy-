@@ -2,10 +2,17 @@ import { test, expect } from '@playwright/test';
 import { openOptionalRegistrationDetails } from './helpers.js';
 
 test.describe('Public enrollment entry', () => {
-  test('homepage CTA starts with section choice and continues as a parent', async ({ page }) => {
+  test('homepage CTA opens free trial without registration wall and /start continues as a parent', async ({ page }) => {
     await page.goto('/ar/');
-    await page.getByRole('link', { name: /ابدأ رحلتك الآن/ }).first().click();
-    await expect(page).toHaveURL(/\/ar\/start$/);
+    const skipIntro = page.getByRole('button', { name: /تخطّي الترحيب/ });
+    if (await skipIntro.isVisible().catch(() => false)) {
+      await skipIntro.click();
+    }
+    await page.getByRole('link', { name: /اطلب حصّة مجانية/ }).first().click();
+    await expect(page).toHaveURL(/\/ar\/free-trial/);
+    await expect(page.getByRole('heading', { name: /اطلب حصّة تجريبية مجانية/ })).toBeVisible();
+
+    await page.goto('/ar/start');
     await expect(page.getByRole('heading', { name: /اختر قسمك/ })).toBeVisible();
     await expect(page.getByRole('button', { name: /قسم الرجال والأطفال/ })).toBeVisible();
     await page.getByRole('button', { name: /قسم السيدات/ }).click();

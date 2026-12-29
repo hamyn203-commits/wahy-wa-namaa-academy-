@@ -111,7 +111,7 @@ test.describe('Wahy Wa Namaa core academy journey', () => {
     const subscribeStep = studentPage.locator('section.wn-student-next-step');
     await subscribeStep.getByRole('button', { name: 'اشتراك', exact: true }).click();
     await expect(studentPage).toHaveURL(/\/ar\/plans/);
-    await expect(studentPage.getByRole('heading', { name: /ابدأ رحلتك القرآنية من 19/ })).toBeVisible();
+    await expect(studentPage.getByRole('heading', { name: /جرّب حصة تقييم مجانية أولاً، ثم اختر الباقة الأنسب/ })).toBeVisible();
     await expect(studentPage.getByRole('heading', { name: 'الحلقة الجماعية المركّزة' })).toBeVisible();
     await expect(studentPage.getByText('45 دقيقة', { exact: true }).first()).toBeVisible();
     await expect(studentPage.getByText('30 دقيقة', { exact: true }).first()).toBeVisible();
