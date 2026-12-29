@@ -1,11 +1,12 @@
 import { Link } from 'react-router-dom';
-import { Smartphone, Download, Share, Bell, WifiOff, Sparkles } from 'lucide-react';
+import { Download, Share, Bell, WifiOff, Sparkles } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { localizedPath } from '../../lib/locale';
 import { apiUrl } from '../../config';
 import GlobalHeader from '../../components/GlobalHeader';
 import GlobalFooter from '../../components/GlobalFooter';
 import SEOHead from '../../components/SEOHead';
+import WahyNamaaEmblem from '../../components/WahyNamaaEmblem';
 import '../../styles/public-experience.css';
 
 const MOBILE_COPY = {
@@ -238,7 +239,7 @@ export default function MobileAppPage() {
             <div className="wn-public-hero__art">
               <div className="wn-mobile-preview" aria-hidden="true">
                 <div className="wn-mobile-preview__screen">
-                  <Smartphone size={52} strokeWidth={1.2} />
+                  <WahyNamaaEmblem size={64} variant="light" seal decorative />
                   <strong>{t.common?.appName || copy.appName}</strong>
                   <small>{copy.tagline}</small>
                 </div>

@@ -1,5 +1,5 @@
 import React from 'react';
-import { ActivityIndicator, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Image, StyleSheet, View } from 'react-native';
 import { Redirect } from 'expo-router';
 import { useAuth } from '../src/context/AuthContext';
 import { colors } from '../src/theme/tokens';
@@ -10,6 +10,11 @@ export default function IndexGate() {
   if (loading) {
     return (
       <View style={styles.center}>
+        <Image
+          source={require('../assets/splash-icon.png')}
+          style={styles.logo}
+          resizeMode="contain"
+        />
         <ActivityIndicator size="large" color={colors.gold} />
       </View>
     );
@@ -25,8 +30,13 @@ export default function IndexGate() {
 const styles = StyleSheet.create({
   center: {
     flex: 1,
-    backgroundColor: colors.emeraldDeep,
+    backgroundColor: '#041E16',
     alignItems: 'center',
     justifyContent: 'center',
+    gap: 20,
+  },
+  logo: {
+    width: 170,
+    height: 170,
   },
 });

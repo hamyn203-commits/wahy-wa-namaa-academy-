@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Alert,
   AppState,
+  Image,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -415,6 +416,14 @@ export default function TeacherHomeScreen() {
                   </View>
                 ) : null}
               </Pressable>
+              <View style={styles.heroLogoRing}>
+                <Image
+                  source={require('../../assets/icon.png')}
+                  style={styles.heroLogo}
+                  resizeMode="cover"
+                  accessibilityLabel={t.brand.name}
+                />
+              </View>
             </>
           }
         />
@@ -855,6 +864,19 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(212,175,107,0.35)',
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  heroLogoRing: {
+    width: 44,
+    height: 44,
+    borderRadius: radius.pill,
+    borderWidth: 1.5,
+    borderColor: colors.gold,
+    overflow: 'hidden',
+    backgroundColor: colors.emeraldDeep,
+  },
+  heroLogo: {
+    width: '100%',
+    height: '100%',
   },
   badgeCount: {
     position: 'absolute',

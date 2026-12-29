@@ -34,7 +34,7 @@
     },
     "android": {
       "package": "com.wahywanamaa.teacher",
-      "versionCode": 2,
+      "versionCode": 3,
       "softwareKeyboardLayoutMode": "resize",
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
@@ -48,6 +48,9 @@
         "android.permission.MODIFY_AUDIO_SETTINGS",
         "android.permission.POST_NOTIFICATIONS"
       ]
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
     },
     "plugins": [
       "expo-router",
@@ -68,7 +71,8 @@
       [
         "expo-notifications",
         {
-          "color": "#0F6B4F"
+          "icon": "./assets/notification-icon.png",
+          "color": "#041E16"
         }
       ],
       "expo-font",
