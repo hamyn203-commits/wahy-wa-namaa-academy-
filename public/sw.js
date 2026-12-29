@@ -1,9 +1,12 @@
-const CACHE_NAME = 'wahy-wa-namaa-v4';
-const RUNTIME_CACHE = 'wahy-wa-namaa-runtime-v3';
+const CACHE_NAME = 'wahy-wa-namaa-v5';
+const RUNTIME_CACHE = 'wahy-wa-namaa-runtime-v4';
 
 const PRECACHE_URLS = [
   '/manifest.json',
+  '/favicon.ico',
   '/favicon.svg',
+  '/favicon-192x192.png',
+  '/apple-touch-icon.png',
   '/assets/logo.png',
 ];
 
@@ -40,6 +43,9 @@ self.addEventListener('fetch', (event) => {
       || url.pathname.startsWith('/uploads/')
       || url.pathname.startsWith('/assets/')
       || url.pathname.startsWith('/images/')
+      || url.pathname.startsWith('/favicon')
+      || url.pathname === '/apple-touch-icon.png'
+      || url.pathname === '/manifest.json'
     ) {
       return;
     }
@@ -126,8 +132,8 @@ self.addEventListener('message', (event) => {
     event.waitUntil(
       self.registration.showNotification(String(title || 'أكاديمية وَحْيٌ وَنَمَاء').slice(0, 160), {
         body: String(body || '').slice(0, 500),
-        icon: '/assets/logo.png',
-        badge: '/favicon.svg',
+        icon: '/favicon-192x192.png',
+        badge: '/favicon-48x48.png',
         data: { url: resolveSafeSameOriginUrl(url, '/notifications') },
       })
     );
@@ -146,8 +152,8 @@ self.addEventListener('push', (event) => {
 
   const options = {
     body: String(data.body || '').slice(0, 500),
-    icon: '/assets/logo.png',
-    badge: '/favicon.svg',
+    icon: '/favicon-192x192.png',
+    badge: '/favicon-48x48.png',
     vibrate: [200, 100, 200],
     data: {
       url: resolveSafeSameOriginUrl(data.url, '/'),

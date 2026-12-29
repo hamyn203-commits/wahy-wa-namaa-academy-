@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Image,
   KeyboardAvoidingView,
   Linking,
   Modal,
@@ -103,8 +104,13 @@ export default function TeacherLoginScreen() {
 
           <View style={styles.body}>
             <View style={[styles.card, { backgroundColor: palette.surface, borderColor: palette.border }]}>
-              <View style={styles.iconCircle}>
-                <GraduationCap size={28} color={colors.gold} />
+              <View style={styles.logoFrame}>
+                <Image
+                  source={require('../../assets/icon.png')}
+                  style={styles.logoImage}
+                  resizeMode="cover"
+                  accessibilityLabel={t.brand.name}
+                />
               </View>
 
               {error ? (
@@ -350,15 +356,21 @@ const styles = StyleSheet.create({
     gap: spacing.md,
     ...shadows.elevated,
   },
-  iconCircle: {
-    width: 56,
-    height: 56,
+  logoFrame: {
+    width: 72,
+    height: 72,
     borderRadius: radius.pill,
+    borderWidth: 2,
+    borderColor: colors.gold,
     backgroundColor: colors.emeraldDeep,
-    alignItems: 'center',
-    justifyContent: 'center',
+    overflow: 'hidden',
     alignSelf: 'center',
     marginBottom: spacing.xs,
+    ...shadows.gold,
+  },
+  logoImage: {
+    width: '100%',
+    height: '100%',
   },
   errorBox: {
     borderRadius: radius.md,
