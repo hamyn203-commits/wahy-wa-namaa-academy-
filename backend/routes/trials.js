@@ -19,7 +19,8 @@ const { inspectChatSafety } = require('../utils/chatSafety');
 const { normalizePhone: normalizeStoredPhone, syntheticPhoneEmail, isSyntheticAccountEmail } = require('../utils/phone');
 const { sendEmail } = require('../services/notificationDispatcher');
 const { sendRawWhatsAppMessage } = require('../services/whatsapp');
-const { getPlan: getSubscriptionTier, isActivePlan, quoteSubscription } = require('../config/subscriptionPlans');
+const { getPlan: getSubscriptionTier, isActivePlan, quoteSubscription, publicPlanCatalog } = require('../config/subscriptionPlans');
+const { detectCountryFromRequest } = require('../config/geoPricing');
 const crypto = require('crypto');
 const {
   parseRequestedDateTime,
@@ -258,6 +259,117 @@ async function notifyVisitorAboutNegotiationUpdate(trial, { headlineAr, bodyAr, 
   }
 }
 
+const LEVEL_LABELS_AR = Object.freeze({
+  beginner: 'مبتدئ — تأسيس وتدرّج',
+  intermediate: 'متوسط — إتقان وتثبيت',
+  advanced: 'متقدم — ضبط وتمكين',
+  ijazah: 'مؤهّل لمسار الإجازة بالسند',
+});
+
+const TRACK_LABELS_AR = Object.freeze({
+  memorization: 'تحفيظ القرآن والمراجعة المتقنة',
+  tajweed_ijazah: 'التجويد وتصحيح التلاوة والإجازة',
+  kids_foundation: 'تأسيس القراءة والقرآن للأطفال',
+});
+
+function resolveRecommendedPlanKeyForTrial(trial) {
+  const explicit = String(trial?.assessment?.recommendedPlanKey || '').trim();
+  if (explicit && isActivePlan(explicit)) return explicit;
+  if (trial?.assessment?.level === 'ijazah') return 'private_intensive';
+  const extraCount = Array.isArray(trial?.additionalLearners) ? trial.additionalLearners.length : 0;
+  if (extraCount >= 1 || trial?.familyStudyMode === 'shared_siblings') return 'mini';
+  return 'private';
+}
+
+function buildPostTrialClosingOffer({ trial, countryCode = 'EG' } = {}) {
+  if (!trial || typeof trial !== 'object') return null;
+  const catalog = publicPlanCatalog({ countryCode });
+  const planKey = resolveRecommendedPlanKeyForTrial(trial);
+  const rawSessions = Number(trial?.assessment?.recommendedSessionsPerMonth || 8);
+  const basePlan = getSubscriptionTier(planKey);
+  const allowedPacks = Array.isArray(basePlan?.allowedSessionPacks) ? basePlan.allowedSessionPacks : [8, 12, 24];
+  const sessionCount = allowedPacks.includes(rawSessions) ? rawSessions : (allowedPacks.includes(8) ? 8 : allowedPacks[0]);
+
+  const primaryQuote = quoteSubscription({ planKey, sessionCount, countryCode });
+  const altKey = planKey === 'focused' ? 'private' : 'focused';
+  const altPlan = getSubscriptionTier(altKey);
+  const altAllowed = Array.isArray(altPlan?.allowedSessionPacks) ? altPlan.allowedSessionPacks : [8, 12, 24];
+  const altSessions = altAllowed.includes(sessionCount) ? sessionCount : (altAllowed.includes(8) ? 8 : altAllowed[0]);
+  const alternativeQuote = quoteSubscription({ planKey: altKey, sessionCount: altSessions, countryCode });
+
+  const isFemale = String(trial.gender || '').toLowerCase() === 'female'
+    || String(trial.assignedTeacher?.personalInfo?.gender || trial.assignedTeacher?.gender || '').toLowerCase() === 'female';
+  const section = isFemale ? 'ladies' : 'men_children';
+  const programParam = trial.assessment?.level === 'ijazah'
+    ? 'ijazah'
+    : trial.assessment?.recommendedTrack === 'kids_foundation'
+      ? 'kids'
+      : trial.assessment?.recommendedTrack === 'tajweed_ijazah'
+        ? 'tajweed'
+        : 'hifz';
+
+  const shapeOption = (quote) => ({
+    planKey: quote.plan.key,
+    name: quote.plan.name,
+    durationLabel: quote.plan.durationLabel,
+    minStudents: quote.plan.minStudents,
+    maxStudents: quote.plan.maxStudents,
+    sessionCount: quote.sessionCount,
+    currency: quote.currency,
+    pricePerSessionMinor: quote.pricePerSessionMinor,
+    totalAmountMinor: quote.totalAmountMinor,
+  });
+
+  return {
+    currency: catalog.currency,
+    region: catalog.region,
+    countryCode: catalog.countryCode,
+    regionLabel: catalog.regionLabel,
+    localCurrencyHint: catalog.localCurrencyHint || null,
+    section,
+    programParam,
+    recommendedPlan: shapeOption(primaryQuote),
+    alternativePlan: shapeOption(alternativeQuote),
+  };
+}
+
+function buildPostTrialWhatsappSummary({ trial, reportUrl, locale = 'ar' } = {}) {
+  if (!trial) return '';
+  const studentName = String(trial.studentName || (locale === 'ar' ? 'الطالب' : 'Student')).trim();
+  const teacherName = String(
+    trial.assignedTeacher?.personalInfo?.fullName
+    || trial.assignedTeacher?.user?.name
+    || trial.assignedTeacher?.name
+    || ''
+  ).trim();
+  const levelKey = trial.assessment?.level || 'beginner';
+  const trackKey = trial.assessment?.recommendedTrack || trial.preferredTrack || 'memorization';
+  const notes = String(trial.assessment?.notes || '').trim();
+  const milestone = String(trial.assessment?.nextMilestone || '').trim();
+
+  if (locale !== 'ar') {
+    return [
+      `Assalamu alaikum — Trial Assessment Report for ${studentName} (Wahy Wa Namaa Academy)`,
+      teacherName ? `Tutor: ${teacherName}` : '',
+      `Assessed Level: ${levelKey} | Recommended Track: ${trackKey}`,
+      milestone ? `First 30-Day Goal: ${milestone}` : '',
+      notes ? `Tutor Notes: ${notes}` : '',
+      reportUrl ? `View full report & subscribe with one click:\n${reportUrl}` : '',
+    ].filter(Boolean).join('\n');
+  }
+
+  return [
+    `السلام عليكم ورحمة الله وبركاته 🌟`,
+    `تم بحمد الله إتمام الحصة التجريبية للطالب/ة: *${studentName}* في أكاديمية وَحْيٌ وَنَمَاء.`,
+    teacherName ? `المعلّم: ${teacherName}` : '',
+    `• المستوى المحدّد: ${LEVEL_LABELS_AR[levelKey] || levelKey}`,
+    `• المسار المقترح: ${TRACK_LABELS_AR[trackKey] || trackKey}`,
+    milestone ? `• هدف الشهر الأول: ${milestone}` : '',
+    notes ? `• ملاحظة المعلّم: ${notes}` : '',
+    reportUrl ? `\n📄 رابط التقرير الكامل والباقة المقترحة لإكمال الاشتراك مباشرة:\n${reportUrl}` : '',
+  ].filter(Boolean).join('\n');
+}
+
 function sanitizeTrialForVisitor(item) {
   if (!item || typeof item !== 'object') return null;
   const raw = typeof item.toObject === 'function' ? item.toObject() : { ...item };
@@ -286,11 +398,25 @@ function sanitizeTrialForVisitor(item) {
       timezone: raw.scheduledSession.timezone || raw.preferredTimezone || 'Africa/Cairo',
     };
   }
+  const rawAssessment = raw.assessment && typeof raw.assessment === 'object' ? raw.assessment : null;
+  const assessment = rawAssessment && (rawAssessment.evaluatedAt || rawAssessment.level || rawAssessment.notes)
+    ? {
+        level: rawAssessment.level || '',
+        recommendedTrack: rawAssessment.recommendedTrack || raw.preferredTrack || 'memorization',
+        recommendedPlanKey: rawAssessment.recommendedPlanKey || '',
+        recommendedSessionsPerMonth: Number(rawAssessment.recommendedSessionsPerMonth || 8),
+        strengths: rawAssessment.strengths || '',
+        nextMilestone: rawAssessment.nextMilestone || '',
+        notes: rawAssessment.notes || '',
+        evaluatedAt: rawAssessment.evaluatedAt || null,
+      }
+    : null;
   return {
     _id: raw._id,
     referenceNumber: raw.referenceNumber || '',
     studentName: raw.studentName,
     guardianName: raw.guardianName || '',
+    gender: raw.gender || 'male',
     preferredTrack: raw.preferredTrack,
     preferredDay: raw.preferredDay || '',
     preferredTimeSlot: raw.preferredTimeSlot || '',
@@ -307,6 +433,7 @@ function sanitizeTrialForVisitor(item) {
     sla: computeNegotiationSla(raw),
     assignedTeacher,
     scheduledSession,
+    assessment,
   };
 }
 
@@ -1572,10 +1699,13 @@ router.get('/:id/track', trialFollowUpLimiter, async (req, res) => {
     if (isMockMode && !isDBConnected()) {
       const mockTrial = MOCK_TRIALS.find((t) => String(t._id) === trialId);
       if (!mockTrial) return res.status(404).json({ error: 'الطلب غير موجود' });
+      const countryCode = detectCountryFromRequest(req);
+      const showOffer = mockTrial.status === 'completed' || Boolean(mockTrial.assessment?.evaluatedAt);
       return res.json({
         success: true,
         trial: sanitizeTrialForVisitor(mockTrial),
         trackingUrl: buildTrialTrackingUrl(mockTrial._id),
+        closingOffer: showOffer ? buildPostTrialClosingOffer({ trial: mockTrial, countryCode }) : null,
       });
     }
 
@@ -1596,11 +1726,14 @@ router.get('/:id/track', trialFollowUpLimiter, async (req, res) => {
       return res.status(404).json({ error: 'طلب الحصة التجريبية غير موجود' });
     }
 
+    const countryCode = detectCountryFromRequest(req);
+    const showOffer = trial.status === 'completed' || Boolean(trial.assessment?.evaluatedAt);
     res.setHeader('Cache-Control', 'no-store');
     return res.json({
       success: true,
       trial: sanitizeTrialForVisitor(trial),
       trackingUrl: buildTrialTrackingUrl(trial._id),
+      closingOffer: showOffer ? buildPostTrialClosingOffer({ trial, countryCode }) : null,
     });
   } catch (error) {
     return res.status(400).json({ error: 'تعذّر تحميل بيانات متابعة الطلب الآن' });
@@ -3171,7 +3304,22 @@ router.put('/:id/status', protect, authorize('admin'), async (req, res) => {
 // @access  Protected (teacher, admin)
 router.put('/:id/assess', protect, authorize('teacher', 'admin'), async (req, res) => {
   try {
-    const { level, recommendedTrack, notes, assignedCircleId } = req.body;
+    const {
+      level,
+      recommendedTrack,
+      recommendedPlanKey,
+      recommendedSessionsPerMonth,
+      strengths,
+      nextMilestone,
+      notes,
+      assignedCircleId,
+    } = req.body;
+    const cleanPlanKey = isActivePlan(recommendedPlanKey) ? String(recommendedPlanKey).trim() : '';
+    const parsedSessions = [4, 8, 12, 24].includes(Number(recommendedSessionsPerMonth))
+      ? Number(recommendedSessionsPerMonth)
+      : 8;
+    const cleanStrengths = String(strengths || '').trim().slice(0, 400);
+    const cleanMilestone = String(nextMilestone || '').trim().slice(0, 300);
 
     if (isMockMode && !isDBConnected()) {
       const trial = MOCK_TRIALS.find(t => t._id === req.params.id) || MOCK_TRIALS[0];
@@ -3180,14 +3328,22 @@ router.put('/:id/assess', protect, authorize('teacher', 'admin'), async (req, re
         trial.assessment = {
           level: level || 'intermediate',
           recommendedTrack: recommendedTrack || trial.preferredTrack || 'memorization',
+          recommendedPlanKey: cleanPlanKey,
+          recommendedSessionsPerMonth: parsedSessions,
+          strengths: cleanStrengths,
+          nextMilestone: cleanMilestone,
           notes: notes || '',
           assignedCircle: assignedCircleId || 'mock-circle-1',
           evaluatedAt: new Date()
         };
+        const reportUrl = buildTrialTrackingUrl(trial._id);
         return res.json({
           success: true,
           message: 'تم تسجيل تقييم الحصة التجريبية بنجاح وتحديث حالتها إلى مكتملة',
           trial,
+          reportUrl,
+          closingOffer: buildPostTrialClosingOffer({ trial, countryCode: detectCountryFromRequest(req) }),
+          whatsappSummary: buildPostTrialWhatsappSummary({ trial, reportUrl, locale: 'ar' }),
           enrolledCircle: assignedCircleId ? { circleId: assignedCircleId, name: 'حلقة الإتقان' } : null,
           enrollmentNote: assignedCircleId ? 'تم إلحاق الطالب بالحلقة الجماعية بنجاح' : ''
         });
@@ -3246,6 +3402,10 @@ router.put('/:id/assess', protect, authorize('teacher', 'admin'), async (req, re
       evaluatedBy: teacherProfileId,
       level: level || 'beginner',
       recommendedTrack: recommendedTrack || trial.preferredTrack || 'memorization',
+      recommendedPlanKey: cleanPlanKey,
+      recommendedSessionsPerMonth: parsedSessions,
+      strengths: cleanStrengths,
+      nextMilestone: cleanMilestone,
       notes: String(notes || '').slice(0, 2000),
       assignedCircle: assignedCircleId || undefined,
       evaluatedAt: new Date()
@@ -3322,10 +3482,24 @@ router.put('/:id/assess', protect, authorize('teacher', 'admin'), async (req, re
       }).catch((auditErr) => console.warn('Trial assess audit error:', auditErr.message));
     }
 
+    const reportUrl = buildTrialTrackingUrl(trial._id);
+    const closingOffer = buildPostTrialClosingOffer({
+      trial,
+      countryCode: detectCountryFromRequest(req),
+    });
+    const whatsappSummary = buildPostTrialWhatsappSummary({
+      trial,
+      reportUrl,
+      locale: 'ar',
+    });
+
     res.json({
       success: true,
       message: 'تم تسجيل تقييم الحصة التجريبية بنجاح وتحديث حالتها إلى مكتملة',
       trial,
+      reportUrl,
+      closingOffer,
+      whatsappSummary,
       enrolledCircle,
       enrollmentNote
     });
@@ -3338,3 +3512,6 @@ module.exports = router;
 // Reused by the guardian dashboard so a parent books the child's trial through
 // the exact same validated pipeline (direct-teacher flow included).
 module.exports.createTrialRequest = createTrialRequest;
+module.exports.buildTrialTrackingUrl = buildTrialTrackingUrl;
+module.exports.buildPostTrialClosingOffer = buildPostTrialClosingOffer;
+module.exports.buildPostTrialWhatsappSummary = buildPostTrialWhatsappSummary;

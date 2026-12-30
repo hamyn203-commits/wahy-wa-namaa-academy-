@@ -215,6 +215,28 @@ const TrialRequestSchema = new mongoose.Schema({
       type: String,
       enum: ['memorization', 'tajweed_ijazah', 'kids_foundation']
     },
+    recommendedPlanKey: {
+      type: String,
+      enum: ['', 'focused', 'mini', 'private', 'private_intensive'],
+      default: ''
+    },
+    recommendedSessionsPerMonth: {
+      type: Number,
+      enum: [4, 8, 12, 24],
+      default: 8
+    },
+    strengths: {
+      type: String,
+      trim: true,
+      maxlength: 400,
+      default: ''
+    },
+    nextMilestone: {
+      type: String,
+      trim: true,
+      maxlength: 300,
+      default: ''
+    },
     notes: String,
     assignedCircle: {
       type: mongoose.Schema.Types.ObjectId,

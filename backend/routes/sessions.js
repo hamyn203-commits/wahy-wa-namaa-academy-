@@ -2081,12 +2081,23 @@ router.put('/:id/complete', protect, authorize('teacher'), async (req, res) => {
       throw completionError;
     }
 
+    let trialReportPayload = null;
     if (!wasAlreadyCompleted) {
       if (session.type === 'trial') {
         const validLevels = ['beginner', 'intermediate', 'advanced', 'ijazah'];
         const validTracks = ['memorization', 'tajweed_ijazah', 'kids_foundation'];
+        const validPlans = ['focused', 'mini', 'private', 'private_intensive'];
         const recLevel = validLevels.includes(evaluation?.recommendedLevel) ? evaluation.recommendedLevel : undefined;
         const recTrack = validTracks.includes(evaluation?.recommendedTrack) ? evaluation.recommendedTrack : undefined;
+        const recPlan = validPlans.includes(String(evaluation?.recommendedPlanKey || '').trim())
+          ? String(evaluation.recommendedPlanKey).trim()
+          : undefined;
+        const recSessions = [4, 8, 12, 24].includes(Number(evaluation?.recommendedSessionsPerMonth))
+          ? Number(evaluation.recommendedSessionsPerMonth)
+          : undefined;
+        const recStrengths = String(evaluation?.strengths || '').trim().slice(0, 400);
+        const recMilestone = String(evaluation?.nextMilestone || '').trim().slice(0, 300);
+
         if (session.student && (recLevel || recTrack)) {
           const userUpdate = {};
           if (recLevel) userUpdate.currentLevel = recLevel;
@@ -2095,7 +2106,7 @@ router.put('/:id/complete', protect, authorize('teacher'), async (req, res) => {
         }
         try {
           const TrialRequest = require('../models/TrialRequest');
-          await TrialRequest.findOneAndUpdate(
+          const updatedTrial = await TrialRequest.findOneAndUpdate(
             { scheduledSession: session._id },
             {
               $set: {
@@ -2103,11 +2114,38 @@ router.put('/:id/complete', protect, authorize('teacher'), async (req, res) => {
                 'assessment.evaluatedBy': teacher._id,
                 ...(recLevel ? { 'assessment.level': recLevel } : {}),
                 ...(recTrack ? { 'assessment.recommendedTrack': recTrack } : {}),
+                ...(recPlan ? { 'assessment.recommendedPlanKey': recPlan } : {}),
+                ...(recSessions ? { 'assessment.recommendedSessionsPerMonth': recSessions } : {}),
+                ...(recStrengths ? { 'assessment.strengths': recStrengths } : {}),
+                ...(recMilestone ? { 'assessment.nextMilestone': recMilestone } : {}),
                 ...(evaluation?.overallNotes ? { 'assessment.notes': String(evaluation.overallNotes).slice(0, 2000) } : {}),
                 'assessment.evaluatedAt': new Date(),
               },
-            }
+            },
+            { new: true }
           );
+          if (updatedTrial?._id) {
+            const trialsMod = require('./trials');
+            const reportUrl = typeof trialsMod.buildTrialTrackingUrl === 'function'
+              ? trialsMod.buildTrialTrackingUrl(updatedTrial._id)
+              : '';
+            const whatsappSummary = typeof trialsMod.buildPostTrialWhatsappSummary === 'function'
+              ? trialsMod.buildPostTrialWhatsappSummary({
+                  trial: {
+                    ...(updatedTrial.toObject ? updatedTrial.toObject() : updatedTrial),
+                    assignedTeacher: teacher,
+                  },
+                  reportUrl,
+                  locale: 'ar',
+                })
+              : '';
+            trialReportPayload = {
+              trialId: String(updatedTrial._id),
+              referenceNumber: updatedTrial.referenceNumber || '',
+              reportUrl,
+              whatsappSummary,
+            };
+          }
         } catch { /* ignore if no TrialRequest */ }
       }
 
@@ -2395,7 +2433,12 @@ router.put('/:id/complete', protect, authorize('teacher'), async (req, res) => {
       console.warn('Session completion notification:', e.message);
     }
 
-    return res.json({ success: true, session, subscriptionUsage });
+    return res.json({
+      success: true,
+      session,
+      subscriptionUsage,
+      ...(trialReportPayload ? { trialReport: trialReportPayload } : {}),
+    });
   } catch (error) {
     const status = error.status || 400;
     return res.status(status).json({ error: safeErrorMessage(error, status), ...(error.code ? { code: error.code } : {}) });

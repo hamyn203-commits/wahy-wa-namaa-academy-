@@ -16,8 +16,11 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
   AlertTriangle,
+  Award,
+  BookOpenCheck,
   CalendarClock,
   CheckCircle2,
+  CreditCard,
   Hash,
   Link2,
   MessageSquare,
@@ -26,6 +29,7 @@ import {
   Search,
   Send,
   Sparkles,
+  Target,
   UserPlus,
 } from 'lucide-react-native';
 import { useI18n } from '../src/i18n/I18nProvider';
@@ -52,6 +56,25 @@ interface NegotiationMsg {
   createdAt?: string;
 }
 
+interface ClosingPlanOption {
+  planKey: string;
+  name?: { ar?: string; en?: string };
+  durationLabel?: { ar?: string; en?: string };
+  sessionCount: number;
+  currency: string;
+  pricePerSessionMinor: number;
+  totalAmountMinor: number;
+}
+
+interface TrialClosingOffer {
+  currency: string;
+  region?: string;
+  section?: 'men_children' | 'ladies';
+  programParam?: string;
+  recommendedPlan?: ClosingPlanOption;
+  alternativePlan?: ClosingPlanOption;
+}
+
 interface TrackedTrial {
   _id: string;
   referenceNumber?: string;
@@ -69,14 +92,48 @@ interface TrackedTrial {
     status?: string;
   } | null;
   assignedTeacher?: {
+    _id?: string;
+    name?: string;
     fullName?: string;
     gender?: 'male' | 'female';
     country?: string;
+    avatar?: string;
     profilePhoto?: string;
     ijazaType?: string;
   } | null;
+  assessment?: {
+    level?: string;
+    recommendedTrack?: string;
+    recommendedPlanKey?: string;
+    recommendedSessionsPerMonth?: number;
+    strengths?: string;
+    nextMilestone?: string;
+    notes?: string;
+    evaluatedAt?: string | null;
+  } | null;
   negotiationMessages?: NegotiationMsg[];
 }
+
+function formatMinorMoney(minor: number, currency: string, locale: 'ar' | 'en'): string {
+  const major = Math.round((Number(minor || 0) / 100) * 100) / 100;
+  const cur = String(currency || 'EGP').toUpperCase();
+  if (cur === 'EGP') return locale === 'ar' ? `${major} ج.م` : `${major} EGP`;
+  if (cur === 'USD') return `$${major}`;
+  return `${major} ${cur}`;
+}
+
+const LEVEL_AR: Record<string, string> = {
+  beginner: 'مبتدئ — تأسيس وتدرّج',
+  intermediate: 'متوسط — إتقان وتثبيت',
+  advanced: 'متقدم — ضبط وتمكين',
+  ijazah: 'مؤهّل لمسار الإجازة بالسند',
+};
+
+const TRACK_AR: Record<string, string> = {
+  memorization: 'تحفيظ القرآن والمراجعة المتقنة',
+  tajweed_ijazah: 'التجويد وتصحيح التلاوة والإجازة',
+  kids_foundation: 'تأسيس القراءة والقرآن للأطفال',
+};
 
 function formatSlotLabel(
   iso: string | undefined,
@@ -118,6 +175,8 @@ export default function TrialTrackScreen() {
   const [trialId, setTrialId] = useState(initialTrialId);
   const [token, setToken] = useState(initialToken);
   const [trial, setTrial] = useState<TrackedTrial | null>(null);
+  const [closingOffer, setClosingOffer] = useState<TrialClosingOffer | null>(null);
+  const [offerMode, setOfferMode] = useState<'recommended' | 'alternative'>('recommended');
   const [loading, setLoading] = useState(Boolean(initialTrialId && initialToken));
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
@@ -142,11 +201,17 @@ export default function TrialTrackScreen() {
       else setLoading(true);
       setError('');
       try {
-        const res = await api.get<{ success?: boolean; trial?: TrackedTrial; trackingUrl?: string }>(
+        const res = await api.get<{
+          success?: boolean;
+          trial?: TrackedTrial;
+          trackingUrl?: string;
+          closingOffer?: TrialClosingOffer | null;
+        }>(
           `/api/trials/${encodeURIComponent(targetId)}/track?t=${encodeURIComponent(targetToken)}`
         );
         if (res?.trial) {
           setTrial(res.trial);
+          setClosingOffer(res.closingOffer || null);
           void saveGuestTrial({
             trialId: targetId,
             referenceNumber: res.trial.referenceNumber || '',
@@ -154,7 +219,7 @@ export default function TrialTrackScreen() {
             trackingUrl: res.trackingUrl || '',
             studentName: res.trial.studentName || '',
             whatsappPhone: phoneInput.trim() || initialPhone,
-            teacherName: res.trial.assignedTeacher?.fullName || '',
+            teacherName: res.trial.assignedTeacher?.name || res.trial.assignedTeacher?.fullName || '',
             scheduledAt: res.trial.scheduledSession?.scheduledAt || res.trial.requestedSlotIso || '',
           });
         }
@@ -592,11 +657,15 @@ export default function TrialTrackScreen() {
                   </View>
                 ) : null}
 
-                {trial.assignedTeacher?.fullName ? (
+                {(trial.assignedTeacher?.name || trial.assignedTeacher?.fullName) ? (
                   <View style={[styles.teacherRow, { flexDirection: rowDir }]}>
                     <TeacherAvatar
-                      name={trial.assignedTeacher.fullName}
-                      uri={trial.assignedTeacher.gender === 'female' ? '' : (trial.assignedTeacher.profilePhoto || '')}
+                      name={trial.assignedTeacher.name || trial.assignedTeacher.fullName || ''}
+                      uri={
+                        trial.assignedTeacher.gender === 'female'
+                          ? ''
+                          : (trial.assignedTeacher.avatar || trial.assignedTeacher.profilePhoto || '')
+                      }
                       size={44}
                     />
                     <View style={styles.flex}>
@@ -604,12 +673,132 @@ export default function TrialTrackScreen() {
                         {locale === 'ar' ? 'المعلّم المرشّح لك' : 'Assigned Tutor'}
                       </Text>
                       <Text style={[styles.teacherName, { textAlign: align }]}>
-                        {trial.assignedTeacher.fullName}
+                        {trial.assignedTeacher.name || trial.assignedTeacher.fullName}
                       </Text>
                     </View>
                   </View>
                 ) : null}
               </View>
+
+              {/* Post-Trial Assessment Report & 1-Tap Subscribe Closing Card */}
+              {(trial.status === 'completed' || Boolean(trial.assessment?.evaluatedAt)) ? (() => {
+                const ar = locale === 'ar';
+                const activeOpt = offerMode === 'alternative' && closingOffer?.alternativePlan
+                  ? closingOffer.alternativePlan
+                  : closingOffer?.recommendedPlan;
+                return (
+                  <View style={styles.reportCard}>
+                    <View style={[styles.proposalHead, { flexDirection: rowDir }]}>
+                      <CheckCircle2 size={18} color={colors.emerald} />
+                      <Text style={[styles.reportHeading, { textAlign: align }]}>
+                        {ar ? 'تقرير التقييم وخطة الانطلاق المقترحة' : 'Post-Trial Assessment & Plan'}
+                      </Text>
+                    </View>
+
+                    <View style={styles.reportBadgesRow}>
+                      <View style={styles.reportMetricBox}>
+                        <View style={[styles.proposalHead, { flexDirection: rowDir }]}>
+                          <Award size={14} color={colors.goldDark} />
+                          <Text style={styles.reportMetricLabel}>{ar ? 'المستوى' : 'Level'}</Text>
+                        </View>
+                        <Text style={[styles.reportMetricVal, { textAlign: align }]}>
+                          {ar
+                            ? (LEVEL_AR[trial.assessment?.level || 'beginner'] || trial.assessment?.level || 'مبتدئ')
+                            : (trial.assessment?.level || 'beginner')}
+                        </Text>
+                      </View>
+                      <View style={styles.reportMetricBox}>
+                        <View style={[styles.proposalHead, { flexDirection: rowDir }]}>
+                          <BookOpenCheck size={14} color={colors.emerald} />
+                          <Text style={styles.reportMetricLabel}>{ar ? 'المسار' : 'Track'}</Text>
+                        </View>
+                        <Text style={[styles.reportMetricVal, { textAlign: align }]}>
+                          {ar
+                            ? (TRACK_AR[trial.assessment?.recommendedTrack || 'memorization'] || 'تحفيظ القرآن')
+                            : (trial.assessment?.recommendedTrack || 'memorization')}
+                        </Text>
+                      </View>
+                    </View>
+
+                    {trial.assessment?.nextMilestone ? (
+                      <View style={styles.milestoneBox}>
+                        <View style={[styles.proposalHead, { flexDirection: rowDir }]}>
+                          <Target size={14} color={colors.emeraldDark} />
+                          <Text style={styles.reportMetricLabel}>
+                            {ar ? 'هدف الشهر الأول' : 'First 30-Day Goal'}
+                          </Text>
+                        </View>
+                        <Text style={[styles.reportBodyText, { textAlign: align }]}>
+                          {trial.assessment.nextMilestone}
+                        </Text>
+                      </View>
+                    ) : null}
+
+                    {trial.assessment?.notes ? (
+                      <View style={styles.milestoneBox}>
+                        <Text style={[styles.reportMetricLabel, { textAlign: align }]}>
+                          {ar ? 'ملاحظة المعلّم' : 'Tutor Notes'}
+                        </Text>
+                        <Text style={[styles.reportBodyText, { textAlign: align }]}>
+                          {trial.assessment.notes}
+                        </Text>
+                      </View>
+                    ) : null}
+
+                    {closingOffer && activeOpt ? (
+                      <View style={styles.offerDarkBox}>
+                        <View style={[styles.offerTopRow, { flexDirection: rowDir }]}>
+                          <Text style={[styles.offerTitle, { textAlign: align }]}>
+                            {activeOpt.name?.[ar ? 'ar' : 'en'] || activeOpt.planKey}
+                          </Text>
+                          {closingOffer.alternativePlan ? (
+                            <Pressable
+                              onPress={() => setOfferMode((m) => (m === 'recommended' ? 'alternative' : 'recommended'))}
+                              style={styles.offerSwitchPill}
+                            >
+                              <Text style={styles.offerSwitchText}>
+                                {offerMode === 'recommended'
+                                  ? (ar ? 'خيار اقتصادي' : 'Value Option')
+                                  : (ar ? 'الترشيح الأساسي' : 'Recommended')}
+                              </Text>
+                            </Pressable>
+                          ) : null}
+                        </View>
+
+                        <Text style={[styles.offerPrice, { textAlign: align }]}>
+                          {formatMinorMoney(activeOpt.totalAmountMinor, activeOpt.currency, locale)}
+                          {'  '}
+                          <Text style={styles.offerSessions}>
+                            / {activeOpt.sessionCount} {ar ? 'حصص شهرياً' : 'sessions/mo'}
+                          </Text>
+                        </Text>
+                        <Text style={[styles.offerSub, { textAlign: align }]}>
+                          {formatMinorMoney(activeOpt.pricePerSessionMinor, activeOpt.currency, locale)}{' '}
+                          {ar ? 'للحصة الواحدة' : 'per session'}
+                          {activeOpt.durationLabel?.[ar ? 'ar' : 'en'] ? ` · ${activeOpt.durationLabel[ar ? 'ar' : 'en']}` : ''}
+                        </Text>
+
+                        <PrimaryButton
+                          label={ar ? 'أكمل الاشتراك الآن مع نفس المعلّم' : 'Subscribe Now & Continue'}
+                          onPress={() =>
+                            router.push({
+                              pathname: '/plans',
+                              params: {
+                                section: closingOffer.section === 'ladies' ? 'ladies' : 'men_children',
+                                plan: activeOpt.planKey,
+                                sessions: String(activeOpt.sessionCount || 8),
+                                fromTrial: '1',
+                              },
+                            })
+                          }
+                          variant="gold"
+                          icon={<CreditCard size={16} color={colors.emeraldNight} />}
+                        />
+                      </View>
+                    ) : null}
+                  </View>
+                );
+              })() : null}
 
               {/* Highlighted Teacher Proposed Slot Banner (1-Tap Accept!) */}
               {pendingProposal && trial.status === 'pending' ? (
@@ -1010,4 +1199,56 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.md,
   },
   switchLookupText: { fontSize: 12, fontFamily: fonts.bold, color: colors.emeraldDark },
+  reportCard: {
+    backgroundColor: colors.white,
+    borderRadius: radius.xl,
+    borderWidth: 1.5,
+    borderColor: colors.gold,
+    padding: spacing.lg,
+    gap: spacing.md,
+    ...shadows.elevated,
+  },
+  reportHeading: { flex: 1, fontSize: 15.5, fontFamily: fonts.extraBold, color: colors.emeraldDark },
+  reportBadgesRow: { gap: spacing.sm },
+  reportMetricBox: {
+    backgroundColor: colors.cream,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.borderSoft,
+    padding: spacing.md,
+    gap: 4,
+  },
+  reportMetricLabel: { fontSize: 11.5, fontFamily: fonts.bold, color: colors.textSecondary },
+  reportMetricVal: { fontSize: 13.5, fontFamily: fonts.extraBold, color: colors.emeraldDark },
+  milestoneBox: {
+    backgroundColor: colors.emeraldSoft,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.borderMint,
+    padding: spacing.md,
+    gap: 4,
+  },
+  reportBodyText: { fontSize: 13, fontFamily: fonts.regular, color: colors.textPrimary, lineHeight: 20 },
+  offerDarkBox: {
+    backgroundColor: colors.emeraldDeep,
+    borderRadius: radius.lg,
+    borderWidth: 1,
+    borderColor: colors.gold,
+    padding: spacing.lg,
+    gap: spacing.sm,
+  },
+  offerTopRow: { alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm },
+  offerTitle: { flex: 1, fontSize: 15, fontFamily: fonts.extraBold, color: colors.ivory },
+  offerSwitchPill: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: radius.pill,
+    borderWidth: 1,
+    borderColor: colors.goldBright,
+    backgroundColor: 'rgba(255,255,255,0.08)',
+  },
+  offerSwitchText: { fontSize: 11, fontFamily: fonts.bold, color: colors.goldBright },
+  offerPrice: { fontSize: 22, fontFamily: fonts.extraBold, color: colors.goldBright },
+  offerSessions: { fontSize: 12.5, fontFamily: fonts.bold, color: colors.mint },
+  offerSub: { fontSize: 12, fontFamily: fonts.medium, color: colors.mint, marginBottom: 4 },
 });
