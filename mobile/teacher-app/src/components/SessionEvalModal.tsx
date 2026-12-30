@@ -86,6 +86,8 @@ export function SessionEvalModal({ session, onClose, onCompleted }: SessionEvalM
   const [overallNotes, setOverallNotes] = useState('');
   const [recommendedLevel, setRecommendedLevel] = useState<TrialLevelValue>('beginner');
   const [recommendedTrack, setRecommendedTrack] = useState<TrialTrackValue>('memorization');
+  const [recommendedPlanKey, setRecommendedPlanKey] = useState<string>('private');
+  const [nextMilestone, setNextMilestone] = useState('');
   const [assignToCircle, setAssignToCircle] = useState(true);
   const [trialRequestId, setTrialRequestId] = useState('');
   const [selectedSurahMaxAyahs, setSelectedSurahMaxAyahs] = useState<number | null>(null);
@@ -122,6 +124,8 @@ export function SessionEvalModal({ session, onClose, onCompleted }: SessionEvalM
     setOverallNotes('');
     setRecommendedLevel('beginner');
     setRecommendedTrack('memorization');
+    setRecommendedPlanKey('private');
+    setNextMilestone('');
     setAssignToCircle(true);
     setTrialRequestId('');
     setSelectedSurahMaxAyahs(null);
@@ -392,7 +396,12 @@ export function SessionEvalModal({ session, onClose, onCompleted }: SessionEvalM
         attendanceSyncRef.current = syncResult.synced;
       }
 
-      await api.put(
+      let capturedReportUrl = '';
+      let capturedWhatsappSummary = '';
+
+      const completeRes = await api.put<{
+        trialReport?: { reportUrl?: string; whatsappSummary?: string };
+      }>(
         `/api/sessions/${session._id}/complete`,
         {
           evaluation: {
@@ -412,12 +421,23 @@ export function SessionEvalModal({ session, onClose, onCompleted }: SessionEvalM
                 ? (locale === 'ar' ? 'تم إغلاق الحصة الجماعية من تطبيق المعلم' : 'Group session completed from Teacher App')
                 : ''),
             ...(session.type === 'trial'
-              ? { recommendedLevel, recommendedTrack }
+              ? {
+                  recommendedLevel,
+                  recommendedTrack,
+                  recommendedPlanKey,
+                  nextMilestone: nextMilestone.trim(),
+                }
               : {}),
           },
         },
         { auth: true }
       );
+      if (completeRes?.trialReport?.reportUrl) {
+        capturedReportUrl = completeRes.trialReport.reportUrl;
+      }
+      if (completeRes?.trialReport?.whatsappSummary) {
+        capturedWhatsappSummary = completeRes.trialReport.whatsappSummary;
+      }
 
       const followUpTasks: Array<{ key: string; label: string; run: () => Promise<void> }> = [];
       if (isGroup) {
@@ -490,17 +510,24 @@ export function SessionEvalModal({ session, onClose, onCompleted }: SessionEvalM
             key: 'trial_assess',
             label: locale === 'ar' ? 'حفظ تقييم المستوى للطلب التجريبي' : 'Save trial level assessment',
             run: async () => {
-              await api.put(
+              const assessRes = await api.put<{
+                reportUrl?: string;
+                whatsappSummary?: string;
+              }>(
                 `/api/trials/${tid}/assess`,
                 {
                   level: recommendedLevel,
                   recommendedLevel,
                   recommendedTrack,
+                  recommendedPlanKey,
+                  nextMilestone: nextMilestone.trim(),
                   notes: overallNotes.trim(),
                   assessmentNotes: overallNotes.trim(),
                 },
                 { auth: true }
               );
+              if (assessRes?.reportUrl) capturedReportUrl = assessRes.reportUrl;
+              if (assessRes?.whatsappSummary) capturedWhatsappSummary = assessRes.whatsappSummary;
             },
           });
         }
@@ -538,7 +565,7 @@ export function SessionEvalModal({ session, onClose, onCompleted }: SessionEvalM
       }
 
       const completedTrial = session.type === 'trial';
-      const trialReportText = completedTrial
+      const fallbackTrialReport = completedTrial
         ? buildTrialConversionReport({
             studentName: session.student?.name || '',
             teacherName: user?.name || '',
@@ -550,6 +577,12 @@ export function SessionEvalModal({ session, onClose, onCompleted }: SessionEvalM
             locale,
           })
         : '';
+      const trialReportText = completedTrial
+        ? (capturedWhatsappSummary
+          || (capturedReportUrl
+            ? `${fallbackTrialReport}\n\n${locale === 'ar' ? '📄 رابط التقرير والاشتراك المباشر:' : '📄 Full report & subscribe link:'}\n${capturedReportUrl}`
+            : fallbackTrialReport))
+        : '';
 
       onClose();
       await onCompleted();
@@ -557,12 +590,12 @@ export function SessionEvalModal({ session, onClose, onCompleted }: SessionEvalM
         Alert.alert(
           locale === 'ar' ? 'تم إنهاء التجريبية بنجاح 🌟' : 'Trial Completed 🌟',
           locale === 'ar'
-            ? 'تم حفظ تقييم المستوى. هل تود مشاركة تقرير المستوى وخطة الختمة المقترحة مع ولي الأمر الآن؟'
-            : 'Assessment saved. Share the level report & proposed plan with the parent now?',
+            ? 'تم تجهيز تقرير المستوى والباقة المقترحة برابط الاشتراك المباشر. هل تود إرساله لولي الأمر على واتساب الآن؟'
+            : 'Assessment & direct subscription link are ready. Share with the parent now?',
           [
             {
-              text: locale === 'ar' ? 'مشاركة التقرير لولي الأمر' : 'Share Trial Plan',
-              onPress: () => void Share.share({ message: trialReportText }).catch(() => {}),
+              text: locale === 'ar' ? 'مشاركة التقرير ورابط الاشتراك' : 'Share Report & Subscribe Link',
+              onPress: () => void Share.share({ message: trialReportText, ...(capturedReportUrl ? { url: capturedReportUrl } : {}) }).catch(() => {}),
             },
             { text: locale === 'ar' ? 'لاحقاً' : 'Later', style: 'cancel' },
           ]
@@ -974,6 +1007,49 @@ export function SessionEvalModal({ session, onClose, onCompleted }: SessionEvalM
                       );
                     })}
                   </View>
+
+                  <Text style={[styles.fieldLabel, { textAlign: align, color: palette.text }]}>
+                    {locale === 'ar' ? 'الباقة المقترحة للاشتراك' : 'Recommended Plan'}
+                  </Text>
+                  <View style={[styles.chipRow, { flexDirection: rowDir }]}>
+                    {[
+                      { value: 'private', ar: 'فردية 30د', en: 'Private 30m' },
+                      { value: 'private_intensive', ar: 'فردية 60د / إجازة', en: 'Intensive / Ijazah' },
+                      { value: 'mini', ar: 'حلقة إخوة', en: 'Siblings' },
+                      { value: 'focused', ar: 'جماعية مركّزة', en: 'Focused Group' },
+                    ].map((pl) => {
+                      const active = recommendedPlanKey === pl.value;
+                      return (
+                        <Pressable
+                          key={pl.value}
+                          onPress={() => setRecommendedPlanKey(pl.value)}
+                          style={[
+                            styles.chip,
+                            {
+                              backgroundColor: active ? colors.goldDark : palette.surfaceAlt,
+                              borderColor: active ? colors.goldDark : palette.border,
+                            },
+                          ]}
+                        >
+                          <Text style={[styles.chipText, { color: active ? colors.white : palette.textSecondary }]}>
+                            {locale === 'ar' ? pl.ar : pl.en}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+
+                  <Text style={[styles.fieldLabel, { textAlign: align, color: palette.text }]}>
+                    {locale === 'ar' ? 'هدف الشهر الأول للطالب (يظهر في التقرير)' : 'First 30-Day Goal (shown in report)'}
+                  </Text>
+                  <TextInput
+                    style={[styles.input, { textAlign: align, backgroundColor: palette.surfaceAlt, borderColor: palette.border, color: palette.text }]}
+                    value={nextMilestone}
+                    onChangeText={setNextMilestone}
+                    maxLength={300}
+                    placeholder={locale === 'ar' ? 'مثال: إتمام جزء عمّ مع تصحيح المخارج' : 'e.g. Complete Juz Amma with Tajweed'}
+                    placeholderTextColor={palette.textTertiary}
+                  />
                 </>
               ) : null}
 

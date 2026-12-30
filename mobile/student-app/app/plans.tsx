@@ -211,12 +211,22 @@ function getPlanAnchorMinor(plan: PlanCatalogItem): number {
 
 export default function PlansScreen() {
   const router = useRouter();
-  const params = useLocalSearchParams<{ studentId?: string; childName?: string; section?: string }>();
+  const params = useLocalSearchParams<{
+    studentId?: string;
+    childName?: string;
+    section?: string;
+    plan?: string;
+    sessions?: string;
+    fromTrial?: string;
+  }>();
   const { user } = useAuth();
   const { locale, isRTL, t } = useI18n();
   const isGuardian = user?.role === 'guardian';
   const paramStudentId = String(Array.isArray(params.studentId) ? params.studentId[0] || '' : params.studentId || '').trim();
   const paramSection = String(Array.isArray(params.section) ? params.section[0] || '' : params.section || '').trim();
+  const paramPlan = String(Array.isArray(params.plan) ? params.plan[0] || '' : params.plan || '').trim();
+  const paramSessions = Number(Array.isArray(params.sessions) ? params.sessions[0] || '' : params.sessions || '');
+  const isFromTrial = String(Array.isArray(params.fromTrial) ? params.fromTrial[0] || '' : params.fromTrial || '') === '1';
 
   const [catalog, setCatalog] = useState<PlanCatalogResponse | null>(null);
   const [subscriptions, setSubscriptions] = useState<SubscriptionItem[]>([]);
@@ -323,7 +333,10 @@ export default function PlansScreen() {
       return;
     }
     const planPacks = getAllowedPacksForPlan(plan, catalog);
-    setSessionCount(planPacks.includes(12) ? 12 : planPacks[0]);
+    const preferredCount = Number.isFinite(paramSessions) && planPacks.includes(paramSessions)
+      ? paramSessions
+      : (planPacks.includes(12) ? 12 : planPacks[0]);
+    setSessionCount(preferredCount);
     const canBundle = isGuardian && plan.key === 'mini' && familyChildren.length >= 2;
     setCheckoutMode('single');
     if (canBundle) {
@@ -501,6 +514,34 @@ export default function PlansScreen() {
         showsVerticalScrollIndicator={false}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => loadPlans(true)} tintColor={colors.emerald} />}
       >
+        {isFromTrial ? (
+          <View style={styles.onboardingCard}>
+            <View style={[styles.headRow, { flexDirection: rowDir }]}>
+              <Sparkles size={19} color={colors.goldDark} />
+              <Text style={styles.onboardingTitle}>
+                {locale === 'ar'
+                  ? 'الباقة المقترحة من تقرير تقييمك التجريبي جاهزة'
+                  : 'Your recommended plan from the trial report is ready'}
+              </Text>
+            </View>
+            <Text style={[styles.onboardingSub, { textAlign: align }]}>
+              {locale === 'ar'
+                ? 'اضغط على الباقة المرشّحة أدناه لإتمام الاشتراك والمتابعة مع معلّمك مباشرة.'
+                : 'Tap your highlighted plan below to subscribe and continue with your tutor.'}
+            </Text>
+            {paramPlan && catalog?.plans?.find((p) => p.key === paramPlan) ? (
+              <PrimaryButton
+                label={locale === 'ar' ? 'فتح الباقة المقترحة الآن' : 'Open Recommended Plan Now'}
+                variant="gold"
+                onPress={() => {
+                  const target = catalog.plans?.find((p) => p.key === paramPlan);
+                  if (target) openPlanCheckout(target);
+                }}
+              />
+            ) : null}
+          </View>
+        ) : null}
+
         {isGuardian ? (
           familyChildren.length > 0 ? (
             <View style={styles.guardianChildCard}>

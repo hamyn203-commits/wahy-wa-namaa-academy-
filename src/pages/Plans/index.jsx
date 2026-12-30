@@ -522,6 +522,9 @@ export default function PlansPage() {
   const renewalId = searchParams.get('renew') || '';
   const targetStudentId = searchParams.get('student') || '';
   const requestedGoal = searchParams.get('program') || '';
+  const fromTrialReport = searchParams.get('fromTrial') === '1';
+  const trialTeacherName = searchParams.get('teacherName') || '';
+  const trialRefCode = searchParams.get('trialRef') || '';
   const requestedProgramId = ({ memorization: 'hifz', ijaza: 'ijazah' })[requestedGoal] || requestedGoal;
   const activeProgram = PROGRAM_CONTEXT[requestedProgramId] || null;
   const requestedPlanId = searchParams.get('plan') || activeProgram?.recommendedPlan || '';
@@ -1030,6 +1033,24 @@ export default function PlansPage() {
                   >
                     <X size={16} aria-hidden="true" />
                   </button>
+                </div>
+              </aside>
+            )}
+
+            {fromTrialReport && (
+              <aside className="wn-plans-selection mb-4" role="status">
+                <Sparkles size={20} aria-hidden="true" />
+                <div>
+                  <strong>
+                    {isArabic
+                      ? `تم تجهيز الباقة المقترحة من تقرير تقييمك التجريبي${trialTeacherName ? ` مع ${trialTeacherName}` : ''}`
+                      : `Your recommended plan from the trial assessment is ready${trialTeacherName ? ` with ${trialTeacherName}` : ''}`}
+                  </strong>
+                  <p>
+                    {isArabic
+                      ? `تم تحديد القسم وعدد الحصص تلقائياً بناءً على تقييم المعلم${trialRefCode ? ` (مرجع: ${trialRefCode})` : ''} — اضغط على الباقة المميّزة أدناه لإتمام الاشتراك مباشرة.`
+                      : `Division and session pack are pre-selected from your tutor's assessment${trialRefCode ? ` (Ref: ${trialRefCode})` : ''} — select your highlighted plan below to enroll.`}
+                  </p>
                 </div>
               </aside>
             )}

@@ -2,11 +2,15 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
+  ArrowLeft,
+  ArrowRight,
   Award,
+  BookOpenCheck,
   CalendarDays,
   CheckCircle2,
   Clock,
   Copy,
+  CreditCard,
   Loader2,
   MessageCircle,
   MessageSquare,
@@ -14,6 +18,7 @@ import {
   Send,
   ShieldCheck,
   Sparkles,
+  Target,
   UserCheck,
 } from 'lucide-react';
 import GlobalHeader from '../../components/GlobalHeader';
@@ -23,11 +28,25 @@ import SEOHead from '../../components/SEOHead';
 import TeacherAvatar from '../../components/shared/TeacherAvatar';
 import { useI18n } from '../../i18n';
 import { resolveIntlLocale } from '../../lib/locale';
+import { formatRegionalMoney, usdLocalEquivalentNote } from '../../lib/regionalPricing';
 import { teacherPublicImage } from '../../lib/teacherMedia';
 import { openWhatsAppCta } from '../../lib/whatsapp';
 import api from '../../lib/api';
 import '../../styles/public-experience.css';
 import './free-trial.css';
+
+const LEVEL_COPY = {
+  beginner: { ar: 'مبتدئ — تأسيس وتدرّج', en: 'Beginner — Guided Foundation' },
+  intermediate: { ar: 'متوسط — إتقان وتثبيت', en: 'Intermediate — Fluency & Retention' },
+  advanced: { ar: 'متقدم — ضبط وتمكين', en: 'Advanced — Mastery & Precision' },
+  ijazah: { ar: 'مؤهّل لمسار الإجازة بالسند', en: 'Ready for Certified Ijazah Track' },
+};
+
+const TRACK_COPY = {
+  memorization: { ar: 'تحفيظ القرآن والمراجعة المتقنة', en: 'Quran Memorization & Revision' },
+  tajweed_ijazah: { ar: 'التجويد وتصحيح التلاوة والإجازة', en: 'Tajweed, Recitation & Ijazah' },
+  kids_foundation: { ar: 'تأسيس القراءة والقرآن للأطفال', en: 'Kids Quran & Reading Foundation' },
+};
 
 const RESUME_STORAGE_KEY = 'wn_trial_resume_v1';
 
@@ -81,6 +100,8 @@ export default function TrialTrackPage() {
   }, [searchParams, trialId]);
 
   const [trial, setTrial] = useState(null);
+  const [closingOffer, setClosingOffer] = useState(null);
+  const [selectedOfferMode, setSelectedOfferMode] = useState('recommended');
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState('');
@@ -110,6 +131,7 @@ export default function TrialTrackPage() {
       );
       if (res?.trial) {
         setTrial(res.trial);
+        setClosingOffer(res.closingOffer || null);
         setLoadError('');
       }
     } catch (err) {
@@ -229,9 +251,30 @@ export default function TrialTrackPage() {
   const assignedTeacher = trial?.assignedTeacher || null;
   const isFemaleTutor = assignedTeacher?.gender === 'female';
   const tutorAvatar = isFemaleTutor ? '' : teacherPublicImage(assignedTeacher?.avatar || '');
+  const isCompletedWithReport = Boolean(trial && (trial.status === 'completed' || trial.assessment?.evaluatedAt));
+  const activeOfferPlan = selectedOfferMode === 'alternative' && closingOffer?.alternativePlan
+    ? closingOffer.alternativePlan
+    : closingOffer?.recommendedPlan || null;
+  const ArrowIcon = isRTL ? ArrowLeft : ArrowRight;
+
+  const subscribePlansHref = (() => {
+    if (!activeOfferPlan || !closingOffer) return '/plans';
+    const qs = new URLSearchParams();
+    qs.set('plan', activeOfferPlan.planKey);
+    qs.set('sessions', String(activeOfferPlan.sessionCount || 8));
+    qs.set('section', closingOffer.section === 'ladies' ? 'ladies' : 'men_children');
+    if (closingOffer.programParam) qs.set('program', closingOffer.programParam);
+    qs.set('fromTrial', '1');
+    if (trial?.referenceNumber) qs.set('trialRef', trial.referenceNumber);
+    if (assignedTeacher?.name) qs.set('teacherName', assignedTeacher.name);
+    return `/plans?${qs.toString()}`;
+  })();
 
   const statusHeadline = (() => {
     if (!trial) return '';
+    if (isCompletedWithReport) {
+      return isRTL ? 'تقرير تقييم حصتك التجريبية وخطة الانطلاق المقترحة' : 'Your Trial Assessment Report & Recommended Plan';
+    }
     if (trial.status === 'scheduled') {
       return isRTL ? 'تم تثبيت موعد حصتك التجريبية بنجاح' : 'Your free trial session is confirmed';
     }
@@ -293,8 +336,178 @@ export default function TrialTrackPage() {
             </div>
           ) : (
             <div className="mx-auto max-w-3xl space-y-5">
+              {/* Post-Trial Sovereign Assessment Report & 1-Click Subscribe Closing Card */}
+              {isCompletedWithReport ? (
+                <section className="rounded-2xl border-2 border-[var(--wn-gold)] bg-[var(--wn-surface)] p-5 sm:p-6 space-y-5 shadow-md">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--wn-emerald-soft)] px-3 py-1 text-xs font-extrabold text-[var(--wn-badge-emerald-text)]">
+                      <CheckCircle2 size={14} aria-hidden="true" />
+                      <span>{isRTL ? 'تقرير تقييم معتمد بعد الحصة التجريبية' : 'Official Post-Trial Assessment Report'}</span>
+                    </span>
+                    {trial.assessment?.evaluatedAt ? (
+                      <span className="text-xs font-semibold text-[var(--wn-text-secondary)]">
+                        {new Date(trial.assessment.evaluatedAt).toLocaleDateString(intlLocale, {
+                          day: 'numeric',
+                          month: 'long',
+                          year: 'numeric',
+                        })}
+                      </span>
+                    ) : null}
+                  </div>
+
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div className="rounded-xl border border-[var(--wn-border-gold)] bg-[var(--wn-gold-soft)] p-3.5 space-y-1">
+                      <span className="flex items-center gap-1.5 text-xs font-bold text-[var(--wn-badge-gold-text)]">
+                        <Award size={14} aria-hidden="true" />
+                        <span>{isRTL ? 'المستوى المحدّد' : 'Assessed Level'}</span>
+                      </span>
+                      <strong className="block text-sm font-black text-[var(--wn-heading)]">
+                        {(LEVEL_COPY[trial.assessment?.level] || LEVEL_COPY.beginner)[isRTL ? 'ar' : 'en']}
+                      </strong>
+                    </div>
+
+                    <div className="rounded-xl border border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)] p-3.5 space-y-1">
+                      <span className="flex items-center gap-1.5 text-xs font-bold text-[var(--wn-badge-emerald-text)]">
+                        <BookOpenCheck size={14} aria-hidden="true" />
+                        <span>{isRTL ? 'المسار القرآني الأنسب' : 'Recommended Track'}</span>
+                      </span>
+                      <strong className="block text-sm font-black text-[var(--wn-heading)]">
+                        {(TRACK_COPY[trial.assessment?.recommendedTrack || trial.preferredTrack] || TRACK_COPY.memorization)[isRTL ? 'ar' : 'en']}
+                      </strong>
+                    </div>
+                  </div>
+
+                  {trial.assessment?.nextMilestone ? (
+                    <div className="rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] p-4 space-y-1">
+                      <span className="flex items-center gap-1.5 text-xs font-extrabold text-[var(--wn-emerald)]">
+                        <Target size={14} aria-hidden="true" />
+                        <span>{isRTL ? 'هدف الشهر الأول المقترح' : 'First 30-Day Goal'}</span>
+                      </span>
+                      <p className="m-0 text-sm font-bold text-[var(--wn-heading)] leading-relaxed">
+                        {trial.assessment.nextMilestone}
+                      </p>
+                    </div>
+                  ) : null}
+
+                  {trial.assessment?.strengths ? (
+                    <div className="rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] p-4 space-y-1">
+                      <span className="text-xs font-extrabold text-[var(--wn-emerald)]">
+                        {isRTL ? 'نقاط القوة والتميّز' : 'Observed Strengths'}
+                      </span>
+                      <p className="m-0 text-sm text-[var(--wn-text-secondary)] leading-relaxed">
+                        {trial.assessment.strengths}
+                      </p>
+                    </div>
+                  ) : null}
+
+                  {trial.assessment?.notes ? (
+                    <div className="rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] p-4 space-y-1">
+                      <span className="text-xs font-extrabold text-[var(--wn-heading)]">
+                        {isRTL ? 'ملاحظة المعلّم لولي الأمر والطالب' : 'Tutor Evaluation Notes'}
+                      </span>
+                      <p className="m-0 text-sm text-[var(--wn-text-secondary)] leading-7">
+                        {trial.assessment.notes}
+                      </p>
+                    </div>
+                  ) : null}
+
+                  {closingOffer && activeOfferPlan ? (
+                    <div className="rounded-2xl border border-[var(--wn-border-gold)] bg-[var(--wn-emerald-deep)] p-5 text-[var(--wn-mark-ivory)] space-y-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--wn-mark-gold)] px-3 py-0.5 text-xs font-black text-[var(--wn-mark-obsidian)]">
+                            <Sparkles size={12} aria-hidden="true" />
+                            <span>{isRTL ? 'الباقة المقترحة لاستكمال الرحلة' : 'Recommended Next Step'}</span>
+                          </span>
+                          <h2 className="mt-2 mb-0 text-lg font-black text-[var(--wn-mark-ivory)]">
+                            {activeOfferPlan.name?.[isRTL ? 'ar' : 'en'] || activeOfferPlan.planKey}
+                          </h2>
+                        </div>
+                        {closingOffer.alternativePlan ? (
+                          <div className="flex items-center gap-1.5 rounded-full border border-[var(--wn-mark-gold)] p-1 text-xs">
+                            <button
+                              type="button"
+                              onClick={() => setSelectedOfferMode('recommended')}
+                              className={`rounded-full px-3 py-1 font-bold transition ${
+                                selectedOfferMode === 'recommended'
+                                  ? 'bg-[var(--wn-mark-gold)] text-[var(--wn-mark-obsidian)]'
+                                  : 'text-[var(--wn-mark-ivory)]'
+                              }`}
+                            >
+                              {isRTL ? 'الترشيح الأساسي' : 'Recommended'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setSelectedOfferMode('alternative')}
+                              className={`rounded-full px-3 py-1 font-bold transition ${
+                                selectedOfferMode === 'alternative'
+                                  ? 'bg-[var(--wn-mark-gold)] text-[var(--wn-mark-obsidian)]'
+                                  : 'text-[var(--wn-mark-ivory)]'
+                              }`}
+                            >
+                              {isRTL ? 'خيار اقتصادي' : 'Value Option'}
+                            </button>
+                          </div>
+                        ) : null}
+                      </div>
+
+                      <div className="flex flex-wrap items-baseline justify-between gap-3 border-y border-[var(--wn-mark-ivory)]/15 py-3">
+                        <div>
+                          <strong className="text-2xl font-black text-[var(--wn-mark-gold-light)]">
+                            {formatRegionalMoney(activeOfferPlan.totalAmountMinor, activeOfferPlan.currency, locale)}
+                          </strong>
+                          <span className="ms-2 text-xs font-bold text-[var(--wn-mint)]">
+                            / {activeOfferPlan.sessionCount} {isRTL ? 'حصص شهرياً' : 'sessions / mo'}
+                          </span>
+                          <p className="m-0 mt-1 text-xs text-[var(--wn-mint)]">
+                            {formatRegionalMoney(activeOfferPlan.pricePerSessionMinor, activeOfferPlan.currency, locale)}{' '}
+                            {isRTL ? 'للحصة الواحدة' : 'per session'} · {activeOfferPlan.durationLabel?.[isRTL ? 'ar' : 'en'] || ''}
+                          </p>
+                        </div>
+                        {closingOffer.localCurrencyHint ? (
+                          <span className="text-xs font-semibold text-[var(--wn-mark-gold-light)]">
+                            {usdLocalEquivalentNote(activeOfferPlan.totalAmountMinor, closingOffer.localCurrencyHint, locale)}
+                          </span>
+                        ) : null}
+                      </div>
+
+                      <div className="flex flex-wrap gap-2.5">
+                        <LocalizedLink
+                          to={subscribePlansHref}
+                          locale={locale}
+                          className="wn-btn wn-btn--gold min-h-[48px] flex-1"
+                        >
+                          <CreditCard size={17} aria-hidden="true" />
+                          <span>
+                            {assignedTeacher?.name
+                              ? (isRTL ? `أكمل الاشتراك الآن مع ${assignedTeacher.name}` : `Subscribe now with ${assignedTeacher.name}`)
+                              : (isRTL ? 'أكمل الاشتراك الآن وابدأ خطتك' : 'Subscribe now & start your plan')}
+                          </span>
+                          <ArrowIcon size={16} aria-hidden="true" />
+                        </LocalizedLink>
+
+                        <button
+                          type="button"
+                          onClick={() => openWhatsAppCta({
+                            surface: 'post_trial_closing_wa',
+                            target: `${trial.referenceNumber || trialId}:${activeOfferPlan.planKey}`,
+                            message: isRTL
+                              ? `السلام عليكم، اطّلعت على تقرير تقييم الحصة التجريبية للطالب/ة «${trial.studentName}» (مرجع: ${trial.referenceNumber || ''}) وأرغب في تفعيل باقة «${activeOfferPlan.name?.ar || activeOfferPlan.planKey}» (${activeOfferPlan.sessionCount} حصص)${assignedTeacher?.name ? ` مع ${assignedTeacher.name}` : ''}.\nرابط التقرير: ${shareableUrl}`
+                              : `Assalamu alaikum, I reviewed the trial assessment report for ${trial.studentName} (Ref: ${trial.referenceNumber || ''}) and would like to subscribe to ${activeOfferPlan.name?.en || activeOfferPlan.planKey} (${activeOfferPlan.sessionCount} sessions).\nReport: ${shareableUrl}`,
+                          })}
+                          className="wn-btn wn-btn--secondary min-h-[48px]"
+                        >
+                          <MessageCircle size={16} aria-hidden="true" />
+                          <span>{isRTL ? 'تأكيد سريع عبر واتساب' : 'Confirm via WhatsApp'}</span>
+                        </button>
+                      </div>
+                    </div>
+                  ) : null}
+                </section>
+              ) : null}
+
               {/* Live Status & Confirmed / Pending Proposal Banner */}
-              {trial.status === 'scheduled' && trial.scheduledSession?.scheduledAt ? (
+              {!isCompletedWithReport && trial.status === 'scheduled' && trial.scheduledSession?.scheduledAt ? (
                 <section className="rounded-2xl border border-[var(--wn-status-success-border)] bg-[var(--wn-status-success-bg)] p-5 space-y-2">
                   <div className="flex items-center gap-2 text-[var(--wn-status-success-text)] font-extrabold text-base">
                     <CheckCircle2 size={22} aria-hidden="true" />
