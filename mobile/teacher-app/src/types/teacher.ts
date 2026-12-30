@@ -108,6 +108,7 @@ export interface TeacherProfileData {
   quranInfo?: {
     teachingExperience?: number;
     numberOfIjazat?: number;
+    ijazaType?: string;
     memorizationLevel?: string;
     qiraat?: string[];
   };

@@ -27,6 +27,10 @@ import './plans.css';
 import { PLANS_EXTRA_COPY, resolvePlanText } from './plansI18n';
 import FamilyBundleSelector from './FamilyBundleSelector';
 
+function toPlanWebp(src) {
+  return String(src || '').replace(/\.jpg(?:\?.*)?$/i, '-800.webp');
+}
+
 const LIVE_ONLINE_LABEL = {
   ar: 'مباشر أونلاين',
   en: 'Live Online',
@@ -973,13 +977,19 @@ export default function PlansPage() {
             </div>
 
             <div className="wn-plans-hero__visual">
-              <img
-                src={audience === 'women' ? '/images/plans/women-private.jpg?v=2' : '/images/plans/men-private.jpg?v=2'}
-                decoding="async"
-                alt={isRTL
-                  ? (audience === 'women' ? 'حصة قرآن مباشرة أونلاين لقسم السيدات من البيت' : 'حلقة قرآن مباشرة أونلاين لقسم الرجال والأطفال من البيت')
-                  : (audience === 'women' ? 'Live online women Quran class from home' : 'Live online Quran class from home')}
-              />
+              <picture>
+                <source
+                  type="image/webp"
+                  srcSet={audience === 'women' ? '/images/plans/women-private-800.webp' : '/images/plans/men-private-800.webp'}
+                />
+                <img
+                  src={audience === 'women' ? '/images/plans/women-private.jpg?v=2' : '/images/plans/men-private.jpg?v=2'}
+                  decoding="async"
+                  alt={isRTL
+                    ? (audience === 'women' ? 'حصة قرآن مباشرة أونلاين لقسم السيدات من البيت' : 'حلقة قرآن مباشرة أونلاين لقسم الرجال والأطفال من البيت')
+                    : (audience === 'women' ? 'Live online women Quran class from home' : 'Live online Quran class from home')}
+                />
+              </picture>
               <span className="wn-plan-card__live-tag wn-plan-card__live-tag--hero">
                 <span className="wn-plan-card__live-dot" aria-hidden="true" />
                 <Video size={13} aria-hidden="true" />
@@ -1257,7 +1267,10 @@ export default function PlansPage() {
                   <h2>{isArabic ? 'نفس الخطط والأسعار — مع معلمات فقط' : 'Same plans and pricing — female tutors only'}</h2>
                   <p>{isArabic ? 'يتم توزيع الطالبات حسب السن والمستوى، مع الحفاظ على الخصوصية وجودة المتابعة.' : 'Learners are grouped by age and level with privacy and consistent academic follow-up.'}</p>
                 </div>
-                <img src="/images/plans/women-mini.jpg?v=2" alt="" aria-hidden="true" loading="lazy" decoding="async" />
+                <picture className="contents">
+                  <source type="image/webp" srcSet="/images/plans/women-mini-800.webp" />
+                  <img src="/images/plans/women-mini.jpg?v=2" alt="" aria-hidden="true" loading="lazy" decoding="async" />
+                </picture>
               </aside>
             )}
           </div>
@@ -1299,12 +1312,18 @@ export default function PlansPage() {
                   }
                 >
                   <div className="wn-plan-card__media">
-                    <img
-                      src={audience === 'women' ? plan.imageWomen : plan.image}
-                      alt={resolvePlanText(plan, locale).name}
-                      loading="lazy"
-                      decoding="async"
-                    />
+                    <picture>
+                      <source
+                        type="image/webp"
+                        srcSet={toPlanWebp(audience === 'women' ? plan.imageWomen : plan.image)}
+                      />
+                      <img
+                        src={audience === 'women' ? plan.imageWomen : plan.image}
+                        alt={resolvePlanText(plan, locale).name}
+                        loading="lazy"
+                        decoding="async"
+                      />
+                    </picture>
                     <span className="wn-plan-card__badge">
                       {activeProgram && activeProgram.recommendedPlan === plan.id
                         ? (copy.bestFitBadge || (isArabic ? 'الأنسب لمسارك' : 'Best fit for your track'))

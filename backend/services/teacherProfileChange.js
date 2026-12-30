@@ -107,21 +107,25 @@ function sanitizeTeacherProfileChange(input = {}) {
   const user = {};
 
   const fullName = cleanText(input.personalInfo?.fullName, 120);
+  const country = cleanText(input.personalInfo?.country, 80);
   const city = cleanText(input.personalInfo?.city, 100);
   const university = cleanText(input.academicInfo?.university, 160);
   const faculty = cleanText(input.academicInfo?.faculty, 160);
   const qualification = cleanText(input.academicInfo?.qualification, 160);
   const teachingExperience = cleanNumber(input.quranInfo?.teachingExperience, 0, 80);
   const numberOfIjazat = cleanNumber(input.quranInfo?.numberOfIjazat, 0, 100);
+  const ijazaType = cleanEditableText(input.quranInfo?.ijazaType, 300);
   const bio = cleanText(input.user?.bio, 500);
 
   if (fullName !== undefined) personalInfo.fullName = fullName;
+  if (country !== undefined) personalInfo.country = country;
   if (city !== undefined) personalInfo.city = city;
   if (university !== undefined) academicInfo.university = university;
   if (faculty !== undefined) academicInfo.faculty = faculty;
   if (qualification !== undefined) academicInfo.qualification = qualification;
   if (teachingExperience !== undefined) quranInfo.teachingExperience = teachingExperience;
   if (numberOfIjazat !== undefined) quranInfo.numberOfIjazat = numberOfIjazat;
+  if (ijazaType !== undefined) quranInfo.ijazaType = ijazaType;
   if (bio !== undefined) user.bio = bio;
 
   const result = { personalInfo, academicInfo, quranInfo, user, media: {} };

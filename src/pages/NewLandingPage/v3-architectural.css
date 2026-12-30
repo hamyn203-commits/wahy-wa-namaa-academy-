@@ -340,6 +340,10 @@
   background: var(--wn-surface-sunken);
 }
 
+.wn-v3-portal-card__media picture {
+  display: contents;
+}
+
 .wn-v3-portal-card__media img {
   width: 100%;
   height: 100%;

@@ -562,7 +562,7 @@ router.post('/trial', protect, authorize('student'), async (req, res) => {
         teacher,
         scheduledAt,
         timezone,
-        duration: 60,
+        duration: 30,
       });
       if (!booking.ok) {
         return {
@@ -580,6 +580,7 @@ router.post('/trial', protect, authorize('student'), async (req, res) => {
         teacher: teacherId,
         type: 'trial',
         scheduledAt: booking.scheduledAt,
+        duration: 30,
         timezone: booking.timezone || timezone || 'Africa/Cairo',
         agreedHourlyRate: Number(teacher.hourlyRate || 50),
         notes: notes ? String(notes).slice(0, 1500) : notes,

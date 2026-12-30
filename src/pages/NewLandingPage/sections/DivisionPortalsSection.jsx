@@ -204,6 +204,7 @@ export default function DivisionPortalsSection() {
       id: 'men',
       to: '/start?section=men',
       image: '/images/plans/men-private.jpg',
+      webp: '/images/plans/men-private-800.webp',
       icon: GraduationCap,
       variant: 'men',
       data: copy.men,
@@ -212,6 +213,7 @@ export default function DivisionPortalsSection() {
       id: 'women',
       to: '/start?section=women',
       image: '/images/plans/women-private.jpg',
+      webp: '/images/plans/women-private-800.webp',
       icon: HeartHandshake,
       variant: 'women',
       data: copy.women,
@@ -234,17 +236,20 @@ export default function DivisionPortalsSection() {
         </div>
 
         <div className="wn-v3-portals__grid">
-          {portals.map(({ id, to, image, icon: Icon, variant, data }) => (
+          {portals.map(({ id, to, image, webp, icon: Icon, variant, data }) => (
             <article key={id} className={`wn-v3-portal-card wn-v3-portal-card--${variant}`}>
               <div className="wn-v3-portal-card__media">
-                <img
-                  src={image}
-                  alt={data.imageAlt}
-                  width="1200"
-                  height="675"
-                  loading="lazy"
-                  decoding="async"
-                />
+                <picture>
+                  <source type="image/webp" srcSet={webp} />
+                  <img
+                    src={image}
+                    alt={data.imageAlt}
+                    width="960"
+                    height="536"
+                    loading="lazy"
+                    decoding="async"
+                  />
+                </picture>
                 <div className="wn-v3-portal-card__scrim" aria-hidden="true" />
               </div>
 

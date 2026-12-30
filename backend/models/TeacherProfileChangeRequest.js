@@ -12,6 +12,7 @@ const TeacherProfileChangeRequestSchema = new mongoose.Schema({
   proposed: {
     personalInfo: {
       fullName: String,
+      country: String,
       city: String,
     },
     academicInfo: {
@@ -22,6 +23,7 @@ const TeacherProfileChangeRequestSchema = new mongoose.Schema({
     quranInfo: {
       teachingExperience: Number,
       numberOfIjazat: Number,
+      ijazaType: String,
     },
     user: {
       bio: String,

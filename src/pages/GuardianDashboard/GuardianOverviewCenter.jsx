@@ -24,6 +24,7 @@ import {
 } from '../../lib/teacherMedia';
 import TeacherAvatar from '../../components/shared/TeacherAvatar';
 import TeacherQuickPreviewModal from '../StudentDashboard/TeacherQuickPreviewModal';
+import GuardianMilestoneReferralCard from './GuardianMilestoneReferralCard';
 import {
   formatLocalizedTeacherName,
   formatSafeDate,
@@ -123,6 +124,7 @@ export default function GuardianOverviewCenter({ child, nextSession }) {
   ];
 
   return (
+    <div>
     <div className="grid lg:grid-cols-3 gap-4">
       <section className="lg:col-span-2 rounded-2xl border border-[var(--wn-border-mint)] bg-[var(--wn-surface)] p-5 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
@@ -424,6 +426,8 @@ export default function GuardianOverviewCenter({ child, nextSession }) {
           onClose={() => setPreviewTeacher(null)}
         />
       )}
+    </div>
+    <GuardianMilestoneReferralCard child={child} />
     </div>
   );
 }
