@@ -11,6 +11,11 @@ const Guardian = require('../models/Guardian');
 const Session = require('../models/Session');
 const { assertGenderAndAgeCompatibility } = require('../utils/safeguarding');
 const { findChildAccess } = require('../utils/guardianSafeguarding');
+const {
+  isPrivatePlan,
+  buildRenewalRescueQueue,
+  dispatchSubscriptionRenewalAlert,
+} = require('../services/subscriptionRenewal');
 
 async function isGuardianLinkedToStudent(guardianUserId, studentId, { requireEnrollmentApprovalForAdults = false } = {}) {
   if (!guardianUserId || !studentId) return false;
@@ -439,14 +444,10 @@ router.post('/:id/renew', protect, authorize('student', 'guardian'), async (req,
       });
     }
 
-    if (!source.preferredTeacher || !source.circle) {
-      return res.status(409).json({
-        error: 'لا يمكن التجديد التلقائي بدون معلم وجروب حاليين',
-        code: 'RENEWAL_PLACEMENT_CONTEXT_MISSING',
-      });
+    if (!source.preferredTeacher || (!isPrivatePlan(source.planKey) && !source.circle)) {
+      return res.status(409).json({ error: 'لا يمكن التجديد التلقائي بدون معلم أو جروب حالي', code: 'RENEWAL_PLACEMENT_CONTEXT_MISSING' });
     }
-
-    const sessionCount = Number(req.body.sessionCount);
+    const sessionCount = Number(req.body?.sessionCount || source.sessionCount);
     await ensurePricingConfigLoaded();
     const renewalCountry = source.countryCode || detectCountryFromRequest(req);
     let quote;
@@ -998,6 +999,90 @@ router.delete('/:id/draft', protect, authorize('student', 'guardian'), async (re
   }
 });
 
+
+router.get('/admin/renewal-rescue', protect, authorize('admin'), async (req, res) => {
+  try {
+    const requestedSection = String(req.query.section || 'all').trim().toLowerCase();
+    const section = ['men_children', 'ladies'].includes(requestedSection) ? requestedSection : 'all';
+    const requestedStage = String(req.query.stage || 'all').trim().toLowerCase();
+    const stage = ['completed_unrenewed', 'low_balance'].includes(requestedStage) ? requestedStage : 'all';
+    const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 100));
+
+    const queue = await buildRenewalRescueQueue({ section, stage, limit });
+    return res.json({ success: true, ...queue });
+  } catch (error) {
+    console.error('Renewal rescue queue error:', error);
+    return res.status(500).json({ error: 'تعذر تحميل قائمة إنقاذ التجديدات' });
+  }
+});
+
+router.post('/admin/:id/nudge-renewal', protect, authorize('admin'), async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ error: 'معرّف الاشتراك غير صالح' });
+    }
+
+    const sub = await StudentSubscription.findById(req.params.id)
+      .populate('student', 'name email phone whatsappPhone isManagedChild age')
+      .populate({
+        path: 'preferredTeacher',
+        select: 'personalInfo.fullName user',
+        populate: { path: 'user', select: 'name' },
+      });
+
+    if (!sub) {
+      return res.status(404).json({ error: 'الاشتراك غير موجود' });
+    }
+
+    const stage = sub.status === 'completed'
+      ? (sub.completedAt && (Date.now() - new Date(sub.completedAt).getTime()) >= 44 * 3600 * 1000 ? 'churn_48h' : 'completed')
+      : 'low_balance';
+
+    const result = await dispatchSubscriptionRenewalAlert({
+      subscription: sub,
+      student: sub.student,
+      stage,
+      sendNow: true,
+      notifyInApp: true,
+    });
+
+    const prevCount = Number(sub.renewalReminders?.adminNudgeCount || 0);
+    sub.renewalReminders = {
+      ...(sub.renewalReminders?.toObject ? sub.renewalReminders.toObject() : (sub.renewalReminders || {})),
+      adminNudgeCount: prevCount + 1,
+      lastAdminNudgedAt: new Date(),
+      lastAdminNudgedBy: req.user.id,
+    };
+    await sub.save();
+
+    await logAdminAction({
+      req,
+      action: 'subscription.renewal.nudged',
+      entityType: 'subscription',
+      entityId: sub._id,
+      reason: 'إرسال تذكير تجديد يدوي من لوحة إنقاذ التجديدات',
+      metadata: {
+        stage,
+        whatsappSent: Boolean(result.delivery?.whatsapp?.sent),
+        emailSent: Boolean(result.delivery?.email?.sent),
+        guardianInAppSent: Boolean(result.delivery?.guardianInApp?.sent),
+        nudgeCount: prevCount + 1,
+      },
+    }).catch(() => {});
+
+    return res.json({
+      success: true,
+      stage,
+      delivery: result.delivery,
+      whatsappLink: result.whatsappLink,
+      whatsappMessage: result.whatsappMessage,
+      renewalReminders: sub.renewalReminders,
+    });
+  } catch (error) {
+    console.error('Nudge renewal error:', error);
+    return res.status(500).json({ error: safeErrorMessage(error, 500) });
+  }
+});
 
 router.get('/admin/ledger', protect, authorize('admin'), async (req, res) => {
   try {

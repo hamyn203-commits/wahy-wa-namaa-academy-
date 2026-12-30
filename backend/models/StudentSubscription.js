@@ -132,6 +132,18 @@ const StudentSubscriptionSchema = new mongoose.Schema({
   startedAt: Date,
   completedAt: Date,
   lowBalanceNotifiedAt: Date,
+  renewalReminders: {
+    lowBalanceSentAt: { type: Date, default: null },
+    lowBalanceChannels: { type: [String], default: [] },
+    completedSentAt: { type: Date, default: null },
+    completedChannels: { type: [String], default: [] },
+    churn48hSent: { type: Boolean, default: false },
+    churn48hSentAt: { type: Date, default: null },
+    churn48hClaimUntil: { type: Date, default: null },
+    adminNudgeCount: { type: Number, default: 0, min: 0 },
+    lastAdminNudgedAt: { type: Date, default: null },
+    lastAdminNudgedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+  },
 }, { timestamps: true, optimisticConcurrency: true });
 
 StudentSubscriptionSchema.index({ student: 1, status: 1, createdAt: -1 });
@@ -141,6 +153,7 @@ StudentSubscriptionSchema.index(
 );
 StudentSubscriptionSchema.index({ circle: 1, status: 1 });
 StudentSubscriptionSchema.index({ status: 1, createdAt: -1 });
+StudentSubscriptionSchema.index({ status: 1, completedAt: -1 });
 StudentSubscriptionSchema.index({ preferredTeacher: 1, status: 1 });
 StudentSubscriptionSchema.index({ familyBundleId: 1, status: 1 });
 StudentSubscriptionSchema.index(

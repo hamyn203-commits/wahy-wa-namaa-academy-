@@ -1,17 +1,21 @@
 import { useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import {
   BookOpen,
   CalendarClock,
   CheckCircle2,
   Clock3,
+  Loader2,
   Play,
+  RefreshCw,
   Share2,
   ShieldCheck,
   Sparkles,
   UserRoundCheck,
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
+import { useToast } from '../../context/ToastProvider';
+import api from '../../lib/api';
 import { localizedPath, resolveIntlLocale } from '../../lib/locale';
 import {
   isFemaleTeacher,
@@ -43,9 +47,61 @@ function statusLabel(status, labels = {}, isRTL = true) {
 
 export default function GuardianOverviewCenter({ child, nextSession }) {
   const { locale, isRTL, t } = useI18n();
+  const navigate = useNavigate();
+  const toast = useToast();
   const [previewTeacher, setPreviewTeacher] = useState(null);
+  const [renewingChildSub, setRenewingChildSub] = useState(false);
 
   if (!child) return null;
+
+  const childSub = child.subscription || null;
+  const subNeedsRenewal = Boolean(
+    childSub
+    && (
+      (childSub.status === 'active' && Number(childSub.sessionsRemaining ?? 99) <= 2)
+      || childSub.status === 'completed'
+    )
+    && (!childSub.hasQueuedRenewal || Boolean(childSub.pendingRenewalId))
+  );
+
+  const handleQuickChildRenew = async () => {
+    if (!childSub?._id || renewingChildSub) return;
+    if (childSub.pendingRenewalId) {
+      navigate(`${localizedPath('/payment/manual', locale)}?subscription=${encodeURIComponent(childSub.pendingRenewalId)}`);
+      return;
+    }
+    if (!childSub.canAutoRenew) {
+      navigate(localizedPath('/plans', locale));
+      return;
+    }
+    setRenewingChildSub(true);
+    try {
+      const result = await api.post(
+        `/api/subscriptions/${encodeURIComponent(childSub._id)}/renew`,
+        { sessionCount: Number(childSub.sessionCount || 8) },
+        { auth: true }
+      );
+      const createdId = result?.subscription?._id;
+      toast.success(
+        isRTL
+          ? 'تم تجهيز تجديد الباقة مع نفس المعلم — أكمل التحويل لتفعيلها تلقائياً.'
+          : 'Renewal prepared with the same tutor — complete payment to activate.'
+      );
+      if (createdId) {
+        navigate(`${localizedPath('/payment/manual', locale)}?subscription=${encodeURIComponent(createdId)}`);
+      }
+    } catch (err) {
+      if (err?.code === 'RENEWAL_ALREADY_EXISTS' && err?.data?.subscription?._id) {
+        navigate(`${localizedPath('/payment/manual', locale)}?subscription=${encodeURIComponent(err.data.subscription._id)}`);
+      } else if (err?.code === 'RENEWAL_PLACEMENT_CONTEXT_MISSING') {
+        navigate(localizedPath('/plans', locale));
+      } else {
+        toast.error(err?.message || (isRTL ? 'تعذّر تجهيز التجديد' : 'Could not prepare renewal'));
+      }
+    } finally {
+      setRenewingChildSub(false);
+    }
+  };
 
   const gp = t?.guardianPortal || {};
   const oc = gp.overviewCenter || {};
@@ -93,6 +149,41 @@ export default function GuardianOverviewCenter({ child, nextSession }) {
             </button>
           </div>
         </div>
+
+        {subNeedsRenewal ? (
+          <div
+            role="status"
+            className="mb-4 rounded-xl border border-[var(--wn-status-warn-border)] bg-[var(--wn-status-warn-bg)] p-3.5 flex flex-wrap items-center justify-between gap-3"
+          >
+            <div className="text-xs leading-relaxed text-[var(--wn-status-warn-text)]">
+              <strong className="block text-sm font-extrabold text-[var(--wn-heading)]">
+                {childSub.status === 'completed'
+                  ? (isRTL ? `اكتملت باقة حصص ${child.name}` : `${child.name}'s session package is complete`)
+                  : (isRTL
+                      ? `متبقّي ${childSub.sessionsRemaining} ${Number(childSub.sessionsRemaining) === 1 ? 'حصة' : 'حصص'} فقط في باقة ${child.name}`
+                      : `Only ${childSub.sessionsRemaining} session(s) left for ${child.name}`)}
+              </strong>
+              <span>
+                {isRTL
+                  ? 'جدّد الآن بضغطة واحدة للحفاظ على نفس المعلم والموعد دون انقطاع.'
+                  : 'Renew in one click to keep the same teacher and schedule uninterrupted.'}
+              </span>
+            </div>
+            <button
+              type="button"
+              disabled={renewingChildSub}
+              onClick={handleQuickChildRenew}
+              className="min-h-[42px] px-4 py-2 rounded-xl bg-[var(--wn-emerald)] hover:bg-[var(--wn-emerald-hover)] text-[var(--wn-text-inverse)] text-xs font-extrabold inline-flex items-center gap-1.5 shrink-0 disabled:opacity-60"
+            >
+              {renewingChildSub ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : <RefreshCw size={14} aria-hidden="true" />}
+              <span>
+                {childSub.pendingRenewalId
+                  ? (isRTL ? 'إكمال دفع التجديد' : 'Complete Renewal Payment')
+                  : (isRTL ? 'جدّد الباقة الآن مع نفس المعلم' : 'Renew Now with Same Tutor')}
+              </span>
+            </button>
+          </div>
+        ) : null}
 
         <div className="grid sm:grid-cols-2 gap-3">
           <div className="rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] p-4">

@@ -16,6 +16,7 @@ import { useI18n } from '../../i18n';
 import { localizedPath, resolveIntlLocale } from '../../lib/locale';
 import api from '../../lib/api';
 import SubscriptionCircleCard from './SubscriptionCircleCard';
+import RenewalRescuePanel from './RenewalRescuePanel';
 
 const DAY_KEYS = ['Saturday', 'Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'];
 
@@ -44,9 +45,11 @@ export default function AdminSubscriptions() {
   const awaitingTabId = useId();
   const circlesTabId = useId();
   const ledgerTabId = useId();
+  const rescueTabId = useId();
   const awaitingPanelId = useId();
   const circlesPanelId = useId();
   const ledgerPanelId = useId();
+  const rescuePanelId = useId();
   const dossierRef = useRef(null);
   const showLoadError = toast.error;
 
@@ -72,6 +75,7 @@ export default function AdminSubscriptions() {
   const [forms, setForms] = useState({});
   const [loading, setLoading] = useState(true);
   const [ledgerLoading, setLedgerLoading] = useState(false);
+  const [rescueCount, setRescueCount] = useState(0);
   // F15 — subscription lifecycle (pause / resume / extend / cancel).
   const [lifecycleModal, setLifecycleModal] = useState(null);
   const [lifecycleWorking, setLifecycleWorking] = useState(false);
@@ -176,6 +180,11 @@ export default function AdminSubscriptions() {
       setTeachers(groups.teachers || placements.teachers || []);
       setAllStudents(groups.students || []);
       loadLedger().catch(() => {});
+      api.get('/api/subscriptions/admin/renewal-rescue?limit=1', { auth: true })
+        .then((res) => {
+          if (res?.summary) setRescueCount(Number(res.summary.totalAtRisk || 0));
+        })
+        .catch(() => {});
     } catch (error) {
       const message = error.message || ps.loadError;
       setLoadError(message);
@@ -411,7 +420,7 @@ export default function AdminSubscriptions() {
   };
 
   const handleTabKeyDown = (event) => {
-    const order = ['awaiting', 'circles', 'ledger'];
+    const order = ['awaiting', 'circles', 'ledger', 'rescue'];
     const idx = order.indexOf(tab);
     if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
       event.preventDefault();
@@ -610,6 +619,28 @@ export default function AdminSubscriptions() {
             >
               {isRTL ? 'سجل الباقات والتجديدات' : 'Packages & Renewals Ledger'}
             </button>
+            <button
+              id={rescueTabId}
+              type="button"
+              role="tab"
+              aria-selected={tab === 'rescue'}
+              aria-controls={rescuePanelId}
+              tabIndex={tab === 'rescue' ? 0 : -1}
+              onKeyDown={handleTabKeyDown}
+              className={
+                'wn-btn min-h-[44px] '
+                + (tab === 'rescue'
+                  ? 'wn-btn--primary'
+                  : rescueCount > 0
+                    ? 'border border-[var(--wn-status-danger-border)] bg-[var(--wn-status-danger-bg)] text-[var(--wn-status-danger-text)]'
+                    : 'wn-btn--secondary')
+              }
+              onClick={() => setTab('rescue')}
+            >
+              {isRTL
+                ? `إنقاذ التجديدات (${rescueCount})`
+                : `Renewal Rescue (${rescueCount})`}
+            </button>
           </div>
         </div>
 
@@ -662,6 +693,15 @@ export default function AdminSubscriptions() {
             <button type="button" onClick={load} className="wn-btn wn-btn--secondary min-h-[44px]">
               {ps.retry}
             </button>
+          </div>
+        ) : tab === 'rescue' ? (
+          <div id={rescuePanelId} role="tabpanel" aria-labelledby={rescueTabId}>
+            <RenewalRescuePanel
+              sectionFilter={sectionFilter}
+              search={search}
+              onCountChange={setRescueCount}
+              onOpenStudent={(studentId) => dossierRef.current?.openStudent(studentId)}
+            />
           </div>
         ) : tab === 'circles' ? (
           <div id={circlesPanelId} role="tabpanel" aria-labelledby={circlesTabId} className="space-y-4">

@@ -172,21 +172,24 @@ async function buildOperationalDigest({ now = new Date(), staleHours = STALE_HOU
     }
   }
 
-  // 4) Active subscriptions with one session left and no renewal in flight.
+  // 4) Active subscriptions with <= 2 sessions left, or recently completed (7d), with no renewal in flight.
   if (canQuery(StudentSubscription, 'find')) {
     try {
+      const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
       const expiring = await StudentSubscription.find({
-        status: 'active',
-        sessionsRemaining: { $lte: 1 },
+        $or: [
+          { status: 'active', sessionsRemaining: { $lte: 2 } },
+          { status: 'completed', completedAt: { $gte: sevenDaysAgo } },
+        ],
       })
-        .select('planKey student sessionsRemaining sessionCount circle')
+        .select('planKey student status sessionsRemaining sessionCount circle completedAt')
         .limit(300)
         .lean();
 
       if (expiring.length) {
         const renewing = await StudentSubscription.distinct('renewalOf', {
           renewalOf: { $in: expiring.map((row) => row._id) },
-          status: { $in: ['renewal_queued', 'pending_payment', 'active'] },
+          status: { $in: ['renewal_queued', 'pending_payment', 'payment_review', 'active', 'placed'] },
         });
         const renewingSet = new Set((renewing || []).map(String));
         const withoutRenewal = expiring.filter((row) => !renewingSet.has(String(row._id)));
@@ -194,6 +197,7 @@ async function buildOperationalDigest({ now = new Date(), staleHours = STALE_HOU
         digest.expiringSubscriptions.items = withoutRenewal.slice(0, 10).map((row) => ({
           subscriptionId: String(row._id),
           planKey: row.planKey,
+          status: row.status,
           sessionsRemaining: Number(row.sessionsRemaining) || 0,
           sessionCount: Number(row.sessionCount) || 0,
           studentId: row.student ? String(row.student) : null,

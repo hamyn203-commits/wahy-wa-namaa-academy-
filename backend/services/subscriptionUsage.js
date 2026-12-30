@@ -9,6 +9,17 @@ const User = require('../models/User');
 const { circleStatusForCount } = require('./subscriptionCircleLifecycle');
 const { notifyUser } = require('../utils/notify');
 
+function getRenewalDispatcher() {
+  try {
+    const mod = require('./subscriptionRenewal');
+    return typeof mod?.dispatchSubscriptionRenewalAlert === 'function'
+      ? mod.dispatchSubscriptionRenewalAlert
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 function attendanceDecision(entry) {
   const status = String(entry?.status || 'pending');
   const eligible = Boolean(entry?.eligibleForCompensation);
@@ -181,6 +192,8 @@ async function settleRegularSessionSubscriptionUsage(sessionDoc) {
     if (lowBalanceAlert || subscription.status === 'completed') {
       notificationTarget = {
         studentId,
+        subscriptionId: String(subscription._id),
+        subscriptionObj: subscription.toObject ? subscription.toObject() : subscription,
         remaining: subscription.sessionsRemaining,
         completed: subscription.status === 'completed',
         renewalActivated,
@@ -235,6 +248,39 @@ async function settleRegularSessionSubscriptionUsage(sessionDoc) {
       },
       priority: notificationTarget.completed ? 'high' : 'medium',
     }).catch(() => {});
+
+    if (!notificationTarget.renewalActivated) {
+      const dispatchRenewal = getRenewalDispatcher();
+      if (dispatchRenewal) {
+        const stage = notificationTarget.completed ? 'completed' : 'low_balance';
+        dispatchRenewal({
+          subscription: notificationTarget.subscriptionObj,
+          student: notificationTarget.studentId,
+          stage,
+          sendNow: true,
+          notifyInApp: true,
+        })
+          .then((res) => {
+            if (mongoose.connection?.readyState === 1 && notificationTarget.subscriptionId) {
+              const setFields = stage === 'completed'
+                ? {
+                    'renewalReminders.completedSentAt': new Date(),
+                    'renewalReminders.completedChannels': res?.delivery?.channelsSent || [],
+                  }
+                : {
+                    'renewalReminders.lowBalanceSentAt': new Date(),
+                    'renewalReminders.lowBalanceChannels': res?.delivery?.channelsSent || [],
+                  };
+              return StudentSubscription.updateOne(
+                { _id: notificationTarget.subscriptionId },
+                { $set: setFields }
+              ).catch(() => {});
+            }
+            return undefined;
+          })
+          .catch(() => {});
+      }
+    }
   }
 
   return {
@@ -414,6 +460,8 @@ async function settleSubscriptionUsageForSession(sessionDoc) {
         if (lowBalanceAlert || subscription.status === 'completed') {
           notificationTarget = {
             studentId,
+            subscriptionId: String(subscription._id),
+            subscriptionObj: subscription.toObject ? subscription.toObject() : subscription,
             remaining: subscription.sessionsRemaining,
             completed: subscription.status === 'completed',
             renewalActivated,
@@ -477,6 +525,39 @@ async function settleSubscriptionUsageForSession(sessionDoc) {
       priority: target.completed ? 'high' : 'medium',
     }))
   );
+
+  const dispatchRenewal = getRenewalDispatcher();
+  if (dispatchRenewal) {
+    await Promise.allSettled(
+      notificationTargets
+        .filter((target) => !target.renewalActivated)
+        .map(async (target) => {
+          const stage = target.completed ? 'completed' : 'low_balance';
+          const res = await dispatchRenewal({
+            subscription: target.subscriptionObj,
+            student: target.studentId,
+            stage,
+            sendNow: true,
+            notifyInApp: true,
+          });
+          if (mongoose.connection?.readyState === 1 && target.subscriptionId) {
+            const setFields = stage === 'completed'
+              ? {
+                  'renewalReminders.completedSentAt': new Date(),
+                  'renewalReminders.completedChannels': res?.delivery?.channelsSent || [],
+                }
+              : {
+                  'renewalReminders.lowBalanceSentAt': new Date(),
+                  'renewalReminders.lowBalanceChannels': res?.delivery?.channelsSent || [],
+                };
+            await StudentSubscription.updateOne(
+              { _id: target.subscriptionId },
+              { $set: setFields }
+            ).catch(() => {});
+          }
+        })
+    );
+  }
 
   return { processed: true, usages: results, activatedRenewals };
 }

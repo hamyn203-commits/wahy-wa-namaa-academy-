@@ -13,6 +13,7 @@ const Progress = require('../models/Progress');
 const TeacherTask = require('../models/TeacherTask');
 const GuardianInvitation = require('../models/GuardianInvitation');
 const StudentSubscription = require('../models/StudentSubscription');
+const { canAutoRenewSubscription } = require('../services/subscriptionRenewal');
 const { protect, authorize } = require('../middleware/auth');
 const { createScopedRateLimiter } = require('../middleware/userRateLimit');
 const { findChildAccess, hasChildPermission, requireActiveGuardianProfile } = require('../utils/guardianSafeguarding');
@@ -685,9 +686,12 @@ router.get('/children', protect, authorize('guardian'), async (req, res) => {  t
     }
 
     const latestSubByStudentId = new Map();
+    const subsByStudentId = new Map();
     for (const sub of allSubscriptions) {
       const key = String(sub.student);
       if (!latestSubByStudentId.has(key)) latestSubByStudentId.set(key, sub);
+      if (!subsByStudentId.has(key)) subsByStudentId.set(key, []);
+      subsByStudentId.get(key).push(sub);
     }
 
     const latestTrialByStudentId = new Map();
@@ -854,23 +858,33 @@ router.get('/children', protect, authorize('guardian'), async (req, res) => {  t
           courseTitle: p.course?.title,
           percentage: p.overallProgress?.percentage || 0
         })) : [],
-        subscription: latestSubscription ? {
-          _id: latestSubscription._id,
-          planKey: latestSubscription.planKey,
-          section: latestSubscription.section,
-          sessionCount: latestSubscription.sessionCount,
-          sessionsRemaining: latestSubscription.sessionsRemaining,
-          sessionsUsed: latestSubscription.sessionsUsed,
-          status: latestSubscription.status,
-          currency: latestSubscription.currency || 'EGP',
-          pricePerSessionMinor: latestSubscription.pricePerSessionMinor,
-          totalAmountMinor: latestSubscription.totalAmountMinor,
-          familyBundleId: latestSubscription.familyBundleId || null,
-          bundleSize: latestSubscription.bundleSize ?? null,
-          bundleGuardian: latestSubscription.bundleGuardian || null,
-          expiresAt: latestSubscription.expiresAt,
-          updatedAt: latestSubscription.updatedAt
-        } : null
+        subscription: latestSubscription ? (() => {
+          const childSubs = subsByStudentId.get(sid) || [];
+          const openRenewal = childSubs.find((other) => (
+            String(other.renewalOf || '') === String(latestSubscription._id)
+            && ['pending_payment', 'payment_review', 'renewal_queued', 'awaiting_placement', 'placed', 'active'].includes(other.status)
+          ));
+          return {
+            _id: latestSubscription._id,
+            planKey: latestSubscription.planKey,
+            section: latestSubscription.section,
+            sessionCount: latestSubscription.sessionCount,
+            sessionsRemaining: latestSubscription.sessionsRemaining,
+            sessionsUsed: latestSubscription.sessionsUsed,
+            status: latestSubscription.status,
+            currency: latestSubscription.currency || 'EGP',
+            pricePerSessionMinor: latestSubscription.pricePerSessionMinor,
+            totalAmountMinor: latestSubscription.totalAmountMinor,
+            familyBundleId: latestSubscription.familyBundleId || null,
+            bundleSize: latestSubscription.bundleSize ?? null,
+            bundleGuardian: latestSubscription.bundleGuardian || null,
+            canAutoRenew: canAutoRenewSubscription(latestSubscription),
+            hasQueuedRenewal: Boolean(openRenewal),
+            pendingRenewalId: openRenewal?.status === 'pending_payment' ? String(openRenewal._id) : null,
+            expiresAt: latestSubscription.expiresAt,
+            updatedAt: latestSubscription.updatedAt,
+          };
+        })() : null
       };
     });
 

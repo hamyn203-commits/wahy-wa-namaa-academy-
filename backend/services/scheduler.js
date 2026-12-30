@@ -12,6 +12,7 @@ const Session = require('../models/Session');
 const TrialRequest = require('../models/TrialRequest');
 const User = require('../models/User');
 const Guardian = require('../models/Guardian');
+const StudentSubscription = require('../models/StudentSubscription');
 const {
   send24HourReminder,
   send30MinuteReminder,
@@ -23,6 +24,7 @@ const {
 const { sendEmail } = require('./notificationDispatcher');
 const { isSyntheticAccountEmail } = require('../utils/phone');
 const { buildSignedTrialUrl } = require('./trialLifecycle');
+const { dispatchSubscriptionRenewalAlert } = require('./subscriptionRenewal');
 
 /**
  * Helper to resolve the best recipient phone number for a student
@@ -671,6 +673,117 @@ async function processPostTrialClosingFollowUps() {
 }
 
 /**
+ * Automated 48-hour churn-rescue follow-up for completed subscriptions whose
+ * student/guardian hasn't renewed yet (44h–96h after `completedAt`).
+ */
+async function processSubscriptionChurnRescue48h() {
+  let sentRescues = 0;
+  try {
+    const now = new Date();
+    const minCompletedAt = new Date(now.getTime() - 96 * 60 * 60 * 1000);
+    const maxCompletedAt = new Date(now.getTime() - 44 * 60 * 60 * 1000);
+
+    const subs = await StudentSubscription.find({
+      status: 'completed',
+      completedAt: { $gte: minCompletedAt, $lte: maxCompletedAt },
+      $or: [
+        { 'renewalReminders.churn48hSent': false },
+        { 'renewalReminders.churn48hSent': { $exists: false } },
+      ],
+    })
+      .populate('student', 'name email phone whatsappPhone isManagedChild age')
+      .populate({
+        path: 'preferredTeacher',
+        select: 'personalInfo.fullName user',
+        populate: { path: 'user', select: 'name' },
+      });
+
+    for (const sub of subs) {
+      try {
+        const studentId = sub.student?._id || sub.student;
+        if (!studentId) continue;
+
+        // Skip if a renewal or newer active subscription already exists.
+        const existingRenewal = await StudentSubscription.findOne({
+          $or: [
+            {
+              renewalOf: sub._id,
+              status: { $in: ['pending_payment', 'payment_review', 'renewal_queued', 'awaiting_placement', 'placed', 'active', 'paused'] },
+            },
+            {
+              _id: { $ne: sub._id },
+              student: studentId,
+              status: { $in: ['active', 'placed', 'awaiting_placement', 'renewal_queued', 'payment_review'] },
+            },
+          ],
+        }).select('_id').lean();
+
+        if (existingRenewal) {
+          await StudentSubscription.updateOne(
+            { _id: sub._id },
+            { $set: { 'renewalReminders.churn48hSent': true, 'renewalReminders.churn48hSentAt': now } }
+          ).catch(() => {});
+          continue;
+        }
+
+        if (mongoose.connection.readyState === 1 && typeof StudentSubscription.findOneAndUpdate === 'function') {
+          const claimNow = new Date();
+          const claimed = await StudentSubscription.findOneAndUpdate(
+            {
+              _id: sub._id,
+              $and: [
+                {
+                  $or: [
+                    { 'renewalReminders.churn48hSent': false },
+                    { 'renewalReminders.churn48hSent': { $exists: false } },
+                  ],
+                },
+                {
+                  $or: [
+                    { 'renewalReminders.churn48hClaimUntil': { $exists: false } },
+                    { 'renewalReminders.churn48hClaimUntil': null },
+                    { 'renewalReminders.churn48hClaimUntil': { $lte: claimNow } },
+                  ],
+                },
+              ],
+            },
+            { $set: { 'renewalReminders.churn48hClaimUntil': new Date(claimNow.getTime() + 4 * 60 * 1000) } },
+            { returnDocument: 'after' }
+          );
+          if (!claimed) continue;
+        }
+
+        const result = await dispatchSubscriptionRenewalAlert({
+          subscription: sub,
+          student: sub.student,
+          stage: 'churn_48h',
+          sendNow: true,
+          notifyInApp: true,
+        });
+
+        if (result?.delivery?.anyDelivered) {
+          await StudentSubscription.updateOne(
+            { _id: sub._id },
+            {
+              $set: {
+                'renewalReminders.churn48hSent': true,
+                'renewalReminders.churn48hSentAt': new Date(),
+              },
+            }
+          );
+          sentRescues += 1;
+        }
+      } catch (err) {
+        console.error(`❌ [Scheduler] Failed 48h churn rescue for sub ${sub._id}:`, err.message);
+      }
+    }
+  } catch (err) {
+    console.error('❌ [Scheduler] Error processing 48h subscription churn rescues:', err.message);
+  }
+  return sentRescues;
+}
+
+/**
  * Run scheduler cycle
  */
 async function checkUpcomingSessions() {
@@ -681,6 +794,7 @@ async function checkUpcomingSessions() {
       trialDayBeforeSent: 0,
       trialHalfHourSent: 0,
       trialClosing24hSent: 0,
+      subscriptionChurn48hSent: 0,
       skipped: true,
     };
   }
@@ -689,12 +803,14 @@ async function checkUpcomingSessions() {
   const trialDayBeforeSent = await processTrial24HourReminders();
   const trialHalfHourSent = await processTrial30MinuteReminders();
   const trialClosing24hSent = await processPostTrialClosingFollowUps();
+  const subscriptionChurn48hSent = await processSubscriptionChurnRescue48h();
   return {
     dayBeforeSent,
     halfHourSent,
     trialDayBeforeSent,
     trialHalfHourSent,
     trialClosing24hSent,
+    subscriptionChurn48hSent,
     skipped: false,
   };
 }
@@ -728,6 +844,7 @@ module.exports = {
   processTrial24HourReminders,
   processTrial30MinuteReminders,
   processPostTrialClosingFollowUps,
+  processSubscriptionChurnRescue48h,
   resolveSessionStudents,
   resolveGuardianOrStudentPhone,
 };
