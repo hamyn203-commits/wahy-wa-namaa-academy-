@@ -27,10 +27,22 @@ export interface TeacherUser {
 
 export interface TeacherProfileData {
   _id: string;
+  slug?: string;
   status?: string;
   isVerified?: boolean;
   hourlyRate?: number;
   availabilityTimezone?: string;
+  portfolioStats?: {
+    viewsCount?: number;
+    totalPlays?: number;
+    totalLikes?: number;
+    referralTrialsCount?: number;
+  };
+  portfolioCounts?: {
+    approved?: number;
+    pending?: number;
+    rejected?: number;
+  };
   user?: {
     _id?: string;
     name?: string;

@@ -169,6 +169,7 @@ function ThemedRootStack() {
         <Stack.Screen name="analytics" />
         <Stack.Screen name="reviews" />
         <Stack.Screen name="notifications" />
+        <Stack.Screen name="portfolio" />
         <Stack.Screen name="profile" />
         <Stack.Screen name="student/[studentId]" />
         <Stack.Screen name="session-chat/[sessionId]" />

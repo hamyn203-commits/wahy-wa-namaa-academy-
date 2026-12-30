@@ -1,13 +1,14 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Alert,
   Image,
   KeyboardAvoidingView,
-  Linking,
+  Modal,
   Platform,
   Pressable,
   RefreshControl,
   ScrollView,
+  Share,
   StyleSheet,
   Text,
   TextInput,
@@ -16,11 +17,13 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import * as ImagePicker from 'expo-image-picker';
-import { AlertTriangle, Camera, CheckCircle2, Clock, Film, Play, Send, Sparkles, Star, Trash2 } from 'lucide-react-native';
+import { ResizeMode, Video } from 'expo-av';
+import { AlertTriangle, Camera, CheckCircle2, Clock, Film, Play, Send, Share2, ShieldCheck, Sparkles, Star, Trash2, X } from 'lucide-react-native';
 import { useAuth } from '../src/context/AuthContext';
 import { useI18n } from '../src/i18n/I18nProvider';
 import { useTheme } from '../src/context/ThemeContext';
 import { api } from '../src/lib/api';
+import { API_BASE_URL, SITE_URL } from '../src/lib/config';
 import { buildProfileChangePayload, computeProfileCompleteness, hydrateTeacherProfileForm } from '../src/lib/contracts';
 import { uploadTeacherProfilePhotoDirect, uploadTeacherPublicVideoDirect } from '../src/lib/directUpload';
 import { TeacherProfileChangeRequest, TeacherProfileData } from '../src/types/teacher';
@@ -57,6 +60,8 @@ export default function TeacherProfileScreen() {
   const [bio, setBio] = useState('');
   const [pickedPhoto, setPickedPhoto] = useState<ImagePicker.ImagePickerAsset | null>(null);
   const [pickedVideos, setPickedVideos] = useState<Partial<Record<VideoKind, ImagePicker.ImagePickerAsset>>>({});
+  const [previewVideo, setPreviewVideo] = useState<{ title: string; uri: string } | null>(null);
+  const previewVideoRef = useRef<Video | null>(null);
 
   const loadProfile = useCallback(async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true);
@@ -236,6 +241,31 @@ export default function TeacherProfileScreen() {
 
   const rawEmail = String(teacher?.user?.email || user?.email || '').trim();
   const displayEmail = rawEmail && !rawEmail.endsWith('@phone.wahywanamaa.local') ? rawEmail : '—';
+  const isFemaleTeacher = String(teacher?.personalInfo?.gender || '').toLowerCase() === 'female';
+  const shareableProfileUrl = teacher?.slug
+    ? `${SITE_URL}/${locale}/t/${encodeURIComponent(teacher.slug)}`
+    : teacher?._id
+      ? `${SITE_URL}/${locale}/teachers/${encodeURIComponent(teacher._id)}`
+      : '';
+
+  const openInlineVideo = (titleLabel: string, rawUrl: string) => {
+    const clean = String(rawUrl || '').trim();
+    if (!clean) return;
+    const absUri = /^https?:\/\//i.test(clean)
+      ? clean
+      : clean.startsWith('/')
+        ? `${API_BASE_URL}${clean}`
+        : `${API_BASE_URL}/${clean}`;
+    setPreviewVideo({ title: titleLabel, uri: absUri });
+  };
+
+  const sharePublicProfile = async () => {
+    if (!shareableProfileUrl) return;
+    const msg = locale === 'ar'
+      ? `تعرّف على ملفي وتلاواتي في أكاديمية وَحْيٌ وَنَمَاء واحجز حصتك التجريبية المجانية:\n${shareableProfileUrl}`
+      : `Explore my Quran profile & recitations on Wahy Wa Namaa Academy and book a free trial:\n${shareableProfileUrl}`;
+    await Share.share({ message: msg, url: shareableProfileUrl }).catch(() => {});
+  };
 
   return (
     <SafeAreaView style={[styles.safe, { backgroundColor: palette.bg }]} edges={['top', 'bottom']}>
@@ -270,6 +300,44 @@ export default function TeacherProfileScreen() {
             />
           ) : (
             <>
+              {/* Living Portfolio Studio & Share Shortcut Card */}
+              {teacher ? (
+                <View style={[styles.card, { backgroundColor: palette.surface, borderColor: palette.emerald }]}>
+                  <View style={[styles.rowBetween, { flexDirection: rowDir }]}>
+                    <View style={{ flexDirection: rowDir, alignItems: 'center', gap: 6, flex: 1 }}>
+                      <Film size={17} color={palette.emerald} />
+                      <Text style={[styles.sectionTitle, { color: palette.text }]}>
+                        {locale === 'ar' ? 'معرض أعمالي الحيّ (التلاوات والفيديوهات)' : 'Living Portfolio Studio'}
+                      </Text>
+                    </View>
+                  </View>
+                  <Text style={[styles.metaLine, { textAlign: align, color: palette.textSecondary }]}>
+                    {locale === 'ar'
+                      ? `ارفع حتى 50 تلاوة صوتية أو فيديو (بموافقة الإدارة) وشارك رابطك الخاص · منشور: ${teacher.portfolioCounts?.approved ?? 0} · قيد المراجعة: ${teacher.portfolioCounts?.pending ?? 0}`
+                      : `Upload up to 50 recitations or lesson clips (admin-reviewed) & share your short link · Live: ${teacher.portfolioCounts?.approved ?? 0} · Pending: ${teacher.portfolioCounts?.pending ?? 0}`}
+                  </Text>
+                  <View style={[styles.twoCol, { flexDirection: rowDir, marginTop: 4 }]}>
+                    <View style={styles.flex}>
+                      <PrimaryButton
+                        label={locale === 'ar' ? 'فتح معرض أعمالي' : 'Open Portfolio'}
+                        onPress={() => router.push('/portfolio')}
+                        icon={<Film size={15} color={colors.textInverse} />}
+                      />
+                    </View>
+                    {shareableProfileUrl ? (
+                      <View style={styles.flex}>
+                        <PrimaryButton
+                          label={locale === 'ar' ? 'مشاركة ملفي' : 'Share Link'}
+                          variant="secondary"
+                          onPress={() => void sharePublicProfile()}
+                          icon={<Share2 size={15} color={isDark ? palette.emerald : colors.emeraldDark} />}
+                        />
+                      </View>
+                    ) : null}
+                  </View>
+                </View>
+              ) : null}
+
               {/* Current Verified Profile Overview + Photo & Video Previews */}
               {teacher ? (
                 <View style={[styles.card, { backgroundColor: palette.surface, borderColor: palette.border }]}>
@@ -309,7 +377,7 @@ export default function TeacherProfileScreen() {
                         return (
                           <Pressable
                             key={v.kind}
-                            onPress={() => void Linking.openURL(url).catch(() => {})}
+                            onPress={() => openInlineVideo(locale === 'ar' ? v.ar : v.en, url)}
                             style={{
                               flexDirection: rowDir,
                               alignItems: 'center',
@@ -505,13 +573,29 @@ export default function TeacherProfileScreen() {
                   editable={!hasPending}
                 />
 
-                <PrimaryButton
-                  label={pickedPhoto ? t.profile.photoSelected : t.profile.pickPhoto}
-                  variant="secondary"
-                  disabled={hasPending}
-                  onPress={() => void pickPhoto()}
-                  icon={<Camera size={16} color={isDark ? palette.emerald : colors.emeraldDark} />}
-                />
+                {isFemaleTeacher ? (
+                  <View
+                    style={[
+                      styles.statusBanner,
+                      { flexDirection: rowDir, backgroundColor: palette.emeraldSoft },
+                    ]}
+                  >
+                    <ShieldCheck size={17} color={palette.emerald} />
+                    <Text style={[styles.metaLine, styles.flex, { textAlign: align, color: isDark ? palette.text : colors.emeraldDark }]}>
+                      {locale === 'ar'
+                        ? 'حفاظًا على خصوصية المعلمات، لا تُعرض صور شخصية للعامة — يمكنك رفع تلاواتك الصوتية في «معرض أعمالي» لتعريف الطالبات بأدائك.'
+                        : 'To protect female tutor privacy, personal photos are never shown publicly — share voice recitations in your Living Portfolio instead.'}
+                    </Text>
+                  </View>
+                ) : (
+                  <PrimaryButton
+                    label={pickedPhoto ? t.profile.photoSelected : t.profile.pickPhoto}
+                    variant="secondary"
+                    disabled={hasPending}
+                    onPress={() => void pickPhoto()}
+                    icon={<Camera size={16} color={isDark ? palette.emerald : colors.emeraldDark} />}
+                  />
+                )}
 
                 {videoLabels.map((item) => {
                   const chosen = Boolean(pickedVideos[item.kind]);
@@ -543,6 +627,46 @@ export default function TeacherProfileScreen() {
           )}
         </ScrollView>
       </KeyboardAvoidingView>
+
+      {/* Inline Native Video Preview Modal */}
+      <Modal
+        visible={Boolean(previewVideo)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => {
+          void previewVideoRef.current?.stopAsync().catch(() => {});
+          setPreviewVideo(null);
+        }}
+      >
+        <View style={styles.videoBackdrop}>
+          <View style={[styles.videoSheet, { backgroundColor: palette.surface, borderColor: palette.border }]}>
+            <View style={[styles.rowBetween, { flexDirection: rowDir }]}>
+              <Text style={[styles.sectionTitle, styles.flex, { textAlign: align, color: palette.text }]} numberOfLines={1}>
+                {previewVideo?.title || ''}
+              </Text>
+              <Pressable
+                onPress={() => {
+                  void previewVideoRef.current?.stopAsync().catch(() => {});
+                  setPreviewVideo(null);
+                }}
+                style={{ width: 36, height: 36, alignItems: 'center', justifyContent: 'center' }}
+              >
+                <X size={20} color={palette.textSecondary} />
+              </Pressable>
+            </View>
+            {previewVideo ? (
+              <Video
+                ref={previewVideoRef}
+                source={{ uri: previewVideo.uri }}
+                style={styles.videoPlayer}
+                useNativeControls
+                resizeMode={ResizeMode.CONTAIN}
+                shouldPlay
+              />
+            ) : null}
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -595,5 +719,25 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontFamily: fonts.medium,
     textAlignVertical: 'top',
+  },
+  videoBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.72)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: spacing.lg,
+  },
+  videoSheet: {
+    width: '100%',
+    borderRadius: radius.xl,
+    borderWidth: 1,
+    padding: spacing.md,
+    gap: spacing.sm,
+  },
+  videoPlayer: {
+    width: '100%',
+    height: 240,
+    borderRadius: radius.md,
+    backgroundColor: '#000',
   },
 });

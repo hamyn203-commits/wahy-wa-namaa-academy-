@@ -370,6 +370,30 @@ export async function uploadTeacherPublicVideoDirect(params: {
 }
 
 /**
+ * Uploads teacher portfolio audio recitation (live mic recording or audio file) under 'teacher-public'.
+ */
+export async function uploadTeacherPublicAudioDirect(params: {
+  uri: string;
+  ownerId: string;
+  fileName?: string | null;
+  mimeType?: string | null;
+  fileSize?: number | null;
+}): Promise<DirectUploadResult> {
+  const { mime, ext } = normalizeAudioMime(params.uri, params.mimeType);
+  return uploadBlobDirect({
+    purpose: 'teacher-public',
+    uri: params.uri,
+    ownerId: params.ownerId,
+    filename: params.fileName || `teacher-recitation-${Date.now()}${ext}`,
+    mime,
+    ext,
+    fileSize: params.fileSize,
+    maxBytes: 25 * 1024 * 1024,
+    sizeErrorAr: 'حجم التسجيل الصوتي يجب ألا يتجاوز 25 ميجابايت.',
+  });
+}
+
+/**
  * Uploads private video attachment for Teacher Updates (/api/teacher-updates/teacher).
  */
 export async function uploadTeacherUpdateVideoDirect(params: {

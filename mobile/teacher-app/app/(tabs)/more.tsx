@@ -10,6 +10,7 @@ import {
   CalendarDays,
   ChevronLeft,
   ChevronRight,
+  Film,
   Globe,
   GraduationCap,
   LogOut,
@@ -50,18 +51,37 @@ export default function TeacherMoreScreen() {
   const infoFg = isDark ? '#93C5FD' : colors.info;
   const dangerBg = isDark ? '#3B181B' : colors.dangerSoft;
 
-  const menuItems = [
-    { key: 'mushaf', label: isRTL ? 'مصحف التصحيح وخريطة الختمة' : 'Mushaf Board & Khatmah', route: '/mushaf-board' as const, icon: BookOpenCheck, color: palette.emerald, bg: palette.emeraldSoft },
-    { key: 'queue', label: isRTL ? 'طابور التسميع الحي للحلقة' : 'Live Circle Queue', route: '/circle-queue' as const, icon: Timer, color: tealFg, bg: tealBg },
-    { key: 'ai', label: isRTL ? 'مساعد المعلم الذكي (AI)' : 'AI Teacher Copilot', route: '/ai-copilot' as const, icon: Sparkles, color: palette.emerald, bg: palette.emeraldSoft },
-    { key: 'award', label: isRTL ? 'بطاقة إنجاز الطالب للواتساب' : 'Student Achievement Card', route: '/achievement-card' as const, icon: Award, color: palette.gold, bg: palette.goldSoft },
-    { key: 'wallet', label: t.home.wallet, route: '/wallet' as const, icon: Wallet, color: palette.gold, bg: palette.goldSoft },
-    { key: 'schedule', label: t.home.schedule, route: '/schedule' as const, icon: CalendarDays, color: palette.emerald, bg: palette.emeraldSoft },
-    { key: 'updates', label: t.home.updates, route: '/updates' as const, icon: Megaphone, color: tealFg, bg: tealBg },
-    { key: 'analytics', label: t.home.analytics, route: '/analytics' as const, icon: BarChart3, color: infoFg, bg: infoBg },
-    { key: 'reviews', label: t.home.reviews, route: '/reviews' as const, icon: Star, color: palette.gold, bg: palette.goldSoft },
-    { key: 'notifications', label: t.home.notifications, route: '/notifications' as const, icon: Bell, color: palette.emerald, bg: palette.emeraldSoft },
-    { key: 'profile', label: t.home.profile, route: '/profile' as const, icon: UserRound, color: palette.emerald, bg: palette.emeraldSoft },
+  const menuGroups = [
+    {
+      id: 'growth',
+      title: isRTL ? 'البورتفوليو والنمو الشخصي' : 'Portfolio & Growth',
+      items: [
+        { key: 'portfolio', label: isRTL ? 'معرض أعمالي ومشاركة ملفي' : 'My Portfolio & Share Link', sub: isRTL ? 'رفع التلاوات والفيديوهات + رابطك المختصر' : 'Upload recitations, videos & short link', route: '/portfolio' as const, icon: Film, color: palette.emerald, bg: palette.emeraldSoft },
+        { key: 'profile', label: t.home.profile, route: '/profile' as const, icon: UserRound, color: palette.emerald, bg: palette.emeraldSoft },
+        { key: 'reviews', label: t.home.reviews, route: '/reviews' as const, icon: Star, color: palette.gold, bg: palette.goldSoft },
+        { key: 'analytics', label: t.home.analytics, route: '/analytics' as const, icon: BarChart3, color: infoFg, bg: infoBg },
+      ],
+    },
+    {
+      id: 'teaching',
+      title: isRTL ? 'أدوات التدريس والحلقة' : 'Classroom & Teaching Tools',
+      items: [
+        { key: 'mushaf', label: isRTL ? 'مصحف التصحيح وخريطة الختمة' : 'Mushaf Board & Khatmah', route: '/mushaf-board' as const, icon: BookOpenCheck, color: palette.emerald, bg: palette.emeraldSoft },
+        { key: 'queue', label: isRTL ? 'طابور التسميع الحي للحلقة' : 'Live Circle Queue', route: '/circle-queue' as const, icon: Timer, color: tealFg, bg: tealBg },
+        { key: 'ai', label: isRTL ? 'مساعد المعلم الذكي (AI)' : 'AI Teacher Copilot', route: '/ai-copilot' as const, icon: Sparkles, color: palette.emerald, bg: palette.emeraldSoft },
+        { key: 'award', label: isRTL ? 'بطاقة إنجاز الطالب للواتساب' : 'Student Achievement Card', route: '/achievement-card' as const, icon: Award, color: palette.gold, bg: palette.goldSoft },
+      ],
+    },
+    {
+      id: 'operations',
+      title: isRTL ? 'الجدول والمالية والتواصل' : 'Schedule, Finance & Updates',
+      items: [
+        { key: 'schedule', label: t.home.schedule, route: '/schedule' as const, icon: CalendarDays, color: palette.emerald, bg: palette.emeraldSoft },
+        { key: 'wallet', label: t.home.wallet, route: '/wallet' as const, icon: Wallet, color: palette.gold, bg: palette.goldSoft },
+        { key: 'updates', label: t.home.updates, route: '/updates' as const, icon: Megaphone, color: tealFg, bg: tealBg },
+        { key: 'notifications', label: t.home.notifications, route: '/notifications' as const, icon: Bell, color: palette.emerald, bg: palette.emeraldSoft },
+      ],
+    },
   ];
 
   const confirmLogout = () => {
@@ -105,57 +125,77 @@ export default function TeacherMoreScreen() {
         />
 
         <View style={styles.body}>
-          <View style={[styles.card, { backgroundColor: palette.surface, borderColor: palette.border }]}>
-            {menuItems.map((item, idx) => {
-              const Icon = item.icon;
-              return (
-                <Pressable
-                  key={item.key}
-                  onPress={() => router.push(item.route)}
-                  style={({ pressed }) => [
-                    styles.row,
-                    { flexDirection: rowDir },
-                    idx > 0 && { borderTopWidth: 1, borderTopColor: palette.border },
-                    pressed && { backgroundColor: palette.surfaceAlt },
-                  ]}
-                  accessibilityRole="button"
-                >
-                  <View style={[styles.iconBox, { backgroundColor: item.bg }]}>
-                    <Icon size={20} color={item.color} />
-                  </View>
-                  <Text style={[styles.rowLabel, { textAlign: align, color: palette.text }]}>{item.label}</Text>
-                  <Chevron size={18} color={palette.textTertiary} />
-                </Pressable>
-              );
-            })}
-            <Pressable
-              onPress={() => {
-                setTrainingError('');
-                setTrainingModalOpen(true);
-              }}
-              style={({ pressed }) => [
-                styles.row,
-                { flexDirection: rowDir, borderTopWidth: 1, borderTopColor: palette.border },
-                pressed && { backgroundColor: palette.surfaceAlt },
-              ]}
-              accessibilityRole="button"
-            >
-              <View style={[styles.iconBox, { backgroundColor: palette.emeraldSoft }]}>
-                <GraduationCap size={20} color={palette.emerald} />
+          {menuGroups.map((group) => (
+            <View key={group.id} style={styles.groupBlock}>
+              <Text style={[styles.groupTitle, { textAlign: align, color: palette.textSecondary }]}>
+                {group.title}
+              </Text>
+              <View style={[styles.card, { backgroundColor: palette.surface, borderColor: palette.border }]}>
+                {group.items.map((item, idx) => {
+                  const Icon = item.icon;
+                  return (
+                    <Pressable
+                      key={item.key}
+                      onPress={() => router.push(item.route)}
+                      style={({ pressed }) => [
+                        styles.row,
+                        { flexDirection: rowDir },
+                        idx > 0 && { borderTopWidth: 1, borderTopColor: palette.border },
+                        pressed && { backgroundColor: palette.surfaceAlt },
+                      ]}
+                      accessibilityRole="button"
+                    >
+                      <View style={[styles.iconBox, { backgroundColor: item.bg }]}>
+                        <Icon size={20} color={item.color} />
+                      </View>
+                      <View style={styles.flex}>
+                        <Text style={[styles.rowLabel, { textAlign: align, color: palette.text }]}>{item.label}</Text>
+                        {'sub' in item && item.sub ? (
+                          <Text style={[styles.rowSub, { textAlign: align, color: palette.textSecondary }]}>
+                            {item.sub}
+                          </Text>
+                        ) : null}
+                      </View>
+                      <Chevron size={18} color={palette.textTertiary} />
+                    </Pressable>
+                  );
+                })}
+                {group.id === 'teaching' ? (
+                  <Pressable
+                    onPress={() => {
+                      setTrainingError('');
+                      setTrainingModalOpen(true);
+                    }}
+                    style={({ pressed }) => [
+                      styles.row,
+                      { flexDirection: rowDir, borderTopWidth: 1, borderTopColor: palette.border },
+                      pressed && { backgroundColor: palette.surfaceAlt },
+                    ]}
+                    accessibilityRole="button"
+                  >
+                    <View style={[styles.iconBox, { backgroundColor: palette.emeraldSoft }]}>
+                      <GraduationCap size={20} color={palette.emerald} />
+                    </View>
+                    <View style={styles.flex}>
+                      <Text style={[styles.rowLabel, { textAlign: align, color: palette.text }]}>
+                        {isRTL ? 'دخول غرفة تدريب فورية (برابط دعوة)' : 'Join Instant Training Room (Invite Link)'}
+                      </Text>
+                      <Text style={[styles.rowSub, { textAlign: align, color: palette.textSecondary }]}>
+                        {isRTL ? 'جلسات التأهيل والتدريب العملي مع مدير الأكاديمية' : 'Live onboarding & practice sessions with the director'}
+                      </Text>
+                    </View>
+                    <Chevron size={18} color={palette.textTertiary} />
+                  </Pressable>
+                ) : null}
               </View>
-              <View style={styles.flex}>
-                <Text style={[styles.rowLabel, { textAlign: align, color: palette.text }]}>
-                  {isRTL ? 'دخول غرفة تدريب فورية (برابط دعوة)' : 'Join Instant Training Room (Invite Link)'}
-                </Text>
-                <Text style={[styles.rowSub, { textAlign: align, color: palette.textSecondary }]}>
-                  {isRTL ? 'جلسات التأهيل والتدريب العملي مع مدير الأكاديمية' : 'Live onboarding & practice sessions with the director'}
-                </Text>
-              </View>
-              <Chevron size={18} color={palette.textTertiary} />
-            </Pressable>
-          </View>
+            </View>
+          ))}
 
-          <View style={[styles.card, { backgroundColor: palette.surface, borderColor: palette.border }]}>
+          <View style={styles.groupBlock}>
+            <Text style={[styles.groupTitle, { textAlign: align, color: palette.textSecondary }]}>
+              {isRTL ? 'الحساب والإعدادات' : 'Account & Preferences'}
+            </Text>
+            <View style={[styles.card, { backgroundColor: palette.surface, borderColor: palette.border }]}>
             <Pressable
               onPress={toggleLocale}
               style={({ pressed }) => [
@@ -218,6 +258,7 @@ export default function TeacherMoreScreen() {
                 {t.more.logout}
               </Text>
             </Pressable>
+            </View>
           </View>
 
           <Text style={[styles.versionText, { color: palette.textTertiary }]}>
@@ -299,6 +340,12 @@ const styles = StyleSheet.create({
   safe: { flex: 1 },
   scroll: { paddingBottom: spacing.xxl },
   body: { padding: spacing.lg, gap: spacing.lg },
+  groupBlock: { gap: spacing.xs },
+  groupTitle: {
+    fontSize: 12,
+    fontFamily: fonts.extraBold,
+    paddingHorizontal: 4,
+  },
   flex: { flex: 1 },
   card: {
     borderRadius: radius.lg,
