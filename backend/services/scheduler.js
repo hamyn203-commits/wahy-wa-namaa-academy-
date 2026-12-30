@@ -9,9 +9,20 @@
 
 const mongoose = require('mongoose');
 const Session = require('../models/Session');
+const TrialRequest = require('../models/TrialRequest');
 const User = require('../models/User');
 const Guardian = require('../models/Guardian');
-const { send24HourReminder, send30MinuteReminder, resolveAbsoluteRoomUrl } = require('./whatsapp');
+const {
+  send24HourReminder,
+  send30MinuteReminder,
+  sendTrial24HourReminder,
+  sendTrial30MinuteReminder,
+  sendTrialClosingFollowUp24h,
+  resolveAbsoluteRoomUrl,
+} = require('./whatsapp');
+const { sendEmail } = require('./notificationDispatcher');
+const { isSyntheticAccountEmail } = require('../utils/phone');
+const { buildSignedTrialUrl } = require('./trialLifecycle');
 
 /**
  * Helper to resolve the best recipient phone number for a student
@@ -343,15 +354,349 @@ async function process30MinuteReminders() {
 }
 
 /**
+ * Check and process 24-hour reminders for scheduled Free Trials (23 to 25 hours ahead).
+ * Prevents double-messaging when the linked Session already received a 24h reminder.
+ */
+async function processTrial24HourReminders() {
+  let sentTrials = 0;
+  try {
+    const now = new Date();
+    const minTime = new Date(now.getTime() + 23 * 60 * 60 * 1000);
+    const maxTime = new Date(now.getTime() + 25 * 60 * 60 * 1000);
+
+    const trials = await TrialRequest.find({
+      status: 'scheduled',
+      scheduledSession: { $ne: null },
+      $or: [
+        { 'reminders.dayBeforeSent': false },
+        { 'reminders.dayBeforeSent': { $exists: false } },
+      ],
+    })
+      .populate('scheduledSession', 'scheduledAt status timezone meetingLink reminders')
+      .populate({
+        path: 'assignedTeacher',
+        select: 'personalInfo.fullName user',
+        populate: { path: 'user', select: 'name' },
+      });
+
+    for (const trial of trials) {
+      try {
+        const session = trial.scheduledSession;
+        if (!session || session.status !== 'accepted' || !session.scheduledAt) continue;
+        const scheduledMs = new Date(session.scheduledAt).getTime();
+        if (scheduledMs < minTime.getTime() || scheduledMs > maxTime.getTime()) continue;
+
+        if (session.reminders?.dayBeforeSent === true) {
+          await TrialRequest.updateOne(
+            { _id: trial._id },
+            { $set: { 'reminders.dayBeforeSent': true, 'reminders.dayBeforeSentAt': new Date() } }
+          );
+          continue;
+        }
+
+        if (mongoose.connection.readyState === 1 && typeof TrialRequest.findOneAndUpdate === 'function') {
+          const claimNow = new Date();
+          const claimed = await TrialRequest.findOneAndUpdate(
+            {
+              _id: trial._id,
+              $and: [
+                {
+                  $or: [
+                    { 'reminders.dayBeforeSent': false },
+                    { 'reminders.dayBeforeSent': { $exists: false } },
+                  ],
+                },
+                {
+                  $or: [
+                    { 'reminders.dayBeforeClaimUntil': { $exists: false } },
+                    { 'reminders.dayBeforeClaimUntil': { $lte: claimNow } },
+                  ],
+                },
+              ],
+            },
+            { $set: { 'reminders.dayBeforeClaimUntil': new Date(claimNow.getTime() + 4 * 60 * 1000) } },
+            { returnDocument: 'after' }
+          );
+          if (!claimed) continue;
+        }
+
+        const phone = String(trial.whatsappPhone || trial.phone || '').trim();
+        const email = String(trial.email || '').trim().toLowerCase();
+        const trackingUrl = buildSignedTrialUrl(trial._id);
+        let delivered = false;
+
+        if (phone) {
+          const wa = await sendTrial24HourReminder(trial, session, phone, trackingUrl);
+          if (wa?.success === true) delivered = true;
+        }
+
+        if (!delivered && email && !isSyntheticAccountEmail(email)) {
+          const emailRes = await sendEmail({
+            to: email,
+            subject: `تذكير بموعد حصتك التجريبية غداً — أكاديمية وَحْيٌ وَنَمَاء`,
+            text: `السلام عليكم ورحمة الله وبركاته،\n\nنذكّركم بموعد الحصة التجريبية للطالب/ة ${trial.studentName || 'الطالب'}.\nصفحة متابعة الحجز:\n${trackingUrl}\n\nأكاديمية وَحْيٌ وَنَمَاء`,
+          }).catch(() => null);
+          if (emailRes?.sent === true || emailRes?.success === true) delivered = true;
+        }
+
+        if (delivered) {
+          await TrialRequest.updateOne(
+            { _id: trial._id },
+            { $set: { 'reminders.dayBeforeSent': true, 'reminders.dayBeforeSentAt': new Date() } }
+          );
+          sentTrials += 1;
+        }
+      } catch (err) {
+        console.error(`❌ [Scheduler] Failed 24h trial reminder for ${trial._id}:`, err.message);
+      }
+    }
+  } catch (err) {
+    console.error('❌ [Scheduler] Error processing 24h trial reminders:', err.message);
+  }
+  return sentTrials;
+}
+
+/**
+ * Check and process 30-minute reminders for scheduled Free Trials (20 to 40 minutes ahead).
+ * Prevents double-messaging when the linked Session already received a 30m reminder.
+ */
+async function processTrial30MinuteReminders() {
+  let sentTrials = 0;
+  try {
+    const now = new Date();
+    const minTime = new Date(now.getTime() + 20 * 60 * 1000);
+    const maxTime = new Date(now.getTime() + 40 * 60 * 1000);
+
+    const trials = await TrialRequest.find({
+      status: 'scheduled',
+      scheduledSession: { $ne: null },
+      $or: [
+        { 'reminders.halfHourSent': false },
+        { 'reminders.halfHourSent': { $exists: false } },
+      ],
+    }).populate('scheduledSession', 'scheduledAt status timezone meetingLink reminders');
+
+    for (const trial of trials) {
+      try {
+        const session = trial.scheduledSession;
+        if (!session || session.status !== 'accepted' || !session.scheduledAt) continue;
+        const scheduledMs = new Date(session.scheduledAt).getTime();
+        if (scheduledMs < minTime.getTime() || scheduledMs > maxTime.getTime()) continue;
+
+        if (session.reminders?.halfHourSent === true) {
+          await TrialRequest.updateOne(
+            { _id: trial._id },
+            { $set: { 'reminders.halfHourSent': true, 'reminders.halfHourSentAt': new Date() } }
+          );
+          continue;
+        }
+
+        if (mongoose.connection.readyState === 1 && typeof TrialRequest.findOneAndUpdate === 'function') {
+          const claimNow = new Date();
+          const claimed = await TrialRequest.findOneAndUpdate(
+            {
+              _id: trial._id,
+              $and: [
+                {
+                  $or: [
+                    { 'reminders.halfHourSent': false },
+                    { 'reminders.halfHourSent': { $exists: false } },
+                  ],
+                },
+                {
+                  $or: [
+                    { 'reminders.halfHourClaimUntil': { $exists: false } },
+                    { 'reminders.halfHourClaimUntil': { $lte: claimNow } },
+                  ],
+                },
+              ],
+            },
+            { $set: { 'reminders.halfHourClaimUntil': new Date(claimNow.getTime() + 4 * 60 * 1000) } },
+            { returnDocument: 'after' }
+          );
+          if (!claimed) continue;
+        }
+
+        const phone = String(trial.whatsappPhone || trial.phone || '').trim();
+        const email = String(trial.email || '').trim().toLowerCase();
+        const roomUrl = resolveAbsoluteRoomUrl(session);
+        const trackingUrl = buildSignedTrialUrl(trial._id);
+        let delivered = false;
+
+        if (phone) {
+          const wa = await sendTrial30MinuteReminder(trial, session, phone, roomUrl, trackingUrl);
+          if (wa?.success === true) delivered = true;
+        }
+
+        if (!delivered && email && !isSyntheticAccountEmail(email)) {
+          const emailRes = await sendEmail({
+            to: email,
+            subject: `حصتك التجريبية تبدأ بعد 30 دقيقة — رابط الدخول المباشر`,
+            text: `السلام عليكم ورحمة الله وبركاته،\n\nحصتكم التجريبية تبدأ خلال نصف ساعة.\nرابط الدخول المباشر للغرفة:\n${roomUrl}\n\nصفحة المتابعة:\n${trackingUrl}`,
+          }).catch(() => null);
+          if (emailRes?.sent === true || emailRes?.success === true) delivered = true;
+        }
+
+        if (delivered) {
+          await TrialRequest.updateOne(
+            { _id: trial._id },
+            { $set: { 'reminders.halfHourSent': true, 'reminders.halfHourSentAt': new Date() } }
+          );
+          sentTrials += 1;
+        }
+      } catch (err) {
+        console.error(`❌ [Scheduler] Failed 30m trial reminder for ${trial._id}:`, err.message);
+      }
+    }
+  } catch (err) {
+    console.error('❌ [Scheduler] Error processing 30m trial reminders:', err.message);
+  }
+  return sentTrials;
+}
+
+/**
+ * Polite 24-hour closing follow-up for completed, assessed, still-unpaid trials
+ * (targets 22h to 48h after `assessment.evaluatedAt` so parents receive one warm
+ * reminder with their direct report & subscription link).
+ */
+async function processPostTrialClosingFollowUps() {
+  let sentFollowUps = 0;
+  try {
+    const now = new Date();
+    const minEvaluatedAt = new Date(now.getTime() - 48 * 60 * 60 * 1000);
+    const maxEvaluatedAt = new Date(now.getTime() - 22 * 60 * 60 * 1000);
+
+    const trials = await TrialRequest.find({
+      status: 'completed',
+      $and: [
+        {
+          $or: [
+            { paidConvertedAt: { $exists: false } },
+            { paidConvertedAt: null },
+          ],
+        },
+        {
+          $or: [
+            { 'reminders.closingFollowUp24hSent': false },
+            { 'reminders.closingFollowUp24hSent': { $exists: false } },
+          ],
+        },
+      ],
+      'assessment.evaluatedAt': { $gte: minEvaluatedAt, $lte: maxEvaluatedAt },
+    }).populate({
+      path: 'assignedTeacher',
+      select: 'personalInfo.fullName user',
+      populate: { path: 'user', select: 'name' },
+    });
+
+    for (const trial of trials) {
+      try {
+        if (mongoose.connection.readyState === 1 && typeof TrialRequest.findOneAndUpdate === 'function') {
+          const claimNow = new Date();
+          const claimed = await TrialRequest.findOneAndUpdate(
+            {
+              _id: trial._id,
+              $and: [
+                {
+                  $or: [
+                    { 'reminders.closingFollowUp24hSent': false },
+                    { 'reminders.closingFollowUp24hSent': { $exists: false } },
+                  ],
+                },
+                {
+                  $or: [
+                    { 'reminders.closingFollowUp24hClaimUntil': { $exists: false } },
+                    { 'reminders.closingFollowUp24hClaimUntil': { $lte: claimNow } },
+                  ],
+                },
+              ],
+            },
+            { $set: { 'reminders.closingFollowUp24hClaimUntil': new Date(claimNow.getTime() + 4 * 60 * 1000) } },
+            { returnDocument: 'after' }
+          );
+          if (!claimed) continue;
+        }
+
+        const phone = String(trial.whatsappPhone || trial.phone || '').trim();
+        const email = String(trial.email || '').trim().toLowerCase();
+        const reportUrl = buildSignedTrialUrl(trial._id);
+        let closingOffer = null;
+        try {
+          const trialsMod = require('../routes/trials');
+          if (typeof trialsMod.buildPostTrialClosingOffer === 'function') {
+            closingOffer = trialsMod.buildPostTrialClosingOffer({
+              trial,
+              countryCode: String(trial.interestedCountryCode || trial.country || 'EG').trim().toUpperCase().slice(0, 2) || 'EG',
+            });
+          }
+        } catch {
+          // Optional closing offer enrichment
+        }
+
+        let delivered = false;
+        if (phone) {
+          const wa = await sendTrialClosingFollowUp24h(trial, { reportUrl, closingOffer, phone });
+          if (wa?.success === true) delivered = true;
+        }
+
+        if (!delivered && email && !isSyntheticAccountEmail(email)) {
+          const emailRes = await sendEmail({
+            to: email,
+            subject: `خطتك القرآنية جاهزة للانطلاق — أكاديمية وَحْيٌ وَنَمَاء`,
+            text: `السلام عليكم ورحمة الله وبركاته،\n\nتقرير تقييم الحصة التجريبية للطالب/ة ${trial.studentName || 'الطالب'} والباقة المقترحة جاهزان لإتمام الاشتراك:\n${reportUrl}\n\nأكاديمية وَحْيٌ وَنَمَاء`,
+          }).catch(() => null);
+          if (emailRes?.sent === true || emailRes?.success === true) delivered = true;
+        }
+
+        if (delivered) {
+          await TrialRequest.updateOne(
+            { _id: trial._id },
+            {
+              $set: {
+                'reminders.closingFollowUp24hSent': true,
+                'reminders.closingFollowUp24hSentAt': new Date(),
+              },
+            }
+          );
+          sentFollowUps += 1;
+        }
+      } catch (err) {
+        console.error(`❌ [Scheduler] Failed 24h closing follow-up for trial ${trial._id}:`, err.message);
+      }
+    }
+  } catch (err) {
+    console.error('❌ [Scheduler] Error processing post-trial closing follow-ups:', err.message);
+  }
+  return sentFollowUps;
+}
+
+/**
  * Run scheduler cycle
  */
 async function checkUpcomingSessions() {
   if (mongoose.connection.readyState !== 1) {
-    return { dayBeforeSent: 0, halfHourSent: 0, skipped: true };
+    return {
+      dayBeforeSent: 0,
+      halfHourSent: 0,
+      trialDayBeforeSent: 0,
+      trialHalfHourSent: 0,
+      trialClosing24hSent: 0,
+      skipped: true,
+    };
   }
   const dayBeforeSent = await process24HourReminders();
   const halfHourSent = await process30MinuteReminders();
-  return { dayBeforeSent, halfHourSent, skipped: false };
+  const trialDayBeforeSent = await processTrial24HourReminders();
+  const trialHalfHourSent = await processTrial30MinuteReminders();
+  const trialClosing24hSent = await processPostTrialClosingFollowUps();
+  return {
+    dayBeforeSent,
+    halfHourSent,
+    trialDayBeforeSent,
+    trialHalfHourSent,
+    trialClosing24hSent,
+    skipped: false,
+  };
 }
 
 /**
@@ -380,6 +725,9 @@ module.exports = {
   checkUpcomingSessions,
   process24HourReminders,
   process30MinuteReminders,
+  processTrial24HourReminders,
+  processTrial30MinuteReminders,
+  processPostTrialClosingFollowUps,
   resolveSessionStudents,
   resolveGuardianOrStudentPhone,
 };

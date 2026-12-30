@@ -2145,6 +2145,23 @@ router.put('/:id/complete', protect, authorize('teacher'), async (req, res) => {
               reportUrl,
               whatsappSummary,
             };
+            const { deliverTrialAssessmentReady } = require('../services/trialLifecycle');
+            const closingOffer = typeof trialsMod.buildPostTrialClosingOffer === 'function'
+              ? trialsMod.buildPostTrialClosingOffer({
+                  trial: {
+                    ...(updatedTrial.toObject ? updatedTrial.toObject() : updatedTrial),
+                    assignedTeacher: teacher,
+                  },
+                  countryCode: String(updatedTrial.interestedCountryCode || updatedTrial.country || 'EG').trim().toUpperCase().slice(0, 2) || 'EG',
+                })
+              : null;
+            void deliverTrialAssessmentReady(
+              {
+                ...(updatedTrial.toObject ? updatedTrial.toObject() : updatedTrial),
+                assignedTeacher: teacher,
+              },
+              { reportUrl, closingOffer }
+            ).catch((deliverErr) => console.warn('[sessions] trial assessment delivery warning:', deliverErr?.message || deliverErr));
           }
         } catch { /* ignore if no TrialRequest */ }
       }

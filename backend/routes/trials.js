@@ -51,6 +51,12 @@ const {
   teacherIsIjazahCertified,
 } = require('../utils/trialBooking');
 const { enqueueMetaLeadEvent, enqueueMetaScheduleEvent } = require('../services/metaCapi');
+const { deliverTrialAssessmentReady } = require('../services/trialLifecycle');
+const {
+  generateAccessToken,
+  generateRefreshToken,
+  isNativeMobileClient,
+} = require('../middleware/auth');
 
 const publicTrialLimiter = rateLimit({
   windowMs: 60 * 60 * 1000,
@@ -1773,6 +1779,343 @@ router.get('/:id/track', trialFollowUpLimiter, async (req, res) => {
   }
 });
 
+// @route   POST /api/trials/:id/direct-checkout
+// @desc    Frictionless post-trial account activation + pending_payment subscription creation
+//          so a parent/learner can go straight from their Trial Assessment Report to checkout
+//          without a multi-step registration detour, while strictly preventing account takeover.
+// @access  Visitor (HMAC completionToken) + optional existing Student/Guardian JWT
+router.post('/:id/direct-checkout', trialFollowUpLimiter, readAccessTokenIfValid, async (req, res) => {
+  try {
+    const trialId = String(req.params.id || '').trim();
+    const token = String(req.body?.completionToken || req.get('x-trial-completion-token') || '').trim();
+    if (!verifyTrialCompletionToken(trialId, token)) {
+      return res.status(401).json({
+        error: 'رابط متابعة التقرير غير صالح أو غير مكتمل',
+        code: 'TRACK_TOKEN_INVALID',
+      });
+    }
+
+    if (!isObjectIdLike(trialId)) {
+      return res.status(400).json({ error: 'معرّف الطلب غير صالح', code: 'INVALID_TRIAL_ID' });
+    }
+
+    const trial = await TrialRequest.findById(trialId).populate({
+      path: 'assignedTeacher',
+      select: '_id personalInfo.gender gender',
+    });
+    if (!trial) {
+      return res.status(404).json({ error: 'طلب الحصة التجريبية غير موجود', code: 'TRIAL_NOT_FOUND' });
+    }
+
+    if (['cancelled', 'no_show'].includes(trial.status)) {
+      return res.status(409).json({
+        error: 'لا يمكن تفعيل اشتراك لطلب تجريبي ملغى أو مسجل كغياب',
+        code: 'TRIAL_NOT_ELIGIBLE',
+      });
+    }
+
+    const hasCompletedOrAssessed = trial.status === 'completed' || Boolean(trial.assessment?.evaluatedAt);
+    if (!hasCompletedOrAssessed) {
+      return res.status(409).json({
+        error: 'يُفتح الاشتراك المباشر فور اعتماد تقرير تقييم الحصة التجريبية',
+        code: 'TRIAL_ASSESSMENT_REQUIRED',
+      });
+    }
+
+    // Resolve and validate requested plan & regional quote server-side
+    const requestedPlanKey = String(req.body?.planKey || '').trim();
+    const planKey = isActivePlan(requestedPlanKey)
+      ? requestedPlanKey
+      : resolveRecommendedPlanKeyForTrial(trial);
+    const plan = getSubscriptionTier(planKey);
+    if (!plan || !isActivePlan(plan.key)) {
+      return res.status(400).json({ error: 'الباقة المحددة غير متاحة حالياً', code: 'SUBSCRIPTION_PLAN_INVALID' });
+    }
+
+    const rawSessions = Number(req.body?.sessionCount || trial.assessment?.recommendedSessionsPerMonth || 8);
+    const allowedPacks = Array.isArray(plan.allowedSessionPacks) ? plan.allowedSessionPacks : [8, 12, 24];
+    const sessionCount = allowedPacks.includes(rawSessions)
+      ? rawSessions
+      : (allowedPacks.includes(8) ? 8 : allowedPacks[0]);
+
+    const countryCode = detectCountryFromRequest(req);
+    const quote = quoteSubscription({ planKey: plan.key, sessionCount, countryCode });
+
+    const isFemale = String(trial.gender || '').toLowerCase() === 'female'
+      || String(trial.assignedTeacher?.personalInfo?.gender || trial.assignedTeacher?.gender || '').toLowerCase() === 'female';
+    const trialSection = isFemale ? 'ladies' : 'men_children';
+
+    let student = null;
+    let issuedAuthPayload = null;
+    let guardianUserIdForRedirect = '';
+
+    // Case A: Already signed in as Student or Guardian
+    if (req.user && ['student', 'guardian'].includes(req.user.role)) {
+      if (req.user.role === 'student') {
+        const currentUser = await User.findById(req.user.id);
+        if (!currentUser || currentUser.role !== 'student' || currentUser.isActive === false) {
+          return res.status(403).json({ error: 'حساب الطالب غير متاح', code: 'STUDENT_ACCOUNT_UNAVAILABLE' });
+        }
+        if (trial.studentUser && String(trial.studentUser) !== String(currentUser._id)) {
+          return res.status(403).json({
+            error: 'هذا التقرير مرتبط بحساب طالب آخر — سجّل الدخول بالحساب الصحيح لإتمام الاشتراك.',
+            code: 'TRIAL_ACCOUNT_MISMATCH',
+          });
+        }
+        student = currentUser;
+      } else if (req.user.role === 'guardian') {
+        if (!trial.studentUser) {
+          return res.status(409).json({
+            error: 'يرجى اختيار الباقة من لوحة ولي الأمر أو تسجيل حساب الطالب أولاً.',
+            code: 'GUARDIAN_CHILD_NOT_LINKED',
+          });
+        }
+        const guardianDoc = await Guardian.findOne({
+          user: req.user.id,
+          isActive: { $ne: false },
+          children: { $elemMatch: { student: trial.studentUser } },
+        }).select('_id');
+        if (!guardianDoc) {
+          return res.status(403).json({
+            error: 'هذا التقرير غير مرتبط بأحد الأبناء في حساب ولي الأمر الحالي.',
+            code: 'GUARDIAN_CHILD_MISMATCH',
+          });
+        }
+        student = await User.findById(trial.studentUser);
+        if (!student || student.role !== 'student' || student.isActive === false) {
+          return res.status(403).json({ error: 'حساب الطالب غير متاح', code: 'STUDENT_ACCOUNT_UNAVAILABLE' });
+        }
+        guardianUserIdForRedirect = String(student._id);
+      }
+    } else {
+      // Case B: Guest visitor coming from their signed Trial Report link
+      let existingUser = null;
+      if (trial.studentUser) {
+        existingUser = await User.findById(trial.studentUser);
+      }
+      if (!existingUser) {
+        existingUser = await findStudentUserForTrial(trial);
+      }
+
+      // Security invariant: never auto-sign-in or mutate password for an already user-activated account
+      const isExistingProtectedAccount = Boolean(
+        existingUser && (
+          existingUser.role !== 'student'
+          || existingUser.mustChangePassword !== true
+          || (trial.studentUser && String(existingUser._id) !== String(trial.studentUser))
+        )
+      );
+      if (isExistingProtectedAccount) {
+        return res.status(409).json({
+          error: 'يوجد حساب مفعّل بالفعل لهذا الرقم أو البريد. سجّل الدخول لإتمام الاشتراك مباشرةً.',
+          code: 'EXISTING_ACCOUNT_LOGIN_REQUIRED',
+        });
+      }
+
+      const rawPassword = String(req.body?.password || '');
+      if (rawPassword.length < 8 || rawPassword.length > 128) {
+        return res.status(400).json({
+          error: 'يرجى اختيار كلمة مرور من 8 أحرف على الأقل لحماية حسابك على الموقع وتطبيق الطالب.',
+          code: 'PASSWORD_INVALID',
+        });
+      }
+
+      const rawPhone = String(trial.whatsappPhone || trial.phone || '').trim();
+      const storedPhone = normalizeStoredPhone(rawPhone);
+      const suppliedEmail = String(req.body?.email || '').trim().toLowerCase();
+      if (suppliedEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(suppliedEmail)) {
+        return res.status(400).json({ error: 'صيغة البريد الإلكتروني غير صحيحة', code: 'EMAIL_INVALID' });
+      }
+      const trialEmail = String(trial.email || '').trim().toLowerCase();
+      const resolvedEmail = suppliedEmail
+        || (trialEmail && !isSyntheticAccountEmail(trialEmail) ? trialEmail : '')
+        || (storedPhone ? syntheticPhoneEmail(storedPhone, 'student') : '');
+      if (!resolvedEmail) {
+        return res.status(400).json({
+          error: 'أدخل بريدك الإلكتروني لإتمام إنشاء الحساب والاشتراك',
+          code: 'EMAIL_REQUIRED',
+        });
+      }
+
+      const emailOwner = await User.findOne({ email: resolvedEmail }).select('_id role');
+      if (emailOwner && (!existingUser || String(emailOwner._id) !== String(existingUser._id))) {
+        return res.status(409).json({
+          error: 'هذا البريد الإلكتروني مسجّل بالفعل — سجّل الدخول بحسابك أو اختر بريداً آخر.',
+          code: 'EXISTING_ACCOUNT_LOGIN_REQUIRED',
+        });
+      }
+
+      if (existingUser && existingUser.role === 'student' && existingUser.mustChangePassword === true) {
+        existingUser.password = rawPassword;
+        existingUser.mustChangePassword = false;
+        existingUser.passwordResetToken = undefined;
+        existingUser.passwordResetExpires = undefined;
+        if (suppliedEmail) existingUser.email = suppliedEmail;
+        if (trial.assessment?.level) existingUser.currentLevel = trial.assessment.level;
+        if (trial.assessment?.recommendedTrack) existingUser.preferredTrack = trial.assessment.recommendedTrack;
+        existingUser.onboarding = { required: false, completed: true };
+        await existingUser.save();
+        student = existingUser;
+      } else {
+        const isMinor = Number(trial.age) > 0 && Number(trial.age) < 18;
+        student = await User.create({
+          name: String(trial.studentName || 'طالب').trim().slice(0, 100),
+          email: resolvedEmail,
+          password: rawPassword,
+          role: 'student',
+          enrollmentSection: trialSection,
+          phone: rawPhone || undefined,
+          phoneNormalized: storedPhone || undefined,
+          whatsappPhone: rawPhone || undefined,
+          phoneVerified: false,
+          mustChangePassword: false,
+          isActive: true,
+          ...(Number(trial.age) > 0 ? { age: Number(trial.age) } : {}),
+          ...(trial.gender ? { gender: trial.gender } : {}),
+          ...(trial.assessment?.recommendedTrack || trial.preferredTrack
+            ? { preferredTrack: trial.assessment?.recommendedTrack || trial.preferredTrack }
+            : {}),
+          ...(trial.assessment?.level || trial.currentLevel
+            ? { currentLevel: trial.assessment?.level || trial.currentLevel }
+            : {}),
+          ...(isMinor && trial.guardianName ? {
+            guardianContact: {
+              name: String(trial.guardianName).slice(0, 100),
+              phone: rawPhone.slice(0, 32),
+              relationship: 'guardian',
+            },
+          } : {}),
+          onboarding: { required: false, completed: true },
+        });
+      }
+
+      const accessToken = generateAccessToken(student);
+      const nativeMobile = isNativeMobileClient(req);
+      const refreshToken = generateRefreshToken(student, { mobile: nativeMobile });
+      if (!nativeMobile) {
+        const cookieName = process.env.NODE_ENV === 'production' ? '__Secure-wn_refresh' : 'wn_refresh';
+        const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
+        const sameSite = process.env.REFRESH_COOKIE_SAMESITE || 'Lax';
+        const maxAge = Number(process.env.REFRESH_COOKIE_MAX_AGE_SECONDS || 30 * 24 * 60 * 60);
+        res.setHeader(
+          'Set-Cookie',
+          `${cookieName}=${encodeURIComponent(refreshToken)}; Path=/api/auth; HttpOnly; SameSite=${sameSite}; Max-Age=${maxAge}${secure}`
+        );
+      }
+
+      const safeUser = typeof student.toJSON === 'function' ? student.toJSON() : { ...student };
+      delete safeUser.password;
+      delete safeUser.refreshTokenVersion;
+      delete safeUser.consumedRefreshJtis;
+      delete safeUser.revokedRefreshJtis;
+      delete safeUser.revokedAccessJtis;
+      delete safeUser.passwordResetToken;
+      delete safeUser.passwordResetExpires;
+      delete safeUser.emailVerificationToken;
+      delete safeUser.emailVerificationExpires;
+      delete safeUser.pushToken;
+      delete safeUser.__v;
+
+      issuedAuthPayload = {
+        accessToken,
+        ...(nativeMobile ? { refreshToken } : {}),
+        user: safeUser,
+      };
+    }
+
+    // Link trial & session to the student account
+    if (!trial.studentUser) {
+      trial.studentUser = student._id;
+    }
+    if (!trial.convertedAt) {
+      trial.convertedAt = new Date();
+    }
+    await trial.save();
+
+    if (trial.scheduledSession) {
+      await Session.updateOne(
+        { _id: trial.scheduledSession, $or: [{ student: { $exists: false } }, { student: null }] },
+        { $set: { student: student._id } }
+      ).catch(() => {});
+    }
+
+    const effectiveSection = student.enrollmentSection === 'ladies' ? 'ladies' : trialSection;
+
+    // Prevent overwriting an already-paid/in-review/active subscription
+    const existingOpen = await StudentSubscription.findOne({
+      student: student._id,
+      status: { $in: ['payment_review', 'renewal_queued', 'awaiting_placement', 'placed', 'active', 'paused'] },
+    }).select('_id status');
+    if (existingOpen) {
+      res.setHeader('Cache-Control', 'no-store');
+      return res.status(409).json({
+        error: 'لديك اشتراك قائم أو قيد المراجعة بالفعل على هذا الحساب.',
+        code: 'SUBSCRIPTION_ALREADY_OPEN',
+        subscriptionId: String(existingOpen._id),
+        status: existingOpen.status,
+        ...(issuedAuthPayload || {}),
+      });
+    }
+
+    const preferredTeacherId = trial.assignedTeacher?._id || trial.assignedTeacher || null;
+    const subscriptionUpdate = {
+      planKey: quote.plan.key,
+      section: effectiveSection,
+      sessionCount: quote.sessionCount,
+      sessionsUsed: 0,
+      sessionsRemaining: quote.sessionCount,
+      currency: quote.currency,
+      pricingRegion: quote.region,
+      countryCode: quote.countryCode,
+      pricePerSessionMinor: quote.pricePerSessionMinor,
+      totalAmountMinor: quote.totalAmountMinor,
+      status: 'pending_payment',
+      circle: null,
+      payment: null,
+      preferredTeacher: preferredTeacherId,
+      familyBundleId: null,
+      bundleGuardian: null,
+      bundleSize: null,
+      pricingSnapshot: {
+        minStudents: quote.plan.minStudents,
+        maxStudents: quote.plan.maxStudents,
+        durationMinMinutes: quote.plan.durationMinMinutes,
+        durationMaxMinutes: quote.plan.durationMaxMinutes,
+        nameAr: quote.plan.name.ar,
+        nameEn: quote.plan.name.en,
+        durationLabelAr: quote.plan.durationLabel.ar,
+        durationLabelEn: quote.plan.durationLabel.en,
+      },
+      selectedAt: new Date(),
+      startedAt: null,
+      completedAt: null,
+    };
+
+    const subscription = await StudentSubscription.findOneAndUpdate(
+      { student: student._id, status: 'pending_payment', renewalOf: null },
+      { $set: subscriptionUpdate, $setOnInsert: { student: student._id } },
+      { returnDocument: 'after', upsert: true, runValidators: true, setDefaultsOnInsert: true }
+    );
+
+    const checkoutQuery = new URLSearchParams({ subscription: String(subscription._id) });
+    if (guardianUserIdForRedirect) checkoutQuery.set('student', guardianUserIdForRedirect);
+    const checkoutPath = `/payment/manual?${checkoutQuery.toString()}`;
+
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(201).json({
+      success: true,
+      message: 'تم تجهيز اشتراكك بنجاح — انتقل لإتمام الدفع وتثبيت مواعيدك.',
+      alreadyAuthenticated: !issuedAuthPayload,
+      subscriptionId: String(subscription._id),
+      checkoutPath,
+      ...(issuedAuthPayload || {}),
+    });
+  } catch (error) {
+    console.error('[trials] direct-checkout failed:', error?.message || error);
+    return res.status(500).json({ error: 'تعذّر تجهيز الاشتراك المباشر الآن، حاول مرة أخرى.' });
+  }
+});
+
 // @route   POST /api/trials/:id/negotiate
 // @desc    Safe, monitored scheduling negotiation thread between visitor (via completionToken), assigned teacher, or admin
 // @access  Visitor (HMAC completionToken) OR Teacher/Admin (JWT)
@@ -2603,7 +2946,17 @@ router.get('/by-session/:sessionId', protect, authorize('admin', 'teacher'), asy
         return res.status(403).json({ error: 'غير مصرح بالاطلاع على هذا الطلب' });
       }
     }
-    return res.json({ success: true, trial });
+    const reportUrl = buildTrialTrackingUrl(trial._id);
+    const hasAssessment = trial.status === 'completed' || Boolean(trial.assessment?.evaluatedAt);
+    const whatsappSummary = hasAssessment
+      ? buildPostTrialWhatsappSummary({ trial, reportUrl, locale: 'ar' })
+      : '';
+    return res.json({
+      success: true,
+      trial,
+      reportUrl,
+      ...(whatsappSummary ? { whatsappSummary } : {}),
+    });
   } catch (error) {
     return res.status(500).json({ error: 'تعذر تحميل بيانات الحصة التجريبية' });
   }
@@ -3651,6 +4004,11 @@ router.put('/:id/assess', protect, authorize('teacher', 'admin'), async (req, re
       reportUrl,
       locale: 'ar',
     });
+
+    // Fire-and-forget automatic WhatsApp + Email + in-app report delivery (idempotent once per trial)
+    void deliverTrialAssessmentReady(trial, { reportUrl, closingOffer }).catch((deliverErr) =>
+      console.warn('[trials] automatic assessment delivery warning:', deliverErr?.message || deliverErr)
+    );
 
     res.json({
       success: true,
