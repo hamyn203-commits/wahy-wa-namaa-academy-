@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle, CheckCircle2, Circle, FileText, GraduationCap, Headphones,
-  IdCard, Loader2, ShieldCheck, UserRound, Video, X, XCircle, Clock3, History, Eye, Trash2, Save,
+  IdCard, KeyRound, Loader2, Send, ShieldCheck, UserRound, Video, X, XCircle, Clock3, History, Eye, Trash2, Save,
   Upload, Users, Wallet, Edit3, CheckCheck, PauseCircle,
 } from 'lucide-react';
 import Modal from '../../components/shared/Modal';
@@ -13,6 +13,7 @@ import { uploadFileDirect } from '../../lib/fileUpload';
 import { resolveIntlLocale } from '../../lib/locale';
 import { formatMsg, useFocusTrapDialog } from './adminFormat';
 import TeacherAssetViewer from './TeacherAssetViewer';
+import TeacherCredentialsHandoffModal from './TeacherCredentialsHandoffModal';
 import './TeacherReviewDossier.css';
 
 const SPECIALIZATION_KEYS = [
@@ -123,8 +124,12 @@ export default function TeacherReviewDossier({
   const [confirmModal, setConfirmModal] = useState(null);
   const [submittingAction, setSubmittingAction] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
+  const [dispatchingCreds, setDispatchingCreds] = useState(false);
+  const [usernameDraft, setUsernameDraft] = useState('');
+  const [credsHandoff, setCredsHandoff] = useState(null);
   const [editForm, setEditForm] = useState({
     fullName: '',
+    username: '',
     email: '',
     phone: '',
     whatsapp: '',
@@ -158,7 +163,7 @@ export default function TeacherReviewDossier({
   });
 
   useFocusTrapDialog(
-    Boolean((teacher || loading) && !selectedAsset && !promptModal && !confirmModal),
+    Boolean((teacher || loading) && !selectedAsset && !promptModal && !confirmModal && !credsHandoff),
     onClose,
     dialogRef
   );
@@ -166,9 +171,12 @@ export default function TeacherReviewDossier({
   useEffect(() => {
     setActiveTab('all');
     setShowSettingsEditor(false);
+    setCredsHandoff(null);
     if (!teacher) return;
+    setUsernameDraft(teacher.user?.username || '');
     setEditForm({
       fullName: teacher.personalInfo?.fullName || teacher.user?.name || '',
+      username: teacher.user?.username || '',
       email: teacher.user?.email || '',
       phone: teacher.personalInfo?.phone || teacher.user?.phone || '',
       whatsapp: teacher.personalInfo?.whatsapp || teacher.user?.whatsappPhone || '',
@@ -379,6 +387,40 @@ export default function TeacherReviewDossier({
       setShowSettingsEditor(false);
     } finally {
       setSavingSettings(false);
+    }
+  };
+
+  const handleDispatchCredentials = async ({ resetPassword }) => {
+    if (!teacher?._id || dispatchingCreds) return;
+    setDispatchingCreds(true);
+    try {
+      const res = await api.post(
+        `/api/admin/teachers/${teacher._id}/dispatch-credentials`,
+        {
+          resetPassword: Boolean(resetPassword),
+          username: usernameDraft.trim() || undefined,
+          sendNow: true,
+          deliveryChannels: { whatsapp: true, email: true },
+          mustChangePassword: Boolean(resetPassword),
+        },
+        { auth: true }
+      );
+      setCredsHandoff({
+        teacherId: teacher._id,
+        credentialsCard: res?.credentialsCard || null,
+        delivery: res?.delivery || null,
+        gate,
+      });
+      toast.success(
+        res?.delivery?.anyAutoSent
+          ? (isRTL ? 'تم إرسال بيانات الدخول للمعلم تلقائياً!' : 'Login credentials dispatched automatically!')
+          : (isRTL ? 'تم تجهيز بطاقة بيانات الدخول للإرسال الفوري!' : 'Credentials handoff card ready!')
+      );
+      await onRefreshDossier?.(teacher._id);
+    } catch (err) {
+      toast.error(err?.message || (isRTL ? 'تعذّر إرسال بيانات الدخول' : 'Failed to dispatch credentials'));
+    } finally {
+      setDispatchingCreds(false);
     }
   };
 
@@ -886,6 +928,7 @@ export default function TeacherReviewDossier({
                   <div className="wn-admin-dossier__section-title"><UserRound size={18} aria-hidden="true" /><h3>{t360.sections.personal}</h3></div>
                   <div className="wn-admin-dossier__grid">
                     <Value label={t360.fields.fullName} value={teacher.personalInfo?.fullName} dash={dash} />
+                    <Value label={isRTL ? 'اسم المستخدم' : 'Username'} value={teacher.user?.username} dash={dash} />
                     <Value label={t360.fields.age} value={teacher.personalInfo?.age} dash={dash} />
                     <Value label={t360.fields.gender} value={teacher.personalInfo?.gender} dash={dash} />
                     <Value label={t360.fields.country} value={teacher.personalInfo?.country} dash={dash} />
@@ -894,6 +937,60 @@ export default function TeacherReviewDossier({
                     <Value label={t360.fields.phone} value={teacher.personalInfo?.phone} dash={dash} />
                     <Value label={t360.fields.whatsapp} value={teacher.personalInfo?.whatsapp} dash={dash} />
                     <Value label={t360.fields.telegram} value={teacher.personalInfo?.telegram} dash={dash} />
+                  </div>
+
+                  {/* Quick Credentials & Auto-Dispatch Panel */}
+                  <div className="mt-4 rounded-xl border border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)]/35 p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <KeyRound size={16} className="text-[var(--wn-emerald)]" aria-hidden="true" />
+                        <strong className="text-xs font-extrabold text-[var(--wn-heading)]">
+                          {isRTL ? 'إرسال اسم المستخدم وكلمة المرور تلقائياً للمعلم' : 'Auto-Send Username & Password to Teacher'}
+                        </strong>
+                      </div>
+                      {teacher.credentialsDispatch?.lastSentAt ? (
+                        <span className="text-[11px] font-semibold text-[var(--wn-text-secondary)]">
+                          {isRTL
+                            ? `آخر إرسال: ${new Date(teacher.credentialsDispatch.lastSentAt).toLocaleString(intlLocale)} (${teacher.credentialsDispatch.sendCount || 1} مرة)`
+                            : `Last sent: ${new Date(teacher.credentialsDispatch.lastSentAt).toLocaleString(intlLocale)} (${teacher.credentialsDispatch.sendCount || 1}x)`}
+                        </span>
+                      ) : (
+                        <span className="text-[11px] font-semibold text-[var(--wn-text-secondary)]">
+                          {isRTL ? 'لم تُرسل بيانات الدخول بعد' : 'Not dispatched yet'}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 items-end">
+                      <label className="text-xs font-bold text-[var(--wn-heading)] space-y-1">
+                        <span>{isRTL ? 'اسم المستخدم (تلقائي إذا تُرك فارغاً)' : 'Username (auto if blank)'}</span>
+                        <input
+                          type="text"
+                          dir="ltr"
+                          value={usernameDraft}
+                          onChange={(e) => setUsernameDraft(e.target.value.replace(/\s+/g, '.'))}
+                          placeholder={teacher.user?.username || 'ahmed.mahmoud'}
+                          className="w-full min-h-[40px] border border-[var(--wn-border)] rounded-lg px-3 py-1.5 text-xs font-mono bg-[var(--wn-surface)] text-[var(--wn-text-primary)]"
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        disabled={dispatchingCreds}
+                        onClick={() => handleDispatchCredentials({ resetPassword: true })}
+                        className="min-h-[40px] px-3.5 py-2 rounded-lg bg-[var(--wn-emerald)] hover:bg-[var(--wn-emerald-hover)] text-[var(--wn-text-inverse)] text-xs font-extrabold inline-flex items-center justify-center gap-1.5 disabled:opacity-60"
+                      >
+                        {dispatchingCreds ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : <Send size={14} aria-hidden="true" />}
+                        <span>{isRTL ? 'توليد كلمة سر جديدة وإرسالها الآن' : 'Generate New Password & Send'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={dispatchingCreds}
+                        onClick={() => handleDispatchCredentials({ resetPassword: false })}
+                        className="min-h-[40px] px-3.5 py-2 rounded-lg border border-[var(--wn-border-strong)] bg-[var(--wn-surface)] hover:bg-[var(--wn-surface-soft)] text-[var(--wn-heading)] text-xs font-bold inline-flex items-center justify-center gap-1.5 disabled:opacity-60"
+                      >
+                        <span>{isRTL ? 'إرسال تذكير باسم المستخدم فقط' : 'Send Username Reminder Only'}</span>
+                      </button>
+                    </div>
                   </div>
                 </section>
 
@@ -1220,6 +1317,10 @@ export default function TeacherReviewDossier({
                         <input type="text" value={editForm.fullName} onChange={(e) => setEditForm((p) => ({ ...p, fullName: e.target.value }))} className="w-full min-h-[44px] border border-[var(--wn-border)] rounded-lg px-3 py-2 text-sm bg-[var(--wn-surface)] text-[var(--wn-text-primary)]" />
                       </label>
                       <label className="text-xs font-bold text-[var(--wn-heading)] space-y-1">
+                        <span>{isRTL ? 'اسم المستخدم' : 'Username'}</span>
+                        <input type="text" dir="ltr" value={editForm.username} onChange={(e) => setEditForm((p) => ({ ...p, username: e.target.value.replace(/\s+/g, '.') }))} className="w-full min-h-[44px] border border-[var(--wn-border)] rounded-lg px-3 py-2 text-sm font-mono bg-[var(--wn-surface)] text-[var(--wn-text-primary)]" />
+                      </label>
+                      <label className="text-xs font-bold text-[var(--wn-heading)] space-y-1">
                         <span>{ef.email}</span>
                         <input type="email" value={editForm.email} onChange={(e) => setEditForm((p) => ({ ...p, email: e.target.value }))} className="w-full min-h-[44px] border border-[var(--wn-border)] rounded-lg px-3 py-2 text-sm bg-[var(--wn-surface)] text-[var(--wn-text-primary)]" />
                       </label>
@@ -1537,6 +1638,17 @@ export default function TeacherReviewDossier({
           </div>
         ) : null}
       </Modal>
+      <TeacherCredentialsHandoffModal
+        open={Boolean(credsHandoff)}
+        onClose={() => setCredsHandoff(null)}
+        teacherId={credsHandoff?.teacherId}
+        credentialsCard={credsHandoff?.credentialsCard}
+        delivery={credsHandoff?.delivery}
+        gate={credsHandoff?.gate || gate}
+        onTeacherApproved={async () => {
+          if (teacher?._id) await onRefreshDossier?.(teacher._id);
+        }}
+      />
     </div>
   );
 }

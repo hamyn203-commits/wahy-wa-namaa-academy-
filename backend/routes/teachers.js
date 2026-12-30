@@ -32,6 +32,7 @@ const {
   coreMediaAreDistinct,
 } = require('../services/teacherReview');
 const { mergeTeacherMedia, applyTeacherProfileChange } = require('../services/teacherProfileChange');
+const { dispatchTeacherApprovalNotice } = require('../services/teacherCredentials');
 const {
   extractClientIp,
   createTeacherInvite,
@@ -46,7 +47,7 @@ const {
   deleteTeacherInvite,
 } = require('../services/teacherInvite');
 const { validateMagicBytes } = require('../utils/magicBytes');
-const { normalizePhone, syntheticPhoneEmail } = require('../utils/phone');
+const { normalizePhone, syntheticPhoneEmail, isSyntheticAccountEmail } = require('../utils/phone');
 
 const inviteStatusLimiter = rateLimit({
   windowMs: 10 * 60 * 1000,
@@ -209,6 +210,7 @@ function teacherDossierPayload(teacher, gate, auditEntries = [], activity = {}, 
       availability: raw.availability || [],
       status: raw.status,
       isVerified: raw.isVerified,
+      credentialsDispatch: raw.credentialsDispatch || null,
       assetsPurgedAt: raw.assetsPurgedAt || null,
       reviewNotes: raw.reviewNotes || [],
       reviewChecklist: raw.reviewChecklist || [],
@@ -1849,7 +1851,7 @@ router.get('/admin/:id/review-dossier', protect, authorize('admin'), async (req,
   }
   try {
     const teacher = await Teacher.findById(req.params.id)
-      .populate('user', 'name email phone whatsappPhone avatar bio isActive createdAt lastLogin')
+      .populate('user', 'name username mustChangePassword email phone whatsappPhone avatar bio isActive createdAt lastLogin')
       .populate('reviewChecklist.reviewedBy', 'name email')
       .populate('reviewNotes.admin', 'name email');
 
@@ -2797,7 +2799,7 @@ router.put('/admin/:id/review', protect, authorize('admin'), async (req, res) =>
         ...(action !== 'approve' ? { $set: { sessionsRevokedAt: new Date() } } : {}),
       },
       { returnDocument: 'after' }
-    ).select('name email');
+    ).select('name username email phone whatsappPhone');
 
     if (['rejected', 'suspended'].includes(teacher.status)) {
       const SessionModel = require('../models/Session');
@@ -2823,7 +2825,7 @@ router.put('/admin/:id/review', protect, authorize('admin'), async (req, res) =>
       }
     }
 
-    if (teacherUser?.email) {
+    if (teacherUser?.email && !isSyntheticAccountEmail(teacherUser.email)) {
       const notification = {
         approve: {
           subject: 'تم قبول طلبك كمعلم — وَحْيٌ وَنَمَاء',
@@ -2849,6 +2851,12 @@ router.put('/admin/:id/review', protect, authorize('admin'), async (req, res) =>
         html: notification.html,
       }).catch((error) => {
         console.warn('Teacher review email failed:', error.message);
+      });
+    }
+
+    if (action === 'approve' && teacherUser) {
+      dispatchTeacherApprovalNotice({ teacher, user: teacherUser }).catch((error) => {
+        console.warn('Teacher approval WhatsApp failed:', error?.message || error);
       });
     }
 
