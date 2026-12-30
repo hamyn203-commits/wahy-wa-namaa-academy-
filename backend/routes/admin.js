@@ -2176,12 +2176,82 @@ router.post('/teachers', protect, authorize('admin'), async (req, res) => {
       return out;
     };
 
+    const rawPortfolioItems = Array.isArray(req.body?.portfolioItems) ? req.body.portfolioItems.slice(0, 10) : [];
+    const allowedPortfolioTypes = new Set([
+      'video_recitation',
+      'audio_recitation',
+      'lesson_clip',
+      'credential_post',
+      'article_post',
+    ]);
+    const validatedPortfolioEntries = [];
+    for (const rawItem of rawPortfolioItems) {
+      if (!rawItem || typeof rawItem !== 'object') continue;
+      const itemTitle = String(rawItem.title || '').trim().slice(0, 140);
+      const refObj = typeof rawItem.mediaRef === 'string' ? { url: rawItem.mediaRef } : rawItem.mediaRef;
+      const refUrl = String(refObj?.url || refObj?.pathname || '').trim();
+      if (!refUrl) continue;
+      if (!objectStorage.isOwnedObjectReference(refUrl, 'teacher-public', req.user.id)) {
+        const err = new Error('أحد ملفات الفيديو أو التلاوة المرفوعة غير صالح أو لا يخص جلسة الإدارة الحالية');
+        err.status = 400;
+        throw err;
+      }
+      const itemMime = String(refObj?.contentType || 'video/mp4').split(';', 1)[0].trim().toLowerCase();
+      const mediaKind = itemMime.startsWith('audio/')
+        ? 'audio'
+        : itemMime.startsWith('video/')
+          ? 'video'
+          : itemMime.startsWith('image/')
+            ? 'image'
+            : 'video';
+      const rawType = String(rawItem.type || '').trim();
+      const type = allowedPortfolioTypes.has(rawType)
+        ? rawType
+        : (mediaKind === 'audio' ? 'audio_recitation' : 'video_recitation');
+      if (normalizedGender === 'female' && mediaKind === 'image' && !['credential_post', 'article_post'].includes(type)) {
+        continue;
+      }
+      const rawDur = Number(rawItem.durationSeconds || 0);
+      const durationSeconds = Number.isFinite(rawDur) && rawDur > 0 && rawDur <= 3600 ? Math.round(rawDur) : 0;
+      const itemTags = Array.isArray(rawItem.tags)
+        ? [...new Set(rawItem.tags.map((x) => String(x || '').trim().slice(0, 40)).filter(Boolean))].slice(0, 5)
+        : [];
+      validatedPortfolioEntries.push({
+        type,
+        title: itemTitle.length >= 3
+          ? itemTitle
+          : (mediaKind === 'audio' ? `تلاوة صوتية — ${cleanName}` : `فيديو تلاوة تعريفي — ${cleanName}`),
+        description: String(rawItem.description || '').trim().slice(0, 4000),
+        surah: String(rawItem.surah || '').trim().slice(0, 80),
+        riwayah: String(rawItem.riwayah || '').trim().slice(0, 80),
+        collectionName: String(rawItem.collectionName || '').trim().slice(0, 80),
+        tags: itemTags,
+        mediaUrl: refUrl,
+        mediaKind,
+        mediaMime: itemMime,
+        mediaSize: Math.max(0, Number(refObj?.size || 0)),
+        durationSeconds,
+        isMotionGraphicOrScreen: normalizedGender === 'female' && mediaKind === 'video'
+          ? true
+          : Boolean(rawItem.isMotionGraphicOrScreen),
+        isPinned: Boolean(rawItem.isPinned),
+        isPrimaryRecitation: Boolean(rawItem.isPrimaryRecitation),
+      });
+    }
+
+    const primaryPortfolioMedia = validatedPortfolioEntries.find((e) => e.isPrimaryRecitation && ['video', 'audio'].includes(e.mediaKind))
+      || validatedPortfolioEntries.find((e) => ['video', 'audio'].includes(e.mediaKind))
+      || null;
+
     const uploadedProfilePhoto = resolveAdminUpload('profilePhoto', 'teacher-public', '');
     // Automatic Academy Logo for female teachers or when no personal photo is provided.
     const resolvedProfilePhoto = normalizedGender === 'female'
       ? DEFAULT_ACADEMY_AVATAR
       : (uploadedProfilePhoto || DEFAULT_ACADEMY_AVATAR);
-    const resolvedRecitationVideo = resolveAdminUpload('recitationVideo', 'teacher-public', PLACEHOLDER);
+    const explicitRecitationVideo = resolveAdminUpload('recitationVideo', 'teacher-public', PLACEHOLDER);
+    const resolvedRecitationVideo = explicitRecitationVideo !== PLACEHOLDER
+      ? explicitRecitationVideo
+      : (primaryPortfolioMedia?.mediaUrl || PLACEHOLDER);
     const resolvedIntroVideo = normalizedGender === 'female'
       ? ''
       : resolveAdminUpload('introductionVideo', 'teacher-public', '');
@@ -2200,6 +2270,7 @@ router.post('/teachers', protect, authorize('admin'), async (req, res) => {
       resolvedIdFront,
       resolvedIdBack,
       ...resolvedIjazatFiles,
+      ...validatedPortfolioEntries.map((e) => e.mediaUrl),
     ].some((v) => v && v !== PLACEHOLDER && v !== 'not-provided' && v !== DEFAULT_ACADEMY_AVATAR);
 
     const user = await User.create({
@@ -2270,6 +2341,47 @@ router.post('/teachers', protect, authorize('admin'), async (req, res) => {
       languages: normalizedLangs.length ? normalizedLangs : ['arabic'],
     });
 
+    const createdPortfolioItems = [];
+    if (validatedPortfolioEntries.length > 0) {
+      const TeacherPortfolioItem = require('../models/TeacherPortfolioItem');
+      const now = new Date();
+      let pinnedUsed = 0;
+      for (const entry of validatedPortfolioEntries) {
+        const allowPin = entry.isPinned && pinnedUsed < 3;
+        if (allowPin) pinnedUsed += 1;
+        const createdItem = await TeacherPortfolioItem.create({
+          teacher: teacher._id,
+          teacherUser: user._id,
+          type: entry.type,
+          title: entry.title,
+          description: entry.description,
+          surah: entry.surah,
+          riwayah: entry.riwayah,
+          collectionName: entry.collectionName,
+          tags: entry.tags,
+          mediaUrl: entry.mediaUrl,
+          mediaKind: entry.mediaKind,
+          mediaMime: entry.mediaMime,
+          mediaSize: entry.mediaSize,
+          durationSeconds: entry.durationSeconds,
+          isMotionGraphicOrScreen: entry.isMotionGraphicOrScreen,
+          isPinned: allowPin,
+          status: 'approved',
+          publishedAt: now,
+          reviewedBy: req.user.id,
+          reviewedAt: now,
+          moderationNote: 'تم النشر تلقائياً عند إنشاء ملف المعلم من لوحة الإدارة.',
+        });
+        createdPortfolioItems.push({
+          _id: createdItem._id,
+          title: createdItem.title,
+          type: createdItem.type,
+          mediaKind: createdItem.mediaKind,
+          isPinned: createdItem.isPinned,
+        });
+      }
+    }
+
     const dispatch = await dispatchTeacherCredentials({
       teacher,
       user,
@@ -2321,6 +2433,7 @@ router.post('/teachers', protect, authorize('admin'), async (req, res) => {
       teacher,
       reviewRequired: true,
       gate: buildTeacherReviewGate(teacher),
+      portfolioItemsCreated: createdPortfolioItems,
       credentialsCard: dispatch.credentialsCard,
       delivery: dispatch.delivery,
     });

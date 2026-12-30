@@ -1,7 +1,7 @@
-import { useId, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
-  Award, BookOpen, CheckCircle2, Eye, EyeOff, FileAudio, KeyRound,
-  Loader2, RefreshCw, Send, ShieldCheck, Sparkles, Upload, UserPlus,
+  Award, BookOpen, CheckCircle2, Eye, EyeOff, FileAudio, Film, KeyRound,
+  Loader2, Pin, Plus, RefreshCw, Send, ShieldCheck, Sparkles, Trash2, Upload, UserPlus,
 } from 'lucide-react';
 import { useToast } from '../../context/ToastProvider';
 import { useI18n } from '../../i18n';
@@ -19,6 +19,34 @@ import {
   UNIVERSITY_PRESETS,
   getGovernoratesForCountry,
 } from '../TeacherRegistration/constants';
+import {
+  ADMIN_MEDIA_TYPES,
+  COLLECTION_PRESETS,
+  POPULAR_RIWAYAT,
+  POPULAR_SURAHS,
+  VIDEO_DESCRIPTION_TEMPLATES,
+  detectMediaDuration,
+  formatDurationBadge,
+} from './adminMediaPresets';
+
+function createEmptyMediaDraft(index = 0) {
+  return {
+    localId: `draft-${Date.now()}-${Math.random().toString(36).slice(2, 7)}-${index}`,
+    file: null,
+    previewUrl: '',
+    mediaKind: 'video',
+    durationSeconds: 0,
+    type: 'video_recitation',
+    title: '',
+    description: '',
+    surah: '',
+    riwayah: '',
+    collectionName: '',
+    isPinned: index === 0,
+    isPrimaryRecitation: index === 0,
+    isMotionGraphicOrScreen: true,
+  };
+}
 
 const ARABIC_SLUG_MAP = {
   'ا': 'a', 'أ': 'a', 'إ': 'e', 'آ': 'a', 'ى': 'a', 'ة': 'a',
@@ -111,16 +139,77 @@ export default function AdminAddTeacherPanel({ onCreated }) {
   const [showPassword, setShowPassword] = useState(true);
   const [files, setFiles] = useState({
     profilePhoto: null,
-    recitationVideo: null,
     ijazatFiles: [],
     idCardFront: null,
     idCardBack: null,
   });
+  const [mediaDrafts, setMediaDrafts] = useState(() => [createEmptyMediaDraft(0)]);
+  const mediaDraftsRef = useRef(mediaDrafts);
   const [submitting, setSubmitting] = useState(false);
   const [uploadStage, setUploadStage] = useState('');
 
+  useEffect(() => {
+    mediaDraftsRef.current = mediaDrafts;
+  }, [mediaDrafts]);
+
+  useEffect(() => () => {
+    for (const d of mediaDraftsRef.current) {
+      if (d?.previewUrl) URL.revokeObjectURL(d.previewUrl);
+    }
+  }, []);
+
   const isFemale = form.gender === 'female';
   const governorates = useMemo(() => getGovernoratesForCountry(form.country), [form.country]);
+
+  const updateMediaDraft = (localId, patch) => {
+    setMediaDrafts((prev) => prev.map((item) => (
+      item.localId === localId ? { ...item, ...patch } : item
+    )));
+  };
+
+  const handleSelectMediaFile = async (localId, file) => {
+    if (!file) return;
+    const isAudio = String(file.type || '').toLowerCase().startsWith('audio/');
+    const previewUrl = URL.createObjectURL(file);
+    setMediaDrafts((prev) => prev.map((item) => {
+      if (item.localId !== localId) return item;
+      if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+      const baseName = String(file.name || '').replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim();
+      return {
+        ...item,
+        file,
+        previewUrl,
+        mediaKind: isAudio ? 'audio' : 'video',
+        type: isAudio ? 'audio_recitation' : (item.type === 'audio_recitation' ? 'video_recitation' : item.type),
+        title: item.title || (baseName.length >= 3 ? baseName.slice(0, 120) : ''),
+      };
+    }));
+    const dur = await detectMediaDuration(file);
+    if (dur > 0) {
+      updateMediaDraft(localId, { durationSeconds: dur });
+    }
+  };
+
+  const handleAddMediaDraft = () => {
+    if (mediaDrafts.length >= 6) return;
+    setMediaDrafts((prev) => [...prev, createEmptyMediaDraft(prev.length)]);
+  };
+
+  const handleRemoveMediaDraft = (localId) => {
+    setMediaDrafts((prev) => {
+      const target = prev.find((i) => i.localId === localId);
+      if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
+      const remaining = prev.filter((i) => i.localId !== localId);
+      return remaining.length > 0 ? remaining : [createEmptyMediaDraft(0)];
+    });
+  };
+
+  const setPrimaryDraft = (localId) => {
+    setMediaDrafts((prev) => prev.map((item) => ({
+      ...item,
+      isPrimaryRecitation: item.localId === localId,
+    })));
+  };
 
   const updateField = (key, value) => {
     setForm((prev) => {
@@ -164,14 +253,17 @@ export default function AdminAddTeacherPanel({ onCreated }) {
   };
 
   const handleReset = () => {
+    for (const d of mediaDrafts) {
+      if (d?.previewUrl) URL.revokeObjectURL(d.previewUrl);
+    }
     setForm(createInitialForm());
     setFiles({
       profilePhoto: null,
-      recitationVideo: null,
       ijazatFiles: [],
       idCardFront: null,
       idCardBack: null,
     });
+    setMediaDrafts([createEmptyMediaDraft(0)]);
     setUploadStage('');
   };
 
@@ -202,10 +294,32 @@ export default function AdminAddTeacherPanel({ onCreated }) {
         setUploadStage(isRTL ? 'جاري رفع الصورة الشخصية...' : 'Uploading profile photo...');
         uploadedFiles.profilePhoto = await uploadFileDirect(files.profilePhoto, 'teacher-public');
       }
-      if (files.recitationVideo) {
-        setUploadStage(isRTL ? 'جاري رفع التلاوة / الموشن جرافيك...' : 'Uploading recitation media...');
-        uploadedFiles.recitationVideo = await uploadFileDirect(files.recitationVideo, 'teacher-public');
+
+      const filledDrafts = mediaDrafts.filter((d) => Boolean(d.file));
+      const portfolioItems = [];
+      for (let i = 0; i < filledDrafts.length; i += 1) {
+        const draft = filledDrafts[i];
+        setUploadStage(
+          isRTL
+            ? `جاري رفع الفيديو / التلاوة (${i + 1} من ${filledDrafts.length})...`
+            : `Uploading media (${i + 1} of ${filledDrafts.length})...`
+        );
+        const mediaRef = await uploadFileDirect(draft.file, 'teacher-public');
+        portfolioItems.push({
+          title: draft.title.trim(),
+          description: draft.description.trim(),
+          type: draft.type,
+          surah: draft.surah.trim(),
+          riwayah: draft.riwayah.trim(),
+          collectionName: draft.collectionName.trim(),
+          durationSeconds: Number(draft.durationSeconds || 0),
+          isPinned: Boolean(draft.isPinned),
+          isPrimaryRecitation: Boolean(draft.isPrimaryRecitation),
+          isMotionGraphicOrScreen: isFemale ? true : Boolean(draft.isMotionGraphicOrScreen),
+          mediaRef,
+        });
       }
+
       if (form.hasIjazah && files.ijazatFiles.length > 0) {
         setUploadStage(isRTL ? `جاري رفع صور الإجازات (${files.ijazatFiles.length})...` : 'Uploading Ijazah files...');
         const uploadedIjazat = [];
@@ -264,13 +378,19 @@ export default function AdminAddTeacherPanel({ onCreated }) {
         isFeatured: Boolean(form.isFeatured),
         isPublic: Boolean(form.isPublic),
         uploadedFiles: Object.keys(uploadedFiles).length ? uploadedFiles : undefined,
+        portfolioItems: portfolioItems.length ? portfolioItems : undefined,
       };
 
       const created = await api.post('/api/admin/teachers', payload, { auth: true });
+      const publishedVideosCount = Array.isArray(created?.portfolioItemsCreated) ? created.portfolioItemsCreated.length : 0;
       toast.success(
         created?.delivery?.anyAutoSent
-          ? (isRTL ? 'تم إنشاء حساب المعلم وإرسال بيانات الدخول تلقائياً!' : 'Teacher created & credentials sent automatically!')
-          : (isRTL ? 'تم إنشاء حساب المعلم وتجهيز بطاقة بيانات الدخول!' : 'Teacher created & credentials card ready!')
+          ? (isRTL
+              ? `تم إنشاء حساب المعلم${publishedVideosCount ? ` ونشر ${publishedVideosCount} فيديو/تلاوة في معرضه` : ''} وإرسال بيانات الدخول تلقائياً!`
+              : `Teacher created${publishedVideosCount ? ` with ${publishedVideosCount} portfolio clip(s)` : ''} & credentials sent!`)
+          : (isRTL
+              ? `تم إنشاء حساب المعلم${publishedVideosCount ? ` ونشر ${publishedVideosCount} فيديو/تلاوة في معرضه` : ''} وتجهيز بطاقة الدخول!`
+              : `Teacher created${publishedVideosCount ? ` with ${publishedVideosCount} portfolio clip(s)` : ''} & credentials ready!`)
       );
       handleReset();
       await onCreated?.(created);
@@ -945,15 +1065,15 @@ export default function AdminAddTeacherPanel({ onCreated }) {
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-          {/* Profile photo (hidden for female, defaults to Academy logo) */}
+        {/* Profile photo (hidden for female, defaults to Academy logo) */}
+        <div className="grid grid-cols-1 gap-3.5">
           {!isFemale ? (
             <label className="rounded-xl border border-dashed border-[var(--wn-border)] bg-[var(--wn-surface-soft)] p-3.5 text-xs space-y-2 cursor-pointer">
               <div className="flex items-center gap-2.5">
                 <img
                   src="/assets/logo.png"
                   alt=""
-                  className="w-10 h-10 rounded-full object-contain border border-[var(--wn-border)] bg-white p-1 shrink-0"
+                  className="w-10 h-10 rounded-full object-contain border border-[var(--wn-border)] bg-[var(--wn-surface)] p-1 shrink-0"
                 />
                 <div>
                   <strong className="block text-[var(--wn-heading)]">
@@ -979,42 +1099,288 @@ export default function AdminAddTeacherPanel({ onCreated }) {
               <img
                 src="/assets/logo.png"
                 alt=""
-                className="w-11 h-11 rounded-full object-contain border border-[var(--wn-border-mint)] bg-white p-1 shrink-0"
+                className="w-11 h-11 rounded-full object-contain border border-[var(--wn-border-mint)] bg-[var(--wn-surface)] p-1 shrink-0"
               />
               <div>
                 <strong className="block text-[var(--wn-emerald-dark)]">
                   {isRTL ? 'شعار الأكاديمية الرسمي (تلقائي لقسم السيدات)' : 'Official Academy Logo (auto for Ladies)'}
                 </strong>
                 <span className="text-[11px] text-[var(--wn-text-secondary)]">
-                  {isRTL ? 'يظهر شعار الأكاديمية تلقائياً بدلاً من الصورة الشخصية.' : 'Academy logo is automatically displayed instead of a personal photo.'}
+                  {isRTL
+                    ? 'يظهر شعار الأكاديمية تلقائياً بدلاً من الصورة الشخصية، وتُوسم الفيديوهات تلقائياً كموشن جرافيك / مصحف بدون ظهور.'
+                    : 'Academy logo is automatically displayed instead of a personal photo, and videos are marked motion-graphic / Mushaf.'}
                 </span>
               </div>
             </div>
           )}
+        </div>
 
-          {/* Recitation Video OR Audio */}
-          <label className="rounded-xl border border-dashed border-[var(--wn-emerald)]/50 bg-[var(--wn-surface-soft)] p-3.5 text-xs space-y-2 cursor-pointer">
-            <div className="flex items-start gap-2">
-              <FileAudio size={18} className="text-[var(--wn-emerald)] shrink-0 mt-0.5" aria-hidden="true" />
-              <div>
-                <strong className="block text-[var(--wn-heading)]">
-                  {isRTL ? 'فيديو الموشن جرافيك / التلاوة (فيديو أو صوت)' : 'Motion-Graphic / Recitation (Video or Audio)'}
-                </strong>
-                <span className="text-[11px] text-[var(--wn-text-secondary)]">
-                  {isRTL ? 'MP4, WebM, MOV أو MP3, M4A, WAV, OGG (اختياري الآن أو من ملف 360)' : 'MP4, WebM, MOV or MP3, M4A, WAV, OGG (optional now)'}
+        {/* Multi-Video & Audio Publisher Studio */}
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h5 className="text-xs font-extrabold text-[var(--wn-heading)] flex items-center gap-1.5">
+                <Film size={15} className="text-[var(--wn-emerald)]" aria-hidden="true" />
+                <span>
+                  {isRTL
+                    ? 'فيديوهات الموشن جرافيك والتلاوات مع العنوان والوصف (تُنشر تلقائياً في معرض المعلم)'
+                    : 'Videos, Motion-Graphics & Recitations with Title & Description (auto-published to Portfolio)'}
                 </span>
+              </h5>
+              <p className="text-[11px] text-[var(--wn-text-secondary)] mt-0.5">
+                {isRTL
+                  ? 'يمكنك رفع فيديو أو أكثر (حتى 6 ملفات) وكتابة عنوان ووصف جذّاب لكل فيديو ليظهر للطلاب فور اعتماد المعلم.'
+                  : 'Upload one or more clips (up to 6) with title and description so students see them immediately upon approval.'}
+              </p>
+            </div>
+            {mediaDrafts.length < 6 ? (
+              <button
+                type="button"
+                onClick={handleAddMediaDraft}
+                disabled={submitting}
+                className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)] text-xs font-extrabold text-[var(--wn-badge-emerald-text)] inline-flex items-center gap-1.5 hover:bg-[var(--wn-surface-mint)] transition"
+              >
+                <Plus size={14} aria-hidden="true" />
+                <span>{isRTL ? 'إضافة فيديو / تلاوة أخرى' : 'Add Another Video / Audio'}</span>
+              </button>
+            ) : null}
+          </div>
+
+          <datalist id={`${uid}-surahs`}>
+            {POPULAR_SURAHS.map((s) => <option key={s} value={s} />)}
+          </datalist>
+          <datalist id={`${uid}-riwayat`}>
+            {POPULAR_RIWAYAT.map((r) => <option key={r} value={r} />)}
+          </datalist>
+          <datalist id={`${uid}-collections`}>
+            {COLLECTION_PRESETS.map((c) => <option key={c} value={c} />)}
+          </datalist>
+
+          {mediaDrafts.map((draft, idx) => (
+            <div
+              key={draft.localId}
+              className="rounded-2xl border border-[var(--wn-border-mint)] bg-[var(--wn-surface-soft)] p-4 space-y-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--wn-border)] pb-2.5">
+                <div className="flex items-center gap-2 text-xs font-extrabold text-[var(--wn-heading)]">
+                  <FileAudio size={15} className="text-[var(--wn-emerald)]" aria-hidden="true" />
+                  <span>
+                    {isRTL ? `فيديو / تلاوة #${idx + 1}` : `Video / Audio #${idx + 1}`}
+                  </span>
+                  {draft.durationSeconds > 0 ? (
+                    <span className="rounded-full bg-[var(--wn-emerald-soft)] px-2 py-0.5 text-[11px] font-bold text-[var(--wn-badge-emerald-text)]">
+                      {formatDurationBadge(draft.durationSeconds)}
+                    </span>
+                  ) : null}
+                  {draft.isPrimaryRecitation ? (
+                    <span className="rounded-full bg-[var(--wn-gold-soft)] px-2 py-0.5 text-[11px] font-bold text-[var(--wn-badge-gold-text)]">
+                      {isRTL ? 'التلاوة الرئيسية للملف' : 'Primary Clip'}
+                    </span>
+                  ) : null}
+                </div>
+                <div className="flex items-center gap-2">
+                  {mediaDrafts.length > 1 && !draft.isPrimaryRecitation ? (
+                    <button
+                      type="button"
+                      onClick={() => setPrimaryDraft(draft.localId)}
+                      className="text-[11px] font-bold text-[var(--wn-emerald)] hover:underline"
+                    >
+                      {isRTL ? 'تعيين كفيديو رئيسي' : 'Set as Primary'}
+                    </button>
+                  ) : null}
+                  {(mediaDrafts.length > 1 || draft.file) ? (
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveMediaDraft(draft.localId)}
+                      className="inline-flex items-center gap-1 text-[11px] font-bold text-[var(--wn-text-danger)] hover:underline"
+                    >
+                      <Trash2 size={13} aria-hidden="true" />
+                      <span>{isRTL ? 'إزالة' : 'Remove'}</span>
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                {/* File picker + inline preview */}
+                <div className="space-y-2">
+                  <label className="block rounded-xl border border-dashed border-[var(--wn-emerald)]/50 bg-[var(--wn-surface)] p-3 text-xs cursor-pointer hover:border-[var(--wn-emerald)] transition">
+                    <div className="flex items-center gap-2 mb-1.5">
+                      <Upload size={15} className="text-[var(--wn-emerald)] shrink-0" aria-hidden="true" />
+                      <strong className="text-[var(--wn-heading)]">
+                        {draft.file
+                          ? draft.file.name
+                          : (isRTL ? 'اختر ملف فيديو (MP4/WebM/MOV) أو صوت (MP3/M4A/WAV/OGG)' : 'Choose video or audio file')}
+                      </strong>
+                    </div>
+                    <input
+                      type="file"
+                      accept="video/mp4,video/webm,video/quicktime,audio/mpeg,audio/mp4,audio/wav,audio/ogg,audio/x-m4a,audio/aac"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) void handleSelectMediaFile(draft.localId, f);
+                      }}
+                      className="block w-full text-[11px] text-[var(--wn-text-secondary)]"
+                    />
+                  </label>
+
+                  {draft.previewUrl ? (
+                    draft.mediaKind === 'audio' ? (
+                      <audio controls preload="metadata" src={draft.previewUrl} className="w-full h-10" />
+                    ) : (
+                      <video
+                        controls
+                        preload="metadata"
+                        src={draft.previewUrl}
+                        className="w-full max-h-48 rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface-sunken)] object-contain"
+                      />
+                    )
+                  ) : null}
+                </div>
+
+                {/* Title, Type & Quick Templates */}
+                <div className="space-y-2.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[11px] font-bold text-[var(--wn-heading)] mb-1">
+                        {isRTL ? 'نوع الفيديو / العمل' : 'Media Type'}
+                      </label>
+                      <select
+                        value={draft.type}
+                        onChange={(e) => updateMediaDraft(draft.localId, { type: e.target.value })}
+                        className="w-full min-h-[38px] rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface)] px-2.5 text-xs text-[var(--wn-text-primary)]"
+                      >
+                        {ADMIN_MEDIA_TYPES.slice(0, 3).map((opt) => (
+                          <option key={opt.value} value={opt.value}>{isRTL ? opt.ar : opt.en}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-[var(--wn-heading)] mb-1">
+                        {isRTL ? 'التصنيف / المجموعة (اختياري)' : 'Collection (optional)'}
+                      </label>
+                      <input
+                        type="text"
+                        list={`${uid}-collections`}
+                        maxLength={80}
+                        placeholder={isRTL ? 'مثال: فيديوهات تعريفية' : 'e.g. Intro Videos'}
+                        value={draft.collectionName}
+                        onChange={(e) => updateMediaDraft(draft.localId, { collectionName: e.target.value })}
+                        className="w-full min-h-[38px] rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface)] px-2.5 text-xs text-[var(--wn-text-primary)]"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-[var(--wn-heading)] mb-1">
+                      {isRTL ? 'عنوان الفيديو (يظهر للطالب)' : 'Video Title (visible to students)'}
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={140}
+                      placeholder={isRTL ? 'مثال: تلاوة خاشعة من سورة الشرح — أسلوب تبسيط التجويد' : 'e.g. Surah Ash-Sharh Recitation & Teaching Style'}
+                      value={draft.title}
+                      onChange={(e) => updateMediaDraft(draft.localId, { title: e.target.value })}
+                      className="w-full min-h-[40px] rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface)] px-3 text-xs text-[var(--wn-text-primary)]"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[11px] font-bold text-[var(--wn-heading)] mb-1">
+                        {isRTL ? 'السورة (اختياري)' : 'Surah (optional)'}
+                      </label>
+                      <input
+                        type="text"
+                        list={`${uid}-surahs`}
+                        maxLength={80}
+                        placeholder={isRTL ? 'مثال: سورة الشرح' : 'e.g. Surah Ash-Sharh'}
+                        value={draft.surah}
+                        onChange={(e) => updateMediaDraft(draft.localId, { surah: e.target.value })}
+                        className="w-full min-h-[38px] rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface)] px-2.5 text-xs text-[var(--wn-text-primary)]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-[var(--wn-heading)] mb-1">
+                        {isRTL ? 'الرواية (اختياري)' : 'Riwayah (optional)'}
+                      </label>
+                      <input
+                        type="text"
+                        list={`${uid}-riwayat`}
+                        maxLength={80}
+                        placeholder={isRTL ? 'مثال: حفص عن عاصم' : 'e.g. Hafs an Asim'}
+                        value={draft.riwayah}
+                        onChange={(e) => updateMediaDraft(draft.localId, { riwayah: e.target.value })}
+                        className="w-full min-h-[38px] rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface)] px-2.5 text-xs text-[var(--wn-text-primary)]"
+                      />
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Description + 1-click templates */}
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-[11px] font-bold text-[var(--wn-heading)]">
+                    {isRTL ? 'وصف الفيديو (يظهر تحت الفيديو للطلاب وأولياء الأمور)' : 'Video Description (shown below the video)'}
+                  </label>
+                  <div className="flex flex-wrap gap-1">
+                    {VIDEO_DESCRIPTION_TEMPLATES.map((tpl) => (
+                      <button
+                        key={tpl.id}
+                        type="button"
+                        onClick={() => updateMediaDraft(draft.localId, {
+                          title: draft.title || (isRTL ? tpl.titleAr : tpl.titleEn),
+                          description: isRTL ? tpl.descAr : tpl.descEn,
+                          collectionName: draft.collectionName || tpl.collectionAr,
+                        })}
+                        className="px-2 py-0.5 rounded-lg border border-[var(--wn-border-mint)] bg-[var(--wn-surface)] text-[11px] font-bold text-[var(--wn-badge-emerald-text)] hover:bg-[var(--wn-emerald-soft)] inline-flex items-center gap-1"
+                      >
+                        <Sparkles size={10} aria-hidden="true" />
+                        <span>{isRTL ? tpl.arLabel : tpl.enLabel}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <textarea
+                  rows={2}
+                  maxLength={4000}
+                  placeholder={isRTL ? 'اكتب وصفاً واضحاً يشرح ما يقدّمه الفيديو وأسلوب المعلّم، أو اختر قالباً جاهزاً أعلاه...' : 'Write a clear description for this video or pick a quick template above...'}
+                  value={draft.description}
+                  onChange={(e) => updateMediaDraft(draft.localId, { description: e.target.value })}
+                  className="w-full rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface)] px-3 py-2 text-xs text-[var(--wn-text-primary)]"
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center gap-4 text-[11px]">
+                <label className="inline-flex items-center gap-1.5 font-bold text-[var(--wn-heading)] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(draft.isPinned)}
+                    onChange={(e) => updateMediaDraft(draft.localId, { isPinned: e.target.checked })}
+                    className="w-4 h-4 accent-[var(--wn-gold)]"
+                  />
+                  <Pin size={12} className="text-[var(--wn-gold)]" aria-hidden="true" />
+                  <span>{isRTL ? 'تثبيت أعلى صفحة المعلم' : 'Pin to top of profile'}</span>
+                </label>
+
+                <label className="inline-flex items-center gap-1.5 font-bold text-[var(--wn-text-secondary)] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={isFemale ? true : Boolean(draft.isMotionGraphicOrScreen)}
+                    disabled={isFemale}
+                    onChange={(e) => updateMediaDraft(draft.localId, { isMotionGraphicOrScreen: e.target.checked })}
+                    className="w-4 h-4 accent-[var(--wn-emerald)]"
+                  />
+                  <span>
+                    {isFemale
+                      ? (isRTL ? 'فيديو موشن جرافيك / مصحف (مُفعّل تلقائياً لقسم السيدات)' : 'Motion-graphic / Mushaf (auto for Ladies)')
+                      : (isRTL ? 'فيديو موشن جرافيك / عرض مصحف' : 'Motion-graphic / Mushaf screen')}
+                  </span>
+                </label>
               </div>
             </div>
-            <input
-              type="file"
-              accept="video/mp4,video/webm,video/quicktime,audio/mpeg,audio/mp4,audio/wav,audio/ogg,audio/x-m4a,audio/aac"
-              onChange={(e) => setFiles((p) => ({ ...p, recitationVideo: e.target.files?.[0] || null }))}
-              className="block w-full text-xs text-[var(--wn-text-secondary)]"
-            />
-            {files.recitationVideo ? (
-              <small className="block font-bold text-[var(--wn-emerald-dark)]">{files.recitationVideo.name}</small>
-            ) : null}
-          </label>
+          ))}
         </div>
 
         {/* Optional ID documents collapsible */}
