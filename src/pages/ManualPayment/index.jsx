@@ -65,6 +65,7 @@ export default function ManualPayment() {
   const [transferReference, setTransferReference] = useState('');
   const [proof, setProof] = useState(null);
   const [submitting, setSubmitting] = useState(false);
+  const [startingOnlineCheckout, setStartingOnlineCheckout] = useState(false);
   const [paymentId, setPaymentId] = useState('');
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(null);
@@ -86,12 +87,6 @@ export default function ManualPayment() {
       setLoading(true);
       setLoadError(null);
       try {
-        const paymentConfig = await api.get('/api/payments/config');
-        if (cancelled) return;
-
-        setConfig(paymentConfig);
-        setMethod(paymentConfig?.methods?.[0]?.id || '');
-
         if (isBundle) {
           const bundleResult = await api.get(
             '/api/subscriptions/bundle/' + encodeURIComponent(bundleId),
@@ -100,6 +95,12 @@ export default function ManualPayment() {
           if (cancelled) return;
 
           setBundle(bundleResult);
+          const curQuery = bundleResult?.currency ? `?currency=${encodeURIComponent(bundleResult.currency)}` : '';
+          const paymentConfig = await api.get('/api/payments/config' + curQuery);
+          if (cancelled) return;
+          setConfig(paymentConfig);
+          setMethod(paymentConfig?.methods?.[0]?.id || '');
+
           if (bundleResult?.preferredTeacher) {
             const lockedTeacher = bundleResult.preferredTeacher;
             setTeachers([lockedTeacher]);
@@ -143,6 +144,11 @@ export default function ManualPayment() {
           const currentSubscription = subscriptionResult.subscription;
           setSubscription(currentSubscription);
           setTargetStudentName(subscriptionResult?.targetStudent?.name || '');
+          const curQuery = currentSubscription?.currency ? `?currency=${encodeURIComponent(currentSubscription.currency)}` : '';
+          const paymentConfig = await api.get('/api/payments/config' + curQuery);
+          if (cancelled) return;
+          setConfig(paymentConfig);
+          setMethod(paymentConfig?.methods?.[0]?.id || '');
 
           // A tutor already recorded on the subscription is final for the student.
           if (currentSubscription?.preferredTeacher) {
@@ -177,7 +183,17 @@ export default function ManualPayment() {
         }
 
         const courseData = await api.get('/api/courses/' + encodeURIComponent(slug));
-        if (!cancelled) setCourse(courseData);
+        if (cancelled) return;
+        setCourse(courseData);
+        const courseCur = courseData?.regionalPricing?.hasRegionalOverride
+          ? courseData.regionalPricing.currency
+          : (courseData?.currency || '');
+        const paymentConfig = await api.get(
+          '/api/payments/config' + (courseCur ? `?currency=${encodeURIComponent(courseCur)}` : '')
+        );
+        if (cancelled) return;
+        setConfig(paymentConfig);
+        setMethod(paymentConfig?.methods?.[0]?.id || '');
       } catch (error) {
         if (!cancelled) {
           const msg = error?.message || '';
@@ -553,6 +569,54 @@ export default function ManualPayment() {
                   </div>
                 ) : null}
 
+                {config?.paymobAvailable && isSubscriptionLike ? (
+                  <div className="rounded-xl border border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)]/55 p-4 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-xs">
+                        <strong className="block text-sm font-extrabold text-[var(--wn-heading)]">
+                          {dir === 'rtl' ? 'الدفع الإلكتروني الفوري (بطاقة بنكية / Apple Pay)' : 'Instant Card / Apple Pay Checkout'}
+                        </strong>
+                        <span className="text-[var(--wn-text-secondary)]">
+                          {dir === 'rtl'
+                            ? 'تفعيل تلقائي فوري بدون انتظار مراجعة الإيصال — متاح لمصر والخليج ودولي.'
+                            : 'Instant automated activation with Visa, Mastercard, or Apple Pay.'}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={startingOnlineCheckout || (isSubscriptionLike && !preferredTeacherId)}
+                        onClick={async () => {
+                          if (startingOnlineCheckout) return;
+                          setStartingOnlineCheckout(true);
+                          try {
+                            const endpoint = isBundle
+                              ? `/api/payments/subscription-bundle/${encodeURIComponent(bundleId)}/checkout`
+                              : `/api/payments/subscription/${encodeURIComponent(subscriptionId)}/checkout`;
+                            const res = await api.post(
+                              endpoint,
+                              { locale, preferredTeacherId: preferredTeacherId || undefined },
+                              { auth: true }
+                            );
+                            if (res?.checkoutUrl) {
+                              window.location.href = res.checkoutUrl;
+                              return;
+                            }
+                            toast.error(dir === 'rtl' ? 'تعذّر بدء الدفع الإلكتروني' : 'Could not start online checkout');
+                          } catch (err) {
+                            toast.error(err?.message || (dir === 'rtl' ? 'تعذّر بدء الدفع الإلكتروني' : 'Online checkout failed'));
+                          } finally {
+                            setStartingOnlineCheckout(false);
+                          }
+                        }}
+                        className="wn-btn wn-btn--primary min-h-[44px] px-4 text-xs font-extrabold inline-flex items-center gap-2 shrink-0 disabled:opacity-60"
+                      >
+                        {startingOnlineCheckout ? <Loader2 size={15} className="animate-spin" aria-hidden="true" /> : <CreditCard size={15} aria-hidden="true" />}
+                        <span>{dir === 'rtl' ? 'ادفع الآن بالبطاقة' : 'Pay Instantly by Card'}</span>
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
+
                 <div>
                   <label htmlFor={methodSelectId} className="block text-sm font-semibold text-[var(--wn-text-primary)]">
                     {mp.transferMethod}
@@ -572,7 +636,9 @@ export default function ManualPayment() {
                   >
                     {config.methods.map((item) => (
                       <option key={item.id} value={item.id}>
-                        {item.id === 'mobile_wallet' ? mp.mobileWalletLabel : item.label}
+                        {locale === 'ar'
+                          ? (item.labelAr || (item.id === 'mobile_wallet' ? mp.mobileWalletLabel : item.label))
+                          : (item.labelEn || item.label)}
                       </option>
                     ))}
                   </select>
@@ -584,10 +650,10 @@ export default function ManualPayment() {
                 </div>
 
                 {selectedMethod ? (
-                  <div className="rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] p-4">
-                    <p className="text-xs text-[var(--wn-text-secondary)] mb-1">{mp.transferTo}</p>
+                  <div className="rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] p-4 space-y-1.5">
+                    <p className="text-xs text-[var(--wn-text-secondary)]">{mp.transferTo}</p>
                     <div className="flex items-center justify-between gap-3">
-                      <strong className="break-all text-[var(--wn-text-primary)]">
+                      <strong className="break-all text-[var(--wn-text-primary)]" dir="ltr">
                         {selectedMethod.destination}
                       </strong>
                       <button
@@ -599,6 +665,16 @@ export default function ManualPayment() {
                         <Copy size={15} aria-hidden="true" />
                       </button>
                     </div>
+                    {(selectedMethod.recipientName || config.recipientName) ? (
+                      <p className="text-xs font-semibold text-[var(--wn-heading)]">
+                        {mp.recipient}: {selectedMethod.recipientName || config.recipientName}
+                      </p>
+                    ) : null}
+                    {(locale === 'ar' ? selectedMethod.instructionsAr : (selectedMethod.instructionsEn || selectedMethod.instructionsAr)) ? (
+                      <p className="text-xs text-[var(--wn-text-secondary)]">
+                        {locale === 'ar' ? selectedMethod.instructionsAr : (selectedMethod.instructionsEn || selectedMethod.instructionsAr)}
+                      </p>
+                    ) : null}
                   </div>
                 ) : null}
 

@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle, ArrowLeft, ArrowRight, Check, CheckCircle, Clock3, Copy,
-  Download, Eye, FileText, Loader2, MessageCircle, RefreshCw, RotateCw,
+  Download, Eye, FileText, Globe2, Loader2, MessageCircle, RefreshCw, RotateCw,
   Search, ShieldCheck, Wallet, XCircle, ZoomIn, ZoomOut,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import AdminDashboardShell from '../AdminDashboard/AdminDashboardShell';
 import AdminFinanceNavStrip from '../AdminDashboard/AdminFinanceNavStrip';
 import AdminQuickDossierHost from '../AdminDashboard/AdminQuickDossierHost';
+import AdminPaymentMethodsPanel from './AdminPaymentMethodsPanel';
 import EmptyState from '../../components/shared/EmptyState';
 import Modal from '../../components/shared/Modal';
 import SEOHead from '../../components/SEOHead';
@@ -110,6 +111,7 @@ export default function AdminPayments() {
   const dossierRef = useRef(null);
   const showLoadError = toast.error;
 
+  const [paymentsView, setPaymentsView] = useState('reviews');
   const [filter, setFilter] = useState('pending');
   const [methodFilter, setMethodFilter] = useState('all');
   const [kindFilter, setKindFilter] = useState('all');
@@ -512,34 +514,73 @@ export default function AdminPayments() {
         />
 
         <div className="flex flex-wrap justify-between items-center gap-3">
-          <button type="button" onClick={() => navigate('..', { relative: 'path' })} className="wn-btn wn-btn--secondary min-h-[44px]">
-            {isRTL ? <ArrowRight size={16} aria-hidden="true" /> : <ArrowLeft size={16} aria-hidden="true" />} {pa.backToAdmin}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="button" onClick={() => navigate('..', { relative: 'path' })} className="wn-btn wn-btn--secondary min-h-[44px]">
+              {isRTL ? <ArrowRight size={16} aria-hidden="true" /> : <ArrowLeft size={16} aria-hidden="true" />} {pa.backToAdmin}
+            </button>
+            <div className="inline-flex rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface)] p-1 gap-1" role="tablist">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={paymentsView === 'reviews'}
+                onClick={() => setPaymentsView('reviews')}
+                className={`min-h-[38px] px-3.5 rounded-lg text-xs font-extrabold transition ${
+                  paymentsView === 'reviews'
+                    ? 'bg-[var(--wn-emerald)] text-[var(--wn-text-inverse)]'
+                    : 'text-[var(--wn-text-primary)] hover:bg-[var(--wn-surface-soft)]'
+                }`}
+              >
+                {isRTL ? 'مراجعة الإيصالات' : 'Receipt Reviews'}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={paymentsView === 'methods'}
+                onClick={() => setPaymentsView('methods')}
+                className={`min-h-[38px] px-3.5 rounded-lg text-xs font-extrabold inline-flex items-center gap-1.5 transition ${
+                  paymentsView === 'methods'
+                    ? 'bg-[var(--wn-emerald)] text-[var(--wn-text-inverse)]'
+                    : 'text-[var(--wn-text-primary)] hover:bg-[var(--wn-surface-soft)]'
+                }`}
+              >
+                <Globe2 size={14} aria-hidden="true" />
+                <span>{isRTL ? 'وسائل الدفع (مصر / الخليج / دولي)' : 'Regional Payment Methods'}</span>
+              </button>
+            </div>
+          </div>
           <div className="flex flex-wrap items-center gap-2">
             <button type="button" onClick={() => navigate('../subscriptions', { relative: 'path' })} className="wn-btn wn-btn--primary min-h-[44px]">
               {pa.goToSubscriptions}
             </button>
-            <button
-              type="button"
-              onClick={exportCsv}
-              disabled={!payments.length || loading}
-              className="wn-btn wn-btn--secondary min-h-[44px] inline-flex items-center gap-2 disabled:opacity-50"
-            >
-              <Download size={15} aria-hidden="true" />
-              <span>{isRTL ? 'تصدير CSV' : 'Export CSV'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={load}
-              className="wn-btn wn-btn--secondary min-h-[44px] min-w-[44px]"
-              disabled={loading}
-              aria-label={pa.refreshAria}
-            >
-              <RefreshCw size={16} className={loading ? 'animate-spin' : ''} aria-hidden="true" />
-            </button>
+            {paymentsView === 'reviews' ? (
+              <>
+                <button
+                  type="button"
+                  onClick={exportCsv}
+                  disabled={!payments.length || loading}
+                  className="wn-btn wn-btn--secondary min-h-[44px] inline-flex items-center gap-2 disabled:opacity-50"
+                >
+                  <Download size={15} aria-hidden="true" />
+                  <span>{isRTL ? 'تصدير CSV' : 'Export CSV'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={load}
+                  className="wn-btn wn-btn--secondary min-h-[44px] min-w-[44px]"
+                  disabled={loading}
+                  aria-label={pa.refreshAria}
+                >
+                  <RefreshCw size={16} className={loading ? 'animate-spin' : ''} aria-hidden="true" />
+                </button>
+              </>
+            ) : null}
           </div>
         </div>
 
+        {paymentsView === 'methods' ? (
+          <AdminPaymentMethodsPanel />
+        ) : (
+        <>
         {/* Operational Financial KPI Strip */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           <button
@@ -1066,6 +1107,8 @@ export default function AdminPayments() {
               );
             })}
           </div>
+        )}
+        </>
         )}
       </div>
 

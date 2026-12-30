@@ -20,6 +20,15 @@ const {
 } = require('../utils/paymentIntegrity');
 const paymob = require('../services/paymob');
 const manualPayments = require('../config/manualPayments');
+const {
+  getPublicPaymentConfig,
+  resolveManualMethodById,
+  getAdminPaymentMethodsConfig,
+  updateAdminPaymentMethodsConfig,
+  resetAdminPaymentMethodsConfig,
+} = require('../services/paymentMethodsConfigService');
+const { detectCountryFromRequest } = require('../config/geoPricing');
+const { logAdminAction } = require('../services/adminAudit');
 const objectStorage = require('../services/objectStorage');
 const { validateMagicBytes, normalizeContentType } = require('../config/uploadPolicy');
 const { assertGenderAndAgeCompatibility } = require('../utils/safeguarding');
@@ -246,8 +255,65 @@ async function streamPrivateProof(reference, res) {
   return res.end();
 }
 
-router.get('/config', (_req, res) => {
-  return res.json(paymentPublicConfig());
+router.get('/config', async (req, res) => {
+  try {
+    const countryCode = detectCountryFromRequest(req);
+    const config = await getPublicPaymentConfig({
+      countryCode,
+      region: req.query?.region,
+      currency: req.query?.currency,
+    });
+    return res.json(config);
+  } catch {
+    return res.json(paymentPublicConfig());
+  }
+});
+
+router.get('/admin/methods-config', protect, authorize('admin'), async (_req, res) => {
+  try {
+    const config = await getAdminPaymentMethodsConfig();
+    return res.json({ success: true, config });
+  } catch (error) {
+    return res.status(500).json({ error: safeErrorMessage(error, 500) });
+  }
+});
+
+router.put('/admin/methods-config', protect, authorize('admin'), async (req, res) => {
+  try {
+    const config = await updateAdminPaymentMethodsConfig(req.body, req.user.id);
+    await logAdminAction({
+      req,
+      action: 'payment.methods_config.updated',
+      entityType: 'system',
+      entityId: 'payment-methods-config',
+      reason: 'تحديث وسائل الدفع الإقليمية واسم المستلم من لوحة الإدارة',
+      metadata: {
+        methodCount: (config.methods || []).length,
+        enabledCount: (config.methods || []).filter((m) => m.enabled).length,
+      },
+    }).catch(() => {});
+    return res.json({ success: true, config });
+  } catch (error) {
+    const status = error?.status || 400;
+    return res.status(status).json({ error: safeErrorMessage(error, status), code: error?.code });
+  }
+});
+
+router.post('/admin/methods-config/reset', protect, authorize('admin'), async (req, res) => {
+  try {
+    const config = await resetAdminPaymentMethodsConfig();
+    await logAdminAction({
+      req,
+      action: 'payment.methods_config.reset',
+      entityType: 'system',
+      entityId: 'payment-methods-config',
+      reason: 'استعادة وسائل الدفع الافتراضية من إعدادات الخادم',
+      metadata: { methodCount: (config.methods || []).length },
+    }).catch(() => {});
+    return res.json({ success: true, config });
+  } catch (error) {
+    return res.status(500).json({ error: safeErrorMessage(error, 500) });
+  }
 });
 
 router.post('/course/:slug/checkout', protect, authorize('student'), async (req, res) => {
@@ -425,7 +491,8 @@ router.post('/course/:slug/checkout', protect, authorize('student'), async (req,
 
 router.post('/course/:slug/manual', protect, authorize('student'), async (req, res) => {
   try {
-    if (!manualPayments.isConfigured()) {
+    const publicCfg = await getPublicPaymentConfig();
+    if (!publicCfg.configured && !manualPayments.isConfigured()) {
       return res.status(503).json({
         error: 'Manual payment is not configured yet',
         code: 'MANUAL_PAYMENT_NOT_CONFIGURED',
@@ -501,7 +568,7 @@ router.post('/course/:slug/manual', protect, authorize('student'), async (req, r
       });
     }
 
-    const method = manualPayments.getMethod(req.body?.method);
+    const method = await resolveManualMethodById(req.body?.method);
     if (!method) {
       return res.status(400).json({
         error: 'Unsupported manual payment method',
@@ -635,7 +702,8 @@ router.post('/course/:slug/manual', protect, authorize('student'), async (req, r
 
 router.post('/subscription/:id/manual', protect, authorize('student', 'guardian'), async (req, res) => {
   try {
-    if (!manualPayments.isConfigured()) {
+    const publicCfg = await getPublicPaymentConfig();
+    if (!publicCfg.configured && !manualPayments.isConfigured()) {
       return res.status(503).json({
         error: 'Manual payment is not configured yet',
         code: 'MANUAL_PAYMENT_NOT_CONFIGURED',
@@ -660,7 +728,7 @@ router.post('/subscription/:id/manual', protect, authorize('student', 'guardian'
       console.warn('[analytics] payment identity link failed:', linkError?.message || linkError);
     }
 
-    const method = manualPayments.getMethod(req.body?.method);
+    const method = await resolveManualMethodById(req.body?.method);
     if (!method) {
       return res.status(400).json({
         error: 'Unsupported manual payment method',
@@ -991,7 +1059,8 @@ router.post('/subscription/:id/manual', protect, authorize('student', 'guardian'
 
 router.post('/subscription-bundle/:bundleId/manual', protect, authorize('guardian'), manualPaymentSubmitLimiter, async (req, res) => {
   try {
-    if (!manualPayments.isConfigured()) {
+    const publicCfg = await getPublicPaymentConfig();
+    if (!publicCfg.configured && !manualPayments.isConfigured()) {
       return res.status(503).json({
         error: 'Manual payment is not configured yet',
         code: 'MANUAL_PAYMENT_NOT_CONFIGURED',
@@ -1006,7 +1075,7 @@ router.post('/subscription-bundle/:bundleId/manual', protect, authorize('guardia
       });
     }
 
-    const method = manualPayments.getMethod(req.body?.method);
+    const method = await resolveManualMethodById(req.body?.method);
     if (!method) {
       return res.status(400).json({
         error: 'Unsupported manual payment method',
@@ -1931,6 +2000,270 @@ router.post('/admin/:id/refund', protect, authorize('admin'), async (req, res) =
   }
 });
 
+router.post('/subscription/:id/checkout', protect, authorize('student', 'guardian'), async (req, res) => {
+  let payment = null;
+  try {
+    if (!paymob.isConfigured()) {
+      return res.status(503).json({
+        error: 'الدفع الإلكتروني غير مفعّل حالياً، يرجى استخدام التحويل اليدوي',
+        code: 'PAYMENT_PROVIDER_NOT_CONFIGURED',
+      });
+    }
+
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ error: 'معرّف الاشتراك غير صالح' });
+    }
+
+    const subscription = await StudentSubscription.findById(req.params.id);
+    if (!subscription) {
+      return res.status(404).json({ error: 'الاشتراك غير موجود', code: 'SUBSCRIPTION_NOT_FOUND' });
+    }
+
+    let payerUserId = String(req.user.id);
+    if (req.user.role === 'guardian') {
+      const guardianDoc = await Guardian.findOne({
+        user: req.user.id,
+        isActive: { $ne: false },
+        'children.student': subscription.student,
+      }).lean();
+      if (!guardianDoc || !hasChildPermission(guardianDoc, subscription.student, 'approveEnrollments')) {
+        return res.status(403).json({ error: 'غير مصرح بدفع اشتراك هذا الطالب' });
+      }
+    } else if (String(subscription.student) !== payerUserId) {
+      return res.status(403).json({ error: 'غير مصرح بالوصول إلى هذا الاشتراك' });
+    }
+
+    if (subscription.status !== 'pending_payment') {
+      return res.status(409).json({
+        error: 'هذا الاشتراك ليس في مرحلة انتظار الدفع',
+        code: 'SUBSCRIPTION_NOT_PAYABLE',
+      });
+    }
+
+    const preferredTeacherId = cleanText(req.body?.preferredTeacherId, 80);
+    if (preferredTeacherId && !subscription.preferredTeacher) {
+      if (!mongoose.Types.ObjectId.isValid(preferredTeacherId)) {
+        return res.status(400).json({ error: 'اختر معلماً معتمداً', code: 'PREFERRED_TEACHER_INVALID' });
+      }
+      const teacher = await Teacher.findOne({
+        _id: preferredTeacherId,
+        status: 'approved',
+        isVerified: true,
+      }).select('_id personalInfo');
+      if (!teacher) {
+        return res.status(400).json({ error: 'اختر معلماً معتمداً', code: 'PREFERRED_TEACHER_INVALID' });
+      }
+      const studentDoc = await User.findById(subscription.student).select('gender age enrollmentSection').lean();
+      assertGenderAndAgeCompatibility({
+        student: studentDoc,
+        teacher,
+        section: subscription.section,
+      });
+      const lock = await findStudentTeacherLock(subscription.student);
+      if (lock && !isTeacherAllowedForLock(lock, teacher._id)) {
+        return res.status(409).json(teacherLockedResponse(lock));
+      }
+      subscription.preferredTeacher = teacher._id;
+      await subscription.save();
+    }
+
+    const payer = await User.findById(payerUserId).select('name email phone whatsappPhone').lean();
+    if (!payer) return res.status(404).json({ error: 'المستخدم غير موجود' });
+
+    const phone = String(payer.phone || payer.whatsappPhone || '').trim();
+    if (!phone) {
+      return res.status(400).json({
+        error: 'رقم الهاتف مطلوب لإتمام الدفع الإلكتروني',
+        code: 'PAYMENT_PROFILE_INCOMPLETE',
+      });
+    }
+
+    const amountMinor = Number(subscription.totalAmountMinor);
+    const currency = normalizeCurrency(subscription.currency || 'EGP');
+    if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0) {
+      return res.status(400).json({ error: 'قيمة الاشتراك غير صالحة للدفع الإلكتروني' });
+    }
+
+    payment = await Payment.create({
+      kind: 'subscription',
+      provider: 'paymob',
+      idempotencyKey: `paymob:sub:${crypto.randomUUID()}`,
+      student: subscription.student,
+      subscription: subscription._id,
+      amountMinor,
+      currency,
+      status: 'created',
+    });
+
+    const apiBase = cleanBaseUrl(process.env.API_PUBLIC_URL);
+    const frontendBase = cleanBaseUrl(process.env.FRONTEND_URL);
+    const locale = SUPPORTED_LOCALES.has(String(req.body?.locale || '')) ? String(req.body.locale) : 'ar';
+
+    const redirect = new URL(`/${locale}/payment/return`, frontendBase);
+    redirect.searchParams.set('payment', String(payment._id));
+    redirect.searchParams.set('subscription', String(subscription._id));
+
+    const { firstName, lastName } = paymob.splitCustomerName(payer.name);
+    const billingEmail = payer.email && !isSyntheticAccountEmail(payer.email)
+      ? payer.email
+      : 'billing@wahywanamaa.com';
+    const itemName = String(subscription.pricingSnapshot?.nameEn || subscription.planKey || 'Wahy Subscription').slice(0, 120);
+
+    const intention = await paymob.createIntention({
+      amountMinor,
+      currency,
+      specialReference: String(payment._id),
+      customer: {
+        firstName,
+        lastName,
+        email: billingEmail,
+        phone,
+        country: currency === 'EGP' ? 'EGY' : 'SAU',
+      },
+      items: [{
+        name: itemName,
+        amount: amountMinor,
+        description: `Wahy Wa Namaa subscription (${subscription.sessionCount} sessions)`,
+        quantity: 1,
+      }],
+      notificationUrl: `${apiBase}/api/payments/paymob/webhook`,
+      redirectionUrl: redirect.toString(),
+    });
+
+    payment.providerReference = intention.id;
+    payment.providerOrderId = intention.orderId;
+    payment.status = 'pending';
+    await payment.save();
+
+    return res.status(201).json({
+      paymentId: String(payment._id),
+      checkoutUrl: intention.checkoutUrl,
+      provider: 'paymob',
+    });
+  } catch (error) {
+    if (payment && payment.status === 'created') {
+      payment.status = 'failed';
+      payment.failedAt = new Date();
+      payment.failureCode = error.code || 'PAYMENT_PROVIDER_ERROR';
+      await payment.save().catch(() => {});
+    }
+    const status = error?.status || 500;
+    return res.status(status).json({ error: safeErrorMessage(error, status), code: error?.code });
+  }
+});
+
+router.post('/subscription-bundle/:bundleId/checkout', protect, authorize('guardian'), async (req, res) => {
+  let payment = null;
+  try {
+    if (!paymob.isConfigured()) {
+      return res.status(503).json({
+        error: 'الدفع الإلكتروني غير مفعّل حالياً، يرجى استخدام التحويل اليدوي',
+        code: 'PAYMENT_PROVIDER_NOT_CONFIGURED',
+      });
+    }
+
+    const bundleId = cleanText(req.params.bundleId, 80);
+    if (!/^[a-zA-Z0-9_-]{4,80}$/.test(bundleId)) {
+      return res.status(400).json({ error: 'معرّف باقة العيلة غير صالح', code: 'INVALID_BUNDLE_ID' });
+    }
+
+    const subs = await StudentSubscription.find({ familyBundleId: bundleId }).sort({ createdAt: 1 });
+    if (!subs.length || subs.length < 2) {
+      return res.status(404).json({ error: 'باقة العيلة غير موجودة', code: 'BUNDLE_NOT_FOUND' });
+    }
+
+    for (const sub of subs) {
+      if (String(sub.bundleGuardian || '') !== String(req.user.id)) {
+        return res.status(403).json({ error: 'غير مصرح بدفع هذه الباقة العائلية' });
+      }
+      if (sub.status !== 'pending_payment') {
+        return res.status(409).json({ error: 'بعض اشتراكات الباقة ليست بانتظار الدفع', code: 'SUBSCRIPTION_NOT_PAYABLE' });
+      }
+    }
+
+    const totalBundleMinor = subs.reduce((sum, s) => sum + Number(s.totalAmountMinor || 0), 0);
+    const currency = normalizeCurrency(subs[0].currency || 'EGP');
+    if (!Number.isSafeInteger(totalBundleMinor) || totalBundleMinor <= 0) {
+      return res.status(400).json({ error: 'قيمة الباقة العائلية غير صالحة' });
+    }
+
+    const payer = await User.findById(req.user.id).select('name email phone whatsappPhone').lean();
+    if (!payer) return res.status(404).json({ error: 'المستخدم غير موجود' });
+    const phone = String(payer.phone || payer.whatsappPhone || '').trim();
+    if (!phone) {
+      return res.status(400).json({ error: 'رقم الهاتف مطلوب للدفع الإلكتروني', code: 'PAYMENT_PROFILE_INCOMPLETE' });
+    }
+
+    payment = await Payment.create({
+      kind: 'subscription',
+      provider: 'paymob',
+      idempotencyKey: `paymob:bundle:${crypto.randomUUID()}`,
+      student: subs[0].student,
+      subscription: subs[0]._id,
+      familyBundleId: bundleId,
+      bundleGuardian: req.user.id,
+      bundleSubscriptions: subs.map((s) => s._id),
+      amountMinor: totalBundleMinor,
+      currency,
+      status: 'created',
+    });
+
+    const apiBase = cleanBaseUrl(process.env.API_PUBLIC_URL);
+    const frontendBase = cleanBaseUrl(process.env.FRONTEND_URL);
+    const locale = SUPPORTED_LOCALES.has(String(req.body?.locale || '')) ? String(req.body.locale) : 'ar';
+
+    const redirect = new URL(`/${locale}/payment/return`, frontendBase);
+    redirect.searchParams.set('payment', String(payment._id));
+    redirect.searchParams.set('bundle', bundleId);
+
+    const { firstName, lastName } = paymob.splitCustomerName(payer.name);
+    const billingEmail = payer.email && !isSyntheticAccountEmail(payer.email)
+      ? payer.email
+      : 'billing@wahywanamaa.com';
+
+    const intention = await paymob.createIntention({
+      amountMinor: totalBundleMinor,
+      currency,
+      specialReference: String(payment._id),
+      customer: {
+        firstName,
+        lastName,
+        email: billingEmail,
+        phone,
+        country: currency === 'EGP' ? 'EGY' : 'SAU',
+      },
+      items: [{
+        name: `Wahy Family Bundle (${subs.length} siblings)`,
+        amount: totalBundleMinor,
+        description: `Wahy Wa Namaa family bundle: ${bundleId}`,
+        quantity: 1,
+      }],
+      notificationUrl: `${apiBase}/api/payments/paymob/webhook`,
+      redirectionUrl: redirect.toString(),
+    });
+
+    payment.providerReference = intention.id;
+    payment.providerOrderId = intention.orderId;
+    payment.status = 'pending';
+    await payment.save();
+
+    return res.status(201).json({
+      paymentId: String(payment._id),
+      checkoutUrl: intention.checkoutUrl,
+      provider: 'paymob',
+    });
+  } catch (error) {
+    if (payment && payment.status === 'created') {
+      payment.status = 'failed';
+      payment.failedAt = new Date();
+      payment.failureCode = error.code || 'PAYMENT_PROVIDER_ERROR';
+      await payment.save().catch(() => {});
+    }
+    const status = error?.status || 500;
+    return res.status(status).json({ error: safeErrorMessage(error, status), code: error?.code });
+  }
+});
+
 router.post('/paymob/webhook', async (req, res) => {
   try {
     if (!paymob.isConfigured()) {
@@ -1983,6 +2316,42 @@ router.post('/paymob/webhook', async (req, res) => {
       if (course) {
         notifyCourseEnrollment(result.studentId, course).catch(() => {});
       }
+    }
+
+    if (result?.subscriptionFulfilled && result.studentId) {
+      const isRenewalQueued = result.subscriptionStatus === 'renewal_queued';
+      const isActiveNow = result.subscriptionStatus === 'active';
+      const title = isActiveNow
+        ? { ar: 'تم تفعيل اشتراكك فوراً بنجاح ✅', en: 'Your subscription is now active ✅' }
+        : isRenewalQueued
+          ? { ar: 'تم تأكيد دفع التجديد بنجاح ✅', en: 'Renewal payment confirmed ✅' }
+          : { ar: 'تم استلام دفعتك بنجاح ✅', en: 'Payment received successfully ✅' };
+      const message = isActiveNow
+        ? { ar: 'تم الدفع الإلكتروني وتفعيل باقة الحصص مباشرةً. بالتوفيق في رحلتك القرآنية!', en: 'Online payment succeeded and your package is active.' }
+        : isRenewalQueued
+          ? { ar: 'تم الدفع بنجاح وستبدأ الباقة المجددة تلقائياً فور انتهاء حصصك الحالية.', en: 'Payment confirmed; your renewal will start automatically.' }
+          : { ar: 'تم تأكيد الدفع الإلكتروني وجارٍ تثبيت موعدك مع المعلم المختار.', en: 'Online payment confirmed; placement with your tutor is in progress.' };
+
+      notifyUser(result.studentId, {
+        type: 'payment',
+        title,
+        message,
+        data: { actionUrl: '/student/dashboard?tab=sessions', metadata: { paymentId: result.paymentId, subscriptionId: result.subscriptionId } },
+        priority: 'high',
+      }).catch(() => {});
+      notifyGuardiansForStudent(result.studentId, {
+        type: 'payment',
+        title,
+        message,
+        data: { actionUrl: '/guardian/dashboard', metadata: { paymentId: result.paymentId, subscriptionId: result.subscriptionId } },
+        priority: 'high',
+      }).catch(() => {});
+      notifyAdmins({
+        type: 'payment',
+        title: { ar: 'دفعة إلكترونية ناجحة لاشتراك (Paymob)', en: 'Online subscription payment settled (Paymob)' },
+        message: { ar: `تمت تسوية اشتراك عبر Paymob (${result.subscriptionStatus || 'awaiting_placement'}).`, en: `Subscription settled via Paymob (${result.subscriptionStatus || 'awaiting_placement'}).` },
+        data: { actionUrl: '/admin/subscriptions', metadata: { paymentId: result.paymentId, subscriptionId: result.subscriptionId } },
+      }).catch(() => {});
     }
 
     return res.status(200).json({
