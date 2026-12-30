@@ -3,10 +3,15 @@ import {
   AlertCircle,
   Award,
   BookOpen,
+  ChevronLeft,
+  ChevronRight,
   Eye,
+  FileText,
+  FolderOpen,
   GraduationCap,
   Headphones,
   Heart,
+  Image as ImageIcon,
   Loader2,
   Pin,
   Play,
@@ -43,6 +48,16 @@ const TYPE_META = {
     en: 'Teaching clip',
     Icon: GraduationCap,
   },
+  article_post: {
+    ar: 'منشور وفائدة',
+    en: 'Scholarly post',
+    Icon: FileText,
+  },
+  photo_post: {
+    ar: 'صور وألبوم',
+    en: 'Photo album',
+    Icon: ImageIcon,
+  },
   credential_post: {
     ar: 'سند وإجازة',
     en: 'Credential',
@@ -66,6 +81,9 @@ export default function TeacherMediaShowcase({
 }) {
   const isAr = locale === 'ar';
   const [filterType, setFilterType] = useState('all');
+  const [filterCollection, setFilterCollection] = useState('');
+  const [expandedArticles, setExpandedArticles] = useState(() => new Set());
+  const [lightbox, setLightbox] = useState(null);
   // Unified inline active player ID — guarantees 100% in-page playback (no popups, no new tabs, one clip plays at a time)
   const [activeMediaId, setActiveMediaId] = useState('');
   const [failedKey, setFailedKey] = useState('');
@@ -87,10 +105,12 @@ export default function TeacherMediaShowcase({
         type: item.type || 'video_recitation',
         title: item.title,
         description: item.description || '',
+        collectionName: item.collectionName || '',
         surah: item.surah || '',
         riwayah: item.riwayah || '',
-        mediaKind: item.mediaKind || (item.type === 'audio_recitation' ? 'audio' : item.type === 'credential_post' ? 'none' : 'video'),
+        mediaKind: item.mediaKind || (item.type === 'audio_recitation' ? 'audio' : item.type === 'photo_post' ? 'image' : (item.type === 'credential_post' || item.type === 'article_post') ? 'none' : 'video'),
         mediaUrl: item.mediaUrl || '',
+        galleryImages: Array.isArray(item.galleryImages) ? item.galleryImages : [],
         durationSeconds: Number(item.durationSeconds || 0),
         isPinned: Boolean(item.isPinned),
         isMotionGraphicOrScreen: Boolean(item.isMotionGraphicOrScreen),
@@ -151,16 +171,28 @@ export default function TeacherMediaShowcase({
   }, [portfolioItems, legacyMediaItems, mediaItems, legacyAudioItems, audioItems, isFemale, copy, isAr]);
 
   const counts = useMemo(() => {
-    const c = { all: combinedItems.length, video_recitation: 0, audio_recitation: 0, lesson_clip: 0, credential_post: 0 };
+    const c = { all: combinedItems.length, video_recitation: 0, audio_recitation: 0, lesson_clip: 0, article_post: 0, photo_post: 0, credential_post: 0 };
     for (const item of combinedItems) {
       if (Object.prototype.hasOwnProperty.call(c, item.type)) c[item.type] += 1;
     }
     return c;
   }, [combinedItems]);
 
-  const filteredItems = useMemo(() => (
-    filterType === 'all' ? combinedItems : combinedItems.filter((item) => item.type === filterType)
-  ), [combinedItems, filterType]);
+  const collections = useMemo(() => {
+    const set = new Set();
+    for (const item of combinedItems) {
+      if (item.collectionName) set.add(item.collectionName);
+    }
+    return Array.from(set);
+  }, [combinedItems]);
+
+  const filteredItems = useMemo(() => {
+    let list = filterType === 'all' ? combinedItems : combinedItems.filter((item) => item.type === filterType);
+    if (filterCollection) {
+      list = list.filter((item) => item.collectionName === filterCollection);
+    }
+    return list;
+  }, [combinedItems, filterType, filterCollection]);
 
   const recordPlay = (item) => {
     if (!item?.isPortfolioPost || playedIds.has(item.id)) return;
@@ -215,13 +247,16 @@ export default function TeacherMediaShowcase({
     { id: 'video_recitation', label: isAr ? 'تلاوات مرئية' : 'Video recitations', count: counts.video_recitation },
     { id: 'audio_recitation', label: isAr ? 'تلاوات صوتية' : 'Audio recitations', count: counts.audio_recitation },
     { id: 'lesson_clip', label: isAr ? 'شروحات ودروس' : 'Lesson clips', count: counts.lesson_clip },
+    { id: 'article_post', label: isAr ? 'منشورات وفوائد' : 'Scholarly posts', count: counts.article_post },
+    { id: 'photo_post', label: isAr ? 'صور وألبومات' : 'Photos & albums', count: counts.photo_post },
     { id: 'credential_post', label: isAr ? 'أسانيد وشهادات' : 'Credentials', count: counts.credential_post },
   ].filter((btn) => btn.id === 'all' || btn.count > 0);
 
   const spotlightItem = filterType === 'all'
+    && !filterCollection
     && filteredItems.length >= 2
     && filteredItems[0]?.isPinned
-    && filteredItems[0]?.mediaKind === 'video'
+    && (filteredItems[0]?.mediaKind === 'video' || filteredItems[0]?.mediaKind === 'audio')
     ? filteredItems[0]
     : null;
   const gridItems = spotlightItem ? filteredItems.slice(1) : filteredItems;
@@ -367,6 +402,41 @@ export default function TeacherMediaShowcase({
         )}
       </div>
 
+      {/* Series / Collections Filter Row (only shown when the teacher organized series) */}
+      {collections.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] px-3.5 py-2.5">
+          <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-[var(--wn-text-secondary)]">
+            <FolderOpen size={14} className="text-[var(--wn-gold)]" aria-hidden="true" />
+            <span>{isAr ? 'السلاسل:' : 'Series:'}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setFilterCollection('')}
+            className={`rounded-full px-3 py-1 text-xs font-bold transition ${
+              !filterCollection
+                ? 'bg-[var(--wn-emerald)] text-white'
+                : 'bg-[var(--wn-surface)] text-[var(--wn-text-secondary)] border border-[var(--wn-border)]'
+            }`}
+          >
+            {isAr ? 'الكل' : 'All'}
+          </button>
+          {collections.map((col) => (
+            <button
+              key={col}
+              type="button"
+              onClick={() => setFilterCollection(filterCollection === col ? '' : col)}
+              className={`rounded-full px-3 py-1 text-xs font-bold transition ${
+                filterCollection === col
+                  ? 'bg-[var(--wn-emerald)] text-white'
+                  : 'bg-[var(--wn-surface)] text-[var(--wn-text-secondary)] border border-[var(--wn-border)]'
+              }`}
+            >
+              {col}
+            </button>
+          ))}
+        </div>
+      )}
+
       {/* 1. Featured Pinned Editorial Spotlight Stage (Inline Playback!) */}
       {spotlightItem && (() => {
         const plays = spotlightItem.playsCount + (statDelta[spotlightItem.id]?.plays || 0);
@@ -376,7 +446,49 @@ export default function TeacherMediaShowcase({
         return (
           <article className="wn-tp-spotlight">
             <div className="wn-tp-spotlight__media">
-              {renderVideoSurface(spotlightItem, { isSpotlight: true })}
+              {spotlightItem.mediaKind === 'audio' ? (
+                <div className="wn-tp-audio-deck h-full justify-center">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="wn-tp-pin-badge">
+                      <Sparkles size={11} aria-hidden="true" />
+                      <span>{isAr ? 'التلاوة المميّزة للمعلّم' : 'Featured Recitation'}</span>
+                    </span>
+                    {formatDuration(spotlightItem.durationSeconds) && (
+                      <span className="text-xs font-bold text-[var(--wn-gold-soft)]">
+                        {formatDuration(spotlightItem.durationSeconds)}
+                      </span>
+                    )}
+                  </div>
+                  {spotlightItem.surah && <span className="wn-tp-audio-deck__surah">{spotlightItem.surah}</span>}
+                  <div className="wn-tp-audio-wave" aria-hidden="true">
+                    {Array.from({ length: 22 }).map((_, idx) => (
+                      <span key={idx} style={{ height: `${28 + ((idx * 17) % 68)}%` }} />
+                    ))}
+                  </div>
+                  {isSpotlightPlaying ? (
+                    <audio
+                      src={spotlightItem.mediaUrl}
+                      controls
+                      autoPlay
+                      controlsList="nodownload"
+                      preload="metadata"
+                      onPlay={() => recordPlay(spotlightItem)}
+                      className="w-full"
+                    />
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => handlePlayInline(spotlightItem)}
+                      className="wn-tp-gold-cta min-h-[42px] w-full text-xs"
+                    >
+                      <Volume2 size={16} aria-hidden="true" />
+                      <span>{isAr ? 'استمع إلى التلاوة المميّزة الآن' : 'Listen to featured recitation'}</span>
+                    </button>
+                  )}
+                </div>
+              ) : (
+                renderVideoSurface(spotlightItem, { isSpotlight: true })
+              )}
             </div>
             <div className="wn-tp-spotlight__body">
               <div className="flex flex-wrap items-center gap-2">
@@ -460,6 +572,108 @@ export default function TeacherMediaShowcase({
           const likes = item.likesCount + (statDelta[item.id]?.likes || 0);
           const isLiked = likedIds.has(item.id);
           const durationLabel = formatDuration(item.durationSeconds);
+
+          if (item.type === 'article_post') {
+            const isExpanded = expandedArticles.has(item.id);
+            const isLong = item.description.length > 260;
+            const albumImgs = item.galleryImages?.length
+              ? item.galleryImages
+              : (item.mediaKind === 'image' && item.mediaUrl ? [{ url: item.mediaUrl, caption: item.title }] : []);
+            return (
+              <article key={item.id} className={`wn-tp-post-card p-5 flex flex-col gap-3 ${item.isPinned ? 'is-pinned' : ''}`}>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="inline-flex items-center gap-1 rounded-full bg-[var(--wn-emerald-soft)] px-2.5 py-0.5 text-xs font-extrabold text-[var(--wn-badge-emerald-text)]">
+                      <FileText size={12} aria-hidden="true" />
+                      <span>{isAr ? 'منشور وفائدة علمية' : 'Scholarly Post'}</span>
+                    </span>
+                    {item.collectionName && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-[var(--wn-gold-soft)] px-2.5 py-0.5 text-xs font-bold text-[var(--wn-badge-gold-text)]">
+                        <FolderOpen size={11} aria-hidden="true" />
+                        <span>{item.collectionName}</span>
+                      </span>
+                    )}
+                  </div>
+                  {item.isPinned && (
+                    <span className="wn-tp-pin-badge">
+                      <Pin size={11} aria-hidden="true" />
+                      <span>{isAr ? 'مثبّت' : 'Pinned'}</span>
+                    </span>
+                  )}
+                </div>
+
+                <h3 className="text-base font-black leading-snug text-[var(--wn-heading)]">{item.title}</h3>
+
+                {item.description && (
+                  <div className="space-y-1.5">
+                    <p className={`text-sm leading-7 text-[var(--wn-text-secondary)] whitespace-pre-line ${!isExpanded && isLong ? 'line-clamp-5' : ''}`}>
+                      {item.description}
+                    </p>
+                    {isLong && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setExpandedArticles((prev) => {
+                            const next = new Set(prev);
+                            if (next.has(item.id)) next.delete(item.id);
+                            else next.add(item.id);
+                            return next;
+                          });
+                        }}
+                        className="text-xs font-extrabold text-[var(--wn-emerald)] hover:underline"
+                      >
+                        {isExpanded ? (isAr ? 'عرض أقل' : 'Show less') : (isAr ? 'اقرأ المنشور كاملًا' : 'Read full post')}
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {albumImgs.length > 0 && (
+                  <div className={`grid gap-2 ${albumImgs.length > 1 ? 'grid-cols-2' : 'grid-cols-1'}`}>
+                    {albumImgs.map((img, idx) => (
+                      <button
+                        key={`${item.id}-art-${idx}`}
+                        type="button"
+                        onClick={() => setLightbox({ images: albumImgs, index: idx, title: item.title })}
+                        className="overflow-hidden rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface-soft)]"
+                      >
+                        <img src={img.url} alt={img.caption || item.title} loading="lazy" className="max-h-56 w-full object-cover transition hover:scale-[1.02]" />
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                <div className="mt-auto flex flex-wrap items-center justify-between gap-2 border-t border-[var(--wn-border)] pt-2.5 text-xs text-[var(--wn-text-tertiary)]">
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => handleLike(item)}
+                      disabled={isLiked}
+                      className={`inline-flex items-center gap-1 font-bold transition ${
+                        isLiked ? 'text-[var(--wn-danger)]' : 'text-[var(--wn-text-secondary)] hover:text-[var(--wn-danger)]'
+                      }`}
+                    >
+                      <Heart size={13} fill={isLiked ? 'currentColor' : 'none'} aria-hidden="true" />
+                      <span>{likes}</span>
+                    </button>
+                    {item.publishedAt && (
+                      <span>{new Date(item.publishedAt).toLocaleDateString(isAr ? 'ar-EG' : 'en-US')}</span>
+                    )}
+                  </div>
+                  {typeof onShareClip === 'function' && (
+                    <button
+                      type="button"
+                      onClick={() => onShareClip(item)}
+                      className="inline-flex items-center gap-1 font-bold text-[var(--wn-emerald)] hover:underline"
+                    >
+                      <Share2 size={13} aria-hidden="true" />
+                      <span>{isAr ? 'مشاركة' : 'Share'}</span>
+                    </button>
+                  )}
+                </div>
+              </article>
+            );
+          }
 
           if (item.type === 'credential_post' && item.mediaKind === 'none') {
             return (
@@ -579,29 +793,61 @@ export default function TeacherMediaShowcase({
                     </button>
                   )}
                 </div>
-              ) : item.mediaKind === 'image' && item.mediaUrl ? (
-                <div className="relative aspect-video w-full overflow-hidden bg-[var(--wn-emerald-deep)]">
-                  <img src={item.mediaUrl} alt={item.title} loading="lazy" className="h-full w-full object-cover" />
-                  <div className="absolute top-3 inset-inline-start-3 flex gap-1.5">
-                    {item.isPinned && (
-                      <span className="wn-tp-pin-badge">
-                        <Pin size={11} aria-hidden="true" />
-                        <span>{isAr ? 'مثبّت' : 'Pinned'}</span>
+              ) : (item.galleryImages?.length > 0 || (item.mediaKind === 'image' && item.mediaUrl)) ? (() => {
+                const albumImgs = item.galleryImages?.length
+                  ? item.galleryImages
+                  : [{ url: item.mediaUrl, caption: item.title }];
+                return (
+                  <div className="relative w-full overflow-hidden bg-[var(--wn-emerald-deep)]">
+                    <div className={`grid gap-1 ${albumImgs.length > 1 ? 'grid-cols-2' : 'grid-cols-1'}`}>
+                      {albumImgs.map((img, idx) => (
+                        <button
+                          key={`${item.id}-ph-${idx}`}
+                          type="button"
+                          onClick={() => setLightbox({ images: albumImgs, index: idx, title: item.title })}
+                          className={`relative overflow-hidden bg-[var(--wn-surface-soft)] ${
+                            albumImgs.length === 1 ? 'aspect-video' : 'aspect-square'
+                          } ${albumImgs.length === 3 && idx === 0 ? 'col-span-2 aspect-[2/1]' : ''}`}
+                        >
+                          <img
+                            src={img.url}
+                            alt={img.caption || `${item.title} (${idx + 1})`}
+                            loading="lazy"
+                            className="h-full w-full object-cover transition hover:scale-[1.03]"
+                          />
+                        </button>
+                      ))}
+                    </div>
+                    <div className="pointer-events-none absolute top-3 inset-inline-start-3 flex gap-1.5">
+                      {item.isPinned && (
+                        <span className="wn-tp-pin-badge">
+                          <Pin size={11} aria-hidden="true" />
+                          <span>{isAr ? 'مثبّت' : 'Pinned'}</span>
+                        </span>
+                      )}
+                      <span className="wn-tp-type-chip">
+                        <ImageIcon size={11} aria-hidden="true" />
+                        <span>
+                          {isAr ? meta.ar : meta.en}
+                          {albumImgs.length > 1 ? ` (${albumImgs.length})` : ''}
+                        </span>
                       </span>
-                    )}
-                    <span className="wn-tp-type-chip">
-                      <Award size={11} aria-hidden="true" />
-                      <span>{isAr ? meta.ar : meta.en}</span>
-                    </span>
+                    </div>
                   </div>
-                </div>
-              ) : null}
+                );
+              })() : null}
 
               <div className="flex flex-1 flex-col gap-2.5 p-4">
                 <h3 className="text-sm font-extrabold leading-snug text-[var(--wn-heading)]">{item.title}</h3>
 
-                {(item.surah || item.riwayah) && (
+                {(item.collectionName || item.surah || item.riwayah) && (
                   <div className="flex flex-wrap gap-1.5">
+                    {item.collectionName && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-[var(--wn-surface-soft)] border border-[var(--wn-border)] px-2.5 py-0.5 text-xs font-bold text-[var(--wn-heading)]">
+                        <FolderOpen size={11} className="text-[var(--wn-gold)]" aria-hidden="true" />
+                        {item.collectionName}
+                      </span>
+                    )}
                     {item.surah && (
                       <span className="inline-flex items-center gap-1 rounded-full bg-[var(--wn-emerald-soft)] px-2.5 py-0.5 text-xs font-bold text-[var(--wn-badge-emerald-text)]">
                         <BookOpen size={11} aria-hidden="true" />
@@ -677,6 +923,69 @@ export default function TeacherMediaShowcase({
             {loadingMore ? <Loader2 size={15} className="animate-spin" aria-hidden="true" /> : null}
             <span>{loadingMore ? (isAr ? 'جاري التحميل…' : 'Loading…') : (isAr ? 'عرض المزيد من الأعمال' : 'Load more works')}</span>
           </button>
+        </div>
+      )}
+
+      {/* In-Page Photo Album Lightbox */}
+      {lightbox && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={lightbox.title}
+          onClick={() => setLightbox(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative w-full max-w-3xl overflow-hidden rounded-2xl border border-[var(--wn-border)] bg-[var(--wn-surface)] shadow-2xl"
+          >
+            <div className="flex items-center justify-between gap-3 border-b border-[var(--wn-border)] px-4 py-3">
+              <strong className="truncate text-sm font-black text-[var(--wn-heading)]">
+                {lightbox.title} ({lightbox.index + 1} / {lightbox.images.length})
+              </strong>
+              <button
+                type="button"
+                onClick={() => setLightbox(null)}
+                aria-label={isAr ? 'إغلاق' : 'Close'}
+                className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--wn-border)] text-[var(--wn-heading)]"
+              >
+                <X size={18} aria-hidden="true" />
+              </button>
+            </div>
+            <div className="relative flex max-h-[72vh] items-center justify-center bg-[var(--wn-emerald-deep)]">
+              <img
+                src={lightbox.images[lightbox.index]?.url}
+                alt={lightbox.images[lightbox.index]?.caption || lightbox.title}
+                className="max-h-[72vh] w-full object-contain"
+              />
+              {lightbox.images.length > 1 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setLightbox((prev) => ({
+                      ...prev,
+                      index: (prev.index - 1 + prev.images.length) % prev.images.length,
+                    }))}
+                    aria-label={isAr ? 'السابق' : 'Previous'}
+                    className="absolute inset-inline-start-3 inline-flex h-10 w-10 items-center justify-center rounded-full bg-black/60 text-white"
+                  >
+                    {isAr ? <ChevronRight size={20} /> : <ChevronLeft size={20} />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setLightbox((prev) => ({
+                      ...prev,
+                      index: (prev.index + 1) % prev.images.length,
+                    }))}
+                    aria-label={isAr ? 'التالي' : 'Next'}
+                    className="absolute inset-inline-end-3 inline-flex h-10 w-10 items-center justify-center rounded-full bg-black/60 text-white"
+                  >
+                    {isAr ? <ChevronLeft size={20} /> : <ChevronRight size={20} />}
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
         </div>
       )}
     </section>

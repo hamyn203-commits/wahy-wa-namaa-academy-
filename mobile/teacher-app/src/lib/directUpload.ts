@@ -370,6 +370,30 @@ export async function uploadTeacherPublicVideoDirect(params: {
 }
 
 /**
+ * Uploads teacher portfolio image (photo album / certificate / educational visual) under 'teacher-public'.
+ */
+export async function uploadTeacherPortfolioImageDirect(params: {
+  uri: string;
+  ownerId: string;
+  fileName?: string | null;
+  mimeType?: string | null;
+  fileSize?: number | null;
+}): Promise<DirectUploadResult> {
+  const { mime, ext } = normalizeImageMime(params.uri, params.mimeType, true);
+  return uploadBlobDirect({
+    purpose: 'teacher-public',
+    uri: params.uri,
+    ownerId: params.ownerId,
+    filename: params.fileName || `portfolio-img-${Date.now()}${ext}`,
+    mime,
+    ext,
+    fileSize: params.fileSize,
+    maxBytes: 8 * 1024 * 1024,
+    sizeErrorAr: 'حجم الصورة يجب ألا يتجاوز 8 ميجابايت.',
+  });
+}
+
+/**
  * Uploads teacher portfolio audio recitation (live mic recording or audio file) under 'teacher-public'.
  */
 export async function uploadTeacherPublicAudioDirect(params: {
