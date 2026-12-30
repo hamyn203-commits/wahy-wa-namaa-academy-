@@ -208,7 +208,7 @@ export default function TeacherLoginScreen() {
               </View>
 
               <Pressable
-                onPress={() => void Linking.openURL(`${SITE_URL}/${locale}/forgot-password`)}
+                onPress={() => router.push('/(auth)/forgot-password')}
                 style={styles.forgotWrap}
                 accessibilityRole="link"
               >

@@ -6,6 +6,7 @@ import {
   Pressable,
   RefreshControl,
   ScrollView,
+  Share,
   StyleSheet,
   Text,
   View,
@@ -22,10 +23,12 @@ import {
   CalendarDays,
   CheckCircle2,
   Clock,
+  Film,
   Megaphone,
   MessageSquare,
   Moon,
   Radio,
+  Share2,
   Sparkles,
   Star,
   Sun,
@@ -37,6 +40,7 @@ import { useAuth } from '../../src/context/AuthContext';
 import { useTheme } from '../../src/context/ThemeContext';
 import { useI18n } from '../../src/i18n/I18nProvider';
 import { api } from '../../src/lib/api';
+import { SITE_URL } from '../../src/lib/config';
 import { swrCache } from '../../src/lib/cache';
 import { getNextUpcomingSession, getSessionJoinGate, resolveSessionJoinError } from '../../src/lib/contracts';
 import { formatCurrency, formatDateTime, getSessionTitle, isSessionLiveSoon } from '../../src/lib/formatters';
@@ -149,6 +153,13 @@ export default function TeacherHomeScreen() {
   const [radar, setRadar] = useState<RetentionRadarResponse | null>(null);
   const [trainingInvites, setTrainingInvites] = useState<TrainingRoomInviteItem[]>([]);
   const [rsvpBusyId, setRsvpBusyId] = useState('');
+  const [portfolioMeta, setPortfolioMeta] = useState<{
+    slug: string;
+    teacherId: string;
+    viewsCount: number;
+    approved: number;
+    pending: number;
+  } | null>(null);
 
   const [snapshot, setSnapshot] = useState<HomeSnapshot>({
     stats: null,
@@ -193,9 +204,22 @@ export default function TeacherHomeScreen() {
           api.get<RetentionRadarResponse>('/api/teachers/dashboard/retention-radar', { auth: true }),
           api.get<{ invites?: TrainingRoomInviteItem[] }>('/api/live/training/my-invites', { auth: true }),
           api.get<{ trials?: Array<{ _id: string; scheduleMode?: string; negotiationMessages?: unknown[] }> }>('/api/trials?status=pending&limit=20', { auth: true }),
+          api.get<{
+            teacher?: { _id?: string; slug?: string; portfolioStats?: { viewsCount?: number } };
+            counts?: { approved?: number; pending?: number };
+          }>('/api/teacher-portfolio/mine', { auth: true }),
         ]);
 
-        const [statsRes, trialsRes, regRes, upRes, tasksRes, finRes, notifRes, radarRes, trainingInvRes, trialNegRes] = results;
+        const [statsRes, trialsRes, regRes, upRes, tasksRes, finRes, notifRes, radarRes, trainingInvRes, trialNegRes, portfolioRes] = results;
+        if (portfolioRes.status === 'fulfilled' && portfolioRes.value?.teacher) {
+          setPortfolioMeta({
+            slug: String(portfolioRes.value.teacher.slug || ''),
+            teacherId: String(portfolioRes.value.teacher._id || ''),
+            viewsCount: Number(portfolioRes.value.teacher.portfolioStats?.viewsCount || 0),
+            approved: Number(portfolioRes.value.counts?.approved || 0),
+            pending: Number(portfolioRes.value.counts?.pending || 0),
+          });
+        }
         if (radarRes.status === 'fulfilled' && radarRes.value) {
           setRadar(radarRes.value);
         }
@@ -347,6 +371,7 @@ export default function TeacherHomeScreen() {
   };
 
   const quickShortcuts = [
+    { key: 'portfolio', label: isRTL ? 'معرض أعمالي ومشاركته' : 'My Portfolio & Share', route: '/portfolio' as const, icon: Film, bg: palette.goldSoft, color: palette.gold },
     { key: 'mushaf', label: isRTL ? 'مصحف التصحيح' : 'Mushaf Board', route: '/mushaf-board' as const, icon: BookOpenCheck, bg: palette.emeraldSoft, color: palette.emerald },
     { key: 'queue', label: isRTL ? 'طابور التسميع' : 'Circle Queue', route: '/circle-queue' as const, icon: Users, bg: isDark ? '#123236' : colors.tealSoft, color: isDark ? '#5EEAD4' : colors.teal },
     { key: 'ai', label: isRTL ? 'المساعد الذكي AI' : 'AI Copilot', route: '/ai-copilot' as const, icon: Sparkles, bg: palette.emeraldSoft, color: palette.emerald },
@@ -812,6 +837,90 @@ export default function TeacherHomeScreen() {
                   icon={<Star size={20} color={palette.gold} />}
                   onPress={() => router.push('/reviews')}
                 />
+              </View>
+
+              {/* Living Portfolio & Quick Share Strip */}
+              <View style={[styles.sectionCard, { backgroundColor: palette.surface, borderColor: palette.emerald }]}>
+                <View style={[styles.sectionHead, { flexDirection: rowDir }]}>
+                  <View style={{ flexDirection: rowDir, alignItems: 'center', gap: 6, flex: 1 }}>
+                    <Film size={17} color={palette.emerald} />
+                    <Text style={[styles.sectionTitle, { color: palette.text }]} numberOfLines={1}>
+                      {isRTL ? 'معرض أعمالك ورابطك العام' : 'Your Public Portfolio & Link'}
+                    </Text>
+                  </View>
+                  {portfolioMeta && portfolioMeta.pending > 0 ? (
+                    <View style={{ backgroundColor: palette.goldSoft, paddingHorizontal: 8, paddingVertical: 3, borderRadius: radius.pill }}>
+                      <Text style={{ fontSize: 11, fontFamily: fonts.bold, color: isDark ? palette.gold : colors.goldDark }}>
+                        {isRTL ? `${portfolioMeta.pending} قيد المراجعة` : `${portfolioMeta.pending} pending`}
+                      </Text>
+                    </View>
+                  ) : null}
+                </View>
+                <Text style={[styles.tlSub, { textAlign: align, color: palette.textSecondary }]}>
+                  {portfolioMeta
+                    ? isRTL
+                      ? `${portfolioMeta.viewsCount} مشاهدة • ${portfolioMeta.approved} عمل منشور${portfolioMeta.slug ? ` • /t/${portfolioMeta.slug}` : ''}`
+                      : `${portfolioMeta.viewsCount} views • ${portfolioMeta.approved} live works${portfolioMeta.slug ? ` • /t/${portfolioMeta.slug}` : ''}`
+                    : isRTL
+                      ? 'ارفع تلاواتك وفيديوهاتك وشارك رابط ملفك لاستقبال طلاب جدد.'
+                      : 'Upload recitations and share your profile link to welcome new students.'}
+                </Text>
+                <View style={{ flexDirection: rowDir, gap: spacing.sm, marginTop: 4 }}>
+                  <Pressable
+                    onPress={() => router.push('/portfolio')}
+                    style={{
+                      flex: 1,
+                      minHeight: 42,
+                      borderRadius: radius.md,
+                      backgroundColor: colors.emerald,
+                      flexDirection: rowDir,
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: 6,
+                    }}
+                    accessibilityRole="button"
+                  >
+                    <Film size={15} color={colors.textInverse} />
+                    <Text style={{ fontSize: 12, fontFamily: fonts.bold, color: colors.textInverse }}>
+                      {isRTL ? 'فتح معرض أعمالي' : 'Open Portfolio'}
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => {
+                      const shareUrl = portfolioMeta?.slug
+                        ? `${SITE_URL}/${locale}/t/${encodeURIComponent(portfolioMeta.slug)}`
+                        : portfolioMeta?.teacherId
+                          ? `${SITE_URL}/${locale}/teachers/${encodeURIComponent(portfolioMeta.teacherId)}`
+                          : '';
+                      if (!shareUrl) {
+                        router.push('/portfolio');
+                        return;
+                      }
+                      const msg = isRTL
+                        ? `السلام عليكم 🌿\nتعرّف على ملفي وتلاواتي في أكاديمية وَحْيٌ وَنَمَاء واحجز حصتك التجريبية المجانية:\n${shareUrl}`
+                        : `Assalamu Alaikum 🌿\nExplore my Quran recitations and book a free trial lesson on Wahy Wa Namaa Academy:\n${shareUrl}`;
+                      void Share.share({ message: msg, url: shareUrl }).catch(() => {});
+                    }}
+                    style={{
+                      minHeight: 42,
+                      paddingHorizontal: spacing.md,
+                      borderRadius: radius.md,
+                      borderWidth: 1,
+                      borderColor: palette.border,
+                      backgroundColor: palette.emeraldSoft,
+                      flexDirection: rowDir,
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: 6,
+                    }}
+                    accessibilityRole="button"
+                  >
+                    <Share2 size={15} color={palette.emerald} />
+                    <Text style={{ fontSize: 12, fontFamily: fonts.bold, color: palette.emerald }}>
+                      {isRTL ? 'شارك ملفي' : 'Share'}
+                    </Text>
+                  </Pressable>
+                </View>
               </View>
 
               {/* Quick Teacher Tools */}
