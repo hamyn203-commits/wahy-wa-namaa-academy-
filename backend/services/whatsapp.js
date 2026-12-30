@@ -322,6 +322,136 @@ ${homework}
   return sendRawWhatsAppMessage(guardianPhone, message);
 }
 
+/**
+ * 5. تذكير قبل الحصة التجريبية بـ 24 ساعة للزوار وأولياء الأمور (قبل إنشاء الحساب)
+ */
+async function sendTrial24HourReminder(trial, session, recipientPhone, trackingUrl) {
+  const studentName = trial?.studentName || 'الطالب';
+  const teacherName = trial?.assignedTeacher?.personalInfo?.fullName
+    || trial?.assignedTeacher?.user?.name
+    || '';
+  const tz = session?.timezone || trial?.preferredTimezone || 'Africa/Cairo';
+  const scheduledTime = session?.scheduledAt
+    ? new Date(session.scheduledAt).toLocaleString('ar-EG', {
+        weekday: 'long',
+        year: 'numeric',
+        month: 'long',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        timeZone: tz,
+      })
+    : 'الموعد المحدد';
+  const roomUrl = session ? resolveAbsoluteRoomUrl(session) : '';
+  const lines = [
+    '🌿 *أكاديمية وَحْيٌ وَنَمَاء* 🌿',
+    'السلام عليكم ورحمة الله وبركاته،',
+    '',
+    `نذكّركم بموعد *الحصة التجريبية المجانية* للطالب/ة *${studentName}* غداً إن شاء الله:`,
+    `📅 *الموعد:* ${scheduledTime}`,
+    teacherName ? `👨‍🏫 *المعلّم/ة:* ${teacherName}` : '',
+    roomUrl ? `📍 *رابط الغرفة:* ${roomUrl}` : '',
+    trackingUrl ? `🔗 *صفحة متابعة الحجز:* ${trackingUrl}` : '',
+    '',
+    'نسعد باستقبالكم وتقييم المستوى ووضع خطة قرآنية مخصّصة لكم 🤍.',
+  ].filter((line) => line !== '');
+
+  return sendRawWhatsAppMessage(recipientPhone, lines.join('\n'));
+}
+
+/**
+ * 6. تذكير سريع قبل الحصة التجريبية بـ 30 دقيقة برابط الدخول المباشر
+ */
+async function sendTrial30MinuteReminder(trial, session, recipientPhone, roomUrl, trackingUrl) {
+  const studentName = trial?.studentName || 'الطالب';
+  const link = resolveAbsoluteRoomUrl(session, roomUrl);
+  const lines = [
+    '⏰ *تذكير: حصتك التجريبية تبدأ بعد 30 دقيقة!*',
+    'السلام عليكم ورحمة الله وبركاته،',
+    '',
+    `الحصة التجريبية المجانية للطالب/ة *${studentName}* تبدأ خلال نصف ساعة بإذن الله.`,
+    '',
+    '🚪 *رابط الدخول المباشر للغرفة:*',
+    `👉 ${link}`,
+    trackingUrl ? `\n📋 *متابعة الطلب:* ${trackingUrl}` : '',
+    '',
+    'نرجو تجهيز المكان والمصحف الشريف، وبالتوفيق إن شاء الله 📖.',
+  ].filter(Boolean);
+
+  return sendRawWhatsAppMessage(recipientPhone, lines.join('\n'));
+}
+
+/**
+ * 7. إرسال تقرير تقييم الحصة التجريبية ورابط الاشتراك المباشر فور اعتماد المعلم للتقييم
+ */
+async function sendTrialAssessmentReadyMessage(trial, { reportUrl = '', closingOffer = null, phone = '' } = {}) {
+  const targetPhone = phone || trial?.whatsappPhone || trial?.phone || '';
+  const studentName = trial?.studentName || 'الطالب';
+  const teacherName = trial?.assignedTeacher?.personalInfo?.fullName
+    || trial?.assignedTeacher?.user?.name
+    || '';
+  const levelMap = {
+    beginner: 'مبتدئ — تأسيس وتدرّج',
+    intermediate: 'متوسط — إتقان وتثبيت',
+    advanced: 'متقدم — ضبط وتمكين',
+    ijazah: 'مؤهّل لمسار الإجازة بالسند',
+  };
+  const trackMap = {
+    memorization: 'تحفيظ القرآن والمراجعة المتقنة',
+    tajweed_ijazah: 'التجويد وتصحيح التلاوة والإجازة',
+    kids_foundation: 'تأسيس القراءة والقرآن للأطفال',
+  };
+  const levelLabel = levelMap[trial?.assessment?.level] || levelMap.beginner;
+  const trackLabel = trackMap[trial?.assessment?.recommendedTrack || trial?.preferredTrack] || trackMap.memorization;
+  const planName = closingOffer?.recommendedPlan?.name?.ar || '';
+  const planSessions = closingOffer?.recommendedPlan?.sessionCount || '';
+
+  const lines = [
+    '✨ *تقرير تقييم الحصة التجريبية جاهز — أكاديمية وَحْيٌ وَنَمَاء*',
+    'السلام عليكم ورحمة الله وبركاته،',
+    '',
+    `بحمد الله أتمّ الطالب/ة *${studentName}* الحصة التجريبية${teacherName ? ` مع ${teacherName}` : ''}.`,
+    `• *المستوى المحدّد:* ${levelLabel}`,
+    `• *المسار المقترح:* ${trackLabel}`,
+    trial?.assessment?.nextMilestone ? `• *هدف الشهر الأول:* ${trial.assessment.nextMilestone}` : '',
+    planName ? `• *الباقة الأنسب للبدء:* ${planName}${planSessions ? ` (${planSessions} حصص شهرياً)` : ''}` : '',
+    '',
+    reportUrl ? `📄 *افتح التقرير الكامل وأكمل الاشتراك مباشرةً:*\n👉 ${reportUrl}` : '',
+    '',
+    'يسعدنا مرافقتكم في رحلة القرآن الكريم 🌿.',
+  ].filter(Boolean);
+
+  return sendRawWhatsAppMessage(targetPhone, lines.join('\n'));
+}
+
+/**
+ * 8. متابعة مهذبة بعد 24 ساعة من صدور التقييم للزوار الذين لم يكملوا الاشتراك بعد
+ */
+async function sendTrialClosingFollowUp24h(trial, { reportUrl = '', closingOffer = null, phone = '' } = {}) {
+  const targetPhone = phone || trial?.whatsappPhone || trial?.phone || '';
+  const studentName = trial?.studentName || 'الطالب';
+  const teacherName = trial?.assignedTeacher?.personalInfo?.fullName
+    || trial?.assignedTeacher?.user?.name
+    || '';
+  const planName = closingOffer?.recommendedPlan?.name?.ar || '';
+
+  const lines = [
+    '🌿 *أكاديمية وَحْيٌ وَنَمَاء — خطتك القرآنية جاهزة للانطلاق*',
+    'السلام عليكم ورحمة الله وبركاته،',
+    '',
+    `نطمئن عليكم بعد الحصة التجريبية للطالب/ة *${studentName}*${teacherName ? ` مع ${teacherName}` : ''}.`,
+    planName
+      ? `تقرير التقييم والباقة المقترحة (*${planName}*) ما زالا جاهزين لكم لتثبيت الموعد قبل امتلاء جدول المعلّم.`
+      : 'تقرير التقييم وخطة الانطلاق المقترحة ما زالا جاهزين لكم لتثبيت الموعد قبل امتلاء جدول المعلّم.',
+    '',
+    reportUrl ? `👉 *افتح التقرير وأكمل الاشتراك في دقيقة واحدة:*\n${reportUrl}` : '',
+    '',
+    'إن كان لديكم أي استفسار حول الباقات أو المواعيد، ردّوا على هذه الرسالة ويسعدنا خدمتكم فوراً 🤍.',
+  ].filter(Boolean);
+
+  return sendRawWhatsAppMessage(targetPhone, lines.join('\n'));
+}
+
 module.exports = {
   cleanPhoneNumber,
   resolveSiteUrl,
@@ -330,5 +460,9 @@ module.exports = {
   send24HourReminder,
   send30MinuteReminder,
   sendAbsenceAlert,
-  sendSessionReport
+  sendSessionReport,
+  sendTrial24HourReminder,
+  sendTrial30MinuteReminder,
+  sendTrialAssessmentReadyMessage,
+  sendTrialClosingFollowUp24h
 };

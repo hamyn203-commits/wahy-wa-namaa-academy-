@@ -438,6 +438,7 @@ export function AuthProvider({ children }) {
     clearManualLogoutTarget,
     accessToken: getAccessToken(),
     login,
+    activateSession: saveAuthenticatedSession,
     childLogin,
     googleLogin,
     register,

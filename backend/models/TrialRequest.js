@@ -314,6 +314,18 @@ const TrialRequestSchema = new mongoose.Schema({
     maxlength: 300,
     default: ''
   },
+  reminders: {
+    dayBeforeSent: { type: Boolean, default: false },
+    dayBeforeSentAt: { type: Date },
+    dayBeforeClaimUntil: { type: Date },
+    halfHourSent: { type: Boolean, default: false },
+    halfHourSentAt: { type: Date },
+    halfHourClaimUntil: { type: Date },
+    assessmentDeliveredAt: { type: Date },
+    closingFollowUp24hSent: { type: Boolean, default: false },
+    closingFollowUp24hSentAt: { type: Date },
+    closingFollowUp24hClaimUntil: { type: Date }
+  },
   beneficiaryRelation: {
     type: String,
     enum: ['', 'self_male', 'self_female', 'child', 'parent_gift'],
@@ -358,6 +370,7 @@ const TrialRequestSchema = new mongoose.Schema({
 }, { timestamps: true });
 
 TrialRequestSchema.index({ status: 1 });
+TrialRequestSchema.index({ status: 1, paidConvertedAt: 1, 'assessment.evaluatedAt': 1 });
 TrialRequestSchema.index({ status: 1, paidConvertedAt: 1, updatedAt: -1 });
 TrialRequestSchema.index({ bookingStage: 1, createdAt: -1 });
 TrialRequestSchema.index({ familyGroupId: 1 });

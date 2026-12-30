@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useParams, useSearchParams } from 'react-router-dom';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -12,6 +12,7 @@ import {
   Copy,
   CreditCard,
   Loader2,
+  Lock,
   MessageCircle,
   MessageSquare,
   RefreshCw,
@@ -26,8 +27,9 @@ import GlobalFooter from '../../components/GlobalFooter';
 import LocalizedLink from '../../components/LocalizedLink';
 import SEOHead from '../../components/SEOHead';
 import TeacherAvatar from '../../components/shared/TeacherAvatar';
+import { useAuth } from '../../hooks/useAuth.jsx';
 import { useI18n } from '../../i18n';
-import { resolveIntlLocale } from '../../lib/locale';
+import { localizedPath, resolveIntlLocale } from '../../lib/locale';
 import { formatRegionalMoney, usdLocalEquivalentNote } from '../../lib/regionalPricing';
 import { teacherPublicImage } from '../../lib/teacherMedia';
 import { openWhatsAppCta } from '../../lib/whatsapp';
@@ -91,6 +93,8 @@ function formatSlotDisplay(isoValue, fallbackDay, fallbackTime, intlLocale, tz) 
 export default function TrialTrackPage() {
   const { id: trialId } = useParams();
   const [searchParams] = useSearchParams();
+  const navigate = useNavigate();
+  const { user, isAuthenticated, activateSession } = useAuth();
   const { locale, dir, isRTL } = useI18n();
   const intlLocale = resolveIntlLocale(locale);
 
@@ -112,6 +116,14 @@ export default function TrialTrackPage() {
   const [acceptingId, setAcceptingId] = useState('');
   const [escalating, setEscalating] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
+
+  // 1-step direct post-trial activation & checkout state
+  const [directCheckoutOpen, setDirectCheckoutOpen] = useState(false);
+  const [checkoutPassword, setCheckoutPassword] = useState('');
+  const [checkoutEmail, setCheckoutEmail] = useState('');
+  const [checkoutBusy, setCheckoutBusy] = useState(false);
+  const [checkoutError, setCheckoutError] = useState('');
+  const [checkoutNeedsLogin, setCheckoutNeedsLogin] = useState(false);
 
   const loadTrial = useCallback(async (silent = false) => {
     if (!trialId || !token) {
@@ -245,6 +257,65 @@ export default function TrialTrackPage() {
     navigator.clipboard?.writeText(shareableUrl);
     setCopiedLink(true);
     window.setTimeout(() => setCopiedLink(false), 2600);
+  };
+
+  const canCheckoutDirectlySignedIn = Boolean(
+    isAuthenticated && ['student', 'guardian'].includes(user?.role)
+  );
+
+  const handleDirectCheckoutSubmit = async (e) => {
+    if (e?.preventDefault) e.preventDefault();
+    if (!trialId || !token || !activeOfferPlan || checkoutBusy) return;
+
+    if (!canCheckoutDirectlySignedIn && checkoutPassword.length < 8) {
+      setCheckoutError(
+        isRTL
+          ? 'اختر كلمة مرور من 8 أحرف على الأقل لحماية حسابك على الموقع وتطبيق الطالب.'
+          : 'Choose a password of at least 8 characters to secure your academy account.'
+      );
+      return;
+    }
+
+    setCheckoutBusy(true);
+    setCheckoutError('');
+    setCheckoutNeedsLogin(false);
+    try {
+      const payload = {
+        completionToken: token,
+        planKey: activeOfferPlan.planKey,
+        sessionCount: activeOfferPlan.sessionCount || 8,
+        ...(!canCheckoutDirectlySignedIn
+          ? {
+              password: checkoutPassword,
+              ...(checkoutEmail.trim() ? { email: checkoutEmail.trim() } : {}),
+            }
+          : {}),
+      };
+      const res = await api.post(
+        `/api/trials/${encodeURIComponent(trialId)}/direct-checkout`,
+        payload,
+        { auth: canCheckoutDirectlySignedIn }
+      );
+      if (res?.accessToken && res?.user) {
+        activateSession(res);
+      }
+      if (res?.checkoutPath) {
+        navigate(localizedPath(res.checkoutPath, locale));
+        return;
+      }
+      navigate(localizedPath(subscribePlansHref, locale));
+    } catch (err) {
+      const code = err?.data?.code || err?.code || '';
+      if (code === 'EXISTING_ACCOUNT_LOGIN_REQUIRED') {
+        setCheckoutNeedsLogin(true);
+      }
+      setCheckoutError(
+        err?.message
+          || (isRTL ? 'تعذّر تجهيز الاشتراك المباشر الآن.' : 'Could not prepare direct checkout right now.')
+      );
+    } finally {
+      setCheckoutBusy(false);
+    }
   };
 
   const tz = trial?.preferredTimezone || 'Africa/Cairo';
@@ -472,19 +543,40 @@ export default function TrialTrackPage() {
                       </div>
 
                       <div className="flex flex-wrap gap-2.5">
-                        <LocalizedLink
-                          to={subscribePlansHref}
-                          locale={locale}
-                          className="wn-btn wn-btn--gold min-h-[48px] flex-1"
-                        >
-                          <CreditCard size={17} aria-hidden="true" />
-                          <span>
-                            {assignedTeacher?.name
-                              ? (isRTL ? `أكمل الاشتراك الآن مع ${assignedTeacher.name}` : `Subscribe now with ${assignedTeacher.name}`)
-                              : (isRTL ? 'أكمل الاشتراك الآن وابدأ خطتك' : 'Subscribe now & start your plan')}
-                          </span>
-                          <ArrowIcon size={16} aria-hidden="true" />
-                        </LocalizedLink>
+                        {canCheckoutDirectlySignedIn ? (
+                          <button
+                            type="button"
+                            disabled={checkoutBusy}
+                            onClick={() => void handleDirectCheckoutSubmit()}
+                            className="wn-btn wn-btn--gold min-h-[48px] flex-1"
+                          >
+                            {checkoutBusy ? <Loader2 size={17} className="animate-spin" aria-hidden="true" /> : <CreditCard size={17} aria-hidden="true" />}
+                            <span>
+                              {assignedTeacher?.name
+                                ? (isRTL ? `أكمل الدفع والاشتراك الآن مع ${assignedTeacher.name}` : `Proceed to payment with ${assignedTeacher.name}`)
+                                : (isRTL ? 'أكمل الدفع والاشتراك الآن' : 'Proceed directly to payment')}
+                            </span>
+                            <ArrowIcon size={16} aria-hidden="true" />
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDirectCheckoutOpen((prev) => !prev);
+                              setCheckoutError('');
+                              setCheckoutNeedsLogin(false);
+                            }}
+                            className="wn-btn wn-btn--gold min-h-[48px] flex-1"
+                          >
+                            <CreditCard size={17} aria-hidden="true" />
+                            <span>
+                              {assignedTeacher?.name
+                                ? (isRTL ? `فعّل اشتراكك مباشرةً مع ${assignedTeacher.name}` : `Activate & pay directly with ${assignedTeacher.name}`)
+                                : (isRTL ? 'فعّل اشتراكك وأكمل الدفع مباشرةً' : 'Activate & pay directly now')}
+                            </span>
+                            <ArrowIcon size={16} aria-hidden="true" />
+                          </button>
+                        )}
 
                         <button
                           type="button"
@@ -501,6 +593,109 @@ export default function TrialTrackPage() {
                           <span>{isRTL ? 'تأكيد سريع عبر واتساب' : 'Confirm via WhatsApp'}</span>
                         </button>
                       </div>
+
+                      {!canCheckoutDirectlySignedIn && directCheckoutOpen ? (
+                        <form
+                          onSubmit={handleDirectCheckoutSubmit}
+                          className="rounded-xl border border-[var(--wn-mark-gold)]/40 bg-[var(--wn-mark-obsidian)]/40 p-4 space-y-3"
+                        >
+                          <div className="flex items-start gap-2 text-xs text-[var(--wn-mint)]">
+                            <Lock size={15} className="mt-0.5 shrink-0 text-[var(--wn-mark-gold-light)]" aria-hidden="true" />
+                            <span>
+                              {isRTL
+                                ? `بياناتك (${trial.studentName}) جاهزة — اختر كلمة مرور واحدة فقط لحفظ حسابك على الموقع وتطبيق الطالب والانتقال مباشرةً لصفحة الدفع وتثبيت المعلّم.`
+                                : `Your details (${trial.studentName}) are ready — choose a password to secure your academy & mobile account and go straight to checkout.`}
+                            </span>
+                          </div>
+
+                          <div className="grid gap-2.5 sm:grid-cols-2">
+                            <label className="block space-y-1 text-xs">
+                              <span className="font-bold text-[var(--wn-mark-ivory)]">
+                                {isRTL ? 'كلمة المرور (8 أحرف على الأقل) *' : 'Account Password (8+ chars) *'}
+                              </span>
+                              <input
+                                type="password"
+                                required
+                                minLength={8}
+                                maxLength={128}
+                                autoComplete="new-password"
+                                value={checkoutPassword}
+                                onChange={(ev) => setCheckoutPassword(ev.target.value)}
+                                placeholder={isRTL ? 'أدخل كلمة مرور سهلة التذكّر' : 'Choose a memorable password'}
+                                className="w-full min-h-[44px] rounded-lg border border-[var(--wn-mark-ivory)]/25 bg-[var(--wn-surface)] px-3 text-sm text-[var(--wn-heading)]"
+                              />
+                            </label>
+                            <label className="block space-y-1 text-xs">
+                              <span className="font-bold text-[var(--wn-mark-ivory)]">
+                                {isRTL ? 'البريد الإلكتروني (اختياري للإيصال)' : 'Email (optional, for receipt)'}
+                              </span>
+                              <input
+                                type="email"
+                                autoComplete="email"
+                                value={checkoutEmail}
+                                onChange={(ev) => setCheckoutEmail(ev.target.value)}
+                                placeholder="name@example.com"
+                                className="w-full min-h-[44px] rounded-lg border border-[var(--wn-mark-ivory)]/25 bg-[var(--wn-surface)] px-3 text-sm text-[var(--wn-heading)]"
+                              />
+                            </label>
+                          </div>
+
+                          {checkoutError ? (
+                            <div className="rounded-lg border border-[var(--wn-mark-gold)]/50 bg-[var(--wn-mark-obsidian)]/65 p-2.5 text-xs text-[var(--wn-mark-ivory)] space-y-2">
+                              <p className="m-0">{checkoutError}</p>
+                              {checkoutNeedsLogin ? (
+                                <LocalizedLink
+                                  to={`/login?redirect=${encodeURIComponent(localizedPath(`/trial-track/${trialId}?t=${encodeURIComponent(token)}`, locale))}`}
+                                  locale={locale}
+                                  className="inline-flex items-center gap-1.5 font-extrabold text-[var(--wn-mark-gold-light)] underline"
+                                >
+                                  <span>{isRTL ? 'تسجيل الدخول والعودة لإتمام الاشتراك' : 'Sign in & return to checkout'}</span>
+                                  <ArrowIcon size={13} aria-hidden="true" />
+                                </LocalizedLink>
+                              ) : null}
+                            </div>
+                          ) : null}
+
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <button
+                              type="submit"
+                              disabled={checkoutBusy}
+                              className="wn-btn wn-btn--gold min-h-[44px] flex-1"
+                            >
+                              {checkoutBusy ? <Loader2 size={16} className="animate-spin" aria-hidden="true" /> : <ShieldCheck size={16} aria-hidden="true" />}
+                              <span>
+                                {checkoutBusy
+                                  ? (isRTL ? 'جارٍ تفعيل الحساب وتجهيز الدفع...' : 'Activating & preparing checkout...')
+                                  : (isRTL ? 'تفعيل الحساب والانتقال للدفع الآن' : 'Activate Account & Go to Payment')}
+                              </span>
+                            </button>
+                            <LocalizedLink
+                              to={subscribePlansHref}
+                              locale={locale}
+                              className="text-xs font-bold text-[var(--wn-mint)] underline"
+                            >
+                              {isRTL ? 'مقارنة كل الباقات' : 'Compare all plans'}
+                            </LocalizedLink>
+                          </div>
+                        </form>
+                      ) : (
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
+                          {checkoutError ? (
+                            <span className="text-[var(--wn-mark-gold-light)] font-semibold">{checkoutError}</span>
+                          ) : (
+                            <span className="text-[var(--wn-mint)]">
+                              {isRTL ? 'المعلّم والباقة والأسعار الإقليمية تُحفظ تلقائياً في خطوة الدفع.' : 'Your tutor, plan & regional pricing carry over automatically.'}
+                            </span>
+                          )}
+                          <LocalizedLink
+                            to={subscribePlansHref}
+                            locale={locale}
+                            className="font-bold text-[var(--wn-mark-gold-light)] underline"
+                          >
+                            {isRTL ? 'عرض كل الباقات' : 'Compare all plans'}
+                          </LocalizedLink>
+                        </div>
+                      )}
                     </div>
                   ) : null}
                 </section>

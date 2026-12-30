@@ -87,6 +87,8 @@ export function SessionEvalModal({ session, onClose, onCompleted }: SessionEvalM
   const [recommendedLevel, setRecommendedLevel] = useState<TrialLevelValue>('beginner');
   const [recommendedTrack, setRecommendedTrack] = useState<TrialTrackValue>('memorization');
   const [recommendedPlanKey, setRecommendedPlanKey] = useState<string>('private');
+  const [recommendedSessionsPerMonth, setRecommendedSessionsPerMonth] = useState<number>(8);
+  const [strengths, setStrengths] = useState('');
   const [nextMilestone, setNextMilestone] = useState('');
   const [assignToCircle, setAssignToCircle] = useState(true);
   const [trialRequestId, setTrialRequestId] = useState('');
@@ -125,6 +127,8 @@ export function SessionEvalModal({ session, onClose, onCompleted }: SessionEvalM
     setRecommendedLevel('beginner');
     setRecommendedTrack('memorization');
     setRecommendedPlanKey('private');
+    setRecommendedSessionsPerMonth(8);
+    setStrengths('');
     setNextMilestone('');
     setAssignToCircle(true);
     setTrialRequestId('');
@@ -425,6 +429,8 @@ export function SessionEvalModal({ session, onClose, onCompleted }: SessionEvalM
                   recommendedLevel,
                   recommendedTrack,
                   recommendedPlanKey,
+                  recommendedSessionsPerMonth,
+                  strengths: strengths.trim(),
                   nextMilestone: nextMilestone.trim(),
                 }
               : {}),
@@ -520,6 +526,8 @@ export function SessionEvalModal({ session, onClose, onCompleted }: SessionEvalM
                   recommendedLevel,
                   recommendedTrack,
                   recommendedPlanKey,
+                  recommendedSessionsPerMonth,
+                  strengths: strengths.trim(),
                   nextMilestone: nextMilestone.trim(),
                   notes: overallNotes.trim(),
                   assessmentNotes: overallNotes.trim(),
@@ -1038,6 +1046,44 @@ export function SessionEvalModal({ session, onClose, onCompleted }: SessionEvalM
                       );
                     })}
                   </View>
+
+                  <Text style={[styles.fieldLabel, { textAlign: align, color: palette.text }]}>
+                    {locale === 'ar' ? 'عدد الحصص الشهري المقترح' : 'Recommended Monthly Sessions'}
+                  </Text>
+                  <View style={[styles.chipRow, { flexDirection: rowDir }]}>
+                    {[4, 8, 12, 24].map((count) => {
+                      const active = recommendedSessionsPerMonth === count;
+                      return (
+                        <Pressable
+                          key={count}
+                          onPress={() => setRecommendedSessionsPerMonth(count)}
+                          style={[
+                            styles.chip,
+                            {
+                              backgroundColor: active ? colors.goldDark : palette.surfaceAlt,
+                              borderColor: active ? colors.goldDark : palette.border,
+                            },
+                          ]}
+                        >
+                          <Text style={[styles.chipText, { color: active ? colors.white : palette.textSecondary }]}>
+                            {locale === 'ar' ? `${count} حصص` : `${count} sessions`}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+
+                  <Text style={[styles.fieldLabel, { textAlign: align, color: palette.text }]}>
+                    {locale === 'ar' ? 'نقاط القوة والتميّز (تظهر في التقرير)' : 'Observed Strengths (shown in report)'}
+                  </Text>
+                  <TextInput
+                    style={[styles.input, { textAlign: align, backgroundColor: palette.surfaceAlt, borderColor: palette.border, color: palette.text }]}
+                    value={strengths}
+                    onChangeText={setStrengths}
+                    maxLength={400}
+                    placeholder={locale === 'ar' ? 'مثال: صوت هادئ، سرعة حفظ، استجابة ممتازة' : 'e.g. Calm tone, quick retention, attentive'}
+                    placeholderTextColor={palette.textTertiary}
+                  />
 
                   <Text style={[styles.fieldLabel, { textAlign: align, color: palette.text }]}>
                     {locale === 'ar' ? 'هدف الشهر الأول للطالب (يظهر في التقرير)' : 'First 30-Day Goal (shown in report)'}

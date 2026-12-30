@@ -47,6 +47,7 @@ import { PrimaryButton } from '../../src/components/PrimaryButton';
 import { SessionEvalModal } from '../../src/components/SessionEvalModal';
 import { SkeletonCard } from '../../src/components/SkeletonCard';
 import { StateView } from '../../src/components/StateView';
+import { TrialAssessmentModal } from '../../src/components/TrialAssessmentModal';
 import { colors, fonts, radius, shadows, spacing } from '../../src/theme/tokens';
 
 type Segment = 'pending' | 'upcoming' | 'completed';
@@ -133,6 +134,7 @@ export default function TeacherSessionsScreen() {
 
   // Evaluation & Pre-Class Brief Modals
   const [evalSession, setEvalSession] = useState<TeacherSession | null>(null);
+  const [trialAssessSession, setTrialAssessSession] = useState<TeacherSession | null>(null);
   const [briefSession, setBriefSession] = useState<TeacherSession | null>(null);
 
   useEffect(() => {
@@ -661,6 +663,17 @@ export default function TeacherSessionsScreen() {
                 <Text style={[styles.evalSummaryMeta, { textAlign: align, color: palette.textSecondary }]}>
                   {evalData.overallNotes}
                 </Text>
+              ) : null}
+              {item.type === 'trial' ? (
+                <PrimaryButton
+                  label={
+                    locale === 'ar'
+                      ? '📋 تقرير التقييم ورابط الاشتراك'
+                      : '📋 Trial Report & Subscribe Link'
+                  }
+                  onPress={() => setTrialAssessSession(item)}
+                  icon={<Sparkles size={15} color={colors.textInverse} />}
+                />
               ) : null}
               {item.student?._id ? (
                 <PrimaryButton
@@ -1202,6 +1215,12 @@ export default function TeacherSessionsScreen() {
         session={evalSession}
         onClose={() => setEvalSession(null)}
         onCompleted={() => loadSessions(true)}
+      />
+
+      <TrialAssessmentModal
+        session={trialAssessSession}
+        onClose={() => setTrialAssessSession(null)}
+        onSaved={() => loadSessions(true)}
       />
     </SafeAreaView>
   );
