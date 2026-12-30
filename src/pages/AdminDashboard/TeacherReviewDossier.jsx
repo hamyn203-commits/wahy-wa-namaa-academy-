@@ -11,6 +11,7 @@ import { useI18n } from '../../i18n';
 import api from '../../lib/api';
 import { uploadFileDirect } from '../../lib/fileUpload';
 import { resolveIntlLocale } from '../../lib/locale';
+import AdminTeacherPortfolioStudio from './AdminTeacherPortfolioStudio';
 import { formatMsg, useFocusTrapDialog } from './adminFormat';
 import TeacherAssetViewer from './TeacherAssetViewer';
 import TeacherCredentialsHandoffModal from './TeacherCredentialsHandoffModal';
@@ -480,6 +481,7 @@ export default function TeacherReviewDossier({
   const sectionTabs = [
     { id: 'all', label: isRTL ? 'نظرة شاملة 360' : 'All 360' },
     ...(!approved || profileChange ? [{ id: 'review', label: isRTL ? 'بوابة الاعتماد والمراجعة' : 'Review Gate' }] : []),
+    { id: 'portfolio', label: isRTL ? '🎬 استوديو الفيديوهات والمعرض' : '🎬 Video & Portfolio Studio' },
     { id: 'circles', label: isRTL ? `الحلقات والطلاب (${circles.length})` : `Circles & Students (${circles.length})` },
     { id: 'media', label: isRTL ? 'الوسائط والوثائق' : 'Media & Docs' },
     { id: 'wallet', label: isRTL ? 'المحفظة والمستحقات' : 'Wallet & Ledger' },
@@ -1230,6 +1232,13 @@ export default function TeacherReviewDossier({
                   </div>
                 </section>
               </>
+            )}
+
+            {showSection('portfolio') && teacher?._id && (
+              <AdminTeacherPortfolioStudio
+                teacher={teacher}
+                onTeacherMutated={onRefreshDossier}
+              />
             )}
 
             {showSection('wallet') && (

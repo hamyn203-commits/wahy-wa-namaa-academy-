@@ -1756,6 +1756,477 @@ router.post(
   },
 );
 
+// ============================================================================
+// ADMIN DIRECT TEACHER PORTFOLIO PUBLISHER STUDIO
+// Allows administrators to list, upload/publish, edit (title/description/meta/media/pin),
+// and delete portfolio videos/recitations directly on behalf of any teacher.
+// ============================================================================
+
+const ADMIN_ALLOWED_PORTFOLIO_TYPES = new Set([
+  'video_recitation',
+  'audio_recitation',
+  'lesson_clip',
+  'credential_post',
+  'article_post',
+  'photo_post',
+]);
+
+function normalizePortfolioTags(rawTags) {
+  const arr = Array.isArray(rawTags) ? rawTags : String(rawTags || '').split(',');
+  return [...new Set(arr.map((x) => String(x || '').trim().slice(0, 40)).filter(Boolean))].slice(0, 5);
+}
+
+router.get('/admin/teacher/:teacherId', authorize('admin'), async (req, res) => {
+  try {
+    const teacherId = String(req.params.teacherId || '').trim();
+    if (!mongoose.Types.ObjectId.isValid(teacherId)) {
+      return res.status(400).json({ error: 'معرّف المعلم غير صالح' });
+    }
+    const teacher = await Teacher.findById(teacherId)
+      .select('_id user slug personalInfo.fullName personalInfo.gender media.recitationVideo status isVerified')
+      .lean();
+    if (!teacher) return res.status(404).json({ error: 'المعلم غير موجود' });
+
+    const items = await TeacherPortfolioItem.find({ teacher: teacher._id })
+      .sort({ isPinned: -1, createdAt: -1 })
+      .limit(MAX_PORTFOLIO_ITEMS)
+      .lean();
+
+    const serialized = items.map((doc) => {
+      const base = serializePortfolioItem(doc, { viewer: req.user, includeModeration: true });
+      const motionGraphicPrompt = doc.mediaKind === 'audio'
+        ? buildMotionGraphicPrompt({
+            teacherName: teacher.personalInfo?.fullName || '',
+            gender: teacher.personalInfo?.gender || 'male',
+            title: doc.title || '',
+            scriptText: doc.description || '',
+            surah: doc.surah || '',
+            riwayah: doc.riwayah || '',
+          })
+        : '';
+      return { ...base, ...(motionGraphicPrompt ? { motionGraphicPrompt } : {}) };
+    });
+
+    const counts = {
+      total: serialized.length,
+      approved: serialized.filter((i) => i.status === 'approved').length,
+      pending: serialized.filter((i) => i.status === 'pending').length,
+      rejected: serialized.filter((i) => i.status === 'rejected').length,
+      pinned: serialized.filter((i) => i.isPinned).length,
+    };
+
+    return res.json({
+      ok: true,
+      teacher: {
+        _id: teacher._id,
+        slug: teacher.slug || '',
+        fullName: teacher.personalInfo?.fullName || '',
+        gender: teacher.personalInfo?.gender || 'male',
+        hasPrimaryRecitation: Boolean(teacher.media?.recitationVideo && teacher.media.recitationVideo !== 'not-provided'),
+      },
+      counts,
+      items: serialized,
+    });
+  } catch (error) {
+    return res.status(500).json({ error: safeErrorMessage(error, 500) });
+  }
+});
+
+router.post(
+  '/admin/teacher/:teacherId',
+  authorize('admin'),
+  (req, res, next) => {
+    const ct = String(req.headers['content-type'] || '').toLowerCase();
+    if (!ct.includes('multipart/form-data')) return next();
+    uploadPortfolioFile.single('file')(req, res, (err) => {
+      if (err) return res.status(400).json({ error: err.message || 'فشل رفع الملف' });
+      return next();
+    });
+  },
+  async (req, res) => {
+    const cleanupLocalFile = () => {
+      if (req.file?.path && fs.existsSync(req.file.path)) {
+        try { fs.unlinkSync(req.file.path); } catch { /* ignore */ }
+      }
+    };
+
+    try {
+      const teacherId = String(req.params.teacherId || '').trim();
+      if (!mongoose.Types.ObjectId.isValid(teacherId)) {
+        cleanupLocalFile();
+        return res.status(400).json({ error: 'معرّف المعلم غير صالح' });
+      }
+      const teacher = await Teacher.findById(teacherId);
+      if (!teacher) {
+        cleanupLocalFile();
+        return res.status(404).json({ error: 'المعلم غير موجود' });
+      }
+
+      const existingCount = await TeacherPortfolioItem.countDocuments({ teacher: teacher._id });
+      if (existingCount >= MAX_PORTFOLIO_ITEMS) {
+        cleanupLocalFile();
+        return res.status(400).json({ error: `تم الوصول للحد الأقصى للمعرض (${MAX_PORTFOLIO_ITEMS} عنصر)` });
+      }
+
+      const isFemale = String(teacher.personalInfo?.gender || '').toLowerCase() === 'female';
+      const title = String(req.body?.title || '').trim().slice(0, 140);
+      if (title.length < 3) {
+        cleanupLocalFile();
+        return res.status(400).json({ error: 'يرجى كتابة عنوان واضح للفيديو أو العمل (3 أحرف على الأقل)' });
+      }
+      const description = String(req.body?.description || '').trim().slice(0, 4000);
+      const surah = String(req.body?.surah || '').trim().slice(0, 80);
+      const riwayah = String(req.body?.riwayah || '').trim().slice(0, 80);
+      const collectionName = String(req.body?.collectionName || '').trim().slice(0, 80);
+      const tags = normalizePortfolioTags(req.body?.tags);
+      const rawDuration = Number(req.body?.durationSeconds || 0);
+      const durationSeconds = Number.isFinite(rawDuration) && rawDuration > 0 && rawDuration <= 3600
+        ? Math.round(rawDuration)
+        : 0;
+
+      let mediaUrl = '';
+      let mediaMime = '';
+      let mediaSize = 0;
+      let mediaKind = 'none';
+
+      if (req.file) {
+        const rawMime = String(req.file.mimetype || '').split(';', 1)[0].trim().toLowerCase();
+        const ext = path.extname(req.file.originalname || '').toLowerCase();
+        const resolvedMime = ALLOWED_PORTFOLIO_MIMES.has(rawMime) ? rawMime : (EXT_TO_MIME[ext] || '');
+        if (!resolvedMime) {
+          cleanupLocalFile();
+          return res.status(400).json({ error: 'نوع الملف المرفوع غير مدعوم' });
+        }
+        if (externalStorage && req.file.buffer) {
+          const magicCheck = validateMagicBytes(req.file.buffer, resolvedMime);
+          if (!magicCheck.valid) return res.status(400).json({ error: 'توقيع الملف غير صالح' });
+          const uploaded = await objectStorage.putPrivateBuffer({
+            purpose: 'teacher-public',
+            owner: String(req.user.id),
+            filename: req.file.originalname || `portfolio-${Date.now()}${ext || '.mp4'}`,
+            contentType: resolvedMime,
+            buffer: req.file.buffer,
+          });
+          mediaUrl = uploaded.url;
+        } else if (req.file.path && fs.existsSync(req.file.path)) {
+          const fd = fs.openSync(req.file.path, 'r');
+          try {
+            const buf = Buffer.alloc(64);
+            const readLen = fs.readSync(fd, buf, 0, 64, 0);
+            const magicCheck = validateMagicBytes(buf.subarray(0, readLen), resolvedMime);
+            if (!magicCheck.valid) {
+              cleanupLocalFile();
+              return res.status(400).json({ error: 'توقيع الملف غير صالح' });
+            }
+          } finally {
+            fs.closeSync(fd);
+          }
+          mediaUrl = `private/teacher-portfolio/${path.basename(req.file.path)}`;
+        }
+        mediaMime = resolvedMime;
+        mediaSize = Number(req.file.size || 0);
+        mediaKind = inferMediaKind(resolvedMime, req.body?.type || '');
+      } else if (req.body?.mediaRef) {
+        const refObj = typeof req.body.mediaRef === 'string'
+          ? { url: req.body.mediaRef }
+          : req.body.mediaRef;
+        const reference = String(refObj?.url || refObj?.pathname || '').trim();
+        if (!reference) {
+          return res.status(400).json({ error: 'مرجع الملف غير صالح' });
+        }
+        if (!objectStorage.isOwnedObjectReference(reference, 'teacher-public', req.user.id)) {
+          return res.status(400).json({ error: 'مرجع الملف لا يخص جلسة الإدارة الحالية' });
+        }
+        const expectedMime = String(refObj?.contentType || 'video/mp4').split(';', 1)[0].trim().toLowerCase();
+        const magicVerify = await objectStorage.verifyUploadedObjectMagicBytes(reference, expectedMime, 100 * 1024 * 1024);
+        if (!magicVerify.ok) {
+          return res.status(400).json({ error: magicVerify.error || 'ملف غير صالح', code: magicVerify.code });
+        }
+        mediaUrl = reference;
+        mediaMime = expectedMime;
+        mediaSize = Math.max(0, Number(refObj?.size || 0));
+        mediaKind = inferMediaKind(expectedMime, req.body?.type || '');
+      }
+
+      const rawType = String(req.body?.type || '').trim();
+      const type = ADMIN_ALLOWED_PORTFOLIO_TYPES.has(rawType)
+        ? rawType
+        : (mediaKind === 'audio'
+            ? 'audio_recitation'
+            : mediaKind === 'video'
+              ? 'video_recitation'
+              : mediaKind === 'image'
+                ? 'credential_post'
+                : 'article_post');
+
+      if (['video_recitation', 'audio_recitation', 'lesson_clip'].includes(type) && !mediaUrl) {
+        cleanupLocalFile();
+        return res.status(400).json({ error: 'يرجى رفع ملف فيديو أو تسجيل صوتي لهذا النوع من الأعمال' });
+      }
+      if (isFemale && mediaKind === 'image' && !['credential_post', 'article_post'].includes(type)) {
+        cleanupLocalFile();
+        return res.status(400).json({ error: 'حفاظاً على خصوصية قسم السيدات، الصور المسموحة هي الشهادات واللوحات التعليمية فقط' });
+      }
+
+      const isMotionGraphicOrScreen = isFemale && mediaKind === 'video'
+        ? true
+        : (req.body?.isMotionGraphicOrScreen === true || String(req.body?.isMotionGraphicOrScreen) === 'true');
+
+      const autoApprove = req.body?.autoApprove !== false && String(req.body?.autoApprove) !== 'false';
+      const wantPin = req.body?.isPinned === true || String(req.body?.isPinned) === 'true';
+      let isPinned = false;
+      if (wantPin && autoApprove) {
+        const pinnedCount = await TeacherPortfolioItem.countDocuments({ teacher: teacher._id, isPinned: true });
+        if (pinnedCount < MAX_PINNED_ITEMS) isPinned = true;
+      }
+
+      const now = new Date();
+      const created = await TeacherPortfolioItem.create({
+        teacher: teacher._id,
+        teacherUser: teacher.user,
+        type,
+        title,
+        description,
+        collectionName,
+        surah,
+        riwayah,
+        tags,
+        mediaUrl,
+        mediaKind,
+        mediaMime,
+        mediaSize,
+        durationSeconds,
+        isMotionGraphicOrScreen,
+        isPinned,
+        status: autoApprove ? 'approved' : 'pending',
+        publishedAt: autoApprove ? now : null,
+        reviewedBy: autoApprove ? req.user.id : null,
+        reviewedAt: autoApprove ? now : null,
+        moderationNote: autoApprove ? 'تم النشر والاعتماد مباشرة من لوحة الإدارة.' : '',
+      });
+
+      const setAsPrimary = req.body?.setAsPrimaryRecitation === true
+        || String(req.body?.setAsPrimaryRecitation) === 'true';
+      const hasPrimary = Boolean(teacher.media?.recitationVideo && teacher.media.recitationVideo !== 'not-provided');
+      if (mediaUrl && ['video', 'audio'].includes(mediaKind) && (setAsPrimary || !hasPrimary)) {
+        teacher.set('media.recitationVideo', mediaUrl);
+        if (/^https?:\/\//i.test(mediaUrl)) {
+          teacher.storageOwner = String(req.user.id);
+        }
+        await teacher.save().catch(() => {});
+      }
+
+      logAdminAction({
+        actorId: req.user.id,
+        action: 'teacher_portfolio_admin_published',
+        targetType: 'TeacherPortfolioItem',
+        targetId: String(created._id),
+        reason: 'Published portfolio media directly from Admin Studio',
+        metadata: {
+          teacherId: String(teacher._id),
+          type,
+          mediaKind,
+          autoApprove,
+          isPinned,
+          setAsPrimary: Boolean(setAsPrimary || !hasPrimary),
+        },
+      }).catch(() => {});
+
+      if (autoApprove && teacher.user) {
+        notifyUser(teacher.user, {
+          type: 'teacher-portfolio-reviewed',
+          title: {
+            ar: 'تم إضافة ونشر عمل جديد في معرضك!',
+            en: 'New portfolio media published to your profile!',
+          },
+          message: {
+            ar: `نشرت إدارة الأكاديمية «${created.title}» في معرض أعمالك وأصبح متاحاً للطلاب الآن.`,
+            en: `Academy administration published "${created.title}" to your public portfolio.`,
+          },
+          data: {
+            actionUrl: '/teacher/dashboard?tab=portfolio',
+            metadata: { portfolioItemId: String(created._id), publishedByAdmin: true },
+          },
+        }).catch(() => {});
+      }
+
+      return res.status(201).json({
+        ok: true,
+        item: serializePortfolioItem(created, { viewer: req.user, includeModeration: true }),
+      });
+    } catch (error) {
+      cleanupLocalFile();
+      return res.status(500).json({ error: safeErrorMessage(error, 500) });
+    }
+  },
+);
+
+router.patch('/admin/item/:itemId', authorize('admin'), async (req, res) => {
+  try {
+    const itemId = String(req.params.itemId || '').trim();
+    if (!mongoose.Types.ObjectId.isValid(itemId)) {
+      return res.status(400).json({ error: 'معرّف العمل غير صالح' });
+    }
+    const item = await TeacherPortfolioItem.findById(itemId);
+    if (!item) return res.status(404).json({ error: 'العنصر غير موجود' });
+
+    const teacher = await Teacher.findById(item.teacher);
+    const isFemale = String(teacher?.personalInfo?.gender || '').toLowerCase() === 'female';
+
+    if (req.body?.title !== undefined) {
+      const nextTitle = String(req.body.title || '').trim().slice(0, 140);
+      if (nextTitle.length < 3) {
+        return res.status(400).json({ error: 'العنوان يجب أن يكون 3 أحرف على الأقل' });
+      }
+      item.title = nextTitle;
+    }
+    if (req.body?.description !== undefined) {
+      item.description = String(req.body.description || '').trim().slice(0, 4000);
+    }
+    if (req.body?.surah !== undefined) {
+      item.surah = String(req.body.surah || '').trim().slice(0, 80);
+    }
+    if (req.body?.riwayah !== undefined) {
+      item.riwayah = String(req.body.riwayah || '').trim().slice(0, 80);
+    }
+    if (req.body?.collectionName !== undefined) {
+      item.collectionName = String(req.body.collectionName || '').trim().slice(0, 80);
+    }
+    if (req.body?.tags !== undefined) {
+      item.tags = normalizePortfolioTags(req.body.tags);
+    }
+    if (req.body?.type !== undefined && ADMIN_ALLOWED_PORTFOLIO_TYPES.has(String(req.body.type).trim())) {
+      item.type = String(req.body.type).trim();
+    }
+    if (req.body?.durationSeconds !== undefined) {
+      const d = Number(req.body.durationSeconds);
+      if (Number.isFinite(d) && d >= 0 && d <= 3600) item.durationSeconds = Math.round(d);
+    }
+    if (req.body?.isMotionGraphicOrScreen !== undefined) {
+      item.isMotionGraphicOrScreen = isFemale && item.mediaKind === 'video'
+        ? true
+        : Boolean(req.body.isMotionGraphicOrScreen);
+    }
+
+    if (req.body?.mediaRef) {
+      const refObj = typeof req.body.mediaRef === 'string' ? { url: req.body.mediaRef } : req.body.mediaRef;
+      const reference = String(refObj?.url || refObj?.pathname || '').trim();
+      const expectedMime = String(refObj?.contentType || 'video/mp4').split(';', 1)[0].trim().toLowerCase();
+      if (!reference || !objectStorage.isOwnedObjectReference(reference, 'teacher-public', req.user.id)) {
+        return res.status(400).json({ error: 'مرجع الملف البديل غير صالح' });
+      }
+      const magicVerify = await objectStorage.verifyUploadedObjectMagicBytes(reference, expectedMime, 100 * 1024 * 1024);
+      if (!magicVerify.ok) {
+        return res.status(400).json({ error: magicVerify.error || 'ملف غير صالح', code: magicVerify.code });
+      }
+      const nextKind = inferMediaKind(expectedMime, item.type);
+      if (isFemale && nextKind === 'image' && !['credential_post', 'article_post'].includes(item.type)) {
+        return res.status(400).json({ error: 'لا يُسمح برفع صور شخصية في معرض المعلمات' });
+      }
+      const prevUrl = String(item.mediaUrl || '');
+      if (item.mediaKind === 'audio' && nextKind === 'video' && prevUrl && !item.originalAudioUrl) {
+        item.originalAudioUrl = prevUrl;
+      }
+      item.mediaUrl = reference;
+      item.mediaMime = expectedMime;
+      item.mediaSize = Math.max(0, Number(refObj?.size || 0));
+      item.mediaKind = nextKind;
+      if (isFemale && nextKind === 'video') item.isMotionGraphicOrScreen = true;
+    }
+
+    if (req.body?.status && ['approved', 'pending', 'rejected'].includes(String(req.body.status))) {
+      item.status = String(req.body.status);
+      item.reviewedBy = req.user.id;
+      item.reviewedAt = new Date();
+      if (item.status === 'approved' && !item.publishedAt) item.publishedAt = new Date();
+      if (item.status !== 'approved') item.isPinned = false;
+    }
+
+    if (req.body?.isPinned !== undefined) {
+      const wantPin = Boolean(req.body.isPinned);
+      if (wantPin) {
+        if (item.status !== 'approved') {
+          return res.status(400).json({ error: 'يجب اعتماد العمل قبل تثبيته أعلى الملف' });
+        }
+        const pinnedCount = await TeacherPortfolioItem.countDocuments({
+          teacher: item.teacher,
+          isPinned: true,
+          _id: { $ne: item._id },
+        });
+        if (pinnedCount >= MAX_PINNED_ITEMS) {
+          return res.status(400).json({ error: `يمكن تثبيت ${MAX_PINNED_ITEMS} أعمال كحد أقصى — ألغِ تثبيت عمل آخر أولاً` });
+        }
+        item.isPinned = true;
+      } else {
+        item.isPinned = false;
+      }
+    }
+
+    await item.save();
+
+    if (req.body?.setAsPrimaryRecitation === true && teacher && item.mediaUrl && ['video', 'audio'].includes(item.mediaKind)) {
+      teacher.set('media.recitationVideo', item.mediaUrl);
+      if (/^https?:\/\//i.test(item.mediaUrl)) teacher.storageOwner = String(req.user.id);
+      await teacher.save().catch(() => {});
+    }
+
+    logAdminAction({
+      actorId: req.user.id,
+      action: 'teacher_portfolio_admin_updated',
+      targetType: 'TeacherPortfolioItem',
+      targetId: String(item._id),
+      reason: 'Updated teacher portfolio item from Admin Studio',
+      metadata: {
+        teacherId: String(item.teacher),
+        status: item.status,
+        isPinned: Boolean(item.isPinned),
+      },
+    }).catch(() => {});
+
+    return res.json({
+      ok: true,
+      item: serializePortfolioItem(item, { viewer: req.user, includeModeration: true }),
+    });
+  } catch (error) {
+    return res.status(500).json({ error: safeErrorMessage(error, 500) });
+  }
+});
+
+router.delete('/admin/item/:itemId', authorize('admin'), async (req, res) => {
+  try {
+    const itemId = String(req.params.itemId || '').trim();
+    if (!mongoose.Types.ObjectId.isValid(itemId)) {
+      return res.status(400).json({ error: 'معرّف العمل غير صالح' });
+    }
+    const item = await TeacherPortfolioItem.findById(itemId);
+    if (!item) return res.status(404).json({ error: 'العنصر غير موجود' });
+
+    const teacher = await Teacher.findById(item.teacher).select('media.recitationVideo').lean();
+    const isUsedAsPrimary = Boolean(
+      item.mediaUrl && teacher?.media?.recitationVideo && String(teacher.media.recitationVideo) === String(item.mediaUrl)
+    );
+
+    await TeacherPortfolioItem.deleteOne({ _id: item._id });
+
+    if (item.mediaUrl && !isUsedAsPrimary) {
+      await deleteStoredReference(item.mediaUrl).catch(() => {});
+    }
+
+    logAdminAction({
+      actorId: req.user.id,
+      action: 'teacher_portfolio_admin_deleted',
+      targetType: 'TeacherPortfolioItem',
+      targetId: String(item._id),
+      reason: 'Deleted teacher portfolio item from Admin Studio',
+      metadata: { teacherId: String(item.teacher), title: item.title },
+    }).catch(() => {});
+
+    return res.json({ ok: true, deletedId: String(item._id) });
+  } catch (error) {
+    return res.status(500).json({ error: safeErrorMessage(error, 500) });
+  }
+});
+
 router.buildDiscoverClipsPayload = buildDiscoverClipsPayload;
 router.buildMotionGraphicPrompt = buildMotionGraphicPrompt;
 module.exports = router;
