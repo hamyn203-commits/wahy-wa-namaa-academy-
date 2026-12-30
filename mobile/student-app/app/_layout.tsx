@@ -82,6 +82,7 @@ export default function RootLayout() {
                 <Stack.Screen name="trial-track" />
                 <Stack.Screen name="mushaf" />
                 <Stack.Screen name="progress" />
+                <Stack.Screen name="referrals" />
                 <Stack.Screen name="courses" />
                 <Stack.Screen name="plans" />
                 <Stack.Screen name="manual-payment" />

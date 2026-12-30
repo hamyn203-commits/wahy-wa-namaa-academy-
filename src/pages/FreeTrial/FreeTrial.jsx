@@ -770,6 +770,7 @@ function TrialFlow({ searchParams }) {
         preferredTimezone: localTimezone,
         ...intentPayload(plan, selectedTeacherId || initialTeacherPref || null),
         referralSlug: String(mergedParams.get('referralSlug') || mergedParams.get('ref') || '').trim().toLowerCase(),
+        referralCode: String(mergedParams.get('ref') || mergedParams.get('referralCode') || '').trim().toUpperCase(),
         companyWebsite: form.companyWebsite,
         utm_source: attribution.source || '',
         utm_medium: attribution.medium || '',
