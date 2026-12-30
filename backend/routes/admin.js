@@ -2218,9 +2218,9 @@ router.post('/teachers', protect, authorize('admin'), async (req, res) => {
         : [];
       validatedPortfolioEntries.push({
         type,
-        title: itemTitle.length >= 3
+        title: itemTitle.length >= 2
           ? itemTitle
-          : (mediaKind === 'audio' ? `تلاوة صوتية — ${cleanName}` : `فيديو تلاوة تعريفي — ${cleanName}`),
+          : (mediaKind === 'audio' ? `مقطع صوتي — ${cleanName}` : `فيديو — ${cleanName}`),
         description: String(rawItem.description || '').trim().slice(0, 4000),
         surah: String(rawItem.surah || '').trim().slice(0, 80),
         riwayah: String(rawItem.riwayah || '').trim().slice(0, 80),

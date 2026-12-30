@@ -426,7 +426,9 @@ export default function StudentTeacherPortfolioScreen() {
             <View style={[styles.audioTopRow, { flexDirection: rowDir }]}>
               <View style={[styles.audioTypeChip, { flexDirection: rowDir }]}>
                 <Headphones size={12} color={colors.goldBright} />
-                <Text style={styles.audioTypeText}>{ar ? 'تلاوة صوتية' : 'Audio Recitation'}</Text>
+                <Text style={styles.audioTypeText}>
+                  {item.collectionName || (item.surah ? (ar ? 'تلاوة صوتية' : 'Audio Recitation') : (ar ? 'مقطع صوتي' : 'Audio Clip'))}
+                </Text>
               </View>
               {dur ? <Text style={styles.audioDur}>{dur}</Text> : null}
             </View>
@@ -450,7 +452,7 @@ export default function StudentTeacherPortfolioScreen() {
               )}
               <Text style={styles.audioPlayText}>
                 {isThisAudioPlaying
-                  ? (ar ? 'إيقاف التلاوة' : 'Stop Recitation')
+                  ? (ar ? 'إيقاف التشغيل' : 'Stop')
                   : (ar ? 'استمع الآن داخل الصفحة' : 'Listen Inline Now')}
               </Text>
             </Pressable>
@@ -482,7 +484,7 @@ export default function StudentTeacherPortfolioScreen() {
                       <VideoIcon size={12} color={colors.goldBright} />
                     )}
                     <Text style={styles.audioTypeText}>
-                      {item.type === 'lesson_clip' ? (ar ? 'مقطع شرح' : 'Lesson Clip') : (ar ? 'فيديو تلاوة' : 'Recitation Video')}
+                      {item.collectionName || (item.type === 'lesson_clip' ? (ar ? 'مقطع شرح' : 'Lesson Clip') : item.surah ? (ar ? 'فيديو تلاوة' : 'Recitation Video') : (ar ? 'فيديو' : 'Video'))}
                     </Text>
                   </View>
                   {dur ? <Text style={styles.audioDur}>{dur}</Text> : null}
@@ -491,7 +493,7 @@ export default function StudentTeacherPortfolioScreen() {
                   <Play size={22} color={colors.emeraldNight} fill={colors.emeraldNight} />
                 </View>
                 <Text style={styles.posterTitle} numberOfLines={2}>
-                  {item.surah || item.title}
+                  {item.title || item.surah}
                 </Text>
                 <Text style={styles.posterSub}>
                   {ar ? 'اضغط للتشغيل مباشرة داخل التطبيق' : 'Tap to play inline'}

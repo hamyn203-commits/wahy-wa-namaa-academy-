@@ -31,6 +31,7 @@ import {
   VIDEO_DESCRIPTION_TEMPLATES,
   detectMediaDuration,
   formatDurationBadge,
+  suggestCleanTitleFromFilename,
 } from './adminMediaPresets';
 
 function createBlankComposer(isFemale = false) {
@@ -119,7 +120,7 @@ export default function AdminTeacherPortfolioStudio({ teacher, onTeacherMutated 
     setPreviewUrl(objUrl);
     setPreviewKind(kind);
 
-    const baseName = String(file.name || '').replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim();
+    const cleanName = suggestCleanTitleFromFilename(file.name);
     setComposer((prev) => ({
       ...prev,
       type: kind === 'audio'
@@ -127,7 +128,7 @@ export default function AdminTeacherPortfolioStudio({ teacher, onTeacherMutated 
         : kind === 'image'
           ? 'credential_post'
           : (prev.type === 'audio_recitation' || prev.type === 'credential_post' ? 'video_recitation' : prev.type),
-      title: prev.title || (baseName.length >= 3 ? baseName.slice(0, 120) : ''),
+      title: prev.title || cleanName,
     }));
 
     const dur = await detectMediaDuration(file);
@@ -150,8 +151,8 @@ export default function AdminTeacherPortfolioStudio({ teacher, onTeacherMutated 
     if (!teacherId || publishing) return;
 
     const cleanTitle = composer.title.trim();
-    if (cleanTitle.length < 3) {
-      toast.error(isRTL ? 'يرجى كتابة عنوان واضح للفيديو (3 أحرف على الأقل)' : 'Title must be at least 3 characters');
+    if (cleanTitle.length < 2) {
+      toast.error(isRTL ? 'يرجى كتابة عنوان للفيديو أو العمل (حرفان على الأقل)' : 'Title must be at least 2 characters');
       return;
     }
     const requiresFile = ['video_recitation', 'audio_recitation', 'lesson_clip'].includes(composer.type);
@@ -222,8 +223,8 @@ export default function AdminTeacherPortfolioStudio({ teacher, onTeacherMutated 
 
   const handleSaveEdit = async (itemId) => {
     if (!editDraft || savingEdit) return;
-    if (String(editDraft.title || '').trim().length < 3) {
-      toast.error(isRTL ? 'العنوان يجب أن يكون 3 أحرف على الأقل' : 'Title must be at least 3 characters');
+    if (String(editDraft.title || '').trim().length < 2) {
+      toast.error(isRTL ? 'العنوان يجب أن يكون حرفين على الأقل' : 'Title must be at least 2 characters');
       return;
     }
     setSavingEdit(true);
@@ -377,7 +378,7 @@ export default function AdminTeacherPortfolioStudio({ teacher, onTeacherMutated 
           <div className="flex flex-wrap items-center justify-between gap-2">
             <strong className="text-xs font-extrabold text-[var(--wn-heading)] flex items-center gap-1.5">
               <Upload size={14} className="text-[var(--wn-emerald)]" aria-hidden="true" />
-              <span>{isRTL ? 'رفع ونشر فيديو أو تلاوة جديدة مباشرة في صفحة المعلم' : 'Upload & Publish New Video / Clip'}</span>
+              <span>{isRTL ? 'رفع ونشر أي فيديو أو مقطع بعنوان ووصف مخصص مباشرة في صفحة المعلم' : 'Upload & Publish Any Video / Clip with Custom Title'}</span>
             </strong>
             {composer.durationSeconds > 0 ? (
               <span className="rounded-full bg-[var(--wn-emerald-soft)] px-2.5 py-0.5 text-[11px] font-bold text-[var(--wn-badge-emerald-text)]">
@@ -427,10 +428,41 @@ export default function AdminTeacherPortfolioStudio({ teacher, onTeacherMutated 
             </div>
 
             <div className="space-y-2.5">
+              <div>
+                <label className="block text-[11px] font-extrabold text-[var(--wn-heading)] mb-1">
+                  {isRTL ? 'عنوان الفيديو / العمل * (اكتبه بحرية كما يظهر للطالب)' : 'Custom Video Title * (shown directly to students)'}
+                </label>
+                <input
+                  type="text"
+                  required
+                  maxLength={140}
+                  disabled={publishing}
+                  placeholder={isRTL ? 'اكتب أي عنوان تريده (مثال: كلمة ترحيبية، منهجية التحفيظ، تأسيس الأطفال، موشن جرافيك...)' : 'Write any custom title you want for this video...'}
+                  value={composer.title}
+                  onChange={(e) => setComposer((p) => ({ ...p, title: e.target.value }))}
+                  className="w-full min-h-[42px] rounded-xl border border-[var(--wn-border-mint)] bg-[var(--wn-surface)] px-3 text-xs font-bold text-[var(--wn-text-primary)]"
+                />
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <div>
                   <label className="block text-[11px] font-bold text-[var(--wn-heading)] mb-1">
-                    {isRTL ? 'نوع العمل' : 'Content Type'}
+                    {isRTL ? 'تصنيف / شارة مخصصة (اختياري)' : 'Custom Badge / Category (optional)'}
+                  </label>
+                  <input
+                    type="text"
+                    list={`${uid}-collections`}
+                    maxLength={80}
+                    disabled={publishing}
+                    placeholder={isRTL ? 'مثال: فيديو تعريفي، موشن جرافيك، أو اتركه فارغاً' : 'e.g. Intro Video, Motion Graphic, or blank'}
+                    value={composer.collectionName}
+                    onChange={(e) => setComposer((p) => ({ ...p, collectionName: e.target.value }))}
+                    className="w-full min-h-[38px] rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface)] px-2.5 text-xs text-[var(--wn-text-primary)]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-[var(--wn-heading)] mb-1">
+                    {isRTL ? 'صيغة العمل (تلقائي حسب الملف)' : 'Content Format (auto-detected)'}
                   </label>
                   <select
                     value={composer.type}
@@ -443,57 +475,26 @@ export default function AdminTeacherPortfolioStudio({ teacher, onTeacherMutated 
                     ))}
                   </select>
                 </div>
-                <div>
-                  <label className="block text-[11px] font-bold text-[var(--wn-heading)] mb-1">
-                    {isRTL ? 'المجموعة / التصنيف' : 'Collection'}
-                  </label>
-                  <input
-                    type="text"
-                    list={`${uid}-collections`}
-                    maxLength={80}
-                    disabled={publishing}
-                    placeholder={isRTL ? 'مثال: فيديوهات تعريفية' : 'e.g. Intro Videos'}
-                    value={composer.collectionName}
-                    onChange={(e) => setComposer((p) => ({ ...p, collectionName: e.target.value }))}
-                    className="w-full min-h-[38px] rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface)] px-2.5 text-xs text-[var(--wn-text-primary)]"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-bold text-[var(--wn-heading)] mb-1">
-                  {isRTL ? 'عنوان الفيديو / العمل *' : 'Title *'}
-                </label>
-                <input
-                  type="text"
-                  required
-                  maxLength={140}
-                  disabled={publishing}
-                  placeholder={isRTL ? 'مثال: تلاوة خاشعة من سورة الشرح — أسلوب تبسيط التجويد' : 'Enter a clear title for students'}
-                  value={composer.title}
-                  onChange={(e) => setComposer((p) => ({ ...p, title: e.target.value }))}
-                  className="w-full min-h-[40px] rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface)] px-3 text-xs text-[var(--wn-text-primary)]"
-                />
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <div>
-                  <label className="block text-[11px] font-bold text-[var(--wn-heading)] mb-1">
-                    {isRTL ? 'السورة (اختياري)' : 'Surah (optional)'}
+                  <label className="block text-[11px] font-bold text-[var(--wn-text-secondary)] mb-1">
+                    {isRTL ? 'السورة (اختياري للتلاوات فقط)' : 'Surah (optional, recitations only)'}
                   </label>
                   <input
                     type="text"
                     list={`${uid}-surahs`}
                     maxLength={80}
                     disabled={publishing}
-                    placeholder={isRTL ? 'سورة الشرح' : 'Surah Ash-Sharh'}
+                    placeholder={isRTL ? 'اتركه فارغاً إن لم يكن تلاوة' : 'Leave empty if not a recitation'}
                     value={composer.surah}
                     onChange={(e) => setComposer((p) => ({ ...p, surah: e.target.value }))}
                     className="w-full min-h-[38px] rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface)] px-2.5 text-xs text-[var(--wn-text-primary)]"
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-bold text-[var(--wn-heading)] mb-1">
+                  <label className="block text-[11px] font-bold text-[var(--wn-text-secondary)] mb-1">
                     {isRTL ? 'الرواية (اختياري)' : 'Riwayah (optional)'}
                   </label>
                   <input
@@ -501,7 +502,7 @@ export default function AdminTeacherPortfolioStudio({ teacher, onTeacherMutated 
                     list={`${uid}-riwayat`}
                     maxLength={80}
                     disabled={publishing}
-                    placeholder={isRTL ? 'حفص عن عاصم' : 'Hafs an Asim'}
+                    placeholder={isRTL ? 'حفص عن عاصم (اختياري)' : 'Hafs an Asim (optional)'}
                     value={composer.riwayah}
                     onChange={(e) => setComposer((p) => ({ ...p, riwayah: e.target.value }))}
                     className="w-full min-h-[38px] rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface)] px-2.5 text-xs text-[var(--wn-text-primary)]"
@@ -573,7 +574,7 @@ export default function AdminTeacherPortfolioStudio({ teacher, onTeacherMutated 
                 onChange={(e) => setComposer((p) => ({ ...p, setAsPrimaryRecitation: e.target.checked }))}
                 className="w-4 h-4 accent-[var(--wn-emerald)]"
               />
-              <span>{isRTL ? 'تعيين كفيديو التلاوة الرئيسي للمعلم' : 'Set as primary recitation'}</span>
+              <span>{isRTL ? 'تعيين كالفيديو الرئيسي للمعلم' : 'Set as primary video'}</span>
             </label>
           </div>
 
@@ -723,7 +724,7 @@ export default function AdminTeacherPortfolioStudio({ teacher, onTeacherMutated 
                         onClick={() => void handleQuickPatch(
                           item._id,
                           { setAsPrimaryRecitation: true },
-                          isRTL ? 'تم تعيينه كفيديو التلاوة الرئيسي للمعلم' : 'Set as primary recitation'
+                          isRTL ? 'تم تعيينه كالفيديو الرئيسي للمعلم' : 'Set as primary clip'
                         )}
                         className="min-h-[34px] px-2.5 rounded-lg border border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)] text-[var(--wn-badge-emerald-text)] font-bold inline-flex items-center gap-1"
                       >
@@ -798,18 +799,46 @@ export default function AdminTeacherPortfolioStudio({ teacher, onTeacherMutated 
                 {/* Inline Editor */}
                 {isEditing && editDraft ? (
                   <div className="rounded-xl border border-[var(--wn-border-mint)] bg-[var(--wn-surface-soft)] p-3 space-y-2.5">
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[11px] font-extrabold text-[var(--wn-heading)] mb-1">
+                        {isRTL ? 'عنوان الفيديو / العمل (اكتبه بحرية)' : 'Custom Video Title'}
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={140}
+                        value={editDraft.title}
+                        onChange={(e) => setEditDraft((p) => ({ ...p, title: e.target.value }))}
+                        className="w-full min-h-[40px] rounded-xl border border-[var(--wn-border-mint)] bg-[var(--wn-surface)] px-3 text-xs font-bold"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                       <div>
                         <label className="block text-[11px] font-bold text-[var(--wn-heading)] mb-1">
-                          {isRTL ? 'العنوان' : 'Title'}
+                          {isRTL ? 'تصنيف / شارة مخصصة (اختياري)' : 'Custom Badge (optional)'}
                         </label>
                         <input
                           type="text"
-                          maxLength={140}
-                          value={editDraft.title}
-                          onChange={(e) => setEditDraft((p) => ({ ...p, title: e.target.value }))}
+                          list={`${uid}-collections`}
+                          placeholder={isRTL ? 'مثال: فيديو تعريفي' : 'e.g. Intro Video'}
+                          value={editDraft.collectionName}
+                          onChange={(e) => setEditDraft((p) => ({ ...p, collectionName: e.target.value }))}
                           className="w-full min-h-[38px] rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface)] px-2.5 text-xs"
                         />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-bold text-[var(--wn-heading)] mb-1">
+                          {isRTL ? 'صيغة العمل' : 'Format'}
+                        </label>
+                        <select
+                          value={editDraft.type}
+                          onChange={(e) => setEditDraft((p) => ({ ...p, type: e.target.value }))}
+                          className="w-full min-h-[38px] rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface)] px-2.5 text-xs"
+                        >
+                          {ADMIN_MEDIA_TYPES.map((opt) => (
+                            <option key={opt.value} value={opt.value}>{isRTL ? opt.ar : opt.en}</option>
+                          ))}
+                        </select>
                       </div>
                       <div>
                         <label className="block text-[11px] font-bold text-[var(--wn-heading)] mb-1">
@@ -827,19 +856,11 @@ export default function AdminTeacherPortfolioStudio({ teacher, onTeacherMutated 
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                      <input
-                        type="text"
-                        list={`${uid}-collections`}
-                        placeholder={isRTL ? 'المجموعة / التصنيف' : 'Collection'}
-                        value={editDraft.collectionName}
-                        onChange={(e) => setEditDraft((p) => ({ ...p, collectionName: e.target.value }))}
-                        className="min-h-[36px] rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface)] px-2.5 text-xs"
-                      />
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       <input
                         type="text"
                         list={`${uid}-surahs`}
-                        placeholder={isRTL ? 'السورة' : 'Surah'}
+                        placeholder={isRTL ? 'السورة (اختياري للتلاوات فقط)' : 'Surah (optional)'}
                         value={editDraft.surah}
                         onChange={(e) => setEditDraft((p) => ({ ...p, surah: e.target.value }))}
                         className="min-h-[36px] rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface)] px-2.5 text-xs"
@@ -847,7 +868,7 @@ export default function AdminTeacherPortfolioStudio({ teacher, onTeacherMutated 
                       <input
                         type="text"
                         list={`${uid}-riwayat`}
-                        placeholder={isRTL ? 'الرواية' : 'Riwayah'}
+                        placeholder={isRTL ? 'الرواية (اختياري)' : 'Riwayah (optional)'}
                         value={editDraft.riwayah}
                         onChange={(e) => setEditDraft((p) => ({ ...p, riwayah: e.target.value }))}
                         className="min-h-[36px] rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface)] px-2.5 text-xs"

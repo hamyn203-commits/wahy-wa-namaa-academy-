@@ -32,15 +32,30 @@ function formatDuration(seconds) {
   return `${mins}:${String(rem).padStart(2, '0')}`;
 }
 
+function resolveMediaChipLabel(item, meta, isAr) {
+  const custom = String(item?.collectionName || '').trim();
+  if (custom) return custom;
+  if (item?.mediaKind === 'video') {
+    if (item.type === 'lesson_clip') return isAr ? 'شرح ودرس' : 'Lesson clip';
+    if (item.surah) return isAr ? 'تلاوة مرئية' : 'Video recitation';
+    return isAr ? 'فيديو' : 'Video';
+  }
+  if (item?.mediaKind === 'audio') {
+    if (item.surah) return isAr ? 'تلاوة صوتية' : 'Audio recitation';
+    return isAr ? 'مقطع صوتي' : 'Audio clip';
+  }
+  return isAr ? meta.ar : meta.en;
+}
+
 const TYPE_META = {
   video_recitation: {
-    ar: 'تلاوة مرئية',
-    en: 'Video recitation',
+    ar: 'فيديو',
+    en: 'Video',
     Icon: Video,
   },
   audio_recitation: {
-    ar: 'تلاوة صوتية',
-    en: 'Audio recitation',
+    ar: 'مقطع صوتي',
+    en: 'Audio clip',
     Icon: Headphones,
   },
   lesson_clip: {
@@ -244,8 +259,8 @@ export default function TeacherMediaShowcase({
 
   const filterButtons = [
     { id: 'all', label: isAr ? 'كل الأعمال' : 'All works', count: counts.all },
-    { id: 'video_recitation', label: isAr ? 'تلاوات مرئية' : 'Video recitations', count: counts.video_recitation },
-    { id: 'audio_recitation', label: isAr ? 'تلاوات صوتية' : 'Audio recitations', count: counts.audio_recitation },
+    { id: 'video_recitation', label: isAr ? 'فيديوهات' : 'Videos', count: counts.video_recitation },
+    { id: 'audio_recitation', label: isAr ? 'مقاطع صوتية' : 'Audio clips', count: counts.audio_recitation },
     { id: 'lesson_clip', label: isAr ? 'شروحات ودروس' : 'Lesson clips', count: counts.lesson_clip },
     { id: 'article_post', label: isAr ? 'منشورات وفوائد' : 'Scholarly posts', count: counts.article_post },
     { id: 'photo_post', label: isAr ? 'صور وألبومات' : 'Photos & albums', count: counts.photo_post },
@@ -265,7 +280,12 @@ export default function TeacherMediaShowcase({
     const meta = TYPE_META[item.type] || TYPE_META.video_recitation;
     const TypeIcon = meta.Icon;
     const durationLabel = formatDuration(item.durationSeconds);
-    const posterCalligraphy = item.surah || (item.type === 'lesson_clip' ? (isAr ? 'شرح تجويد عملي' : 'Tajweed Lesson') : (isAr ? 'تلاوة مباركة' : 'Quran Recitation'));
+    const chipLabel = resolveMediaChipLabel(item, meta, isAr);
+    const posterCalligraphy = item.title || item.surah || (item.type === 'lesson_clip' ? (isAr ? 'شرح ودرس' : 'Lesson Clip') : (isAr ? 'فيديو المعلم' : 'Teacher Video'));
+    const posterMetaLine = [
+      item.surah && item.surah !== item.title ? item.surah : '',
+      item.riwayah || '',
+    ].filter(Boolean).join(' · ');
     const isLesson = item.type === 'lesson_clip';
     const isPlaying = activeMediaId === item.id;
     const hasFailed = failedKey === item.id;
@@ -335,22 +355,22 @@ export default function TeacherMediaShowcase({
           )}
           <span className="wn-tp-type-chip">
             <TypeIcon size={11} aria-hidden="true" />
-            <span>{isAr ? meta.ar : meta.en}</span>
+            <span>{chipLabel}</span>
           </span>
         </div>
 
         <div className="wn-tp-poster__center">
           <span className="wn-tp-poster__calligraphy">{posterCalligraphy}</span>
-          {item.riwayah && (
-            <span className="wn-tp-poster__riwayah">✦ {item.riwayah} ✦</span>
+          {posterMetaLine && (
+            <span className="wn-tp-poster__riwayah">✦ {posterMetaLine} ✦</span>
           )}
           <span className="wn-tp-poster__play">
             <Play size={isSpotlight ? 24 : 20} fill="currentColor" aria-hidden="true" />
           </span>
           <span className="wn-tp-poster__cta">
-            {isFemale && item.isMotionGraphicOrScreen
-              ? (isAr ? 'تشغيل الموشن جرافيك الصوتي' : 'Play motion-graphic recitation')
-              : (isLesson ? (isAr ? 'شاهد الشرح داخل الصفحة' : 'Play lesson inline') : (isAr ? 'شغّل التلاوة داخل الصفحة' : 'Play recitation inline'))}
+            {item.surah
+              ? (isAr ? 'شغّل التلاوة داخل الصفحة' : 'Play recitation inline')
+              : (isLesson ? (isAr ? 'شاهد الشرح داخل الصفحة' : 'Play lesson inline') : (isAr ? 'شغّل الفيديو داخل الصفحة' : 'Play video inline'))}
           </span>
         </div>
 
@@ -451,7 +471,7 @@ export default function TeacherMediaShowcase({
                   <div className="flex items-center justify-between gap-2">
                     <span className="wn-tp-pin-badge">
                       <Sparkles size={11} aria-hidden="true" />
-                      <span>{isAr ? 'التلاوة المميّزة للمعلّم' : 'Featured Recitation'}</span>
+                      <span>{spotlightItem.surah ? (isAr ? 'التلاوة المميّزة للمعلّم' : 'Featured Recitation') : (isAr ? 'المقطع المميّز للمعلّم' : 'Featured Clip')}</span>
                     </span>
                     {formatDuration(spotlightItem.durationSeconds) && (
                       <span className="text-xs font-bold text-[var(--wn-gold-soft)]">
@@ -482,7 +502,7 @@ export default function TeacherMediaShowcase({
                       className="wn-tp-gold-cta min-h-[42px] w-full text-xs"
                     >
                       <Volume2 size={16} aria-hidden="true" />
-                      <span>{isAr ? 'استمع إلى التلاوة المميّزة الآن' : 'Listen to featured recitation'}</span>
+                      <span>{spotlightItem.surah ? (isAr ? 'استمع إلى التلاوة المميّزة الآن' : 'Listen to featured recitation') : (isAr ? 'استمع إلى المقطع المميّز الآن' : 'Listen to featured clip')}</span>
                     </button>
                   )}
                 </div>
@@ -759,7 +779,7 @@ export default function TeacherMediaShowcase({
                       )}
                       <span className="wn-tp-type-chip">
                         <Headphones size={11} aria-hidden="true" />
-                        <span>{isAr ? meta.ar : meta.en}</span>
+                        <span>{resolveMediaChipLabel(item, meta, isAr)}</span>
                       </span>
                     </div>
                     {durationLabel && <span className="text-xs font-bold text-[var(--wn-gold-soft)]">{durationLabel}</span>}
@@ -789,7 +809,7 @@ export default function TeacherMediaShowcase({
                       className="wn-tp-gold-cta min-h-[40px] w-full text-xs"
                     >
                       <Volume2 size={15} aria-hidden="true" />
-                      <span>{isAr ? 'استمع إلى التلاوة الآن' : 'Listen to recitation'}</span>
+                      <span>{item.surah ? (isAr ? 'استمع إلى التلاوة الآن' : 'Listen to recitation') : (isAr ? 'استمع إلى المقطع الآن' : 'Listen now')}</span>
                     </button>
                   )}
                 </div>

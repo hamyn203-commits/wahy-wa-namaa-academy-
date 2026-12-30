@@ -322,6 +322,31 @@ describe('Admin Teacher Media & Portfolio Publisher Studio', () => {
     assert.equal(portfolioStore.length, 0);
   });
 
+  it('Admin can publish any non-recitation video with custom free-form title and badge without Surah/Riwayah', async () => {
+    const customVideoUrl = `https://blob.example/uploads/teacher-public/${adminId}/welcome-intro.mp4`;
+    const created = await req('POST', `/api/teacher-portfolio/admin/teacher/${teacherId}`, adminToken, {
+      title: 'كلمة ترحيبية — لماذا تختار أكاديمية وحي ونماء؟',
+      description: 'فيديو عام يوضح طريقة التواصل مع ولي الأمر وخطة المتابعة الأسبوعية.',
+      collectionName: 'فيديو تعريفي',
+      mediaRef: { url: customVideoUrl, contentType: 'video/mp4', size: 2500000 },
+      autoApprove: true,
+    });
+    assert.equal(created.status, 201, JSON.stringify(created.data));
+    assert.equal(created.data.item.title, 'كلمة ترحيبية — لماذا تختار أكاديمية وحي ونماء؟');
+    assert.equal(created.data.item.collectionName, 'فيديو تعريفي');
+    assert.equal(created.data.item.surah, '');
+    assert.equal(created.data.item.riwayah, '');
+    assert.equal(created.data.item.mediaKind, 'video');
+    assert.equal(created.data.item.status, 'approved');
+
+    // Short custom 2-char title update is allowed
+    const patched = await req('PATCH', `/api/teacher-portfolio/admin/item/${created.data.item._id}`, adminToken, {
+      title: 'بدء',
+    });
+    assert.equal(patched.status, 200, JSON.stringify(patched.data));
+    assert.equal(patched.data.item.title, 'بدء');
+  });
+
   it('Non-admin users receive 403 on all Admin Teacher Portfolio Studio endpoints', async () => {
     const getRes = await req('GET', `/api/teacher-portfolio/admin/teacher/${teacherId}`, teacherToken);
     assert.equal(getRes.status, 403);
