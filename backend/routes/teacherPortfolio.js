@@ -1870,9 +1870,9 @@ router.post(
 
       const isFemale = String(teacher.personalInfo?.gender || '').toLowerCase() === 'female';
       const title = String(req.body?.title || '').trim().slice(0, 140);
-      if (title.length < 3) {
+      if (title.length < 2) {
         cleanupLocalFile();
-        return res.status(400).json({ error: 'يرجى كتابة عنوان واضح للفيديو أو العمل (3 أحرف على الأقل)' });
+        return res.status(400).json({ error: 'يرجى كتابة عنوان للفيديو أو العمل (حرفان على الأقل)' });
       }
       const description = String(req.body?.description || '').trim().slice(0, 4000);
       const surah = String(req.body?.surah || '').trim().slice(0, 80);
@@ -2075,8 +2075,8 @@ router.patch('/admin/item/:itemId', authorize('admin'), async (req, res) => {
 
     if (req.body?.title !== undefined) {
       const nextTitle = String(req.body.title || '').trim().slice(0, 140);
-      if (nextTitle.length < 3) {
-        return res.status(400).json({ error: 'العنوان يجب أن يكون 3 أحرف على الأقل' });
+      if (nextTitle.length < 2) {
+        return res.status(400).json({ error: 'العنوان يجب أن يكون حرفين على الأقل' });
       }
       item.title = nextTitle;
     }

@@ -27,6 +27,7 @@ import {
   VIDEO_DESCRIPTION_TEMPLATES,
   detectMediaDuration,
   formatDurationBadge,
+  suggestCleanTitleFromFilename,
 } from './adminMediaPresets';
 
 function createEmptyMediaDraft(index = 0) {
@@ -174,14 +175,14 @@ export default function AdminAddTeacherPanel({ onCreated }) {
     setMediaDrafts((prev) => prev.map((item) => {
       if (item.localId !== localId) return item;
       if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
-      const baseName = String(file.name || '').replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim();
+      const cleanName = suggestCleanTitleFromFilename(file.name);
       return {
         ...item,
         file,
         previewUrl,
         mediaKind: isAudio ? 'audio' : 'video',
         type: isAudio ? 'audio_recitation' : (item.type === 'audio_recitation' ? 'video_recitation' : item.type),
-        title: item.title || (baseName.length >= 3 ? baseName.slice(0, 120) : ''),
+        title: item.title || cleanName,
       };
     }));
     const dur = await detectMediaDuration(file);
@@ -301,7 +302,7 @@ export default function AdminAddTeacherPanel({ onCreated }) {
         const draft = filledDrafts[i];
         setUploadStage(
           isRTL
-            ? `جاري رفع الفيديو / التلاوة (${i + 1} من ${filledDrafts.length})...`
+            ? `جاري رفع الفيديو / المقطع (${i + 1} من ${filledDrafts.length})...`
             : `Uploading media (${i + 1} of ${filledDrafts.length})...`
         );
         const mediaRef = await uploadFileDirect(draft.file, 'teacher-public');
@@ -1123,14 +1124,14 @@ export default function AdminAddTeacherPanel({ onCreated }) {
                 <Film size={15} className="text-[var(--wn-emerald)]" aria-hidden="true" />
                 <span>
                   {isRTL
-                    ? 'فيديوهات الموشن جرافيك والتلاوات مع العنوان والوصف (تُنشر تلقائياً في معرض المعلم)'
-                    : 'Videos, Motion-Graphics & Recitations with Title & Description (auto-published to Portfolio)'}
+                    ? 'فيديوهات ومقاطع المعلم بعناوين وأوصاف حرة (تُنشر تلقائياً في معرض المعلم)'
+                    : 'Teacher Videos & Clips with Custom Titles & Descriptions (auto-published)'}
                 </span>
               </h5>
               <p className="text-[11px] text-[var(--wn-text-secondary)] mt-0.5">
                 {isRTL
-                  ? 'يمكنك رفع فيديو أو أكثر (حتى 6 ملفات) وكتابة عنوان ووصف جذّاب لكل فيديو ليظهر للطلاب فور اعتماد المعلم.'
-                  : 'Upload one or more clips (up to 6) with title and description so students see them immediately upon approval.'}
+                  ? 'ارفع أي فيديو (تعريفي، موشن جرافيك، تأسيس، تلاوة أو غير ذلك — حتى 6 ملفات) واكتب أنت العنوان والوصف الذي تريده بحرية كاملة.'
+                  : 'Upload any video or audio clip (up to 6) and write your own custom title and description freely.'}
               </p>
             </div>
             {mediaDrafts.length < 6 ? (
@@ -1141,7 +1142,7 @@ export default function AdminAddTeacherPanel({ onCreated }) {
                 className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)] text-xs font-extrabold text-[var(--wn-badge-emerald-text)] inline-flex items-center gap-1.5 hover:bg-[var(--wn-surface-mint)] transition"
               >
                 <Plus size={14} aria-hidden="true" />
-                <span>{isRTL ? 'إضافة فيديو / تلاوة أخرى' : 'Add Another Video / Audio'}</span>
+                <span>{isRTL ? 'إضافة فيديو / مقطع آخر' : 'Add Another Video / Clip'}</span>
               </button>
             ) : null}
           </div>
@@ -1165,7 +1166,9 @@ export default function AdminAddTeacherPanel({ onCreated }) {
                 <div className="flex items-center gap-2 text-xs font-extrabold text-[var(--wn-heading)]">
                   <FileAudio size={15} className="text-[var(--wn-emerald)]" aria-hidden="true" />
                   <span>
-                    {isRTL ? `فيديو / تلاوة #${idx + 1}` : `Video / Audio #${idx + 1}`}
+                    {draft.title.trim()
+                      ? draft.title.trim()
+                      : (isRTL ? `فيديو / مقطع #${idx + 1}` : `Video / Clip #${idx + 1}`)}
                   </span>
                   {draft.durationSeconds > 0 ? (
                     <span className="rounded-full bg-[var(--wn-emerald-soft)] px-2 py-0.5 text-[11px] font-bold text-[var(--wn-badge-emerald-text)]">
@@ -1174,7 +1177,7 @@ export default function AdminAddTeacherPanel({ onCreated }) {
                   ) : null}
                   {draft.isPrimaryRecitation ? (
                     <span className="rounded-full bg-[var(--wn-gold-soft)] px-2 py-0.5 text-[11px] font-bold text-[var(--wn-badge-gold-text)]">
-                      {isRTL ? 'التلاوة الرئيسية للملف' : 'Primary Clip'}
+                      {isRTL ? 'الفيديو الرئيسي للملف' : 'Primary Clip'}
                     </span>
                   ) : null}
                 </div>
@@ -1238,12 +1241,40 @@ export default function AdminAddTeacherPanel({ onCreated }) {
                   ) : null}
                 </div>
 
-                {/* Title, Type & Quick Templates */}
+                {/* Custom Title First, Custom Label/Badge & Optional Metadata */}
                 <div className="space-y-2.5">
+                  <div>
+                    <label className="block text-[11px] font-extrabold text-[var(--wn-heading)] mb-1">
+                      {isRTL ? 'عنوان الفيديو (اكتبه بنفسك كما يظهر للطالب)' : 'Custom Video Title (displayed to students)'}
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={140}
+                      placeholder={isRTL ? 'اكتب أي عنوان تريده (مثال: كلمة ترحيبية، أسلوب تأسيس الأطفال، موشن جرافيك...)' : 'Write any custom title you want for this video...'}
+                      value={draft.title}
+                      onChange={(e) => updateMediaDraft(draft.localId, { title: e.target.value })}
+                      className="w-full min-h-[42px] rounded-xl border border-[var(--wn-border-mint)] bg-[var(--wn-surface)] px-3 text-xs font-bold text-[var(--wn-text-primary)]"
+                    />
+                  </div>
+
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     <div>
                       <label className="block text-[11px] font-bold text-[var(--wn-heading)] mb-1">
-                        {isRTL ? 'نوع الفيديو / العمل' : 'Media Type'}
+                        {isRTL ? 'تصنيف / شارة مخصصة (اختياري)' : 'Custom Badge / Category (optional)'}
+                      </label>
+                      <input
+                        type="text"
+                        list={`${uid}-collections`}
+                        maxLength={80}
+                        placeholder={isRTL ? 'مثال: فيديو تعريفي، موشن جرافيك، أو اتركه فارغاً' : 'e.g. Intro Video, Motion Graphic, or blank'}
+                        value={draft.collectionName}
+                        onChange={(e) => updateMediaDraft(draft.localId, { collectionName: e.target.value })}
+                        className="w-full min-h-[38px] rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface)] px-2.5 text-xs text-[var(--wn-text-primary)]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-[var(--wn-heading)] mb-1">
+                        {isRTL ? 'صيغة المقطع (تلقائي حسب الملف)' : 'Format (auto-detected)'}
                       </label>
                       <select
                         value={draft.type}
@@ -1255,60 +1286,32 @@ export default function AdminAddTeacherPanel({ onCreated }) {
                         ))}
                       </select>
                     </div>
-                    <div>
-                      <label className="block text-[11px] font-bold text-[var(--wn-heading)] mb-1">
-                        {isRTL ? 'التصنيف / المجموعة (اختياري)' : 'Collection (optional)'}
-                      </label>
-                      <input
-                        type="text"
-                        list={`${uid}-collections`}
-                        maxLength={80}
-                        placeholder={isRTL ? 'مثال: فيديوهات تعريفية' : 'e.g. Intro Videos'}
-                        value={draft.collectionName}
-                        onChange={(e) => updateMediaDraft(draft.localId, { collectionName: e.target.value })}
-                        className="w-full min-h-[38px] rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface)] px-2.5 text-xs text-[var(--wn-text-primary)]"
-                      />
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block text-[11px] font-bold text-[var(--wn-heading)] mb-1">
-                      {isRTL ? 'عنوان الفيديو (يظهر للطالب)' : 'Video Title (visible to students)'}
-                    </label>
-                    <input
-                      type="text"
-                      maxLength={140}
-                      placeholder={isRTL ? 'مثال: تلاوة خاشعة من سورة الشرح — أسلوب تبسيط التجويد' : 'e.g. Surah Ash-Sharh Recitation & Teaching Style'}
-                      value={draft.title}
-                      onChange={(e) => updateMediaDraft(draft.localId, { title: e.target.value })}
-                      className="w-full min-h-[40px] rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface)] px-3 text-xs text-[var(--wn-text-primary)]"
-                    />
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     <div>
-                      <label className="block text-[11px] font-bold text-[var(--wn-heading)] mb-1">
-                        {isRTL ? 'السورة (اختياري)' : 'Surah (optional)'}
+                      <label className="block text-[11px] font-bold text-[var(--wn-text-secondary)] mb-1">
+                        {isRTL ? 'السورة (اختياري للتلاوات فقط)' : 'Surah (optional, recitations only)'}
                       </label>
                       <input
                         type="text"
                         list={`${uid}-surahs`}
                         maxLength={80}
-                        placeholder={isRTL ? 'مثال: سورة الشرح' : 'e.g. Surah Ash-Sharh'}
+                        placeholder={isRTL ? 'اتركه فارغاً إن لم يكن تلاوة' : 'Leave empty if not a recitation'}
                         value={draft.surah}
                         onChange={(e) => updateMediaDraft(draft.localId, { surah: e.target.value })}
                         className="w-full min-h-[38px] rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface)] px-2.5 text-xs text-[var(--wn-text-primary)]"
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] font-bold text-[var(--wn-heading)] mb-1">
+                      <label className="block text-[11px] font-bold text-[var(--wn-text-secondary)] mb-1">
                         {isRTL ? 'الرواية (اختياري)' : 'Riwayah (optional)'}
                       </label>
                       <input
                         type="text"
                         list={`${uid}-riwayat`}
                         maxLength={80}
-                        placeholder={isRTL ? 'مثال: حفص عن عاصم' : 'e.g. Hafs an Asim'}
+                        placeholder={isRTL ? 'مثال: حفص عن عاصم (اختياري)' : 'e.g. Hafs an Asim (optional)'}
                         value={draft.riwayah}
                         onChange={(e) => updateMediaDraft(draft.localId, { riwayah: e.target.value })}
                         className="w-full min-h-[38px] rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface)] px-2.5 text-xs text-[var(--wn-text-primary)]"

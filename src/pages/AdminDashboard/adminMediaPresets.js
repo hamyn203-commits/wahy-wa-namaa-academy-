@@ -1,9 +1,9 @@
 export const ADMIN_MEDIA_TYPES = [
-  { value: 'video_recitation', ar: 'فيديو تلاوة / موشن جرافيك', en: 'Video Recitation / Motion Graphic' },
-  { value: 'lesson_clip', ar: 'مقطع شرح وأسلوب تدريس', en: 'Lesson / Teaching Clip' },
-  { value: 'audio_recitation', ar: 'تسجيل تلاوة صوتية', en: 'Audio Recitation' },
+  { value: 'video_recitation', ar: 'فيديو (أي موضوع — عنوان مخصص)', en: 'Video (Custom Title — Any Topic)' },
+  { value: 'lesson_clip', ar: 'شرح ودرس تعليمي', en: 'Lesson / Teaching Clip' },
+  { value: 'audio_recitation', ar: 'مقطع صوتي', en: 'Audio Clip' },
   { value: 'credential_post', ar: 'شهادة / إجازة موثّقة', en: 'Verified Certificate / Ijazah' },
-  { value: 'article_post', ar: 'منشور نصي / فائدة قرآنية', en: 'Written Post / Quran Tip' },
+  { value: 'article_post', ar: 'منشور نصي', en: 'Written Post' },
 ];
 
 export const VIDEO_DESCRIPTION_TEMPLATES = [
@@ -74,12 +74,29 @@ export const POPULAR_RIWAYAT = [
 ];
 
 export const COLLECTION_PRESETS = [
-  'فيديوهات تعريفية',
-  'تلاوات خاشعة',
+  'فيديو تعريفي',
+  'موشن جرافيك',
   'شرح التجويد',
   'تأسيس الأطفال',
+  'تلاوة قرآنية',
+  'نصائح لولي الأمر',
   'الإقراء والإجازة',
 ];
+
+const JUNK_FILENAME_RE = /^(vid|img|mov|mp4|aud|ptt|wa|whatsapp|screen|recording|record|audio|video|clip|file|untitled|document|download|trimmed|export|copy)[\s_-]*[\d\w-]*$/i;
+
+export function suggestCleanTitleFromFilename(filename = '') {
+  const base = String(filename || '')
+    .replace(/\.[^.]+$/, '')
+    .replace(/[_-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (base.length < 3) return '';
+  if (JUNK_FILENAME_RE.test(base)) return '';
+  if (/^[\d\s.:+-]+$/.test(base)) return '';
+  if (/^(whatsapp\s+(video|audio)|screen\s+recording|video\s+\d)/i.test(base)) return '';
+  return base.slice(0, 120);
+}
 
 export function detectMediaDuration(file) {
   return new Promise((resolve) => {

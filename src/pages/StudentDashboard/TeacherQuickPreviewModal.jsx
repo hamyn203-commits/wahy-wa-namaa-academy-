@@ -119,7 +119,7 @@ export default function TeacherQuickPreviewModal({
             id: `pf-${item._id}`,
             kind: 'audio',
             url: audioUrl,
-            label: item.title || (isAr ? 'تلاوة صوتية' : 'Audio recitation'),
+            label: item.title || (isAr ? 'مقطع صوتي' : 'Audio clip'),
           });
         }
       } else if (item.mediaKind === 'video') {
@@ -130,7 +130,7 @@ export default function TeacherQuickPreviewModal({
             id: `pf-${item._id}`,
             kind: 'video',
             url: videoUrl,
-            label: item.title || (isAr ? 'تلاوة مرئية' : 'Video recitation'),
+            label: item.title || (isAr ? 'فيديو' : 'Video'),
           });
         }
       }
