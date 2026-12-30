@@ -165,30 +165,9 @@ export default function TeachersScreen() {
   }, []);
 
   const openTeacherProfile = useCallback(async (teacher: PublicTeacher) => {
-    setSelectedTeacher(teacher);
-    setActiveVideoIndex(0);
-    setVideoError(false);
-    setVideoBuffering(false);
-    setPhotoPreviewOpen(false);
-    void Audio.setAudioModeAsync({
-      playsInSilentModeIOS: true,
-      staysActiveInBackground: false,
-      shouldDuckAndroid: true,
-    }).catch(() => {});
-
-    // Fetch full profile so teachingMethodVideo, additionalVideos, and academicInfo load live
-    setLoadingProfile(true);
-    try {
-      const full = await api.get<PublicTeacher>(`/api/teachers/${encodeURIComponent(teacher._id)}`);
-      if (full && full._id) {
-        setSelectedTeacher((prev) => (prev?._id === full._id ? { ...prev, ...full } : prev));
-      }
-    } catch {
-      // Keep the list preview payload if detail fetch fails transiently
-    } finally {
-      setLoadingProfile(false);
-    }
-  }, []);
+    if (!teacher?._id) return;
+    router.push(`/teacher/${encodeURIComponent(teacher._id)}` as never);
+  }, [router]);
 
   const closeTeacherProfile = useCallback(() => {
     void videoRef.current?.stopAsync().catch(() => {});
@@ -223,15 +202,28 @@ export default function TeachersScreen() {
         setTeachers(list);
         if (params.teacherId && !deepLinkedRef.current) {
           deepLinkedRef.current = true;
+          const isBookingIntent = params.tab === 'trial';
+          const applyTeacher = (tDoc: PublicTeacher) => {
+            if (isBookingIntent) {
+              setChosenTeacher(tDoc);
+              if (tDoc.personalInfo?.gender) {
+                setPreferredTeacherGender(tDoc.personalInfo.gender);
+              }
+              void loadTeacherSlots(tDoc._id);
+              setTab('trial');
+            } else {
+              void openTeacherProfile(tDoc);
+            }
+          };
           const found = list.find((item) => item._id === params.teacherId);
           if (found) {
-            void openTeacherProfile(found);
+            applyTeacher(found);
           } else {
             // Fetch directly if not in initial page
             void api
               .get<PublicTeacher>(`/api/teachers/${encodeURIComponent(params.teacherId)}`)
               .then((tDoc) => {
-                if (tDoc?._id) void openTeacherProfile(tDoc);
+                if (tDoc?._id) applyTeacher(tDoc);
               })
               .catch(() => {});
           }
@@ -250,7 +242,7 @@ export default function TeachersScreen() {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [genderFilter, openTeacherProfile, params.teacherId, search, t.home.loadError, user]);
+  }, [genderFilter, loadTeacherSlots, openTeacherProfile, params.tab, params.teacherId, search, t.home.loadError, user]);
 
   useEffect(() => {
     void loadData(false);

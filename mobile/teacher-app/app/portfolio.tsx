@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
   Alert,
+  Image,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -29,8 +30,11 @@ import {
   Clock,
   Copy,
   Eye,
+  FileText,
   Film,
+  FolderOpen,
   Heart,
+  Image as ImageIcon,
   Link2,
   Mic,
   Pin,
@@ -52,7 +56,7 @@ import { useTheme } from '../src/context/ThemeContext';
 import { api } from '../src/lib/api';
 import { API_BASE_URL, SITE_URL } from '../src/lib/config';
 import {
-  uploadTeacherProfilePhotoDirect,
+  uploadTeacherPortfolioImageDirect,
   uploadTeacherPublicAudioDirect,
   uploadTeacherPublicVideoDirect,
 } from '../src/lib/directUpload';
@@ -63,7 +67,14 @@ import { StateView } from '../src/components/StateView';
 import { VoiceDraft, VoiceFeedbackRecorder } from '../src/components/VoiceFeedbackRecorder';
 import { colors, fonts, radius, shadows, spacing, TOUCH_MIN } from '../src/theme/tokens';
 
-type PortfolioType = 'audio_recitation' | 'video_recitation' | 'lesson_clip' | 'credential_post';
+type PortfolioType =
+  | 'audio_recitation'
+  | 'video_recitation'
+  | 'lesson_clip'
+  | 'article_post'
+  | 'photo_post'
+  | 'credential_post';
+
 type FilterTab = 'all' | 'approved' | 'pending' | 'rejected';
 
 interface PortfolioTeacherMeta {
@@ -81,20 +92,29 @@ interface PortfolioTeacherMeta {
   };
 }
 
+interface GalleryImageItem {
+  url: string;
+  mime?: string;
+  caption?: string;
+}
+
 interface PortfolioItem {
   _id: string;
   type: PortfolioType;
   title: string;
   description?: string;
+  collectionName?: string;
   surah?: string;
   riwayah?: string;
   mediaKind?: 'none' | 'video' | 'audio' | 'image';
   mediaPlayUrl?: string;
   mediaUrl?: string;
+  galleryImages?: GalleryImageItem[];
   durationSeconds?: number;
   isPinned?: boolean;
   status: 'approved' | 'pending' | 'rejected';
   rejectionReason?: string;
+  moderationNote?: string;
   adminNote?: string;
   playsCount?: number;
   likesCount?: number;
@@ -104,9 +124,17 @@ interface PortfolioItem {
 interface PortfolioMineResponse {
   teacher?: PortfolioTeacherMeta;
   items?: PortfolioItem[];
+  collections?: string[];
   counts?: { approved: number; pending: number; rejected: number; total: number };
   maxItems?: number;
   maxPinned?: number;
+}
+
+interface PickedGalleryImage {
+  uri: string;
+  name: string;
+  mimeType?: string;
+  size?: number;
 }
 
 function resolveAbsoluteMediaUrl(raw?: string): string {
@@ -132,11 +160,13 @@ export default function TeacherPortfolioScreen() {
 
   const [teacherMeta, setTeacherMeta] = useState<PortfolioTeacherMeta | null>(null);
   const [items, setItems] = useState<PortfolioItem[]>([]);
+  const [collections, setCollections] = useState<string[]>([]);
   const [counts, setCounts] = useState({ approved: 0, pending: 0, rejected: 0, total: 0 });
-  const [maxItems, setMaxItems] = useState(50);
+  const [maxItems, setMaxItems] = useState(150);
 
   // Filter & Slug editing
   const [filterTab, setFilterTab] = useState<FilterTab>('all');
+  const [selectedCollection, setSelectedCollection] = useState('');
   const [editingSlug, setEditingSlug] = useState(false);
   const [slugDraft, setSlugDraft] = useState('');
   const [savingSlug, setSavingSlug] = useState(false);
@@ -146,10 +176,12 @@ export default function TeacherPortfolioScreen() {
   const [composerOpen, setComposerOpen] = useState(false);
   const [workType, setWorkType] = useState<PortfolioType>('audio_recitation');
   const [title, setTitle] = useState('');
+  const [collectionName, setCollectionName] = useState('');
   const [surah, setSurah] = useState('');
   const [riwayah, setRiwayah] = useState('');
   const [description, setDescription] = useState('');
   const [isMotionGraphicOrScreen, setIsMotionGraphicOrScreen] = useState(false);
+  const [isEducationalVisualOnly, setIsEducationalVisualOnly] = useState(false);
   const [voiceDraft, setVoiceDraft] = useState<VoiceDraft | null>(null);
   const [pickedFile, setPickedFile] = useState<{
     uri: string;
@@ -158,6 +190,7 @@ export default function TeacherPortfolioScreen() {
     size?: number;
     kind: 'audio' | 'video' | 'image';
   } | null>(null);
+  const [pickedGallery, setPickedGallery] = useState<PickedGalleryImage[]>([]);
   const [submitting, setSubmitting] = useState(false);
 
   // Native Inline Audio & Video Playback
@@ -197,6 +230,7 @@ export default function TeacherPortfolioScreen() {
           setSlugDraft(res.teacher.slug || '');
         }
         setItems(Array.isArray(res.items) ? res.items : []);
+        setCollections(Array.isArray(res.collections) ? res.collections.filter(Boolean) : []);
         if (res.counts) setCounts(res.counts);
         if (res.maxItems) setMaxItems(res.maxItems);
       } catch (err) {
@@ -230,8 +264,8 @@ export default function TeacherPortfolioScreen() {
   const handleShareProfile = async () => {
     if (!publicUrl) return;
     const msg = ar
-      ? `السلام عليكم ورحمة الله وبركاته 🌿\nيسعدني استقبالكم في حلقات القرآن الكريم عبر أكاديمية وَحْيٌ وَنَمَاء.\nتعرّف على ملفي وتلاواتي واحجز حصتك التجريبية المجانية مباشرة:\n${publicUrl}`
-      : `Assalamu Alaikum 🌿\nExplore my Quran recitations and book a free trial lesson directly on Wahy Wa Namaa Academy:\n${publicUrl}`;
+      ? `السلام عليكم ورحمة الله وبركاته 🌿\nيسعدني استقبالكم في حلقات القرآن الكريم عبر أكاديمية وَحْيٌ وَنَمَاء.\nتعرّف على ملفي وتلاواتي ومنشوراتي واحجز حصتك التجريبية المجانية مباشرة:\n${publicUrl}`
+      : `Assalamu Alaikum 🌿\nExplore my Quran recitations, scholarly posts & portfolio and book a free trial directly on Wahy Wa Namaa Academy:\n${publicUrl}`;
     await Share.share({ message: msg, url: publicUrl }).catch(() => {});
   };
 
@@ -263,12 +297,15 @@ export default function TeacherPortfolioScreen() {
 
   const resetComposer = () => {
     setTitle('');
+    setCollectionName('');
     setSurah('');
     setRiwayah('');
     setDescription('');
     setIsMotionGraphicOrScreen(false);
+    setIsEducationalVisualOnly(false);
     setVoiceDraft(null);
     setPickedFile(null);
+    setPickedGallery([]);
   };
 
   const handlePickVideo = async () => {
@@ -319,32 +356,49 @@ export default function TeacherPortfolioScreen() {
     }
   };
 
-  const handlePickCredentialImage = async () => {
+  const handlePickGalleryPhotos = async (maxCount = 4) => {
     const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (!perm.granted) return;
+    if (!perm.granted) {
+      Alert.alert(
+        t.common.errorTitle,
+        ar ? 'يرجى السماح بصلاحية معرض الصور.' : 'Please grant photo library permission.'
+      );
+      return;
+    }
+    const remaining = Math.max(1, maxCount - pickedGallery.length);
     const result = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ['images'],
+      allowsMultipleSelection: remaining > 1,
+      selectionLimit: remaining,
       quality: 0.85,
     });
-    if (!result.canceled && result.assets?.[0]) {
-      const asset = result.assets[0];
-      setPickedFile({
+    if (!result.canceled && result.assets?.length) {
+      const added: PickedGalleryImage[] = result.assets.slice(0, remaining).map((asset, idx) => ({
         uri: asset.uri,
-        name: asset.fileName || `credential-${Date.now()}.jpg`,
+        name: asset.fileName || `photo-${Date.now()}-${idx}.jpg`,
         mimeType: asset.mimeType || 'image/jpeg',
         size: asset.fileSize || undefined,
-        kind: 'image',
-      });
+      }));
+      setPickedGallery((prev) => [...prev, ...added].slice(0, maxCount));
     }
   };
 
   const handleCreateWork = async () => {
     if (submitting) return;
     const cleanTitle = title.trim();
+    const cleanDesc = description.trim();
     if (cleanTitle.length < 3) {
       Alert.alert(
         t.common.errorTitle,
         ar ? 'يرجى كتابة عنوان واضح للعمل (3 أحرف على الأقل).' : 'Please enter a clear title (at least 3 characters).'
+      );
+      return;
+    }
+
+    if (workType === 'article_post' && cleanDesc.length < 20) {
+      Alert.alert(
+        t.common.errorTitle,
+        ar ? 'يرجى كتابة نص المنشور أو الفائدة العلمية (20 حرفًا على الأقل).' : 'Please write at least 20 characters for your post.'
       );
       return;
     }
@@ -359,7 +413,30 @@ export default function TeacherPortfolioScreen() {
       return;
     }
 
-    const needsMedia = workType !== 'credential_post';
+    const hasAlbumImages = pickedGallery.length > 0;
+    if (workType === 'photo_post' && !hasAlbumImages) {
+      Alert.alert(
+        t.common.errorTitle,
+        ar ? 'يرجى اختيار صورة واحدة على الأقل (حتى 4 صور) لمنشور الصور.' : 'Please select at least 1 photo (up to 4).'
+      );
+      return;
+    }
+
+    if (
+      isFemale
+      && (workType === 'photo_post' || (workType === 'article_post' && hasAlbumImages))
+      && !isEducationalVisualOnly
+    ) {
+      Alert.alert(
+        ar ? 'تأكيد الخصوصية مطلوب' : 'Privacy Confirmation Required',
+        ar
+          ? 'حفاظًا على خصوصية المعلمات، يُسمح بصور الشهادات والإجازات واللوحات التعليمية فقط — يرجى تأكيد خلو الصور من أي ظهور شخصي.'
+          : 'For female tutor privacy, only certificates, Ijazah scans, or educational visuals are permitted — please confirm.'
+      );
+      return;
+    }
+
+    const needsMedia = ['audio_recitation', 'video_recitation', 'lesson_clip'].includes(workType);
     if (needsMedia && !voiceDraft?.uri && !pickedFile?.uri) {
       Alert.alert(
         t.common.errorTitle,
@@ -374,6 +451,7 @@ export default function TeacherPortfolioScreen() {
     try {
       const ownerId = String(user?._id || user?.id || '');
       let mediaRef: { url: string; pathname: string; contentType: string; size: number } | undefined;
+      let galleryRefs: Array<{ url: string; pathname: string; contentType: string; size: number }> = [];
       let durationSeconds = 0;
 
       if (workType === 'audio_recitation' && voiceDraft?.uri) {
@@ -404,16 +482,27 @@ export default function TeacherPortfolioScreen() {
             fileSize: pickedFile.size,
           });
           mediaRef = { url: up.url, pathname: up.pathname, contentType: up.contentType, size: up.size };
-        } else {
-          const up = await uploadTeacherProfilePhotoDirect({
-            uri: pickedFile.uri,
-            ownerId,
-            fileName: pickedFile.name,
-            mimeType: pickedFile.mimeType,
-            fileSize: pickedFile.size,
-          });
-          mediaRef = { url: up.url, pathname: up.pathname, contentType: up.contentType, size: up.size };
         }
+      }
+
+      if (pickedGallery.length > 0) {
+        const uploadedImgs: Array<{ url: string; pathname: string; contentType: string; size: number }> = [];
+        for (const photo of pickedGallery.slice(0, 4)) {
+          const up = await uploadTeacherPortfolioImageDirect({
+            uri: photo.uri,
+            ownerId,
+            fileName: photo.name,
+            mimeType: photo.mimeType,
+            fileSize: photo.size,
+          });
+          uploadedImgs.push({
+            url: up.url,
+            pathname: up.pathname,
+            contentType: up.contentType,
+            size: up.size,
+          });
+        }
+        galleryRefs = uploadedImgs;
       }
 
       await api.post(
@@ -421,14 +510,17 @@ export default function TeacherPortfolioScreen() {
         {
           type: workType,
           title: cleanTitle,
-          description: description.trim(),
+          description: cleanDesc,
+          collectionName: collectionName.trim(),
           surah: surah.trim(),
           riwayah: riwayah.trim(),
           durationSeconds,
           isMotionGraphicOrScreen,
+          isEducationalVisualOnly,
           ...(mediaRef ? { mediaRef } : {}),
+          ...(galleryRefs.length > 0 ? { galleryRefs } : {}),
         },
-        { auth: true, timeoutMs: 45000 }
+        { auth: true, timeoutMs: 60000 }
       );
 
       resetComposer();
@@ -437,8 +529,8 @@ export default function TeacherPortfolioScreen() {
       Alert.alert(
         ar ? 'تم الإرسال لمراجعة الإدارة' : 'Sent for Admin Review',
         ar
-          ? 'تم رفع عملك بنجاح! سيظهر تلقائيًا في ملفك العام فور اعتماده من الإدارة.'
-          : 'Uploaded successfully! It will appear on your public profile once approved by admin.'
+          ? 'تم إرسال عملك بنجاح! سيظهر تلقائيًا في ملفك العام وعلى تطبيق الطالب فور اعتماده من الإدارة.'
+          : 'Submitted successfully! It will go live on the web & student app once approved by admin.'
       );
     } catch (err) {
       Alert.alert(t.common.errorTitle, err instanceof Error ? err.message : t.common.errorGeneric);
@@ -526,9 +618,12 @@ export default function TeacherPortfolioScreen() {
   };
 
   const filteredItems = useMemo(() => {
-    if (filterTab === 'all') return items;
-    return items.filter((it) => it.status === filterTab);
-  }, [filterTab, items]);
+    let list = filterTab === 'all' ? items : items.filter((it) => it.status === filterTab);
+    if (selectedCollection) {
+      list = list.filter((it) => it.collectionName === selectedCollection);
+    }
+    return list;
+  }, [filterTab, items, selectedCollection]);
 
   const stats = teacherMeta?.portfolioStats || {
     viewsCount: 0,
@@ -538,10 +633,12 @@ export default function TeacherPortfolioScreen() {
   };
 
   const typeOptions: Array<{ key: PortfolioType; arLabel: string; enLabel: string; icon: typeof Mic }> = [
-    { key: 'audio_recitation', arLabel: 'تلاوة صوتية', enLabel: 'Audio Recitation', icon: Mic },
-    { key: 'video_recitation', arLabel: 'فيديو تلاوة', enLabel: 'Video Recitation', icon: VideoIcon },
-    { key: 'lesson_clip', arLabel: 'مقطع شرح', enLabel: 'Lesson Clip', icon: Film },
-    { key: 'credential_post', arLabel: 'إجازة / إنجاز', enLabel: 'Credential', icon: Award },
+    { key: 'audio_recitation', arLabel: 'تلاوة صوتية', enLabel: 'Audio', icon: Mic },
+    { key: 'video_recitation', arLabel: 'فيديو تلاوة', enLabel: 'Video', icon: VideoIcon },
+    { key: 'lesson_clip', arLabel: 'مقطع شرح', enLabel: 'Lesson', icon: Film },
+    { key: 'article_post', arLabel: 'منشور وفائدة', enLabel: 'Post', icon: FileText },
+    { key: 'photo_post', arLabel: 'صور / ألبوم', enLabel: 'Photos', icon: ImageIcon },
+    { key: 'credential_post', arLabel: 'إجازة / شهادة', enLabel: 'Ijazah', icon: Award },
   ];
 
   const inputStyle = [
@@ -557,11 +654,11 @@ export default function TeacherPortfolioScreen() {
   return (
     <SafeAreaView style={[styles.safe, { backgroundColor: palette.bg }]} edges={['top', 'bottom']}>
       <IslamicHero
-        title={ar ? 'معرض أعمالي ومشاركة ملفي' : 'My Portfolio & Share Link'}
+        title={ar ? 'معرض أعمالي ومنصتي' : 'My Portfolio & Studio'}
         subtitle={
           ar
-            ? 'ارفع تلاواتك وفيديوهاتك التعليمية وشارك رابطك الخاص لاستقبال طلاب جدد.'
-            : 'Upload recitations & teaching clips and share your public link to attract new students.'
+            ? 'انشر تلاواتك، منشوراتك العلمية، فيديوهاتك، وصور شهاداتك وشارك رابطك الخاص.'
+            : 'Publish recitations, scholarly posts, videos & photo albums and share your link.'
         }
         isRTL={isRTL}
         onBack={() => router.back()}
@@ -602,12 +699,7 @@ export default function TeacherPortfolioScreen() {
                 </Pressable>
               </View>
 
-              <View
-                style={[
-                  styles.urlBox,
-                  { backgroundColor: palette.surfaceAlt, borderColor: palette.border },
-                ]}
-              >
+              <View style={[styles.urlBox, { backgroundColor: palette.surfaceAlt, borderColor: palette.border }]}>
                 <Text style={[styles.urlText, { color: palette.emerald }]} numberOfLines={1}>
                   {publicUrl || '—'}
                 </Text>
@@ -628,38 +720,21 @@ export default function TeacherPortfolioScreen() {
                       autoCorrect={false}
                       style={[styles.input, styles.flex, { textAlign: 'left', backgroundColor: palette.surfaceAlt, borderColor: palette.border, color: palette.text }]}
                     />
-                    <Pressable
-                      onPress={() => void handleSaveSlug()}
-                      disabled={savingSlug}
-                      style={styles.slugSaveBtn}
-                    >
-                      {savingSlug ? (
-                        <ActivityIndicator size="small" color={colors.textInverse} />
-                      ) : (
-                        <Check size={18} color={colors.textInverse} />
-                      )}
+                    <Pressable onPress={() => void handleSaveSlug()} disabled={savingSlug} style={styles.slugSaveBtn}>
+                      {savingSlug ? <ActivityIndicator size="small" color={colors.textInverse} /> : <Check size={18} color={colors.textInverse} />}
                     </Pressable>
                   </View>
                 </View>
               ) : null}
 
               <View style={[styles.shareRow, { flexDirection: rowDir }]}>
-                <Pressable
-                  onPress={() => void handleShareProfile()}
-                  style={[styles.sharePrimaryBtn, { flexDirection: rowDir }]}
-                  accessibilityRole="button"
-                >
+                <Pressable onPress={() => void handleShareProfile()} style={[styles.sharePrimaryBtn, { flexDirection: rowDir }]} accessibilityRole="button">
                   <Share2 size={15} color={colors.textInverse} />
-                  <Text style={styles.sharePrimaryText}>
-                    {ar ? 'مشاركة ملفي (واتساب)' : 'Share Profile'}
-                  </Text>
+                  <Text style={styles.sharePrimaryText}>{ar ? 'مشاركة ملفي (واتساب)' : 'Share Profile'}</Text>
                 </Pressable>
                 <Pressable
                   onPress={() => void handleCopyLink()}
-                  style={[
-                    styles.shareSecondaryBtn,
-                    { flexDirection: rowDir, backgroundColor: palette.emeraldSoft, borderColor: palette.border },
-                  ]}
+                  style={[styles.shareSecondaryBtn, { flexDirection: rowDir, backgroundColor: palette.emeraldSoft, borderColor: palette.border }]}
                   accessibilityRole="button"
                 >
                   {copiedSlug ? <Check size={15} color={palette.emerald} /> : <Copy size={15} color={palette.emerald} />}
@@ -680,10 +755,7 @@ export default function TeacherPortfolioScreen() {
               ].map((s) => {
                 const Icon = s.icon;
                 return (
-                  <View
-                    key={s.label}
-                    style={[styles.statMiniCard, { backgroundColor: palette.surface, borderColor: palette.border }]}
-                  >
+                  <View key={s.label} style={[styles.statMiniCard, { backgroundColor: palette.surface, borderColor: palette.border }]}>
                     <Icon size={15} color={s.color} />
                     <Text style={[styles.statMiniVal, { color: palette.text }]}>{s.val}</Text>
                     <Text style={[styles.statMiniLbl, { color: palette.textSecondary }]}>{s.label}</Text>
@@ -696,8 +768,8 @@ export default function TeacherPortfolioScreen() {
             <PrimaryButton
               label={
                 ar
-                  ? `إضافة تلاوة أو فيديو جديد (${counts.total}/${maxItems})`
-                  : `Add New Recitation or Video (${counts.total}/${maxItems})`
+                  ? `نشر عمل جديد: تلاوة · فيديو · منشور · صور (${counts.total}/${maxItems})`
+                  : `Publish New Work (${counts.total}/${maxItems})`
               }
               variant="gold"
               onPress={() => {
@@ -707,7 +779,7 @@ export default function TeacherPortfolioScreen() {
               icon={<Plus size={18} color={colors.emeraldNight} />}
             />
 
-            {/* 4. Filter Tabs */}
+            {/* 4. Status Filter Tabs */}
             <View style={[styles.filterRow, { flexDirection: rowDir }]}>
               {(
                 [
@@ -730,12 +802,7 @@ export default function TeacherPortfolioScreen() {
                       },
                     ]}
                   >
-                    <Text
-                      style={[
-                        styles.filterChipText,
-                        { color: active ? colors.textInverse : palette.textSecondary },
-                      ]}
-                    >
+                    <Text style={[styles.filterChipText, { color: active ? colors.textInverse : palette.textSecondary }]}>
                       {tab.label}
                     </Text>
                   </Pressable>
@@ -743,17 +810,56 @@ export default function TeacherPortfolioScreen() {
               })}
             </View>
 
+            {/* 4b. Collections / Series Filter Strip */}
+            {collections.length > 0 ? (
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.collectionScroll}>
+                <Pressable
+                  onPress={() => setSelectedCollection('')}
+                  style={[
+                    styles.collectionChip,
+                    {
+                      backgroundColor: !selectedCollection ? palette.goldSoft : palette.surface,
+                      borderColor: !selectedCollection ? colors.gold : palette.border,
+                    },
+                  ]}
+                >
+                  <FolderOpen size={13} color={colors.goldDark} />
+                  <Text style={{ fontSize: 11, fontFamily: fonts.bold, color: palette.text }}>
+                    {ar ? 'كل السلاسل' : 'All Series'}
+                  </Text>
+                </Pressable>
+                {collections.map((col) => {
+                  const active = selectedCollection === col;
+                  return (
+                    <Pressable
+                      key={col}
+                      onPress={() => setSelectedCollection(active ? '' : col)}
+                      style={[
+                        styles.collectionChip,
+                        {
+                          backgroundColor: active ? palette.goldSoft : palette.surface,
+                          borderColor: active ? colors.gold : palette.border,
+                        },
+                      ]}
+                    >
+                      <Text style={{ fontSize: 11, fontFamily: fonts.bold, color: palette.text }}>{col}</Text>
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+            ) : null}
+
             {/* 5. Portfolio Items List */}
             {filteredItems.length === 0 ? (
               <View style={[styles.card, { backgroundColor: palette.surface, borderColor: palette.border, alignItems: 'center', paddingVertical: spacing.xl }]}>
                 <Sparkles size={26} color={palette.gold} />
                 <Text style={[styles.sectionTitle, { color: palette.text, textAlign: 'center' }]}>
-                  {ar ? 'معرض أعمالك جاهز لأول تلاوة!' : 'Your portfolio is ready for its first work!'}
+                  {ar ? 'منصتك جاهزة لأول عمل أو منشور!' : 'Your studio is ready for its first post!'}
                 </Text>
                 <Text style={[styles.hint, { color: palette.textSecondary, textAlign: 'center' }]}>
                   {ar
-                    ? 'سجّل تلاوة صوتية مباشرة أو ارفع مقطع شرح قصير ليظهر لآلاف الزوار وأولياء الأمور فور اعتماد الإدارة.'
-                    : 'Record a recitation or upload a short lesson clip — once approved by admin it appears on your public page.'}
+                    ? 'انشر تلاوة صوتية، منشورًا تجويديًا، مقطع فيديو، أو ألبوم صور لشهاداتك ليراه الطلاب على الموقع وتطبيق الطالب فور اعتماد الإدارة.'
+                    : 'Share a recitation, scholarly article, video clip, or photo album — once approved by admin it appears on Web & Student App.'}
                 </Text>
               </View>
             ) : (
@@ -761,6 +867,9 @@ export default function TeacherPortfolioScreen() {
                 const isVideo = item.mediaKind === 'video' || item.type === 'video_recitation' || item.type === 'lesson_clip';
                 const isAudio = item.mediaKind === 'audio' || item.type === 'audio_recitation';
                 const mediaUri = resolveAbsoluteMediaUrl(item.mediaPlayUrl || item.mediaUrl);
+                const galleryList = Array.isArray(item.galleryImages) && item.galleryImages.length > 0
+                  ? item.galleryImages.map((g) => resolveAbsoluteMediaUrl(g.url)).filter(Boolean)
+                  : (item.mediaKind === 'image' && mediaUri ? [mediaUri] : []);
                 const isThisPlaying = playingAudioId === item._id;
                 const isThisLoading = loadingAudioId === item._id;
 
@@ -783,6 +892,8 @@ export default function TeacherPortfolioScreen() {
                       ? (ar ? 'مرفوض' : 'Declined')
                       : (ar ? 'بانتظار مراجعة الإدارة' : 'Pending Admin Review');
 
+                const typeMeta = typeOptions.find((o) => o.key === item.type);
+
                 return (
                   <View
                     key={item._id}
@@ -795,15 +906,24 @@ export default function TeacherPortfolioScreen() {
                     ]}
                   >
                     <View style={[styles.rowBetween, { flexDirection: rowDir }]}>
-                      <View style={[styles.statusBadge, { backgroundColor: badgeBg, flexDirection: rowDir }]}>
-                        {item.status === 'approved' ? (
-                          <CheckCircle2 size={13} color={badgeFg} />
-                        ) : item.status === 'rejected' ? (
-                          <AlertTriangle size={13} color={badgeFg} />
-                        ) : (
-                          <Clock size={13} color={badgeFg} />
-                        )}
-                        <Text style={[styles.statusBadgeText, { color: badgeFg }]}>{badgeLabel}</Text>
+                      <View style={[styles.rowInline, { flexDirection: rowDir, flexWrap: 'wrap', flex: 1 }]}>
+                        <View style={[styles.statusBadge, { backgroundColor: badgeBg, flexDirection: rowDir }]}>
+                          {item.status === 'approved' ? (
+                            <CheckCircle2 size={13} color={badgeFg} />
+                          ) : item.status === 'rejected' ? (
+                            <AlertTriangle size={13} color={badgeFg} />
+                          ) : (
+                            <Clock size={13} color={badgeFg} />
+                          )}
+                          <Text style={[styles.statusBadgeText, { color: badgeFg }]}>{badgeLabel}</Text>
+                        </View>
+                        {typeMeta ? (
+                          <View style={[styles.typeBadge, { backgroundColor: palette.surfaceAlt }]}>
+                            <Text style={{ fontSize: 10, fontFamily: fonts.bold, color: palette.textSecondary }}>
+                              {ar ? typeMeta.arLabel : typeMeta.enLabel}
+                            </Text>
+                          </View>
+                        ) : null}
                       </View>
                       {item.isPinned ? (
                         <View style={[styles.pinBadge, { flexDirection: rowDir, backgroundColor: palette.goldSoft }]}>
@@ -816,23 +936,43 @@ export default function TeacherPortfolioScreen() {
                     </View>
 
                     <Text style={[styles.itemTitle, { textAlign: align, color: palette.text }]}>{item.title}</Text>
-                    {item.surah || item.riwayah ? (
+
+                    {item.collectionName || item.surah || item.riwayah ? (
                       <Text style={[styles.hint, { textAlign: align, color: palette.emerald }]}>
-                        {[item.surah, item.riwayah].filter(Boolean).join(' • ')}
+                        {[item.collectionName ? `📁 ${item.collectionName}` : '', item.surah, item.riwayah]
+                          .filter(Boolean)
+                          .join(' • ')}
                       </Text>
                     ) : null}
+
                     {item.description ? (
-                      <Text style={[styles.hint, { textAlign: align, color: palette.textSecondary }]} numberOfLines={3}>
+                      <Text
+                        style={[styles.hint, { textAlign: align, color: palette.textSecondary }]}
+                        numberOfLines={item.type === 'article_post' ? 6 : 3}
+                      >
                         {item.description}
                       </Text>
                     ) : null}
 
-                    {item.status === 'rejected' && (item.rejectionReason || item.adminNote) ? (
+                    {galleryList.length > 0 ? (
+                      <View style={[styles.albumGrid, { flexDirection: rowDir }]}>
+                        {galleryList.slice(0, 4).map((imgUri, idx) => (
+                          <Image
+                            key={`${item._id}-img-${idx}`}
+                            source={{ uri: imgUri }}
+                            style={[styles.albumThumb, galleryList.length === 1 && styles.albumThumbSingle]}
+                            resizeMode="cover"
+                          />
+                        ))}
+                      </View>
+                    ) : null}
+
+                    {item.status === 'rejected' && (item.rejectionReason || item.moderationNote || item.adminNote) ? (
                       <View style={[styles.rejectBox, { backgroundColor: isDark ? '#3B181B' : colors.dangerSoft }]}>
                         <Text style={[styles.rejectText, { textAlign: align }]}>
                           {ar
-                            ? `سبب المراجعة: ${item.rejectionReason || item.adminNote}`
-                            : `Review note: ${item.rejectionReason || item.adminNote}`}
+                            ? `سبب المراجعة: ${item.rejectionReason || item.moderationNote || item.adminNote}`
+                            : `Review note: ${item.rejectionReason || item.moderationNote || item.adminNote}`}
                         </Text>
                       </View>
                     ) : null}
@@ -912,13 +1052,9 @@ export default function TeacherPortfolioScreen() {
           <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
             <View style={[styles.modalHeader, { flexDirection: rowDir, borderBottomColor: palette.border, backgroundColor: palette.surface }]}>
               <Text style={[styles.sectionTitle, { color: palette.text }]}>
-                {ar ? 'إضافة عمل جديد لمعرضك' : 'Add New Portfolio Work'}
+                {ar ? 'إضافة عمل أو منشور جديد' : 'Publish New Portfolio Work'}
               </Text>
-              <Pressable
-                onPress={() => !submitting && setComposerOpen(false)}
-                style={styles.closeBtn}
-                accessibilityRole="button"
-              >
+              <Pressable onPress={() => !submitting && setComposerOpen(false)} style={styles.closeBtn} accessibilityRole="button">
                 <X size={20} color={palette.textSecondary} />
               </Pressable>
             </View>
@@ -928,14 +1064,14 @@ export default function TeacherPortfolioScreen() {
                 <ShieldCheck size={17} color={palette.emerald} />
                 <Text style={[styles.hint, styles.flex, { textAlign: align, color: isDark ? palette.text : colors.emeraldDark }]}>
                   {ar
-                    ? 'كل فيديو أو تسجيل صوتي يمر على مراجعة الإدارة أولاً قبل ظهوره للطلاب. يُمنع إدراج أرقام هواتف أو روابط خارجية.'
-                    : 'Every video or audio item is reviewed by academy management before publishing. No external contact info allowed.'}
+                    ? 'كل منشور أو صورة أو تسجيل أو فيديو يمر على مراجعة الإدارة أولاً قبل نشره للطلاب. يُمنع إدراج أرقام هواتف أو روابط خارجية.'
+                    : 'Every post, photo, audio, or video passes admin review before going live. No external contact info allowed.'}
                 </Text>
               </View>
 
-              {/* Work Type Selector */}
+              {/* 6-Type Selector */}
               <Text style={[styles.label, { textAlign: align, color: palette.text }]}>
-                {ar ? 'نوع العمل' : 'Work Type'}
+                {ar ? 'اختر نوع المحتوى' : 'Choose Content Type'}
               </Text>
               <View style={[styles.typeGrid, { flexDirection: rowDir }]}>
                 {typeOptions.map((opt) => {
@@ -948,9 +1084,10 @@ export default function TeacherPortfolioScreen() {
                         setWorkType(opt.key);
                         setPickedFile(null);
                         setVoiceDraft(null);
+                        setPickedGallery([]);
                       }}
                       style={[
-                        styles.typeChip,
+                        styles.typeChip3,
                         {
                           flexDirection: rowDir,
                           backgroundColor: active ? palette.emeraldSoft : palette.surface,
@@ -958,8 +1095,8 @@ export default function TeacherPortfolioScreen() {
                         },
                       ]}
                     >
-                      <Icon size={15} color={active ? colors.emerald : palette.textSecondary} />
-                      <Text style={{ fontSize: 12, fontFamily: fonts.bold, color: active ? colors.emerald : palette.textSecondary }}>
+                      <Icon size={14} color={active ? colors.emerald : palette.textSecondary} />
+                      <Text style={{ fontSize: 11, fontFamily: fonts.bold, color: active ? colors.emerald : palette.textSecondary }} numberOfLines={1}>
                         {ar ? opt.arLabel : opt.enLabel}
                       </Text>
                     </Pressable>
@@ -967,7 +1104,7 @@ export default function TeacherPortfolioScreen() {
                 })}
               </View>
 
-              {/* Media Upload / Live Mic Recorder */}
+              {/* Media Upload Area per Type */}
               {workType === 'audio_recitation' ? (
                 <View style={[styles.card, { backgroundColor: palette.surface, borderColor: palette.border }]}>
                   <Text style={[styles.label, { textAlign: align, color: palette.text }]}>
@@ -986,7 +1123,7 @@ export default function TeacherPortfolioScreen() {
                   <PrimaryButton
                     label={
                       pickedFile?.kind === 'audio'
-                        ? (ar ? `✓ ${pickedFile.name}` : `✓ ${pickedFile.name}`)
+                        ? `✓ ${pickedFile.name}`
                         : (ar ? 'اختيار ملف صوتي من الهاتف (MP3 / M4A)' : 'Pick Audio File from Phone')
                     }
                     variant="secondary"
@@ -1000,7 +1137,7 @@ export default function TeacherPortfolioScreen() {
                     label={
                       pickedFile?.kind === 'video'
                         ? `✓ ${pickedFile.name}`
-                        : (ar ? 'اختيار فيديو من معرض الهاتف (حتى 60 MB)' : 'Pick Video from Gallery (up to 60 MB)')
+                        : (ar ? 'اختيار فيديو من معرض الهاتف (حتى 100 MB)' : 'Pick Video from Gallery')
                     }
                     variant="secondary"
                     onPress={() => void handlePickVideo()}
@@ -1025,67 +1162,148 @@ export default function TeacherPortfolioScreen() {
                 <View style={[styles.card, { backgroundColor: palette.surface, borderColor: palette.border }]}>
                   <PrimaryButton
                     label={
-                      pickedFile?.kind === 'image'
-                        ? `✓ ${pickedFile.name}`
-                        : (ar ? 'إرفاق صورة شهادة أو إجازة (اختياري)' : 'Attach Certificate Image (Optional)')
+                      pickedGallery.length >= 4
+                        ? (ar ? 'تم اختيار 4 صور (الحد الأقصى)' : '4 photos selected (max)')
+                        : workType === 'photo_post'
+                          ? (ar ? `اختيار صور الألبوم (${pickedGallery.length}/4)` : `Pick Album Photos (${pickedGallery.length}/4)`)
+                          : (ar ? `إرفاق صورة شهادة أو لوحة تعليمية — اختياري (${pickedGallery.length}/2)` : `Attach Optional Visual (${pickedGallery.length}/2)`)
                     }
                     variant="secondary"
-                    onPress={() => void handlePickCredentialImage()}
-                    icon={<Award size={16} color={isDark ? palette.emerald : colors.emeraldDark} />}
+                    disabled={pickedGallery.length >= (workType === 'photo_post' ? 4 : 2)}
+                    onPress={() => void handlePickGalleryPhotos(workType === 'photo_post' ? 4 : 2)}
+                    icon={<ImageIcon size={16} color={isDark ? palette.emerald : colors.emeraldDark} />}
                   />
+
+                  {pickedGallery.length > 0 ? (
+                    <View style={[styles.albumGrid, { flexDirection: rowDir }]}>
+                      {pickedGallery.map((img, idx) => (
+                        <View key={`${img.uri}-${idx}`} style={styles.pickedThumbWrap}>
+                          <Image source={{ uri: img.uri }} style={styles.pickedThumb} resizeMode="cover" />
+                          <Pressable
+                            onPress={() => setPickedGallery((prev) => prev.filter((_, i) => i !== idx))}
+                            style={styles.removeThumbBtn}
+                          >
+                            <X size={13} color={colors.white} />
+                          </Pressable>
+                        </View>
+                      ))}
+                    </View>
+                  ) : null}
+
+                  {isFemale && (workType === 'photo_post' || pickedGallery.length > 0) ? (
+                    <View style={[styles.privacySwitchRow, { flexDirection: rowDir, backgroundColor: palette.goldSoft }]}>
+                      <Switch
+                        value={isEducationalVisualOnly}
+                        onValueChange={setIsEducationalVisualOnly}
+                        trackColor={{ false: palette.border, true: colors.emerald }}
+                      />
+                      <Text style={[styles.hint, styles.flex, { textAlign: align, color: isDark ? palette.text : colors.emeraldDark }]}>
+                        {ar
+                          ? 'أؤكد أن الصور هي شهادات أو إجازات أو لوحات تعليمية فقط بدون أي صور شخصية.'
+                          : 'I confirm these images are certificates, Ijazah scans, or educational graphics only (no personal photos).'}
+                      </Text>
+                    </View>
+                  ) : null}
                 </View>
               )}
 
               {/* Metadata Fields */}
               <Text style={[styles.label, { textAlign: align, color: palette.text }]}>
-                {ar ? 'عنوان العمل *' : 'Title *'}
+                {ar ? 'عنوان العمل أو المنشور *' : 'Title *'}
               </Text>
               <TextInput
                 style={inputStyle}
                 value={title}
                 onChangeText={setTitle}
-                placeholder={ar ? 'مثال: تلاوة خاشعة من سورة مريم برواية حفص' : 'e.g. Recitation from Surah Maryam'}
+                placeholder={
+                  workType === 'article_post'
+                    ? (ar ? 'مثال: 3 خطوات عملية لإتقان أحكام الغنة في 5 دقائق' : 'e.g. 3 practical tips to master Ghunnah')
+                    : workType === 'photo_post'
+                      ? (ar ? 'مثال: تكريمي في مسابقة القرآن الكريم السنوية' : 'e.g. Quran competition certificate & award')
+                      : (ar ? 'مثال: تلاوة خاشعة من سورة مريم برواية حفص' : 'e.g. Recitation from Surah Maryam')
+                }
                 placeholderTextColor={palette.textTertiary}
                 editable={!submitting}
               />
 
-              <View style={[styles.twoCol, { flexDirection: rowDir }]}>
-                <View style={styles.flex}>
-                  <Text style={[styles.label, { textAlign: align, color: palette.text }]}>
-                    {ar ? 'السورة (اختياري)' : 'Surah (Optional)'}
-                  </Text>
-                  <TextInput
-                    style={inputStyle}
-                    value={surah}
-                    onChangeText={setSurah}
-                    placeholder={ar ? 'سورة مريم' : 'Surah Maryam'}
-                    placeholderTextColor={palette.textTertiary}
-                    editable={!submitting}
-                  />
-                </View>
-                <View style={styles.flex}>
-                  <Text style={[styles.label, { textAlign: align, color: palette.text }]}>
-                    {ar ? 'الرواية (اختياري)' : 'Riwayah (Optional)'}
-                  </Text>
-                  <TextInput
-                    style={inputStyle}
-                    value={riwayah}
-                    onChangeText={setRiwayah}
-                    placeholder={ar ? 'حفص عن عاصم' : 'Hafs an Asim'}
-                    placeholderTextColor={palette.textTertiary}
-                    editable={!submitting}
-                  />
-                </View>
-              </View>
-
+              {/* Series / Collection Name */}
               <Text style={[styles.label, { textAlign: align, color: palette.text }]}>
-                {ar ? 'وصف مختصر (اختياري)' : 'Description (Optional)'}
+                {ar ? 'السلسلة أو التصنيف (اختياري — ينظّم معرضك للطلاب)' : 'Series / Collection (Optional)'}
               </Text>
               <TextInput
-                style={[styles.textArea, { textAlign: align, backgroundColor: palette.surfaceAlt, borderColor: palette.border, color: palette.text }]}
+                style={inputStyle}
+                value={collectionName}
+                onChangeText={setCollectionName}
+                placeholder={ar ? 'مثال: سلسلة جزء عمّ · دقائق في التجويد · إجازاتي' : 'e.g. Juz Amma Series · Tajweed Tips'}
+                placeholderTextColor={palette.textTertiary}
+                editable={!submitting}
+              />
+              {collections.length > 0 ? (
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.collectionScroll}>
+                  {collections.map((col) => (
+                    <Pressable
+                      key={col}
+                      onPress={() => setCollectionName(col)}
+                      style={[
+                        styles.collectionChip,
+                        { backgroundColor: collectionName === col ? palette.emeraldSoft : palette.surfaceAlt, borderColor: palette.border },
+                      ]}
+                    >
+                      <Text style={{ fontSize: 11, fontFamily: fonts.bold, color: palette.text }}>{col}</Text>
+                    </Pressable>
+                  ))}
+                </ScrollView>
+              ) : null}
+
+              {['audio_recitation', 'video_recitation', 'lesson_clip'].includes(workType) ? (
+                <View style={[styles.twoCol, { flexDirection: rowDir }]}>
+                  <View style={styles.flex}>
+                    <Text style={[styles.label, { textAlign: align, color: palette.text }]}>
+                      {ar ? 'السورة (اختياري)' : 'Surah (Optional)'}
+                    </Text>
+                    <TextInput
+                      style={inputStyle}
+                      value={surah}
+                      onChangeText={setSurah}
+                      placeholder={ar ? 'سورة مريم' : 'Surah Maryam'}
+                      placeholderTextColor={palette.textTertiary}
+                      editable={!submitting}
+                    />
+                  </View>
+                  <View style={styles.flex}>
+                    <Text style={[styles.label, { textAlign: align, color: palette.text }]}>
+                      {ar ? 'الرواية (اختياري)' : 'Riwayah (Optional)'}
+                    </Text>
+                    <TextInput
+                      style={inputStyle}
+                      value={riwayah}
+                      onChangeText={setRiwayah}
+                      placeholder={ar ? 'حفص عن عاصم' : 'Hafs an Asim'}
+                      placeholderTextColor={palette.textTertiary}
+                      editable={!submitting}
+                    />
+                  </View>
+                </View>
+              ) : null}
+
+              <Text style={[styles.label, { textAlign: align, color: palette.text }]}>
+                {workType === 'article_post'
+                  ? (ar ? 'محتوى المنشور والفائدة العلمية *' : 'Post Content *')
+                  : (ar ? 'وصف مختصر (اختياري)' : 'Description (Optional)')}
+              </Text>
+              <TextInput
+                style={[
+                  styles.textArea,
+                  workType === 'article_post' && { minHeight: 150 },
+                  { textAlign: align, backgroundColor: palette.surfaceAlt, borderColor: palette.border, color: palette.text },
+                ]}
                 value={description}
                 onChangeText={setDescription}
-                placeholder={ar ? 'نبذة عن التلاوة أو النقطة التعليمية المشروحة...' : 'Short note about this recitation or lesson...'}
+                placeholder={
+                  workType === 'article_post'
+                    ? (ar ? 'اكتب فائدة تجويدية، نصيحة لحفظ القرآن، أو قصة نجاح مع طلابك...' : 'Share a Tajweed insight, Hifz guide, or teaching note...')
+                    : (ar ? 'نبذة عن العمل أو المناسبة...' : 'Short note about this work...')
+                }
                 placeholderTextColor={palette.textTertiary}
                 multiline
                 editable={!submitting}
@@ -1223,6 +1441,16 @@ const styles = StyleSheet.create({
     paddingVertical: 7,
   },
   filterChipText: { fontSize: 12, fontFamily: fonts.bold },
+  collectionScroll: { gap: 6, paddingVertical: 2 },
+  collectionChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    borderRadius: radius.pill,
+    borderWidth: 1,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+  },
   statusBadge: {
     alignItems: 'center',
     gap: 5,
@@ -1231,6 +1459,11 @@ const styles = StyleSheet.create({
     borderRadius: radius.pill,
   },
   statusBadgeText: { fontSize: 11, fontFamily: fonts.bold },
+  typeBadge: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: radius.pill,
+  },
   pinBadge: {
     alignItems: 'center',
     gap: 4,
@@ -1240,6 +1473,27 @@ const styles = StyleSheet.create({
   },
   itemTitle: { fontSize: 15, fontFamily: fonts.extraBold },
   hint: { fontSize: 12, fontFamily: fonts.medium, lineHeight: 19 },
+  albumGrid: { flexWrap: 'wrap', gap: 6, marginTop: 4 },
+  albumThumb: {
+    width: '48%',
+    height: 110,
+    borderRadius: radius.md,
+    backgroundColor: colors.cream,
+  },
+  albumThumbSingle: { width: '100%', height: 180 },
+  pickedThumbWrap: { position: 'relative', width: '48%', height: 106 },
+  pickedThumb: { width: '100%', height: '100%', borderRadius: radius.md },
+  removeThumbBtn: {
+    position: 'absolute',
+    top: 6,
+    right: 6,
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    backgroundColor: 'rgba(0,0,0,0.68)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   rejectBox: { borderRadius: radius.md, padding: spacing.sm },
   rejectText: { fontSize: 12, fontFamily: fonts.bold, color: colors.danger, lineHeight: 19 },
   itemFooter: {
@@ -1270,12 +1524,7 @@ const styles = StyleSheet.create({
     paddingVertical: spacing.md,
     borderBottomWidth: 1,
   },
-  closeBtn: {
-    width: 38,
-    height: 38,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
+  closeBtn: { width: 38, height: 38, alignItems: 'center', justifyContent: 'center' },
   govBanner: {
     alignItems: 'flex-start',
     gap: 8,
@@ -1284,15 +1533,15 @@ const styles = StyleSheet.create({
   },
   label: { fontSize: 13, fontFamily: fonts.bold, marginTop: 4 },
   typeGrid: { flexWrap: 'wrap', gap: spacing.xs },
-  typeChip: {
-    width: '48%',
+  typeChip3: {
+    width: '31.5%',
     minHeight: TOUCH_MIN,
     borderRadius: radius.md,
     borderWidth: 1.2,
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
-    paddingHorizontal: 8,
+    gap: 5,
+    paddingHorizontal: 6,
   },
   privacySwitchRow: {
     alignItems: 'center',

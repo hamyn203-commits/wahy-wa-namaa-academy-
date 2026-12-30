@@ -363,6 +363,7 @@ router.get('/public', async (req, res) => {
               $or: [
                 { mediaUrl: { $in: candidateRefs } },
                 { thumbnailUrl: { $in: candidateRefs } },
+                { 'galleryImages.url': { $in: candidateRefs } },
               ],
             })
           : false;

@@ -5,6 +5,8 @@ const PORTFOLIO_TYPES = Object.freeze([
   'audio_recitation',
   'lesson_clip',
   'credential_post',
+  'article_post',
+  'photo_post',
 ]);
 
 const TeacherPortfolioItemSchema = new mongoose.Schema({
@@ -36,7 +38,13 @@ const TeacherPortfolioItemSchema = new mongoose.Schema({
     type: String,
     default: '',
     trim: true,
-    maxlength: 1000,
+    maxlength: 4000,
+  },
+  collectionName: {
+    type: String,
+    default: '',
+    trim: true,
+    maxlength: 80,
   },
   surah: {
     type: String,
@@ -90,7 +98,24 @@ const TeacherPortfolioItemSchema = new mongoose.Schema({
     default: '',
     trim: true,
   },
+  galleryImages: {
+    type: [{
+      url: { type: String, required: true, trim: true },
+      mime: { type: String, default: 'image/jpeg', trim: true, maxlength: 80 },
+      size: { type: Number, default: 0, min: 0 },
+      caption: { type: String, default: '', trim: true, maxlength: 180 },
+    }],
+    default: [],
+    validate: {
+      validator: (arr) => !arr || arr.length <= 4,
+      message: 'Up to 4 gallery images allowed per post',
+    },
+  },
   isMotionGraphicOrScreen: {
+    type: Boolean,
+    default: false,
+  },
+  isEducationalVisualOnly: {
     type: Boolean,
     default: false,
   },

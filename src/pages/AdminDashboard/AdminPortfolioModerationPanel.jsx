@@ -3,8 +3,11 @@ import {
   Award,
   CheckCircle2,
   Clock,
+  FileText,
+  FolderOpen,
   GraduationCap,
   Headphones,
+  Image as ImageIcon,
   Loader2,
   RefreshCw,
   ShieldAlert,
@@ -22,6 +25,8 @@ const TYPE_LABEL = {
   audio_recitation: { ar: 'تلاوة صوتية', en: 'Audio recitation', Icon: Headphones },
   lesson_clip: { ar: 'شرح ودرس', en: 'Lesson clip', Icon: GraduationCap },
   credential_post: { ar: 'سند / شهادة', en: 'Credential', Icon: Award },
+  article_post: { ar: 'منشور وفائدة', en: 'Scholarly post', Icon: FileText },
+  photo_post: { ar: 'صور / ألبوم', en: 'Photo album', Icon: ImageIcon },
 };
 
 export default function AdminPortfolioModerationPanel({ onCountChange = null }) {
@@ -162,9 +167,15 @@ export default function AdminPortfolioModerationPanel({ onCountChange = null }) 
                       )}
                     </div>
                     <h4 className="mt-1.5 text-sm font-black text-[var(--wn-heading)]">{item.title}</h4>
-                    {(item.surah || item.riwayah) && (
-                      <p className="mt-0.5 text-xs text-[var(--wn-text-secondary)]">
-                        {[item.surah, item.riwayah].filter(Boolean).join(' · ')}
+                    {(item.collectionName || item.surah || item.riwayah) && (
+                      <p className="mt-0.5 text-xs text-[var(--wn-text-secondary)] flex flex-wrap items-center gap-1.5">
+                        {item.collectionName && (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-[var(--wn-gold-soft)] px-2 py-0.5 text-[11px] font-bold text-[var(--wn-badge-gold-text)]">
+                            <FolderOpen size={11} aria-hidden="true" />
+                            <span>{item.collectionName}</span>
+                          </span>
+                        )}
+                        <span>{[item.surah, item.riwayah].filter(Boolean).join(' · ')}</span>
                       </p>
                     )}
                   </div>
@@ -186,7 +197,7 @@ export default function AdminPortfolioModerationPanel({ onCountChange = null }) 
                 )}
 
                 {item.description && (
-                  <p className="text-xs leading-relaxed text-[var(--wn-text-secondary)]">{item.description}</p>
+                  <p className="text-xs leading-relaxed text-[var(--wn-text-secondary)] whitespace-pre-line">{item.description}</p>
                 )}
 
                 {/* Authenticated Secure Preview Player */}
@@ -196,9 +207,20 @@ export default function AdminPortfolioModerationPanel({ onCountChange = null }) 
                 {item.mediaUrl && item.mediaKind === 'audio' && (
                   <audio src={item.mediaUrl} controls preload="metadata" className="w-full" />
                 )}
-                {item.mediaUrl && item.mediaKind === 'image' && (
+                {Array.isArray(item.galleryImages) && item.galleryImages.length > 0 ? (
+                  <div className={`grid gap-2 ${item.galleryImages.length > 1 ? 'grid-cols-2' : 'grid-cols-1'}`}>
+                    {item.galleryImages.map((img, gIdx) => (
+                      <img
+                        key={`${item._id}-g-${gIdx}`}
+                        src={img.url}
+                        alt={img.caption || `${item.title} (${gIdx + 1})`}
+                        className="max-h-52 w-full rounded-xl object-cover bg-[var(--wn-surface)]"
+                      />
+                    ))}
+                  </div>
+                ) : item.mediaUrl && item.mediaKind === 'image' ? (
                   <img src={item.mediaUrl} alt={item.title} className="max-h-56 w-full rounded-xl object-contain bg-[var(--wn-surface)]" />
-                )}
+                ) : null}
 
                 {item.moderationNote && item.status !== 'pending' && (
                   <p className="rounded-lg bg-[var(--wn-surface)] p-2.5 text-xs text-[var(--wn-text-secondary)]">
