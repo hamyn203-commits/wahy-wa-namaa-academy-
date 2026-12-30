@@ -431,7 +431,8 @@ function TrialFlow({ searchParams }) {
       : primaryTeacherGender === 'male'
         ? 'gender=male&'
         : '';
-    fetch(`/api/teachers?${genderQuery}limit=12&sortBy=rating&sortOrder=desc`)
+    const ijazahQuery = form.track === 'ijaza' ? 'ijazahOnly=true&' : '';
+    fetch(`/api/teachers?${genderQuery}${ijazahQuery}limit=12&sortBy=rating&sortOrder=desc`)
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (!active) return;

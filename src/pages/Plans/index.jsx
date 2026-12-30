@@ -1077,6 +1077,27 @@ export default function PlansPage() {
               </aside>
             )}
 
+            {(Number(catalog?.seasonalDiscountPercent || 0) > 0 || catalog?.seasonalBadge?.ar || catalog?.seasonalBadge?.en) ? (
+              <aside className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--wn-border-gold)] bg-[var(--wn-gold-soft)] px-4 py-3 text-sm text-[var(--wn-badge-gold-text)]">
+                <strong className="inline-flex items-center gap-2 font-black">
+                  <Sparkles size={16} aria-hidden="true" />
+                  <span>
+                    {(isArabic ? catalog?.seasonalBadge?.ar : catalog?.seasonalBadge?.en)
+                      || catalog?.seasonalBadge?.ar
+                      || catalog?.seasonalBadge?.en
+                      || (isArabic
+                        ? `عرض موسمي مفعّل: خصم ${catalog.seasonalDiscountPercent}% على جميع الباقات`
+                        : `Seasonal Offer Active: ${catalog.seasonalDiscountPercent}% off all packages`)}
+                  </span>
+                </strong>
+                {Number(catalog?.seasonalDiscountPercent || 0) > 0 ? (
+                  <span className="rounded-full bg-[var(--wn-mark-gold)] px-3 py-0.5 text-xs font-black text-[var(--wn-mark-obsidian)]">
+                    -{catalog.seasonalDiscountPercent}%
+                  </span>
+                ) : null}
+              </aside>
+            ) : null}
+
             <div className="wn-plans-controls">
               <div
                 className="wn-plans-segment"

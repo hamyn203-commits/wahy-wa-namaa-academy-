@@ -497,6 +497,34 @@ function sanitizePublicTeacher(doc) {
 
   teacher.publicIjazahImages = publicIjazahImages;
 
+  const sanadSummary = [];
+  const seenSanad = new Set();
+  const pushSanad = (entry) => {
+    const riwayah = String(entry?.riwayah || '').trim().slice(0, 120);
+    if (!riwayah) return;
+    const key = riwayah.toLowerCase();
+    if (seenSanad.has(key)) return;
+    seenSanad.add(key);
+    sanadSummary.push({
+      riwayah,
+      grantedBy: String(entry?.grantedBy || '').trim().slice(0, 120),
+      year: entry?.year ? String(entry.year).trim().slice(0, 16) : '',
+    });
+  };
+  if (Array.isArray(teacher.careerProfile?.ijazahVault)) {
+    for (const item of teacher.careerProfile.ijazahVault) {
+      pushSanad({
+        riwayah: item?.riwayah || item?.title || item?.qiraah || '',
+        grantedBy: item?.sheikhName || item?.grantedBy || item?.issuer || item?.institution || '',
+        year: item?.year || item?.issuedYear || '',
+      });
+    }
+  }
+  if (sanadSummary.length === 0 && teacher.quranInfo?.ijazaType) {
+    pushSanad({ riwayah: teacher.quranInfo.ijazaType });
+  }
+  teacher.sanadSummary = sanadSummary.slice(0, 5);
+
   if (teacher.availabilityRules && typeof teacher.availabilityRules === 'object') {
     const { normalizeAvailabilityRules } = require('../services/sessionScheduling');
     teacher.availabilityRules = normalizeAvailabilityRules(teacher.availabilityRules);
@@ -1262,6 +1290,8 @@ router.get('/', async (req, res) => {
       market,
       gender,
       specialization,
+      ijazahOnly,
+      ijazatAvailable,
       language,
       currency,
       minRating,
@@ -1297,17 +1327,39 @@ router.get('/', async (req, res) => {
     if (minRating) filter['rating.average'] = { $gte: parseFloat(minRating) };
     if (minExperience) filter['quranInfo.teachingExperience'] = { $gte: parseInt(minExperience) };
 
+    const requireIjazahCertified = ['true', '1', 'yes'].includes(
+      String(ijazahOnly ?? ijazatAvailable ?? '').trim().toLowerCase()
+    );
+    const andClauses = [];
+    if (requireIjazahCertified) {
+      andClauses.push({
+        $or: [
+          { 'documents.ijazatAvailable': true },
+          { 'quranInfo.ijazatAvailable': true },
+          { 'quranInfo.specializations': 'ijaza' },
+          { 'careerProfile.ijazahVault.0': { $exists: true } },
+        ],
+      });
+    }
+
     const boundedSearch = search && String(search).trim()
       ? String(search).trim().slice(0, 100)
       : '';
     if (boundedSearch) {
       const escaped = boundedSearch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const regex = new RegExp(escaped, 'i');
-      filter.$or = [
-        { 'personalInfo.fullName': regex },
-        { 'quranInfo.specializations': regex },
-        { languages: regex },
-      ];
+      andClauses.push({
+        $or: [
+          { 'personalInfo.fullName': regex },
+          { 'quranInfo.specializations': regex },
+          { languages: regex },
+        ],
+      });
+    }
+    if (andClauses.length === 1) {
+      Object.assign(filter, andClauses[0]);
+    } else if (andClauses.length > 1) {
+      filter.$and = andClauses;
     }
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
     const limitNum = Math.min(50, Math.max(1, parseInt(limit, 10) || 12));
@@ -1340,6 +1392,15 @@ router.get('/', async (req, res) => {
         if (!allowedCountries && country && item.personalInfo?.country !== country) return false;
         if (gender && item.personalInfo?.gender !== gender) return false;
         if (specialties && !specialties.some((spec) => (item.quranInfo?.specializations || []).includes(spec))) return false;
+        if (requireIjazahCertified) {
+          const hasIjazah = Boolean(
+            item.documents?.ijazatAvailable === true
+            || item.quranInfo?.ijazatAvailable === true
+            || (Array.isArray(item.quranInfo?.specializations) && item.quranInfo.specializations.includes('ijaza'))
+            || (Array.isArray(item.careerProfile?.ijazahVault) && item.careerProfile.ijazahVault.length > 0)
+          );
+          if (!hasIjazah) return false;
+        }
         if (language && !(item.languages || []).includes(language)) return false;
         if (minRating && Number(item.rating?.average || 0) < parseFloat(minRating)) return false;
         if (minExperience && Number(item.quranInfo?.teachingExperience || 0) < parseInt(minExperience, 10)) return false;

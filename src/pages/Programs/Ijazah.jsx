@@ -23,7 +23,7 @@ export default function IjazahProgram() {
   useEffect(() => {
     let ignore = false;
     api
-      .get('/api/teachers?specialization=ijaza&limit=6')
+      .get('/api/teachers?ijazahOnly=true&limit=6&sortBy=rating&sortOrder=desc')
       .then((res) => {
         if (ignore) return;
         const list = Array.isArray(res?.teachers) ? res.teachers : Array.isArray(res?.data) ? res.data : [];
@@ -180,8 +180,12 @@ export default function IjazahProgram() {
               <div className="wn-ijazah-faculty">
                 {teachers.map((teacher) => {
                   const id = teacher._id || teacher.id;
-                  const name = teacher.user?.name || teacher.name || (isAr ? 'معلّم مجيز' : 'Certified Scholar');
-                  const bio = teacher.bio?.[locale] || teacher.bio?.ar || teacher.bio?.en || '';
+                  const name = teacher.personalInfo?.fullName || teacher.user?.name || teacher.name || (isAr ? 'معلّم مجيز' : 'Certified Scholar');
+                  const bio = typeof teacher.bio === 'string'
+                    ? teacher.bio
+                    : (teacher.bio?.[locale] || teacher.bio?.ar || teacher.bio?.en || teacher.user?.bio || '');
+                  const sanadList = Array.isArray(teacher.sanadSummary) ? teacher.sanadSummary : [];
+                  const verifiedCertCount = Array.isArray(teacher.publicIjazahImages) ? teacher.publicIjazahImages.length : 0;
                   return (
                     <article key={id} className="wn-ijazah-teacher">
                       <div className="wn-ijazah-teacher__head">
@@ -195,17 +199,43 @@ export default function IjazahProgram() {
                           <h3 className="wn-ijazah-teacher__name">{name}</h3>
                           <p className="wn-ijazah-teacher__meta">
                             <CheckCircle2 size={13} className="inline me-1" aria-hidden="true" />
-                            {teacher.quranInfo?.ijazaType || (isAr ? 'مجيز بالسند المتصل' : 'Certified Mujiz (Sanad)')}
+                            {sanadList[0]?.riwayah || teacher.quranInfo?.ijazaType || (isAr ? 'مجيز بالسند المتصل' : 'Certified Mujiz (Sanad)')}
                           </p>
                         </div>
                       </div>
+                      {sanadList.length > 0 || verifiedCertCount > 0 ? (
+                        <div className="flex flex-wrap gap-1.5">
+                          {sanadList.slice(0, 2).map((entry, idx) => (
+                            <span
+                              key={`${id}-sanad-${idx}`}
+                              className="inline-flex items-center gap-1 rounded-full border border-[var(--wn-border-gold)] bg-[var(--wn-gold-soft)] px-2.5 py-0.5 text-[11px] font-bold text-[var(--wn-badge-gold-text)]"
+                            >
+                              <ScrollText size={11} aria-hidden="true" />
+                              <span>
+                                {entry.riwayah}
+                                {entry.grantedBy ? ` · ${entry.grantedBy}` : ''}
+                              </span>
+                            </span>
+                          ))}
+                          {verifiedCertCount > 0 ? (
+                            <span className="inline-flex items-center gap-1 rounded-full border border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)] px-2.5 py-0.5 text-[11px] font-bold text-[var(--wn-badge-emerald-text)]">
+                              <ShieldCheck size={11} aria-hidden="true" />
+                              <span>
+                                {isAr
+                                  ? `${verifiedCertCount} وثيقة إجازة موثّقة`
+                                  : `${verifiedCertCount} verified Ijazah cert${verifiedCertCount > 1 ? 's' : ''}`}
+                              </span>
+                            </span>
+                          ) : null}
+                        </div>
+                      ) : null}
                       {bio ? <p className="text-xs leading-relaxed text-[var(--wn-text-secondary)] line-clamp-3">{bio}</p> : null}
                       <LocalizedLink
                         to={teacherProfileRoute(teacher)}
                         locale={locale}
                         className="wn-btn wn-btn--secondary wn-btn--sm mt-auto"
                       >
-                        <span>{isAr ? 'عرض ملف المقرئ ومعرضه' : 'View scholar portfolio'}</span>
+                        <span>{isAr ? 'عرض ملف المقرئ والأسانيد' : 'View scholar & Sanad portfolio'}</span>
                         <ArrowIcon size={14} aria-hidden="true" />
                       </LocalizedLink>
                     </article>
