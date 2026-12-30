@@ -17,6 +17,7 @@ import {
   ChevronRight,
   Copy,
   CreditCard,
+  Gift,
   Globe,
   LogOut,
   MessageCircle,
@@ -182,6 +183,12 @@ export default function ProfileScreen() {
           label: t.profile.plansAndSub,
           icon: <CreditCard size={19} color={colors.goldDark} />,
           onPress: () => router.push('/plans'),
+        },
+        {
+          key: 'referrals',
+          label: locale === 'ar' ? 'اهدِ حصة مجانية (الهدايا والإحالة)' : 'Gift a Free Trial & Earn Rewards',
+          icon: <Gift size={19} color={colors.goldDark} />,
+          onPress: () => router.push('/referrals'),
         },
         {
           key: 'support',

@@ -841,6 +841,27 @@ async function createTrialRequest(req, res) {
       } catch { /* best-effort attribution */ }
     }
 
+    // Student / Guardian referral-code attribution (e.g. /free-trial?ref=CODE)
+    const rawReferralCode = String(req.body?.referralCode || '')
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9]/g, '')
+      .slice(0, 24);
+    let verifiedReferralCode = '';
+    let referredByUserId = null;
+    if (rawReferralCode && rawReferralCode.length >= 4 && User.findOne) {
+      try {
+        const refUser = await User.findOne({
+          referralCode: rawReferralCode,
+          isActive: true,
+        }).select('_id referralCode').lean();
+        if (refUser?._id && String(refUser._id) !== String(signedInId || '')) {
+          verifiedReferralCode = refUser.referralCode || rawReferralCode;
+          referredByUserId = refUser._id;
+        }
+      } catch { /* best-effort referral attribution */ }
+    }
+
     // Direct-to-Teacher Flow: when the student/guardian explicitly selects a teacher,
     // route the trial session straight to that teacher without requiring admin assignment,
     // and send Administration an informational (FYI) notification only.
@@ -1051,6 +1072,8 @@ async function createTrialRequest(req, res) {
         ...intent.fields,
         referralSlug: rawReferralSlug || '',
         referralTeacher: referralTeacherId || undefined,
+        referralCode: verifiedReferralCode || '',
+        referredByUser: referredByUserId || undefined,
         preferredTeacherGender: chosenTeacher.personalInfo?.gender || teacherGender,
         guardianMaleTeacherConsent: booking.guardianMaleTeacherConsent,
         country: country || 'مصر',
@@ -1203,6 +1226,8 @@ async function createTrialRequest(req, res) {
       ...intent.fields,
       referralSlug: rawReferralSlug || '',
       referralTeacher: referralTeacherId || undefined,
+      referralCode: verifiedReferralCode || '',
+      referredByUser: referredByUserId || undefined,
       preferredTeacherGender: teacherGender,
       guardianMaleTeacherConsent: booking.guardianMaleTeacherConsent,
       country: country || 'مصر',
@@ -2034,6 +2059,13 @@ router.post('/:id/direct-checkout', trialFollowUpLimiter, readAccessTokenIfValid
       trial.convertedAt = new Date();
     }
     await trial.save();
+
+    if (trial.referralCode && student?._id) {
+      const { processReferralSignup } = require('./referrals');
+      void processReferralSignup(trial.referralCode, student._id).catch((refErr) =>
+        console.warn('[trials] referral attribution warning:', refErr?.message || refErr)
+      );
+    }
 
     if (trial.scheduledSession) {
       await Session.updateOne(
@@ -3224,6 +3256,13 @@ router.post('/admin/:id/convert-to-student', protect, authorize('admin'), async 
     trial.convertedAt = new Date();
     trial.convertedBy = req.user.id;
     await trial.save();
+
+    if (trial.referralCode && student?._id) {
+      const { processReferralSignup } = require('./referrals');
+      void processReferralSignup(trial.referralCode, student._id).catch((refErr) =>
+        console.warn('[trials] convert referral attribution warning:', refErr?.message || refErr)
+      );
+    }
 
     // Attach the (already scheduled) trial session to the new account.
     if (trial.scheduledSession) {

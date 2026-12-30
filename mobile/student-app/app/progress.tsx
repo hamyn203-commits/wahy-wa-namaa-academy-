@@ -17,6 +17,7 @@ import { IslamicHero } from '../src/components/IslamicHero';
 import { ProgressRing } from '../src/components/ProgressRing';
 import { SkeletonCard } from '../src/components/SkeletonCard';
 import { StateView } from '../src/components/StateView';
+import { WeeklyMilestoneCard } from '../src/components/WeeklyMilestoneCard';
 import { colors, fonts, radius, shadows, spacing, TOUCH_MIN } from '../src/theme/tokens';
 import { BadgeEntry, CertificateItem, EvaluationItem, LocalizedText } from '../src/types/academy';
 
@@ -114,6 +115,8 @@ export default function ProgressScreen() {
             </Text>
           </View>
         </View>
+
+        <WeeklyMilestoneCard />
 
         <View style={[styles.tabBar, { flexDirection: rowDir }]}>
           {([

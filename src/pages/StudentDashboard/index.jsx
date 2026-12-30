@@ -2195,7 +2195,7 @@ export default function StudentDashboard() {
                         <code>{referral.code}</code>
                         <button
                           type="button"
-                          onClick={() => copyTextSafely(referral.link || referral.code, refT.copiedSuccess || 'Referral link copied')}
+                          onClick={() => copyTextSafely(referral.freeTrialLink || referral.link || referral.code, refT.copiedSuccess || 'Referral link copied')}
                         >
                           <Copy size={15} aria-hidden="true" />
                           {common.copy || 'Copy'}
@@ -2942,15 +2942,51 @@ export default function StudentDashboard() {
                       <h3 className="font-bold text-lg text-[var(--wn-heading)] mb-2">{refT.title || 'Referral Program'}</h3>
                       <p className="text-sm text-[var(--wn-text-secondary)] mb-4">{refT.subtitle || 'Invite your friends and earn 50 points per registration'}</p>
                       {referral?.code && (
-                        <div className="flex items-center justify-center gap-2 flex-wrap">
-                          <code className="bg-[var(--wn-surface)] text-[var(--wn-text-primary)] px-4 py-2 rounded-lg font-mono text-lg border border-[var(--wn-border)]">{referral.code}</code>
-                          <button
-                            type="button"
-                            onClick={() => copyTextSafely(referral.link || referral.code, refT.copiedSuccess || 'Referral link copied')}
-                            className="min-h-[44px] px-3 inline-flex items-center gap-1.5 rounded-lg text-sm font-bold text-[var(--wn-link)] hover:bg-[var(--wn-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wn-focus)]"
-                          >
-                            <Copy size={14} aria-hidden="true" /> {refT.copyLink || 'Copy Link'}
-                          </button>
+                        <div className="space-y-3">
+                          <div className="flex items-center justify-center gap-2 flex-wrap">
+                            <code className="bg-[var(--wn-surface)] text-[var(--wn-text-primary)] px-4 py-2 rounded-lg font-mono text-lg border border-[var(--wn-border)]">{referral.code}</code>
+                            <button
+                              type="button"
+                              onClick={() => copyTextSafely(referral.freeTrialLink || referral.link || referral.code, refT.copiedSuccess || 'Referral link copied')}
+                              className="min-h-[44px] px-3 inline-flex items-center gap-1.5 rounded-lg text-sm font-bold text-[var(--wn-link)] hover:bg-[var(--wn-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wn-focus)]"
+                            >
+                              <Copy size={14} aria-hidden="true" /> {refT.copyLink || 'Copy Link'}
+                            </button>
+                            <a
+                              href={`https://wa.me/?text=${encodeURIComponent(
+                                (locale === 'ar' ? referral.shareCopy?.ar : referral.shareCopy?.en)
+                                  || referral.freeTrialLink
+                                  || referral.link
+                                  || ''
+                              )}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="min-h-[44px] px-4 inline-flex items-center gap-1.5 rounded-lg text-sm font-bold bg-[var(--wn-emerald)] text-[var(--wn-mark-ivory)] hover:opacity-95"
+                            >
+                              <Gift size={14} aria-hidden="true" />
+                              {locale === 'ar' ? 'اهدِ حصة مجانية عبر واتساب' : 'Gift Free Trial on WhatsApp'}
+                            </a>
+                          </div>
+                          {referral.giftSessions ? (
+                            <div className="mx-auto max-w-md space-y-1.5 pt-1">
+                              <div className="flex items-center justify-between text-xs font-bold text-[var(--wn-heading)]">
+                                <span>
+                                  {locale === 'ar'
+                                    ? `حصص الهدايا المكتسبة: ${referral.giftSessions.earnedGiftSessions}`
+                                    : `Earned Gift Sessions: ${referral.giftSessions.earnedGiftSessions}`}
+                                </span>
+                                <span className="text-[var(--wn-text-secondary)]">
+                                  {referral.giftSessions.pointsIntoCurrentGift} / {referral.giftSessions.pointsPerGiftSession}
+                                </span>
+                              </div>
+                              <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--wn-surface)] border border-[var(--wn-border)]">
+                                <div
+                                  className="h-full rounded-full bg-[var(--wn-emerald)]"
+                                  style={{ width: `${Math.max(5, referral.giftSessions.progressPercent || 0)}%` }}
+                                />
+                              </div>
+                            </div>
+                          ) : null}
                         </div>
                       )}
                     </div>

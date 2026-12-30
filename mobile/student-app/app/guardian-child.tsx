@@ -18,6 +18,7 @@ import { GuardianChildControls } from '../src/components/GuardianChildControls';
 import { IslamicHero } from '../src/components/IslamicHero';
 import { PrimaryButton } from '../src/components/PrimaryButton';
 import { SkeletonCard } from '../src/components/SkeletonCard';
+import { WeeklyMilestoneCard } from '../src/components/WeeklyMilestoneCard';
 import { colors, fonts, radius, shadows, spacing, TOUCH_MIN } from '../src/theme/tokens';
 import { GuardianChildSummary, GuardianFamilyOverview, GuardianInvitation } from '../src/types/academy';
 
@@ -438,6 +439,8 @@ export default function GuardianChildScreen() {
                 ) : null}
               </View>
             ) : null}
+
+            {selectedId ? <WeeklyMilestoneCard studentId={selectedId} /> : null}
 
             {report?.reports && report.reports.length > 0 ? (
               <View style={styles.reportsList}>
