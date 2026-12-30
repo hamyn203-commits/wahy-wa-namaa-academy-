@@ -1,5 +1,10 @@
 'use strict';
 
+const {
+  getActivePricingOverrides,
+  applyRegionalOverrides,
+} = require('../services/pricingConfigService');
+
 const GCC_COUNTRIES = new Set(['SA', 'AE', 'KW', 'QA', 'BH', 'OM']);
 
 const WEST_COUNTRIES = new Set([
@@ -245,14 +250,19 @@ function getTierForCountry(countryCode) {
   const normalizedCode = normalizeCountryCode(countryCode) || 'EG';
   const region = resolveRegionForCountry(normalizedCode);
   const tier = REGIONAL_TIERS[region] || REGIONAL_TIERS.EG;
+  const activeOverrides = getActivePricingOverrides();
+  const regionOverride = activeOverrides?.regions?.[region] || null;
+  const effective = applyRegionalOverrides(tier, regionOverride);
   return {
     countryCode: normalizedCode,
     region: tier.region,
     currency: tier.currency,
     regionLabel: tier.label,
-    pricesMinor: tier.pricesMinor,
-    basePricesMinor: tier.basePricesMinor || tier.pricesMinor,
-    packPricesMinor: tier.packPricesMinor || {},
+    pricesMinor: effective.pricesMinor,
+    basePricesMinor: effective.basePricesMinor,
+    packPricesMinor: effective.packPricesMinor,
+    seasonalDiscountPercent: effective.seasonalDiscountPercent,
+    seasonalBadge: effective.seasonalBadge,
     localCurrencyHint: tier.currency === 'USD' ? (LOCAL_CURRENCY_HINTS[normalizedCode] || null) : null,
   };
 }

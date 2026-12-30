@@ -165,6 +165,8 @@ function publicPlanCatalog({ countryCode = 'EG' } = {}) {
     countryCode: tier.countryCode,
     regionLabel: tier.regionLabel,
     localCurrencyHint: tier.localCurrencyHint,
+    seasonalDiscountPercent: Number(tier.seasonalDiscountPercent || 0),
+    seasonalBadge: tier.seasonalBadge || null,
     sessionPacks: [...SESSION_PACKS],
     sections: [...SECTIONS],
     plans: Object.values(PLANS).map((plan) => {

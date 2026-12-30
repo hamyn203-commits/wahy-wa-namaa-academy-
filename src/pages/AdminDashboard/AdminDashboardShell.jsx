@@ -1,7 +1,7 @@
 import {
   Activity, AlertTriangle, BookOpen, CalendarClock, CreditCard, FileText, Gift, GraduationCap, History,
   Home, LogOut, Mail, Menu, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen,
-  Settings, ShieldCheck, Sparkles, TrendingUp, UserRoundCheck, Users, WalletCards, X,
+  Settings, ShieldCheck, Sparkles, Tag, TrendingUp, UserRoundCheck, Users, WalletCards, X,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import BrandLogo from '../../components/BrandLogo';
@@ -41,6 +41,7 @@ const NAV_GROUPS = [
     items: [
       { id: 'payments', icon: CreditCard, route: 'payments', badgeTone: 'danger' },
       { id: 'subscriptions', icon: UserRoundCheck, route: 'subscriptions', badgeTone: 'gold' },
+      { id: 'pricing', icon: Tag, badgeTone: 'gold' },
       { id: 'withdrawals', icon: WalletCards, badgeTone: 'danger' },
     ],
   },
@@ -115,7 +116,9 @@ export default function AdminDashboardShell({
                 ? (isRTL ? 'ذكاء الزيارات والحملات' : 'Visits & Campaigns')
                 : item.id === 'offers'
                   ? (isRTL ? 'العروض والحملات' : 'Offers & Campaigns')
-                  : item.id
+                  : item.id === 'pricing'
+                    ? (isRTL ? 'الأسعار والباقات' : 'Pricing & Plans')
+                    : item.id
           )),
       })),
     })),

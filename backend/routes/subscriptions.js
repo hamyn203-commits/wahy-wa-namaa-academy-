@@ -79,13 +79,23 @@ const {
 } = require('../services/circleSeatLock');
 const { notifyUser, notifyGuardiansForStudent } = require('../utils/notify');
 const {
+  PLANS,
   isActivePlan,
   isSection,
   isCompatibleStudentSection,
   publicPlanCatalog,
   quoteSubscription,
 } = require('../config/subscriptionPlans');
-const { detectCountryFromRequest } = require('../config/geoPricing');
+const { REGIONAL_TIERS, detectCountryFromRequest } = require('../config/geoPricing');
+const PricingConfig = require('../models/PricingConfig');
+const {
+  VALID_REGIONS,
+  ensurePricingConfigLoaded,
+  setPricingOverridesForMemory,
+  invalidatePricingCache,
+  applyRegionalOverrides,
+  validateAndNormalizePricingPayload,
+} = require('../services/pricingConfigService');
 
 function serializeSubscription(subscription) {
   const value = typeof subscription?.toObject === 'function'
@@ -126,7 +136,8 @@ function serializeSubscription(subscription) {
   };
 }
 
-router.get('/plans', (req, res) => {
+router.get('/plans', async (req, res) => {
+  await ensurePricingConfigLoaded();
   const countryCode = detectCountryFromRequest(req);
   res.setHeader('Cache-Control', 'private, no-store');
   res.setHeader('Vary', 'x-vercel-ip-country, cf-ipcountry');
@@ -134,6 +145,166 @@ router.get('/plans', (req, res) => {
     success: true,
     ...publicPlanCatalog({ countryCode }),
   });
+});
+
+// ---------------------------------------------------------------------------
+// Admin Dynamic Pricing & Regional Multipliers CMS
+// ---------------------------------------------------------------------------
+function buildAdminPricingSnapshot(savedDoc) {
+  const savedRegions = savedDoc?.regions && typeof savedDoc.regions === 'object' ? savedDoc.regions : {};
+  const defaults = {};
+  const effective = {};
+  for (const regionKey of VALID_REGIONS) {
+    const baseTier = REGIONAL_TIERS[regionKey];
+    defaults[regionKey] = {
+      region: baseTier.region,
+      currency: baseTier.currency,
+      label: baseTier.label,
+      pricesMinor: baseTier.pricesMinor,
+      basePricesMinor: baseTier.basePricesMinor,
+      packPricesMinor: baseTier.packPricesMinor,
+    };
+    const merged = applyRegionalOverrides(baseTier, savedRegions[regionKey] || null);
+    effective[regionKey] = {
+      region: baseTier.region,
+      currency: baseTier.currency,
+      label: baseTier.label,
+      ...merged,
+    };
+  }
+  return {
+    plans: Object.values(PLANS).map((plan) => ({
+      key: plan.key,
+      name: plan.name,
+      durationLabel: plan.durationLabel,
+      allowedSessionPacks: [...plan.allowedSessionPacks],
+      minStudents: plan.minStudents,
+      maxStudents: plan.maxStudents,
+    })),
+    defaults,
+    effective,
+    overrides: savedDoc
+      ? {
+          regions: savedRegions,
+          auditNote: savedDoc.auditNote || '',
+          updatedAt: savedDoc.updatedAt || null,
+          updatedBy: savedDoc.updatedBy || null,
+        }
+      : null,
+  };
+}
+
+router.get('/admin/pricing-config', protect, authorize('admin'), async (_req, res) => {
+  try {
+    const savedDoc = await ensurePricingConfigLoaded({ force: true });
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({
+      success: true,
+      ...buildAdminPricingSnapshot(savedDoc),
+    });
+  } catch (error) {
+    return res.status(500).json({ error: 'تعذّر تحميل إعدادات الأسعار والباقات' });
+  }
+});
+
+router.put('/admin/pricing-config', protect, authorize('admin'), async (req, res) => {
+  try {
+    const validation = validateAndNormalizePricingPayload(req.body);
+    if (!validation.ok) {
+      return res.status(400).json({ error: validation.error, code: validation.code });
+    }
+
+    const existing = await ensurePricingConfigLoaded({ force: true });
+    const mergedRegions = {
+      ...(existing?.regions && typeof existing.regions === 'object' ? existing.regions : {}),
+      ...validation.regions,
+    };
+
+    const updated = await PricingConfig.findOneAndUpdate(
+      { key: 'default' },
+      {
+        $set: {
+          regions: mergedRegions,
+          auditNote: validation.auditNote,
+          updatedBy: req.user.id,
+        },
+        $setOnInsert: { key: 'default' },
+      },
+      { returnDocument: 'after', upsert: true, runValidators: true }
+    );
+
+    const leanDoc = typeof updated?.toObject === 'function' ? updated.toObject() : updated;
+    setPricingOverridesForMemory(leanDoc);
+
+    await logAdminAction({
+      req,
+      action: 'pricing.config.updated',
+      entityType: 'pricing_config',
+      entityId: leanDoc?._id || 'default',
+      metadata: {
+        regionsUpdated: Object.keys(validation.regions),
+        auditNote: validation.auditNote,
+      },
+    }).catch((err) => console.warn('[pricing] audit log warning:', err?.message || err));
+
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({
+      success: true,
+      message: 'تم حفظ وتفعيل أسعار الباقات الإقليمية بنجاح',
+      ...buildAdminPricingSnapshot(leanDoc),
+    });
+  } catch (error) {
+    console.error('[pricing] save config failed:', error?.message || error);
+    return res.status(500).json({ error: 'فشل حفظ إعدادات الأسعار والباقات' });
+  }
+});
+
+router.post('/admin/pricing-config/reset', protect, authorize('admin'), async (req, res) => {
+  try {
+    const regionRaw = String(req.body?.region || '').trim().toUpperCase();
+    let leanDoc = null;
+
+    if (regionRaw && VALID_REGIONS.includes(regionRaw)) {
+      const existing = await ensurePricingConfigLoaded({ force: true });
+      const nextRegions = {
+        ...(existing?.regions && typeof existing.regions === 'object' ? existing.regions : {}),
+      };
+      delete nextRegions[regionRaw];
+      if (Object.keys(nextRegions).length === 0) {
+        await PricingConfig.deleteOne({ key: 'default' });
+        invalidatePricingCache();
+      } else {
+        const updated = await PricingConfig.findOneAndUpdate(
+          { key: 'default' },
+          { $set: { regions: nextRegions, updatedBy: req.user.id, auditNote: `Reset ${regionRaw} to canonical defaults` } },
+          { returnDocument: 'after' }
+        );
+        leanDoc = typeof updated?.toObject === 'function' ? updated.toObject() : updated;
+        setPricingOverridesForMemory(leanDoc);
+      }
+    } else {
+      await PricingConfig.deleteOne({ key: 'default' });
+      invalidatePricingCache();
+    }
+
+    await logAdminAction({
+      req,
+      action: 'pricing.config.reset',
+      entityType: 'pricing_config',
+      entityId: 'default',
+      metadata: { scope: regionRaw && VALID_REGIONS.includes(regionRaw) ? regionRaw : 'ALL' },
+    }).catch((err) => console.warn('[pricing] reset audit warning:', err?.message || err));
+
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({
+      success: true,
+      message: regionRaw ? `تمت استعادة الأسعار الافتراضية للمنطقة ${regionRaw}` : 'تمت استعادة جميع الأسعار الافتراضية بنجاح',
+      ...buildAdminPricingSnapshot(leanDoc),
+    });
+  } catch (error) {
+    console.error('[pricing] reset config failed:', error?.message || error);
+    return res.status(500).json({ error: 'تعذّرت استعادة الأسعار الافتراضية' });
+  }
 });
 
 router.get('/me', protect, authorize('student', 'guardian'), async (req, res) => {
@@ -276,6 +447,7 @@ router.post('/:id/renew', protect, authorize('student', 'guardian'), async (req,
     }
 
     const sessionCount = Number(req.body.sessionCount);
+    await ensurePricingConfigLoaded();
     const renewalCountry = source.countryCode || detectCountryFromRequest(req);
     let quote;
     try {
@@ -397,6 +569,7 @@ router.post('/select', protect, authorize('student', 'guardian'), async (req, re
       });
     }
 
+    await ensurePricingConfigLoaded();
     const countryCode = detectCountryFromRequest(req);
     let quote;
     try {
@@ -542,6 +715,7 @@ router.post('/select-family-bundle', protect, authorize('guardian'), async (req,
     }
 
     const sessionCount = Number(req.body?.sessionCount);
+    await ensurePricingConfigLoaded();
     const countryCode = detectCountryFromRequest(req);
     let quote;
     try {

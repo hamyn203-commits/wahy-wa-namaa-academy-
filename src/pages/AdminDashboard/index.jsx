@@ -41,9 +41,10 @@ const AdminAnalyticsTab = lazy(() => import('./AdminAnalyticsTab'));
 const AdminGrowthTab = lazy(() => import('./AdminGrowthTab'));
 const AdminVisitsCenter = lazy(() => import('./AdminVisitsCenter'));
 const AdminOffersTab = lazy(() => import('./AdminOffersTab'));
+const AdminPricingTab = lazy(() => import('./AdminPricingTab'));
 
 const ALLOWED_TABS = [
-  'overview', 'analytics', 'visits', 'offers', 'people', 'sessions', 'system',
+  'overview', 'analytics', 'visits', 'offers', 'pricing', 'people', 'sessions', 'system',
   'messages', 'teachers', 'withdrawals', 'courses', 'blog', 'growth', 'audit',
 ];
 
@@ -1340,6 +1341,12 @@ export default function AdminDashboard() {
             {tab === 'offers' && (
               <Suspense fallback={<Skeleton className="h-44 w-full" />}>
                 <AdminOffersTab />
+              </Suspense>
+            )}
+
+            {tab === 'pricing' && (
+              <Suspense fallback={<Skeleton className="h-44 w-full" />}>
+                <AdminPricingTab />
               </Suspense>
             )}
 

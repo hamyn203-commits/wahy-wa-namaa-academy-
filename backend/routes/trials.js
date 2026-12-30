@@ -21,6 +21,7 @@ const { sendEmail } = require('../services/notificationDispatcher');
 const { sendRawWhatsAppMessage } = require('../services/whatsapp');
 const { getPlan: getSubscriptionTier, isActivePlan, quoteSubscription, publicPlanCatalog } = require('../config/subscriptionPlans');
 const { detectCountryFromRequest } = require('../config/geoPricing');
+const { ensurePricingConfigLoaded } = require('../services/pricingConfigService');
 const crypto = require('crypto');
 const {
   parseRequestedDateTime,
@@ -1765,6 +1766,7 @@ router.get('/:id/track', trialFollowUpLimiter, async (req, res) => {
       return res.status(404).json({ error: 'طلب الحصة التجريبية غير موجود' });
     }
 
+    await ensurePricingConfigLoaded();
     const countryCode = detectCountryFromRequest(req);
     const showOffer = trial.status === 'completed' || Boolean(trial.assessment?.evaluatedAt);
     res.setHeader('Cache-Control', 'no-store');
@@ -1838,6 +1840,7 @@ router.post('/:id/direct-checkout', trialFollowUpLimiter, readAccessTokenIfValid
       ? rawSessions
       : (allowedPacks.includes(8) ? 8 : allowedPacks[0]);
 
+    await ensurePricingConfigLoaded();
     const countryCode = detectCountryFromRequest(req);
     const quote = quoteSubscription({ planKey: plan.key, sessionCount, countryCode });
 
@@ -3148,6 +3151,7 @@ router.post('/admin/:id/convert-to-student', protect, authorize('admin'), async 
         : plan.allowedSessionPacks[0];
       const rawCountry = String(trial.country || '').trim().toUpperCase();
       const countryCode = (!rawCountry || rawCountry === 'EG' || trial.country === 'مصر') ? 'EG' : rawCountry;
+      await ensurePricingConfigLoaded();
       selectedQuote = quoteSubscription({ planKey: plan.key, sessionCount, countryCode });
     }
 
@@ -3994,6 +3998,7 @@ router.put('/:id/assess', protect, authorize('teacher', 'admin'), async (req, re
       }).catch((auditErr) => console.warn('Trial assess audit error:', auditErr.message));
     }
 
+    await ensurePricingConfigLoaded();
     const reportUrl = buildTrialTrackingUrl(trial._id);
     const closingOffer = buildPostTrialClosingOffer({
       trial,
