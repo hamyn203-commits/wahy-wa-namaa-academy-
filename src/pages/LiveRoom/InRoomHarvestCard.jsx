@@ -868,14 +868,14 @@ export default function InRoomHarvestCard({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div>
                   <div className="wn-compass-label">
-                    {isRTL ? 'الباقة المقترحة للاشتراك' : 'Recommended Plan'}
+                    {wf.recommendedPlanLabel || 'Recommended Plan'}
                   </div>
                   <div className="flex flex-wrap gap-1.5">
                     {[
-                      ['private', isRTL ? 'فردية 30د' : 'Private 30m'],
-                      ['private_intensive', isRTL ? 'مكثّفة 60د / إجازة' : 'Intensive 60m'],
-                      ['mini', isRTL ? 'إخوة (2–3)' : 'Siblings'],
-                      ['focused', isRTL ? 'جماعية (3–5)' : 'Focused Group'],
+                      ['private', wf.trialPlans?.private || 'Private 30m'],
+                      ['private_intensive', wf.trialPlans?.private_intensive || 'Intensive 60m'],
+                      ['mini', wf.trialPlans?.mini || 'Siblings'],
+                      ['focused', wf.trialPlans?.focused || 'Focused Group'],
                     ].map(([key, label]) => (
                       <button
                         key={key}
@@ -898,7 +898,7 @@ export default function InRoomHarvestCard({
 
                 <div>
                   <div className="wn-compass-label">
-                    {isRTL ? 'عدد الحصص شهرياً' : 'Monthly Sessions'}
+                    {wf.monthlySessionsLabel || 'Monthly Sessions'}
                   </div>
                   <div className="flex flex-wrap gap-1.5">
                     {(recommendedPlanKey.startsWith('private') ? [4, 8, 12, 24] : [8, 12, 24]).map((pack) => (
@@ -910,7 +910,9 @@ export default function InRoomHarvestCard({
                         className={`wn-compass-pill ${recommendedSessionsPerMonth === pack ? 'is-selected' : ''}`}
                         aria-pressed={recommendedSessionsPerMonth === pack}
                       >
-                        <span>{isRTL ? `${pack} حصص` : `${pack} sessions`}</span>
+                        <span>
+                          {fmtTpl(wf.sessionsUnitLabel || '{count} sessions', { count: String(pack) })}
+                        </span>
                       </button>
                     ))}
                   </div>
@@ -920,7 +922,7 @@ export default function InRoomHarvestCard({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <div>
                   <label className="wn-compass-label block" htmlFor="wn-harvest-strengths">
-                    {isRTL ? 'أبرز نقاط تميّز الطالب' : 'Observed Strengths'}
+                    {wf.strengthsLabel || 'Observed Strengths'}
                   </label>
                   <input
                     id="wn-harvest-strengths"
@@ -929,13 +931,13 @@ export default function InRoomHarvestCard({
                     disabled={submitting}
                     value={strengths}
                     onChange={(e) => setStrengths(e.target.value)}
-                    placeholder={isRTL ? 'مثال: صوت هادئ، تركيز وسرعة حفظ' : 'e.g. Calm tone, quick memorization'}
+                    placeholder={wf.strengthsPlaceholder || 'e.g. Calm tone, quick memorization'}
                     className="wn-harvest-input"
                   />
                 </div>
                 <div>
                   <label className="wn-compass-label block" htmlFor="wn-harvest-milestone">
-                    {isRTL ? 'هدف أول 30 يوماً' : 'First 30-Day Goal'}
+                    {wf.milestoneLabel || 'First 30-Day Goal'}
                   </label>
                   <input
                     id="wn-harvest-milestone"
@@ -944,7 +946,7 @@ export default function InRoomHarvestCard({
                     disabled={submitting}
                     value={nextMilestone}
                     onChange={(e) => setNextMilestone(e.target.value)}
-                    placeholder={isRTL ? 'مثال: إتمام جزء عمّ مع ضبط المدود' : 'e.g. Complete Juz Amma with Tajweed'}
+                    placeholder={wf.milestonePlaceholder || 'e.g. Complete Juz Amma with Tajweed'}
                     className="wn-harvest-input"
                   />
                 </div>
@@ -1146,9 +1148,7 @@ export default function InRoomHarvestCard({
               {isTrialMode && trialClosingReport?.reportUrl ? (
                 <div className="rounded-xl border border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)] p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
                   <span className="font-bold text-[var(--wn-badge-emerald-text)]">
-                    {isRTL
-                      ? 'تم تجهيز تقرير التقييم ورابط الاشتراك الفوري لولي الأمر'
-                      : 'Trial report & direct checkout link ready'}
+                    {wf.trialReportReadyBanner || 'Trial report & direct checkout link ready'}
                   </span>
                   <div className="flex flex-wrap gap-1.5">
                     <button
@@ -1156,14 +1156,14 @@ export default function InRoomHarvestCard({
                       onClick={() => {
                         if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
                           navigator.clipboard.writeText(trialClosingReport.reportUrl).then(() => {
-                            toast.success(isRTL ? 'تم نسخ رابط التقرير والاشتراك' : 'Report & checkout link copied');
+                            toast.success(wf.checkoutLinkCopiedToast || 'Report & checkout link copied');
                           }).catch(() => {});
                         }
                       }}
                       className="min-h-[34px] inline-flex items-center gap-1 rounded-lg border border-[var(--wn-border)] bg-[var(--wn-surface)] px-2.5 font-bold text-[var(--wn-heading)]"
                     >
                       <Copy size={13} aria-hidden="true" />
-                      <span>{isRTL ? 'نسخ رابط الاشتراك' : 'Copy Link'}</span>
+                      <span>{wf.copyCheckoutLinkBtn || 'Copy Checkout Link'}</span>
                     </button>
                     {trialClosingReport.whatsappSummary ? (
                       <a
@@ -1173,7 +1173,7 @@ export default function InRoomHarvestCard({
                         className="min-h-[34px] inline-flex items-center gap-1 rounded-lg bg-[var(--wn-emerald)] px-2.5 font-bold text-[var(--wn-text-inverse)] no-underline"
                       >
                         <MessageCircle size={13} aria-hidden="true" />
-                        <span>{isRTL ? 'مشاركة على واتساب' : 'Share on WhatsApp'}</span>
+                        <span>{wf.shareWhatsAppBtn || 'Share on WhatsApp'}</span>
                       </a>
                     ) : null}
                   </div>
