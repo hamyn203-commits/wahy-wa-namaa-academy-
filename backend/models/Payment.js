@@ -42,7 +42,16 @@ const PaymentSchema = new mongoose.Schema({
   manual: {
     method: {
       type: String,
-      enum: ['instapay', 'mobile_wallet', 'bank_transfer'],
+      enum: [
+        'instapay',
+        'mobile_wallet',
+        'bank_transfer',
+        'stc_pay',
+        'paypal',
+        'wise',
+        'western_union',
+        'international_bank',
+      ],
     },
     transferReference: {
       type: String,

@@ -7,6 +7,7 @@ const Enrollment = require('../models/Enrollment');
 const Progress = require('../models/Progress');
 const Course = require('../models/Course');
 const Certificate = require('../models/Certificate');
+const StudentSubscription = require('../models/StudentSubscription');
 const { assertPaymentTransition } = require('../utils/paymentIntegrity');
 
 function majorAmount(amountMinor) {
@@ -76,6 +77,69 @@ async function createEnrollmentForSettledPayment(payment, session) {
   return { enrollment, created: true };
 }
 
+async function fulfillSubscriptionForSettledPayment(payment, session) {
+  const paidAt = payment.settledAt || new Date();
+
+  if (
+    payment.familyBundleId
+    && Array.isArray(payment.bundleSubscriptions)
+    && payment.bundleSubscriptions.length > 1
+  ) {
+    const subs = await StudentSubscription.find({
+      _id: { $in: payment.bundleSubscriptions },
+      familyBundleId: payment.familyBundleId,
+    }).session(session);
+
+    for (const sub of subs || []) {
+      if (['pending_payment', 'payment_review'].includes(sub.status)) {
+        sub.status = 'awaiting_placement';
+        sub.payment = payment._id;
+        sub.paidAt = paidAt;
+        await sub.save({ session });
+      }
+    }
+    return {
+      subscriptionFulfilled: true,
+      subscriptionStatus: 'awaiting_placement',
+      subscriptionId: payment.subscription ? String(payment.subscription) : (subs?.[0]?._id ? String(subs[0]._id) : null),
+    };
+  }
+
+  if (!payment.subscription) {
+    return { subscriptionFulfilled: false, subscriptionStatus: null, subscriptionId: null };
+  }
+
+  const sub = await StudentSubscription.findById(payment.subscription).session(session);
+  if (!sub) {
+    return { subscriptionFulfilled: false, subscriptionStatus: null, subscriptionId: null };
+  }
+
+  if (['pending_payment', 'payment_review'].includes(sub.status)) {
+    sub.payment = payment._id;
+    sub.paidAt = paidAt;
+    if (sub.renewalOf) {
+      const source = await StudentSubscription.findById(sub.renewalOf).session(session);
+      if (source && source.status === 'active' && Number(source.sessionsRemaining || 0) > 0) {
+        sub.status = 'renewal_queued';
+        sub.renewalQueuedAt = paidAt;
+      } else {
+        sub.status = 'active';
+        sub.placedAt = sub.placedAt || paidAt;
+        sub.startedAt = paidAt;
+      }
+    } else {
+      sub.status = 'awaiting_placement';
+    }
+    await sub.save({ session });
+  }
+
+  return {
+    subscriptionFulfilled: true,
+    subscriptionStatus: sub.status,
+    subscriptionId: String(sub._id),
+  };
+}
+
 async function applyPaymobTransaction({
   payment,
   classification,
@@ -95,8 +159,7 @@ async function applyPaymobTransaction({
   }
 
   if (effectiveClassification === 'succeeded') {
-    // Already-settled references (including refunded ones) are reconciliation
-    // no-ops; never re-run enrollment, which would revive refunded access.
+    // Already-settled/refunded payments are reconciliation no-ops.
     if (['succeeded', 'partially_refunded', 'refunded'].includes(payment.status)) {
       return { payment, enrollment: null, enrollmentCreated: false, changed: false, reason: payment.status === 'refunded' ? 'ALREADY_REFUNDED' : 'ALREADY_SETTLED' };
     }
@@ -111,12 +174,25 @@ async function applyPaymobTransaction({
     payment.providerTransactionId = String(transactionId);
     payment.failureCode = undefined;
     await payment.save({ session });
+    if (payment.kind !== 'subscription') {
+      const fulfillment = await createEnrollmentForSettledPayment(payment, session);
+      return {
+        payment,
+        enrollment: fulfillment.enrollment,
+        enrollmentCreated: fulfillment.created,
+        subscriptionFulfilled: false,
+        changed: true,
+      };
+    }
 
-    const fulfillment = await createEnrollmentForSettledPayment(payment, session);
+    const subFulfill = await fulfillSubscriptionForSettledPayment(payment, session);
     return {
       payment,
-      enrollment: fulfillment.enrollment,
-      enrollmentCreated: fulfillment.created,
+      enrollment: null,
+      enrollmentCreated: false,
+      subscriptionFulfilled: subFulfill.subscriptionFulfilled,
+      subscriptionStatus: subFulfill.subscriptionStatus,
+      subscriptionId: subFulfill.subscriptionId,
       changed: true,
     };
   }
@@ -362,7 +438,10 @@ async function processPaymobWebhook({
         ...(event.failureCode ? { reason: event.failureCode } : {}),
         paymentId: String(payment._id),
         paymentStatus: payment.status,
-        enrollmentCreated: applied.enrollmentCreated,
+        enrollmentCreated: Boolean(applied.enrollmentCreated),
+        subscriptionFulfilled: Boolean(applied.subscriptionFulfilled),
+        subscriptionStatus: applied.subscriptionStatus || null,
+        subscriptionId: applied.subscriptionId || (payment.subscription ? String(payment.subscription) : null),
         studentId: payment.student ? String(payment.student) : null,
         courseId: payment.course ? String(payment.course) : null,
       };
@@ -413,6 +492,7 @@ async function processPaymobWebhook({
 module.exports = {
   majorAmount,
   createEnrollmentForSettledPayment,
+  fulfillSubscriptionForSettledPayment,
   applyPaymobTransaction,
   processPaymobWebhook,
 };

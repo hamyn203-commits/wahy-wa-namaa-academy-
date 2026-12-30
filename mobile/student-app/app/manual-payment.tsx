@@ -44,7 +44,12 @@ import { PublicTeacher } from '../src/types/academy';
 interface PaymentMethodConfig {
   id: string;
   label: string;
+  labelAr?: string;
+  labelEn?: string;
   destination: string;
+  recipientName?: string;
+  instructionsAr?: string;
+  instructionsEn?: string;
 }
 
 interface PaymentPublicConfig {
@@ -138,8 +143,9 @@ export default function ManualPaymentScreen() {
     setLoadingInit(true);
     setBundleLoadError('');
     try {
+      const currencyQuery = params.currency ? `?currency=${encodeURIComponent(params.currency)}` : '';
       const [payRes, bundleRes] = await Promise.allSettled([
-        api.get<PaymentPublicConfig>('/api/payments/config'),
+        api.get<PaymentPublicConfig>(`/api/payments/config${currencyQuery}`),
         isBundlePayment
           ? api.get<BundleDetailResponse>(`/api/subscriptions/bundle/${encodeURIComponent(cleanBundleId)}`, { auth: true })
           : Promise.resolve(null),
@@ -203,7 +209,7 @@ export default function ManualPaymentScreen() {
     } finally {
       setLoadingInit(false);
     }
-  }, [cleanBundleId, isBundlePayment, isCoursePayment, locale, params.section, user?.enrollmentSection, user?.gender]);
+  }, [cleanBundleId, isBundlePayment, isCoursePayment, locale, params.currency, params.section, user?.enrollmentSection, user?.gender]);
 
   useEffect(() => {
     void loadConfigAndTeachers();
@@ -381,6 +387,8 @@ export default function ManualPaymentScreen() {
     : String(params.sessionCount || '');
 
   const getMethodTitle = (m: PaymentMethodConfig) => {
+    if (locale === 'ar' && m.labelAr) return m.labelAr;
+    if (locale !== 'ar' && m.labelEn) return m.labelEn;
     if (m.id === 'instapay') return locale === 'ar' ? 'إنستا باي (InstaPay)' : 'InstaPay';
     if (m.id === 'mobile_wallet') return locale === 'ar' ? 'فودافون كاش (محفظة إلكترونية)' : 'Vodafone Cash / Wallet';
     return m.label;
@@ -543,6 +551,16 @@ export default function ManualPaymentScreen() {
                         </Pressable>
                       </View>
                       <Text style={styles.destNumber} selectable>{m.destination}</Text>
+                      {m.recipientName ? (
+                        <Text style={[styles.helperText, { textAlign: align }]}>
+                          {locale === 'ar' ? `المستلم: ${m.recipientName}` : `Recipient: ${m.recipientName}`}
+                        </Text>
+                      ) : null}
+                      {(locale === 'ar' ? m.instructionsAr : (m.instructionsEn || m.instructionsAr)) ? (
+                        <Text style={[styles.helperText, { textAlign: align }]}>
+                          {locale === 'ar' ? m.instructionsAr : (m.instructionsEn || m.instructionsAr)}
+                        </Text>
+                      ) : null}
                     </Pressable>
                   );
                 })}
