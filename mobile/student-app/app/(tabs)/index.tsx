@@ -35,6 +35,7 @@ import { useI18n } from '../../src/i18n/I18nProvider';
 import { api } from '../../src/lib/api';
 import { SITE_URL } from '../../src/lib/config';
 import { IslamicHero } from '../../src/components/IslamicHero';
+import { ActiveOfferBanner } from '../../src/components/ActiveOfferBanner';
 import { ListenToTutorsStrip } from '../../src/components/ListenToTutorsStrip';
 import { PrimaryButton } from '../../src/components/PrimaryButton';
 import { ProgressRing } from '../../src/components/ProgressRing';
@@ -794,6 +795,13 @@ export default function HomeScreen() {
                       </Pressable>
                     ))}
                   </ScrollView>
+                </View>
+              ) : null}
+
+              {/* Live Active Campaign Offer Spotlight (managed from Admin CMS) */}
+              {!isManagedKid ? (
+                <View style={styles.sectionBlock}>
+                  <ActiveOfferBanner mode="home" />
                 </View>
               ) : null}
 

@@ -29,6 +29,7 @@ import {
 import { useAuth } from '../src/context/AuthContext';
 import { useI18n } from '../src/i18n/I18nProvider';
 import { IslamicHero } from '../src/components/IslamicHero';
+import { ActiveOfferBanner } from '../src/components/ActiveOfferBanner';
 import { ListenToTutorsStrip } from '../src/components/ListenToTutorsStrip';
 import { PrimaryButton } from '../src/components/PrimaryButton';
 import {
@@ -289,6 +290,11 @@ export default function GuestHomeScreen() {
             </View>
           </View>
         ) : null}
+
+        {/* Live Active Campaign Offer Spotlight (managed from Admin CMS) */}
+        <View style={styles.section}>
+          <ActiveOfferBanner mode="guest" />
+        </View>
 
         {/* Wave 3: Listen to Our Certified Tutors (Instant Audio/Video Discovery) */}
         <View style={styles.section}>

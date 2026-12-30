@@ -12,6 +12,7 @@ import { useAuth } from '../hooks/useAuth';
 import { prefetchRoute } from '../lib/routePrefetch';
 import { isOnboardingPath } from '../lib/navigation';
 import { usePublicChromeHidden } from '../lib/publicChrome';
+import CampaignAnnouncementBar from './CampaignAnnouncementBar';
 
 export default function GlobalHeader({ trialPath = '/free-trial', seamlessHero = false }) {
   const hidden = usePublicChromeHidden();
@@ -303,7 +304,9 @@ function PublicGlobalHeader({ trialPath, seamlessHero }) {
   };
 
   return (
-    <header className={'wn-approved-header' + (darkHeroBar ? ' wn-approved-header--hero' : '')}>
+    <>
+      <CampaignAnnouncementBar />
+      <header className={'wn-approved-header' + (darkHeroBar ? ' wn-approved-header--hero' : '')}>
       <div className="page-container">
         <div className="wn-approved-header__row">
           <BrandLogo to={lp('/')} size={44} variant={darkHeroBar ? 'light' : 'dark'} />
@@ -434,5 +437,6 @@ function PublicGlobalHeader({ trialPath, seamlessHero }) {
         )}
       </div>
     </header>
+    </>
   );
 }
