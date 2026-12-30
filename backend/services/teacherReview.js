@@ -52,7 +52,7 @@ function itemAvailability(teacher, key) {
     case 'academic-info':
       return Boolean(academic.university && academic.faculty && academic.graduationYear && academic.specialization && academic.qualification);
     case 'quran-profile':
-      return Number.isFinite(Number(quran.memorizedParts)) && Number.isFinite(Number(quran.teachingExperience));
+      return Number.isFinite(Number(quran.teachingExperience));
     case 'profile-photo':
       return provided(media.profilePhoto);
     case 'introduction-video':

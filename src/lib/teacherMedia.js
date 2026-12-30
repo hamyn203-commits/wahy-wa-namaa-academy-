@@ -1,4 +1,5 @@
 const FALLBACK = '/default-teacher.png';
+export const ACADEMY_DEFAULT_AVATAR = '/assets/logo.png';
 
 function unwrapPublicRef(reference) {
   let current = String(reference || '').trim();
@@ -29,7 +30,14 @@ function isAllowedPublicStoragePath(pathname, { allowStudentAvatar = false } = {
 
 export function isFallbackTeacherImage(value) {
   const reference = String(value || '').trim();
-  return !reference || reference === 'not-provided' || reference === FALLBACK || reference.endsWith(FALLBACK);
+  return (
+    !reference
+    || reference === 'not-provided'
+    || reference === FALLBACK
+    || reference.endsWith(FALLBACK)
+    || reference === ACADEMY_DEFAULT_AVATAR
+    || reference.endsWith(ACADEMY_DEFAULT_AVATAR)
+  );
 }
 
 /**
@@ -97,8 +105,8 @@ export function teacherPublicImage(value) {
 
 export function teacherImageFallback(event) {
   const image = event?.currentTarget;
-  if (image && !image.src.endsWith(FALLBACK)) {
-    image.src = FALLBACK;
+  if (image && !image.src.endsWith(ACADEMY_DEFAULT_AVATAR)) {
+    image.src = ACADEMY_DEFAULT_AVATAR;
   }
 }
 
