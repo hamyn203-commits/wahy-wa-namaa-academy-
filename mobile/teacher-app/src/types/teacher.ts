@@ -573,6 +573,24 @@ export interface TeacherAnalytics {
     EGP: Array<{ month: string; amount: number }>;
     USD: Array<{ month: string; amount: number }>;
   };
+  portfolioInsights?: {
+    slug?: string;
+    viewsCount: number;
+    totalPlays: number;
+    totalLikes: number;
+    referralTrialsCount: number;
+    publishedCount: number;
+    pendingCount: number;
+    topItems: Array<{
+      _id: string;
+      type: string;
+      title: string;
+      surah?: string;
+      playsCount: number;
+      likesCount: number;
+      isPinned?: boolean;
+    }>;
+  };
 }
 
 export interface TeacherReviewItem {

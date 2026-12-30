@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useState } from 'react';
-import { ArrowLeft, ArrowRight, Award, BookOpenCheck, GraduationCap, Languages, Play, RotateCcw, ShieldCheck, Star, UserRoundCheck, Video, Volume2, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Award, BookOpenCheck, GraduationCap, Headphones, Heart, Languages, Play, RotateCcw, ShieldCheck, Star, UserRoundCheck, Video, Volume2, X } from 'lucide-react';
 import { useI18n } from '../../../i18n';
 import LocalizedLink from '../../../components/LocalizedLink';
 import TeacherAvatar from '../../../components/shared/TeacherAvatar';
@@ -8,6 +8,7 @@ import { prefetchTeacherBundle } from '../../../lib/teacherProfileCache';
 import { prefetchRoute } from '../../../lib/routePrefetch';
 import { resolveIntlLocale } from '../../../lib/locale';
 import { teacherPublicAudio, teacherPublicVideo } from '../../../lib/teacherMedia';
+import { buildTrialUrlWithJourney, mergeTrialJourney } from '../../../lib/trialJourney';
 import { languageName, specName } from '../../TeacherProfile/teacherLabels';
 import { TEACHERS_COPY, handleRovingKeyDown, pickLocale } from '../landingI18nPart2';
 import './teacher-cards.css';
@@ -187,12 +188,44 @@ export default function TeachersSection({ trialPath = '/free-trial', audience = 
   ));
   const [retryCount, setRetryCount] = useState(0);
   const [activeSampleId, setActiveSampleId] = useState('');
+  const [discoverClips, setDiscoverClips] = useState([]);
+  const [activeDiscoverId, setActiveDiscoverId] = useState('');
 
   useEffect(() => {
     if (audience === 'women') setDivisionFilter('female');
     else if (audience === 'men') setDivisionFilter('male');
     else setDivisionFilter('all');
   }, [audience]);
+
+  useEffect(() => {
+    let active = true;
+    const qs = divisionFilter === 'all' ? 'limit=6' : `gender=${encodeURIComponent(divisionFilter)}&limit=6`;
+    fetch(`/api/teacher-portfolio/discover?${qs}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active) return;
+        setDiscoverClips(Array.isArray(data?.clips) ? data.clips : []);
+        setActiveDiscoverId('');
+      })
+      .catch(() => {
+        if (active) setDiscoverClips([]);
+      });
+    return () => { active = false; };
+  }, [divisionFilter]);
+
+  const handleToggleDiscoverClip = useCallback((clip) => {
+    if (!clip) return;
+    const nextId = activeDiscoverId === clip._id ? '' : clip._id;
+    setActiveDiscoverId(nextId);
+    setActiveSampleId('');
+    if (nextId && clip.source === 'portfolio') {
+      fetch(`/api/teacher-portfolio/public/${encodeURIComponent(clip._id)}/engage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'play' }),
+      }).catch(() => {});
+    }
+  }, [activeDiscoverId]);
 
   const reloadTeachers = useCallback(() => {
     setStatus('loading');
@@ -326,6 +359,148 @@ export default function TeachersSection({ trialPath = '/free-trial', audience = 
             </div>
           )}
         </div>
+
+        {/* Wave 3: Sovereign "Listen to Our Tutors" Interactive Recitation Discovery Strip */}
+        {discoverClips.length > 0 && (
+          <div className="wn-listen-strip" aria-label={locale === 'ar' ? 'استمع لتلاوات معلمينا' : 'Listen to our tutors'}>
+            <div className="wn-listen-strip__head">
+              <div>
+                <span className="wn-listen-strip__kicker">
+                  <Headphones size={14} aria-hidden="true" />
+                  <span>{locale === 'ar' ? 'استمع قبل أن تختار' : 'Listen before you choose'}</span>
+                </span>
+                <h3 className="wn-listen-strip__title">
+                  {locale === 'ar' ? 'استمع لأصوات وتلاوات معلمينا المجازين' : 'Hear our certified tutors recite'}
+                </h3>
+              </div>
+              <LocalizedLink
+                to={directoryLink}
+                locale={locale}
+                onMouseEnter={() => prefetchRoute('/teachers')}
+                className="wn-listen-strip__all"
+              >
+                <span>{locale === 'ar' ? 'كل المعلمين' : 'All tutors'}</span>
+                <ArrowIcon size={15} aria-hidden="true" />
+              </LocalizedLink>
+            </div>
+
+            <div className="wn-listen-rail">
+              {discoverClips.slice(0, 6).map((clip) => {
+                const tutor = clip.teacher || {};
+                const isFemaleTutor = Boolean(tutor.isFemale);
+                const isPlayingClip = activeDiscoverId === clip._id;
+                const profileTo = tutor.slug
+                  ? `/t/${encodeURIComponent(tutor.slug)}`
+                  : `/teachers/${encodeURIComponent(tutor._id)}`;
+                const bookTo = buildTrialUrlWithJourney({
+                  teacherPreference: tutor._id,
+                  teacherName: tutor.name || '',
+                  ...(tutor.slug ? { referralSlug: tutor.slug } : {}),
+                });
+                return (
+                  <article key={clip._id} className={`wn-listen-card ${isPlayingClip ? 'is-playing' : ''}`}>
+                    <div className="wn-listen-card__top">
+                      {isFemaleTutor ? (
+                        <div className="wn-listen-card__seal" aria-hidden="true">
+                          <WahyNamaaEmblem size={30} variant="light" seal decorative />
+                        </div>
+                      ) : (
+                        <TeacherAvatar
+                          src={tutor.avatar}
+                          name={tutor.name}
+                          alt=""
+                          size="sm"
+                          className="wn-listen-card__avatar"
+                        />
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <strong className="wn-listen-card__name"><bdi>{tutor.name}</bdi></strong>
+                        <span className="wn-listen-card__sub">
+                          {isFemaleTutor
+                            ? (locale === 'ar' ? 'قسم السيدات · خصوصية تامة' : 'Ladies Section · Private')
+                            : (tutor.headline || tutor.ijazaType || (locale === 'ar' ? 'معلّم قرآن معتمد' : 'Certified Tutor'))}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleToggleDiscoverClip(clip)}
+                        className={`wn-listen-card__play ${isPlayingClip ? 'is-active' : ''}`}
+                        aria-label={isPlayingClip
+                          ? (locale === 'ar' ? 'إغلاق المشغل' : 'Close player')
+                          : (locale === 'ar' ? `تشغيل ${clip.title}` : `Play ${clip.title}`)}
+                      >
+                        {isPlayingClip ? <X size={16} aria-hidden="true" /> : <Play size={16} fill="currentColor" aria-hidden="true" />}
+                      </button>
+                    </div>
+
+                    <div className="wn-listen-card__clipmeta">
+                      <span className="wn-listen-card__cliptitle">
+                        {clip.surah || clip.title}
+                      </span>
+                      {clip.likesCount > 0 && (
+                        <span className="wn-listen-card__likes">
+                          <Heart size={12} aria-hidden="true" />
+                          <span>{clip.likesCount}</span>
+                        </span>
+                      )}
+                    </div>
+
+                    {isPlayingClip && (
+                      <div className="wn-listen-card__player">
+                        {clip.mediaKind === 'audio' ? (
+                          <audio
+                            controls
+                            autoPlay
+                            controlsList="nodownload"
+                            preload="metadata"
+                            src={clip.mediaUrl}
+                            className="w-full"
+                          />
+                        ) : (
+                          <video
+                            controls
+                            autoPlay
+                            playsInline
+                            controlsList="nodownload"
+                            preload="metadata"
+                            src={clip.mediaUrl}
+                            className="wn-listen-card__video"
+                          />
+                        )}
+                      </div>
+                    )}
+
+                    <div className="wn-listen-card__actions">
+                      <LocalizedLink
+                        to={profileTo}
+                        locale={locale}
+                        onMouseEnter={() => prefetchTeacherBundle(tutor.slug || tutor._id)}
+                        className="wn-listen-card__link"
+                      >
+                        {locale === 'ar' ? 'عرض الملف' : 'View Profile'}
+                      </LocalizedLink>
+                      <LocalizedLink
+                        to={bookTo}
+                        locale={locale}
+                        onClick={() => {
+                          mergeTrialJourney({
+                            teacherPreference: tutor._id,
+                            teacherName: tutor.name || '',
+                            ...(tutor.slug ? { referralSlug: tutor.slug } : {}),
+                          });
+                        }}
+                        className="wn-listen-card__cta"
+                      >
+                        {locale === 'ar' ? 'احجز مجاناً' : 'Free Trial'}
+                      </LocalizedLink>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         <div className="wn-tutor-matching">
           <GraduationCap size={30} aria-hidden="true" />
           <p>{description}</p>

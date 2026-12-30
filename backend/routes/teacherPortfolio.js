@@ -13,6 +13,7 @@ const { isMockMode } = require('../config/runtime');
 const {
   findMockTeacherById,
   findMockTeacherByUserId,
+  getMockTeachers,
   portfolioItems: mockPortfolioItems,
 } = require('../mockStore');
 const isDBConnected = () => mongoose.connection.readyState === 1;
@@ -462,6 +463,219 @@ router.get('/og/:slug', async (req, res) => {
   }
 });
 
+function normalizeLegacyPublicMedia(rawValue) {
+  const clean = String(rawValue || '').trim();
+  if (!clean || clean === 'not-provided' || clean === '/default-teacher.png') return '';
+  if (clean.includes('/api/uploads/public?ref=')) return clean;
+  if (/^https:\/\/[a-z0-9]+\.private\.blob\.vercel-storage\.com\/uploads\/teacher-public\//i.test(clean)) {
+    return objectStorage.publicProxyUrl(clean) || clean;
+  }
+  return clean;
+}
+
+function shapeDiscoverTeacher(teacherDoc) {
+  const isFemale = String(teacherDoc?.personalInfo?.gender || '').toLowerCase() === 'female';
+  const rawAvatar = isFemale
+    ? ''
+    : normalizeLegacyPublicMedia(teacherDoc?.media?.profilePhoto || teacherDoc?.user?.avatar || '');
+  const vaultCount = Array.isArray(teacherDoc?.careerProfile?.ijazahVault)
+    ? teacherDoc.careerProfile.ijazahVault.length
+    : 0;
+  return {
+    _id: String(teacherDoc?._id || ''),
+    slug: String(teacherDoc?.slug || '').trim(),
+    name: String(teacherDoc?.personalInfo?.fullName || teacherDoc?.user?.name || '').trim(),
+    gender: isFemale ? 'female' : 'male',
+    isFemale,
+    avatar: isFemale ? '' : rawAvatar,
+    headline: String(teacherDoc?.careerProfile?.headline || '').trim(),
+    ijazaType: String(teacherDoc?.quranInfo?.ijazaType || '').trim(),
+    ijazatCount: Math.max(Number(teacherDoc?.quranInfo?.numberOfIjazat || 0), vaultCount),
+    teachingExperience: Number(teacherDoc?.quranInfo?.teachingExperience || 0),
+    specializations: Array.isArray(teacherDoc?.quranInfo?.specializations)
+      ? teacherDoc.quranInfo.specializations
+      : [],
+    ratingAverage: Number(teacherDoc?.rating?.count || 0) > 0 ? Number(teacherDoc?.rating?.average || 0) : 0,
+    ratingCount: Number(teacherDoc?.rating?.count || 0),
+    country: String(teacherDoc?.personalInfo?.country || '').trim(),
+  };
+}
+
+function buildDiscoverClipsPayload({
+  portfolioItems = [],
+  fallbackTeachers = [],
+  gender = 'all',
+  track = 'all',
+  limit = 9,
+} = {}) {
+  const normalizedGender = ['male', 'female'].includes(gender) ? gender : 'all';
+  const normalizedTrack = ['children', 'adults', 'women', 'non-arabic', 'tajweed', 'ijaza', 'arabic-language'].includes(track)
+    ? track
+    : 'all';
+  const maxItems = Math.min(18, Math.max(1, Number(limit) || 9));
+
+  const matchesTeacherFilter = (teacherDoc) => {
+    if (!teacherDoc || teacherDoc.status !== 'approved' || teacherDoc.isVerified !== true || teacherDoc.isPublic === false) {
+      return false;
+    }
+    const isFemale = String(teacherDoc.personalInfo?.gender || '').toLowerCase() === 'female';
+    if (normalizedGender === 'female' && !isFemale) return false;
+    if (normalizedGender === 'male' && isFemale) return false;
+    if (normalizedTrack !== 'all') {
+      const specs = Array.isArray(teacherDoc.quranInfo?.specializations) ? teacherDoc.quranInfo.specializations : [];
+      if (!specs.includes(normalizedTrack)) return false;
+    }
+    return true;
+  };
+
+  const results = [];
+  const perTeacherCount = new Map();
+  const seenUrls = new Set();
+
+  for (const item of portfolioItems || []) {
+    if (results.length >= maxItems) break;
+    const teacherDoc = item?.teacher;
+    if (!matchesTeacherFilter(teacherDoc)) continue;
+    const tid = String(teacherDoc._id);
+    if ((perTeacherCount.get(tid) || 0) >= 2) continue;
+
+    const serialized = serializePortfolioItem(item);
+    if (!serialized.mediaUrl || !['audio', 'video'].includes(serialized.mediaKind)) continue;
+    if (seenUrls.has(serialized.mediaUrl)) continue;
+
+    seenUrls.add(serialized.mediaUrl);
+    perTeacherCount.set(tid, (perTeacherCount.get(tid) || 0) + 1);
+    results.push({
+      _id: String(serialized._id),
+      source: 'portfolio',
+      type: serialized.type,
+      mediaKind: serialized.mediaKind,
+      mediaUrl: serialized.mediaUrl,
+      title: serialized.title,
+      surah: serialized.surah || '',
+      riwayah: serialized.riwayah || '',
+      collectionName: serialized.collectionName || '',
+      durationSeconds: serialized.durationSeconds || 0,
+      playsCount: serialized.playsCount || 0,
+      likesCount: serialized.likesCount || 0,
+      isPinned: Boolean(serialized.isPinned),
+      teacher: shapeDiscoverTeacher(teacherDoc),
+    });
+  }
+
+  // Smart cold-start fallback: fill remaining slots with verified teacher recitation samples
+  if (results.length < maxItems) {
+    for (const teacherDoc of fallbackTeachers || []) {
+      if (results.length >= maxItems) break;
+      if (!matchesTeacherFilter(teacherDoc)) continue;
+      const tid = String(teacherDoc._id);
+      if ((perTeacherCount.get(tid) || 0) >= 1) continue;
+
+      const audioRef = normalizeLegacyPublicMedia(
+        teacherDoc?.media?.recitationAudio || teacherDoc?.media?.audioRecordings?.[0] || ''
+      );
+      const videoRef = normalizeLegacyPublicMedia(teacherDoc?.media?.recitationVideo || '');
+      const chosenUrl = audioRef || videoRef;
+      if (!chosenUrl || seenUrls.has(chosenUrl)) continue;
+
+      seenUrls.add(chosenUrl);
+      perTeacherCount.set(tid, (perTeacherCount.get(tid) || 0) + 1);
+      const shaped = shapeDiscoverTeacher(teacherDoc);
+      results.push({
+        _id: `legacy-${tid}`,
+        source: 'legacy',
+        type: audioRef ? 'audio_recitation' : 'video_recitation',
+        mediaKind: audioRef ? 'audio' : 'video',
+        mediaUrl: chosenUrl,
+        title: shaped.isFemale ? 'تلاوة المعلّمة' : 'تلاوة قرآنية معتمدة',
+        surah: '',
+        riwayah: shaped.ijazaType || '',
+        collectionName: '',
+        durationSeconds: 0,
+        playsCount: 0,
+        likesCount: 0,
+        isPinned: false,
+        teacher: shaped,
+      });
+    }
+  }
+
+  return results;
+}
+
+// ── 2b. Public Discovery Audio/Video Strip ("Listen to Our Tutors") ────────
+router.get('/discover', async (req, res) => {
+  try {
+    const gender = String(req.query.gender || 'all').trim().toLowerCase();
+    const track = String(req.query.track || 'all').trim().toLowerCase();
+    const limit = Math.min(18, Math.max(1, Number(req.query.limit) || 9));
+
+    if (useMockStore()) {
+      const teachersList = typeof getMockTeachers === 'function' ? getMockTeachers() : [];
+      const teacherById = new Map(teachersList.map((t) => [String(t._id), t]));
+      const mockClips = mockPortfolioItems
+        .filter((item) => item.status === 'approved' && ['audio_recitation', 'video_recitation', 'lesson_clip'].includes(item.type))
+        .map((item) => ({ ...item, teacher: teacherById.get(String(item.teacher)) || null }))
+        .filter((item) => Boolean(item.teacher));
+      const clips = buildDiscoverClipsPayload({
+        portfolioItems: mockClips,
+        fallbackTeachers: teachersList,
+        gender,
+        track,
+        limit,
+      });
+      res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
+      return res.json({ clips, total: clips.length });
+    }
+
+    const teacherMatch = {
+      status: 'approved',
+      isVerified: true,
+      isPublic: { $ne: false },
+      ...(gender === 'male' ? { 'personalInfo.gender': 'male' } : {}),
+      ...(gender === 'female' ? { 'personalInfo.gender': 'female' } : {}),
+      ...(['children', 'adults', 'women', 'non-arabic', 'tajweed', 'ijaza', 'arabic-language'].includes(track)
+        ? { 'quranInfo.specializations': track }
+        : {}),
+    };
+
+    const [eligibleTeachers, approvedItems] = await Promise.all([
+      Teacher.find(teacherMatch)
+        .select('_id user slug status isVerified isPublic personalInfo.fullName personalInfo.gender personalInfo.country quranInfo careerProfile.headline careerProfile.ijazahVault rating media.profilePhoto media.recitationVideo media.audioRecordings isFeatured')
+        .populate('user', 'name avatar')
+        .sort({ isFeatured: -1, 'rating.average': -1, createdAt: -1 })
+        .limit(40)
+        .lean(),
+      TeacherPortfolioItem.find({
+        status: 'approved',
+        type: { $in: ['audio_recitation', 'video_recitation', 'lesson_clip'] },
+        mediaKind: { $in: ['audio', 'video'] },
+      })
+        .sort({ isPinned: -1, likesCount: -1, playsCount: -1, publishedAt: -1 })
+        .limit(60)
+        .lean(),
+    ]);
+
+    const teacherMap = new Map(eligibleTeachers.map((t) => [String(t._id), t]));
+    const hydratedPortfolio = approvedItems
+      .map((item) => ({ ...item, teacher: teacherMap.get(String(item.teacher)) || null }))
+      .filter((item) => Boolean(item.teacher));
+
+    const clips = buildDiscoverClipsPayload({
+      portfolioItems: hydratedPortfolio,
+      fallbackTeachers: eligibleTeachers,
+      gender,
+      track,
+      limit,
+    });
+
+    res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
+    return res.json({ clips, total: clips.length });
+  } catch (error) {
+    return res.status(500).json({ error: safeErrorMessage(error, 500) });
+  }
+});
+
 // ── 3. Public Portfolio Feed (Paginated, Filterable, Approved Only) ────────
 router.get('/public/:teacherKey', async (req, res) => {
   try {
@@ -695,6 +909,86 @@ router.get('/mine', authorize('teacher'), async (req, res) => {
       collections: Array.from(collectionsSet),
       maxItems: MAX_PORTFOLIO_ITEMS,
       maxPinned: MAX_PINNED_ITEMS,
+    });
+  } catch (error) {
+    return res.status(500).json({ error: safeErrorMessage(error, 500) });
+  }
+});
+
+router.get('/mine/insights', authorize('teacher'), async (req, res) => {
+  try {
+    if (useMockStore()) {
+      const mt = findMockTeacherByUserId(req.user.id);
+      if (!mt) return res.status(404).json({ error: 'Teacher profile not found' });
+      const items = mockPortfolioItems.filter((x) => String(x.teacher) === String(mt._id));
+      const approved = items.filter((x) => x.status === 'approved');
+      const topItems = [...approved]
+        .sort((a, b) => (Number(b.playsCount || 0) + Number(b.likesCount || 0) * 3) - (Number(a.playsCount || 0) + Number(a.likesCount || 0) * 3))
+        .slice(0, 5)
+        .map((it) => ({
+          _id: String(it._id),
+          type: it.type,
+          title: it.title,
+          surah: it.surah || '',
+          playsCount: Number(it.playsCount || 0),
+          likesCount: Number(it.likesCount || 0),
+          isPinned: Boolean(it.isPinned),
+        }));
+      return res.json({
+        slug: mt.slug || '',
+        viewsCount: Number(mt.portfolioStats?.viewsCount || 0),
+        totalPlays: Number(mt.portfolioStats?.totalPlays || 0),
+        totalLikes: Number(mt.portfolioStats?.totalLikes || 0),
+        referralTrialsCount: Number(mt.portfolioStats?.referralTrialsCount || 0),
+        publishedCount: approved.length,
+        pendingCount: items.filter((x) => x.status === 'pending').length,
+        topItems,
+      });
+    }
+
+    const teacher = await Teacher.findOne({ user: req.user.id })
+      .select('_id slug portfolioStats')
+      .lean();
+    if (!teacher) return res.status(404).json({ error: 'Teacher profile not found' });
+
+    const items = await TeacherPortfolioItem.find({ teacher: teacher._id })
+      .select('_id type title surah status playsCount likesCount isPinned')
+      .lean();
+
+    let publishedCount = 0;
+    let pendingCount = 0;
+    const approvedItems = [];
+    for (const item of items) {
+      if (item.status === 'approved') {
+        publishedCount += 1;
+        approvedItems.push(item);
+      } else if (item.status === 'pending') {
+        pendingCount += 1;
+      }
+    }
+
+    const topItems = approvedItems
+      .sort((a, b) => (Number(b.playsCount || 0) + Number(b.likesCount || 0) * 3) - (Number(a.playsCount || 0) + Number(a.likesCount || 0) * 3))
+      .slice(0, 5)
+      .map((it) => ({
+        _id: String(it._id),
+        type: it.type,
+        title: it.title,
+        surah: it.surah || '',
+        playsCount: Number(it.playsCount || 0),
+        likesCount: Number(it.likesCount || 0),
+        isPinned: Boolean(it.isPinned),
+      }));
+
+    return res.json({
+      slug: teacher.slug || '',
+      viewsCount: Number(teacher.portfolioStats?.viewsCount || 0),
+      totalPlays: Number(teacher.portfolioStats?.totalPlays || 0),
+      totalLikes: Number(teacher.portfolioStats?.totalLikes || 0),
+      referralTrialsCount: Number(teacher.portfolioStats?.referralTrialsCount || 0),
+      publishedCount,
+      pendingCount,
+      topItems,
     });
   } catch (error) {
     return res.status(500).json({ error: safeErrorMessage(error, 500) });
@@ -1222,4 +1516,5 @@ router.patch('/admin/:itemId/review', authorize('admin'), async (req, res) => {
   }
 });
 
+router.buildDiscoverClipsPayload = buildDiscoverClipsPayload;
 module.exports = router;
