@@ -341,7 +341,7 @@ export default function TeacherCredentialsHandoffModal({
                 href={effectiveWhatsappLink}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="min-h-[44px] px-4 py-2 rounded-xl bg-[#16874A] hover:bg-[#12733E] text-white text-xs font-extrabold inline-flex items-center gap-2"
+                className="min-h-[44px] px-4 py-2 rounded-xl bg-[var(--wn-emerald)] hover:bg-[var(--wn-emerald-hover)] text-[var(--wn-text-inverse)] text-xs font-extrabold inline-flex items-center gap-2"
               >
                 <MessageCircle size={16} aria-hidden="true" />
                 <span>{isRTL ? 'فتح وإرسال عبر واتساب الآن' : 'Send via WhatsApp Now'}</span>
