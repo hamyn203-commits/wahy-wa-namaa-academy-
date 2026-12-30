@@ -282,6 +282,38 @@ const TrialRequestSchema = new mongoose.Schema({
     type: mongoose.Schema.Types.ObjectId,
     ref: 'User'
   },
+  paidConvertedAt: {
+    type: Date
+  },
+  paidPaymentId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'Payment'
+  },
+  paidAmountMinor: {
+    type: Number,
+    min: 0
+  },
+  paidCurrency: {
+    type: String,
+    trim: true,
+    uppercase: true,
+    maxlength: 8,
+    default: ''
+  },
+  closingFollowUpCount: {
+    type: Number,
+    default: 0,
+    min: 0
+  },
+  lastClosingFollowUpAt: {
+    type: Date
+  },
+  closingFollowUpNote: {
+    type: String,
+    trim: true,
+    maxlength: 300,
+    default: ''
+  },
   beneficiaryRelation: {
     type: String,
     enum: ['', 'self_male', 'self_female', 'child', 'parent_gift'],
@@ -326,6 +358,7 @@ const TrialRequestSchema = new mongoose.Schema({
 }, { timestamps: true });
 
 TrialRequestSchema.index({ status: 1 });
+TrialRequestSchema.index({ status: 1, paidConvertedAt: 1, updatedAt: -1 });
 TrialRequestSchema.index({ bookingStage: 1, createdAt: -1 });
 TrialRequestSchema.index({ familyGroupId: 1 });
 TrialRequestSchema.index({ whatsappPhone: 1 });

@@ -196,6 +196,7 @@ async function processManualPaymentReview({
 
   const session = await mongoose.startSession();
   let result = null;
+  let settledMeta = null;
 
   try {
     await session.withTransaction(async () => {
@@ -299,6 +300,13 @@ async function processManualPaymentReview({
         payment.providerTransactionId = `manual-review:${payment._id}`;
         payment.failureCode = undefined;
         await payment.save({ session });
+
+        settledMeta = {
+          amountMinor: Number(payment.amountMinor || 0),
+          currency: String(payment.currency || 'EGP').toUpperCase(),
+          kind: String(payment.kind || 'subscription'),
+          settledAt: payment.settledAt,
+        };
 
         if (payment.kind === 'subscription' && isBundle && bundleSubs) {
           result = await approveBundleSubscriptions(payment, bundleSubs, new Date(), session);
@@ -558,14 +566,20 @@ async function processManualPaymentReview({
 
     if (result?.paymentStatus === 'succeeded' && result?.studentId) {
       try {
-        const { markVisitorSubscribed } = require('./analyticsIntel');
-        await markVisitorSubscribed({
-          userId: result.studentId,
+        const { recordPaidConversion } = require('./paidConversionTracker');
+        await recordPaidConversion({
           paymentId: result.paymentId,
+          studentId: result.studentId,
+          bundleStudentIds: Array.isArray(result.bundleStudentIds) ? result.bundleStudentIds : [],
           subscriptionId: result.subscriptionId,
+          courseId: result.courseId,
+          amountMinor: settledMeta?.amountMinor || 0,
+          currency: settledMeta?.currency || 'EGP',
+          kind: settledMeta?.kind || 'subscription',
+          settledAt: settledMeta?.settledAt || new Date(),
         });
       } catch {
-        // Analytics enrichment must never fail a committed financial settlement.
+        // Analytics/CAPI enrichment must never fail a committed financial settlement.
       }
     }
 

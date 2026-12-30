@@ -161,9 +161,10 @@ function buildTrialWhatsAppUrl(trial, session, isRTL, intlLocale, teacherFallbac
       ? `السلام عليكم ورحمة الله، أهلاً بكم من أكاديمية وَحْيٌ وَنَمَاء. تم تأكيد موعد الحصة التجريبية المجانية ${targetAr} يوم ${when}${assignedName ? ` مع ${assignedName}` : ''}. نسعد بحضوركم قبل الموعد بـ 5 دقائق.`
       : `Assalamu Alaikum from Wahy Wa Namaa Academy! The free trial class for ${student} is confirmed for ${when}${assignedName ? ` with ${assignedName}` : ''}.`;
   } else if (trial.status === 'completed') {
-    text = isRTL
+    const smartSummary = isRTL ? trial.closingWhatsAppMessage : trial.closingWhatsAppMessageEn;
+    text = smartSummary || (isRTL
       ? `السلام عليكم ورحمة الله، سعدنا بحضور الحصة التجريبية ${targetAr} في أكاديمية وَحْيٌ وَنَمَاء. يسعدنا مساعدتكم في اختيار الباقة والحلقة الأنسب للبدء فوراً.`
-      : `Assalamu Alaikum! Thank you for attending ${student}'s trial class at Wahy Wa Namaa Academy. Let us help you choose the best subscription package to get started.`;
+      : `Assalamu Alaikum! Thank you for attending ${student}'s trial class at Wahy Wa Namaa Academy. Let us help you choose the best subscription package to get started.`);
   } else {
     text = isRTL
       ? `السلام عليكم ورحمة الله، أهلاً بكم من أكاديمية وَحْيٌ وَنَمَاء. نتواصل معكم لتنسيق وتأكيد الموعد الأنسب للحصة التجريبية المجانية ${targetAr}.`
@@ -620,6 +621,49 @@ export default function AdminTrials() {
     }
   };
 
+  const logClosingFollowUp = async (trial, silent = false) => {
+    if (!trial?._id) return;
+    try {
+      const res = await api.post(`/api/trials/admin/${trial._id}/closing-followup`, {}, { auth: true });
+      setTrials((prev) =>
+        prev.map((row) =>
+          row._id === trial._id
+            ? {
+                ...row,
+                closingFollowUpCount: res?.closingFollowUpCount ?? (Number(row.closingFollowUpCount || 0) + 1),
+                lastClosingFollowUpAt: res?.lastClosingFollowUpAt || new Date().toISOString(),
+              }
+            : row
+        )
+      );
+      if (!silent) {
+        toast.success(isRTL ? 'تم تسجيل متابعة إغلاق الاشتراك' : 'Closing follow-up logged');
+      }
+    } catch (error) {
+      if (!silent) {
+        toast.error(error?.message || (isRTL ? 'تعذّر تسجيل المتابعة' : 'Could not log follow-up'));
+      }
+    }
+  };
+
+  const toggleMarkPaid = async (trial, nextPaid) => {
+    if (!trial?._id || working) return;
+    setWorking(trial._id);
+    try {
+      await api.post(`/api/trials/admin/${trial._id}/mark-paid`, { paid: nextPaid }, { auth: true });
+      toast.success(
+        nextPaid
+          ? (isRTL ? 'تم تأكيد تحويل الطالب لاشتراك مدفوع ✓' : 'Marked as paid subscriber ✓')
+          : (isRTL ? 'تم إلغاء علامة الاشتراك المدفوع' : 'Unmarked paid status')
+      );
+      await load();
+    } catch (error) {
+      toast.error(error?.message || (isRTL ? 'تعذّر تحديث حالة الاشتراك' : 'Could not update paid status'));
+    } finally {
+      setWorking('');
+    }
+  };
+
   const sendAdminNegotiationReply = async (trialId) => {
     const text = String(adminNegDrafts[trialId] || '').trim();
     if (!text || working) return;
@@ -661,6 +705,21 @@ export default function AdminTrials() {
       tone: 'border-[var(--wn-status-danger-border)] bg-[var(--wn-status-danger-bg)] text-[var(--wn-status-danger-text)]',
     },
     {
+      id: 'closing_rescue',
+      stage: 'closing_rescue',
+      label: isRTL ? 'إنقاذ ما بعد التقييم (لم يشتركوا)' : 'Post-Trial Rescue (Unpaid)',
+      value: summary
+        ? Number(summary.closingRescue || 0)
+        : trials.filter((r) => r.status === 'completed' && !r.paidConvertedAt).length,
+      sub: summary
+        ? (isRTL
+          ? `مدفوع: ${Number(summary.convertedPaid || 0)} (${Number(summary.trialToPaidRate || 0)}%)`
+          : `Paid: ${Number(summary.convertedPaid || 0)} (${Number(summary.trialToPaidRate || 0)}%)`)
+        : '',
+      icon: Sparkles,
+      tone: 'border-[var(--wn-gold)]/50 bg-[var(--wn-gold-soft)] text-[var(--wn-badge-gold-text)]',
+    },
+    {
       id: 'pending',
       stage: 'all',
       label: isRTL ? 'بانتظار تعيين معلم' : 'Awaiting Teacher',
@@ -691,14 +750,6 @@ export default function AdminTrials() {
       value: summary ? summary.no_show : trials.filter((r) => r.status === 'no_show').length,
       icon: AlertTriangle,
       tone: 'border-[var(--wn-border)] bg-[var(--wn-surface-soft)] text-[var(--wn-text-secondary)]',
-    },
-    {
-      id: 'all',
-      stage: 'all',
-      label: isRTL ? 'مرتبطة بحساب طالب' : 'Linked Student Accounts',
-      value: summary ? summary.linkedStudents : trials.filter((r) => Boolean(r.studentUser)).length,
-      icon: Users,
-      tone: 'border-[var(--wn-border-mint)] bg-[var(--wn-surface-mint)] text-[var(--wn-emerald)]',
     },
   ];
 
@@ -745,8 +796,8 @@ export default function AdminTrials() {
       <section className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 mb-5">
         {kpiCards.map((card) => {
           const Icon = card.icon;
-          const selected = card.stage === 'incomplete'
-            ? stageFilter === 'incomplete'
+          const selected = card.stage !== 'all'
+            ? stageFilter === card.stage
             : (stageFilter === 'all' && filter === card.id);
           return (
             <button
@@ -757,6 +808,9 @@ export default function AdminTrials() {
                 if (card.stage === 'incomplete') {
                   setStageFilter('incomplete');
                   setFilter('pending');
+                } else if (card.stage === 'closing_rescue') {
+                  setStageFilter('closing_rescue');
+                  setFilter('completed');
                 } else {
                   setStageFilter('all');
                   setFilter(card.id);
@@ -777,6 +831,11 @@ export default function AdminTrials() {
               <strong className="text-2xl font-extrabold text-[var(--wn-heading)] mt-1.5 block">
                 {card.value}
               </strong>
+              {card.sub ? (
+                <span className="text-xs font-semibold text-[var(--wn-text-secondary)] mt-0.5 block">
+                  {card.sub}
+                </span>
+              ) : null}
             </button>
           );
         })}
@@ -817,6 +876,7 @@ export default function AdminTrials() {
         >
           <option value="all">{isRTL ? 'كل مراحل الحجز' : 'All funnel stages'}</option>
           <option value="incomplete">{isRTL ? 'توقّف قبل الموعد (استرداد)' : 'Incomplete (needs follow-up)'}</option>
+          <option value="closing_rescue">{isRTL ? 'إنقاذ ما بعد التقييم (لم يشتركوا بعد)' : 'Post-Trial Closing Rescue (Unpaid)'}</option>
           <option value="completed">{isRTL ? 'مكتمل بالموعد' : 'Completed schedule'}</option>
         </select>
 
@@ -881,6 +941,8 @@ export default function AdminTrials() {
             const canSchedule = ['pending', 'scheduled', 'no_show'].includes(trial.status);
             const isBusy = working === trial._id;
             const isIncompleteLead = trial.bookingStage === 'contact_captured' && trial.status === 'pending';
+            const isClosingRescue = trial.status === 'completed' && !trial.paidConvertedAt;
+            const isClosingUrgent = Boolean(trial.closingRescue?.urgent);
             const waFollowUpUrl = buildTrialWhatsAppUrl(trial, session, isRTL, intlLocale, pt.card.teacherFallback);
 
             return (
@@ -893,6 +955,36 @@ export default function AdminTrials() {
                         <span>
                           {isRTL ? 'توقّف قبل اختيار الموعد — جاهز لمتابعة واتساب' : 'Stopped before schedule — ready for WhatsApp follow-up'}
                           {trial.createdAt ? ` · ${formatRelativeElapsed(trial.createdAt, isRTL)}` : ''}
+                        </span>
+                      </div>
+                    ) : isClosingRescue ? (
+                      <div className={`inline-flex flex-wrap items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-bold mb-1 ${
+                        isClosingUrgent
+                          ? 'border-[var(--wn-status-danger-border)] bg-[var(--wn-status-danger-bg)] text-[var(--wn-status-danger-text)]'
+                          : 'border-[var(--wn-gold)]/50 bg-[var(--wn-gold-soft)] text-[var(--wn-badge-gold-text)]'
+                      }`}>
+                        <Sparkles size={12} aria-hidden="true" />
+                        <span>
+                          {isClosingUrgent
+                            ? (isRTL
+                              ? `إنقاذ إغلاق عاجل — أتمّ التقييم منذ ${Math.round(Number(trial.closingRescue?.hoursSinceCompleted || 24))} ساعة ولم يشترك`
+                              : `Urgent closing rescue — evaluated ${Math.round(Number(trial.closingRescue?.hoursSinceCompleted || 24))}h ago, unpaid`)
+                            : (isRTL
+                              ? 'بانتظار الاشتراك بعد التقييم — أرسل رابط التقرير والباقة'
+                              : 'Awaiting subscription after evaluation — send report & plan')}
+                          {Number(trial.closingFollowUpCount || 0) > 0
+                            ? (isRTL ? ` · متابعة ×${trial.closingFollowUpCount}` : ` · Follow-up ×${trial.closingFollowUpCount}`)
+                            : ''}
+                        </span>
+                      </div>
+                    ) : trial.paidConvertedAt ? (
+                      <div className="inline-flex items-center gap-1.5 rounded-full border border-[var(--wn-status-success-border)] bg-[var(--wn-status-success-bg)] text-[var(--wn-status-success-text)] px-2.5 py-0.5 text-xs font-bold mb-1">
+                        <CheckCircle size={12} aria-hidden="true" />
+                        <span>
+                          {isRTL ? 'تم الاشتراك والدفع بنجاح ✓' : 'Converted to Paid Subscription ✓'}
+                          {trial.paidAmountMinor
+                            ? ` · ${(Number(trial.paidAmountMinor) / 100).toFixed(0)} ${trial.paidCurrency || ''}`
+                            : ''}
                         </span>
                       </div>
                     ) : null}
@@ -915,16 +1007,34 @@ export default function AdminTrials() {
                           href={waFollowUpUrl}
                           target="_blank"
                           rel="noopener noreferrer"
+                          onClick={() => {
+                            if (isClosingRescue) {
+                              void logClosingFollowUp(trial, true);
+                            }
+                          }}
                           className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-[var(--wn-emerald-soft)] text-[var(--wn-badge-emerald-text)] border border-[var(--wn-border-mint)] hover:opacity-90"
                         >
                           <MessageCircle size={12} aria-hidden="true" />
                           <span>
                             {isIncompleteLead
                               ? (isRTL ? 'رسالة استرداد ومتابعة واتساب' : 'WhatsApp recovery follow-up')
-                              : (isRTL ? 'رسالة تنسيق واتساب جاهزة' : 'Quick WhatsApp template')}
+                              : isClosingRescue
+                                ? (isRTL ? 'إرسال تقرير المستوى ورابط الباقة (واتساب)' : 'Send report & plan offer (WhatsApp)')
+                                : (isRTL ? 'رسالة تنسيق واتساب جاهزة' : 'Quick WhatsApp template')}
                           </span>
                           <ExternalLink size={10} aria-hidden="true" />
                         </a>
+                      ) : null}
+                      {isClosingRescue ? (
+                        <button
+                          type="button"
+                          disabled={Boolean(working)}
+                          onClick={() => toggleMarkPaid(trial, true)}
+                          className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold border border-[var(--wn-border-gold)] bg-[var(--wn-gold-soft)] text-[var(--wn-badge-gold-text)] hover:opacity-90 disabled:opacity-50"
+                        >
+                          <CheckCircle size={12} aria-hidden="true" />
+                          <span>{isRTL ? 'تأكيد الاشتراك المدفوع' : 'Mark Paid'}</span>
+                        </button>
                       ) : null}
                     </p>
                     <p className="text-sm text-[var(--wn-text-primary)]">

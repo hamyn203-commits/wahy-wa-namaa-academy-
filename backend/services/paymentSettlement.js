@@ -255,6 +255,7 @@ async function processPaymobWebhook({
 }) {
   const session = await mongoose.startSession();
   let result = null;
+  let settledMeta = null;
 
   try {
     await session.withTransaction(async () => {
@@ -365,7 +366,34 @@ async function processPaymobWebhook({
         studentId: payment.student ? String(payment.student) : null,
         courseId: payment.course ? String(payment.course) : null,
       };
+      if (event.status === 'processed' && payment.status === 'succeeded') {
+        settledMeta = {
+          amountMinor: Number(payment.amountMinor || 0),
+          currency: String(payment.currency || 'EGP').toUpperCase(),
+          kind: String(payment.kind || 'course_enrollment'),
+          subscriptionId: payment.subscription ? String(payment.subscription) : null,
+          settledAt: payment.settledAt || new Date(),
+        };
+      }
     });
+
+    if (result?.processed && result?.paymentStatus === 'succeeded' && result?.studentId) {
+      try {
+        const { recordPaidConversion } = require('./paidConversionTracker');
+        await recordPaidConversion({
+          paymentId: result.paymentId,
+          studentId: result.studentId,
+          subscriptionId: settledMeta?.subscriptionId || null,
+          courseId: result.courseId,
+          amountMinor: settledMeta?.amountMinor || 0,
+          currency: settledMeta?.currency || 'EGP',
+          kind: settledMeta?.kind || 'course_enrollment',
+          settledAt: settledMeta?.settledAt || new Date(),
+        });
+      } catch {
+        // Post-settlement analytics/CAPI tracking must never fail webhook acknowledgement.
+      }
+    }
 
     return result || { accepted: true, processed: false };
   } catch (error) {
