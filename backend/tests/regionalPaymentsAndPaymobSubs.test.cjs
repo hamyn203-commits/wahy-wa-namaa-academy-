@@ -209,6 +209,13 @@ describe('Regional Payment Methods CMS & Paymob Subscription Checkout', () => {
     assert.equal(egConfig.status, 200);
     assert.deepEqual(egConfig.body.methods.map((m) => m.id), ['instapay']);
 
+    // Also verify default countryCode resolution when ?region is omitted (production GeoIP path)
+    const geoDefaultRes = await requestJson('GET', '/api/payments/config', { token: '' });
+    assert.equal(geoDefaultRes.status, 200);
+    assert.equal(geoDefaultRes.body.source, 'cms');
+    assert.equal(geoDefaultRes.body.region, 'EG');
+    assert.ok(geoDefaultRes.body.methods[0].labelAr);
+
     const resetRes = await requestJson('POST', '/api/payments/admin/methods-config/reset', { body: {} });
     assert.equal(resetRes.status, 200);
     assert.equal(resetRes.body.config.source, 'env');

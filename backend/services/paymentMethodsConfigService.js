@@ -4,7 +4,7 @@ const mongoose = require('mongoose');
 const PaymentMethodsConfig = require('../models/PaymentMethodsConfig');
 const manualPayments = require('../config/manualPayments');
 const paymob = require('./paymob');
-const { resolvePricingRegion } = require('../config/geoPricing');
+const { resolveRegionForCountry } = require('../config/geoPricing');
 
 const ALLOWED_METHOD_IDS = new Set([
   'instapay',
@@ -167,7 +167,7 @@ async function getPublicPaymentConfig({ countryCode = '', region = '', currency 
   const raw = await loadRawPaymentMethodsConfig();
   const normalizedRegion = ALLOWED_REGIONS.has(String(region || '').toUpperCase())
     ? String(region).toUpperCase()
-    : (countryCode ? resolvePricingRegion(countryCode) : '');
+    : (countryCode ? resolveRegionForCountry(countryCode) : '');
   const normalizedCurrency = ALLOWED_CURRENCIES.has(String(currency || '').toUpperCase())
     ? String(currency).toUpperCase()
     : '';
