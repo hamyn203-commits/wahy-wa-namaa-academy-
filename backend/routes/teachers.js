@@ -537,7 +537,7 @@ const upload = multer({
   storage: externalStorage ? multer.memoryStorage() : diskStorage,
   limits: { fileSize: 4 * 1024 * 1024, files: 16 },
   fileFilter: (req, file, cb) => {
-    const allowedTypes = /jpeg|jpg|jfif|png|pdf|mp4|webm|mov|quicktime|mp3|wav/;
+    const allowedTypes = /jpeg|jpg|jfif|png|pdf|mp4|webm|mov|quicktime|mp3|wav|m4a|ogg|aac/;
     const extname = allowedTypes.test(path.extname(file.originalname).toLowerCase());
     const mimetype = allowedTypes.test(file.mimetype);
 
@@ -800,16 +800,17 @@ router.post(
         (Array.isArray(legacyFiles) && legacyFiles.length)
       );
 
-      if (!hasDirectOrLegacy(uploadedFiles.profilePhoto, req.files?.profilePhoto)) {
-        return res.status(400).json({
-          error: 'Profile photo is required',
-          code: 'TEACHER_PROFILE_PHOTO_REQUIRED',
-        });
-      }
+      const hasRecitationUpload = hasDirectOrLegacyList(uploadedFiles.recitationVideo, req.files?.recitationVideo)
+        || (
+          parsedPersonalForVerification?.gender === 'female'
+          && hasDirectOrLegacyList(uploadedFiles.audioRecordings, req.files?.audioRecordings)
+        );
 
-      if (!hasDirectOrLegacyList(uploadedFiles.recitationVideo, req.files?.recitationVideo)) {
+      if (!hasRecitationUpload) {
         return res.status(400).json({
-          error: 'At least one recitation video is required',
+          error: parsedPersonalForVerification?.gender === 'female'
+            ? 'يرجى رفع نموذج تلاوة واحد على الأقل (تسجيل صوتي أو فيديو للمصحف)'
+            : 'At least one recitation video is required',
           code: 'TEACHER_RECITATION_VIDEO_REQUIRED',
         });
       }
@@ -1036,12 +1037,19 @@ router.post(
         directPublic(uploadedFiles.profilePhoto) ||
         publicMediaPath(req.files?.profilePhoto?.[0]);
 
+      const audioRecordings = [
+        ...(uploadedFiles.audioRecordings?.map(directPublic) || []),
+        ...(req.files?.audioRecordings?.map(publicMediaPath) || []),
+      ].filter(Boolean);
+
       const mainVideo =
         directPublic(directRecitations[0]) ||
-        publicMediaPath(recitationFiles[0]);
+        publicMediaPath(recitationFiles[0]) ||
+        (parsedPersonal.gender === 'female' ? (audioRecordings[0] || '') : '');
 
       const media = {
-        profilePhoto: profilePhoto || '/default-teacher.png',
+        // Automatic Wahy Wa Namaa Academy logo when no personal photo is uploaded
+        profilePhoto: profilePhoto || '/assets/logo.png',
         introductionVideo: directPublic(uploadedFiles.introductionVideo) || publicMediaPath(req.files?.introductionVideo?.[0]) || '',
         recitationVideo: mainVideo,
         teachingMethodVideo: directPublic(uploadedFiles.teachingMethodVideo) || publicMediaPath(req.files?.teachingMethodVideo?.[0]) || '',
@@ -1051,10 +1059,7 @@ router.post(
           ...recitationFiles.slice(1).map(publicMediaPath),
           ...(req.files?.additionalVideos?.map(publicMediaPath) || []),
         ].filter(Boolean),
-        audioRecordings: [
-          ...(uploadedFiles.audioRecordings?.map(directPublic) || []),
-          ...(req.files?.audioRecordings?.map(publicMediaPath) || []),
-        ].filter(Boolean),
+        audioRecordings,
       };
 
       if (!coreMediaAreDistinct(media)) {
@@ -1069,12 +1074,36 @@ router.post(
         });
       }
 
+    const selectedIjazatList = Array.isArray(parsedQuran.selectedIjazat)
+      ? parsedQuran.selectedIjazat.map((v) => String(v || '').trim()).filter(Boolean).slice(0, 15)
+      : [];
+    const derivedIjazaType = String(parsedQuran.ijazaType || '').trim()
+      || selectedIjazatList.join('، ');
+    const derivedIjazatCount = selectedIjazatList.length > 0
+      ? selectedIjazatList.length
+      : Math.max(0, Number(parsedQuran.numberOfIjazat) || (declaredDocuments.ijazat ? documents.ijazat.length : 0));
+    const baseSpecs = Array.isArray(parsedQuran.specializations) && parsedQuran.specializations.length
+      ? [...parsedQuran.specializations]
+      : ['tajweed'];
+    if (derivedIjazatCount > 0 && !baseSpecs.includes('ijaza')) {
+      baseSpecs.push('ijaza');
+    }
+
+    const cleanCity = String(parsedPersonal.city || '').trim()
+      || String(parsedPersonal.address || '').split('،')[0]?.trim()
+      || String(parsedPersonal.address || '').split(',')[0]?.trim()
+      || '—';
+    const cleanCountry = String(parsedPersonal.country || '').trim() || 'مصر';
+    const cleanAddress = String(parsedPersonal.address || '').trim() || `${cleanCity}، ${cleanCountry}`;
+
     const teacherPayload = {
       user: userId,
       personalInfo: {
         ...parsedPersonal,
         age: Number(parsedPersonal.age),
-        city: parsedPersonal.city || parsedPersonal.address?.split('،')?.[0] || '—',
+        country: cleanCountry,
+        city: cleanCity,
+        address: cleanAddress,
       },
       academicInfo: {
         university: parsedAcademic.university || '—',
@@ -1084,11 +1113,11 @@ router.post(
         qualification: parsedAcademic.qualification || '—',
       },
       quranInfo: {
-        numberOfIjazat: parsedQuran.numberOfIjazat || 0,
-        memorizedParts: parsedQuran.memorizedParts || 30,
-        teachingExperience: parsedQuran.teachingExperience || 0,
-        specializations: parsedQuran.specializations?.length ? parsedQuran.specializations : ['tajweed'],
         ...parsedQuran,
+        numberOfIjazat: derivedIjazatCount,
+        ...(derivedIjazaType ? { ijazaType: derivedIjazaType.slice(0, 400) } : {}),
+        teachingExperience: Math.max(0, Number(parsedQuran.teachingExperience) || 0),
+        specializations: baseSpecs,
       },
       languages: parseSafeMultipartJson(languages, ['arabic']),
       availability: parseSafeMultipartJson(availability, []),
@@ -1114,6 +1143,7 @@ router.post(
     await User.findByIdAndUpdate(userId, {
       $set: {
         role: 'teacher',
+        avatar: parsedPersonal.gender === 'female' ? '/assets/logo.png' : (media.profilePhoto || '/assets/logo.png'),
         ...(cleanBio ? { bio: cleanBio } : {}),
         'onboarding.teacherApplicationReady': true,
       },

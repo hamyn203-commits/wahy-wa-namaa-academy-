@@ -1,22 +1,9 @@
 import { useCallback, useState } from 'react';
-import { GraduationCap } from 'lucide-react';
 import {
+  ACADEMY_DEFAULT_AVATAR,
   isFallbackTeacherImage,
   teacherPublicImage,
 } from '../../lib/teacherMedia';
-
-function extractInitials(name) {
-  const cleaned = String(name || '')
-    .trim()
-    .replace(/^(?:الشيخ|الشيخة|المعلم|المعلمة|الأستاذ|الأستاذة|د\.|أ\.|Sheikh|Ustadh|Ustadha|Dr\.)\s+/i, '')
-    .trim();
-  if (!cleaned) return '';
-  const parts = cleaned.split(/\s+/).filter(Boolean);
-  if (parts.length === 1) return parts[0].slice(0, 2);
-  const first = parts[0].charAt(0);
-  const second = parts[1].charAt(0);
-  return /[\u0600-\u06FF]/.test(`${first}${second}`) ? `${first} ${second}` : `${first}${second}`;
-}
 
 export default function TeacherAvatar({
   src,
@@ -45,15 +32,14 @@ export default function TeacherAvatar({
 
   const isFallback = isFallbackTeacherImage(resolvedSrc) || failedSrc === resolvedSrc;
   const isLoaded = !isFallback && loadedSrc === resolvedSrc;
-  const initials = extractInitials(name);
 
-  const textSizeClass = size === 'xl'
-    ? 'text-4xl'
+  const logoPaddingClass = size === 'xl'
+    ? 'p-4'
     : size === 'lg'
-      ? 'text-2xl'
+      ? 'p-3'
       : size === 'sm'
-        ? 'text-sm'
-        : 'text-xl';
+        ? 'p-1.5'
+        : 'p-2.5';
 
   return (
     <div
@@ -61,18 +47,16 @@ export default function TeacherAvatar({
     >
       {isFallback ? (
         <div
-          className="grid h-full w-full place-items-center text-[var(--wn-gold-soft)]"
-          aria-hidden="true"
+          className={`grid h-full w-full place-items-center ${logoPaddingClass}`}
+          title={name || 'أكاديمية وَحْيٌ وَنَمَاء'}
         >
-          <div className="flex flex-col items-center justify-center gap-1 text-center">
-            {initials ? (
-              <span className={`font-display font-black tracking-tight ${textSizeClass}`}>
-                {initials}
-              </span>
-            ) : (
-              <GraduationCap size={size === 'xl' ? 42 : size === 'sm' ? 18 : 28} strokeWidth={1.5} />
-            )}
-          </div>
+          <img
+            src={ACADEMY_DEFAULT_AVATAR}
+            alt={alt || name || 'شعار أكاديمية وَحْيٌ وَنَمَاء'}
+            loading={loading}
+            decoding="async"
+            className="h-full w-full object-contain drop-shadow-sm"
+          />
         </div>
       ) : (
         <>

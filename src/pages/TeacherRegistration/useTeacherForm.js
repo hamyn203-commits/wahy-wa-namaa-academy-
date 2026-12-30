@@ -2,7 +2,13 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { useToast } from '../../context/ToastProvider';
 import { useI18n } from '../../i18n';
 import { apiUrl } from '../../config';
-import { INITIAL_FORM, DRAFT_KEY, STATUS_TOKEN_KEY } from './constants';
+import {
+  INITIAL_FORM,
+  DRAFT_KEY,
+  STATUS_TOKEN_KEY,
+  IJAZAH_OPTIONS,
+  getGovernoratesForCountry,
+} from './constants';
 import { uploadFileDirect } from '../../lib/fileUpload';
 import { useAuth } from '../../hooks/useAuth.jsx';
 import { uploadTeacherFiles } from '../../lib/teacherUploadQueue.mjs';
@@ -74,6 +80,16 @@ const FILE_RULE_SPECS = {
     maxBytes: 100 * MB,
     fallbackLabel: 'فيديو التلاوة',
   },
+  femaleRecitationMedia: {
+    types: [
+      'video/mp4', 'video/webm', 'video/quicktime',
+      'audio/mpeg', 'audio/mp3', 'audio/wav', 'audio/x-wav',
+      'audio/ogg', 'audio/webm', 'audio/mp4', 'audio/aac', 'audio/m4a', 'audio/x-m4a',
+    ],
+    extensions: ['.mp4', '.webm', '.mov', '.mp3', '.wav', '.ogg', '.m4a', '.aac'],
+    maxBytes: 100 * MB,
+    fallbackLabel: 'نموذج التلاوة (صوت أو فيديو)',
+  },
 };
 
 function fileExtension(name = '') {
@@ -109,10 +125,16 @@ function validateSelectedFile(file, rule, label, val) {
   return null;
 }
 
-function validateTeacherFiles(files, tr) {
+function validateTeacherFiles(files, tr, gender = 'male') {
   const val = tr?.validation || {};
   const ruleLabels = tr?.fileRules || {};
   const labelFor = (key) => ruleLabels[key] || FILE_RULE_SPECS[key].fallbackLabel;
+  const primaryRecitationRule = gender === 'female'
+    ? FILE_RULE_SPECS.femaleRecitationMedia
+    : FILE_RULE_SPECS.recitationVideo;
+  const primaryRecitationLabel = gender === 'female'
+    ? FILE_RULE_SPECS.femaleRecitationMedia.fallbackLabel
+    : labelFor('recitationVideo');
 
   const checks = [
     [files.profilePhoto, FILE_RULE_SPECS.publicImage, labelFor('publicImage')],
@@ -122,7 +144,7 @@ function validateTeacherFiles(files, tr) {
     ...((files.tajweedCertificates || []).map((file) => [file, FILE_RULE_SPECS.privateDocument, labelFor('privateDocument')])),
     ...((files.ijazat || []).map((file) => [file, FILE_RULE_SPECS.privateDocument, labelFor('privateDocument')])),
     [files.introductionVideo, FILE_RULE_SPECS.recitationVideo, labelFor('recitationVideo')],
-    ...((files.recitationVideos || []).map((file) => [file, FILE_RULE_SPECS.recitationVideo, labelFor('recitationVideo')])),
+    ...((files.recitationVideos || []).map((file) => [file, primaryRecitationRule, primaryRecitationLabel])),
     [files.teachingMethodVideo, FILE_RULE_SPECS.recitationVideo, labelFor('recitationVideo')],
   ];
 
@@ -522,12 +544,67 @@ export function useTeacherForm({ inviteToken = '' } = {}) {
 
   const update = (section, field, value) => {
     setFieldError('');
-    setFormData((p) => ({ ...p, [section]: { ...p[section], [field]: value } }));
+    setFormData((p) => {
+      const nextSection = { ...p[section], [field]: value };
+      if (section === 'personalInfo' && field === 'country') {
+        const govs = getGovernoratesForCountry(value);
+        if (!govs.includes(nextSection.city)) {
+          nextSection.city = govs[0] || '';
+        }
+      }
+      if (section === 'personalInfo' && field === 'gender' && value === 'female') {
+        const currentSpecs = Array.isArray(p.quranInfo?.specializations) ? p.quranInfo.specializations : ['tajweed'];
+        const nextSpecs = currentSpecs.includes('women') ? currentSpecs : [...currentSpecs, 'women'];
+        return {
+          ...p,
+          personalInfo: nextSection,
+          quranInfo: { ...(p.quranInfo || {}), specializations: nextSpecs },
+        };
+      }
+      return { ...p, [section]: nextSection };
+    });
   };
 
   const setBio = (value) => {
     setFieldError('');
     setFormData((p) => ({ ...p, bio: String(value || '').slice(0, 500) }));
+  };
+
+  const toggleIjazah = (ijazahId) => {
+    setFieldError('');
+    setFormData((p) => {
+      if (ijazahId === 'none') {
+        return {
+          ...p,
+          quranInfo: {
+            ...(p.quranInfo || {}),
+            selectedIjazat: [],
+            numberOfIjazat: 0,
+            ijazaType: '',
+          },
+        };
+      }
+      const current = Array.isArray(p.quranInfo?.selectedIjazat) ? p.quranInfo.selectedIjazat : [];
+      const exists = current.includes(ijazahId);
+      const nextIds = exists ? current.filter((item) => item !== ijazahId) : [...current, ijazahId];
+      const labels = nextIds
+        .map((id) => IJAZAH_OPTIONS.find((opt) => opt.id === id)?.ar || '')
+        .filter(Boolean);
+      const currentSpecs = Array.isArray(p.quranInfo?.specializations) ? p.quranInfo.specializations : ['tajweed'];
+      const nextSpecs = nextIds.length > 0 && !currentSpecs.includes('ijaza')
+        ? [...currentSpecs, 'ijaza']
+        : currentSpecs;
+      return {
+        ...p,
+        quranInfo: {
+          ...(p.quranInfo || {}),
+          selectedIjazat: nextIds,
+          numberOfIjazat: nextIds.length,
+          ijazaType: labels.join('، '),
+          specializations: nextSpecs,
+        },
+      };
+    });
   };
 
   const toggleSpecialization = (specId) => {
@@ -659,10 +736,10 @@ export function useTeacherForm({ inviteToken = '' } = {}) {
         if (!p.fullName?.trim()) return val.nameRequired || 'الاسم مطلوب';
         if (!p.age || Number(p.age) < 18) return val.ageMin18 || 'العمر 18+';
         if (!['male', 'female'].includes(p.gender)) return val.genderRequired || 'اختر الجنس (معلم / معلمة)';
-        if (!p.address?.trim()) return val.addressRequired || 'العنوان مطلوب';
-        if (!a.university?.trim()) return val.universityRequired || 'اسم الجامعة / خريج أي مطلوب';
-        if (!a.graduationYear) return val.gradYearRequired || 'سنة التخرج مطلوبة';
         if (!p.country) return val.countryRequired || 'اختر الدولة';
+        if (!p.city?.trim()) return val.cityRequired || 'اختر المحافظة أو المدينة';
+        if (!a.university?.trim()) return val.universityRequired || 'اختر الجامعة أو المعهد';
+        if (!a.graduationYear) return val.gradYearRequired || 'اختر سنة التخرج';
         if (!p.phone?.trim() || !normalizePhoneClient(p.phone)) return val.phoneRequired || 'أدخل رقم هاتف صحيح';
         return null;
       case 2: {
@@ -682,11 +759,12 @@ export function useTeacherForm({ inviteToken = '' } = {}) {
         return null;
       }
       case 3: {
-        if (!files.profilePhoto) return val.photoRequired || 'ارفع صورة شخصية 4×6';
         if (!files.recitationVideos?.length) {
-          return val.recitationVideoRequired || 'ارفع فيديو التعريف والتلاوة الأساسي (1–3 دقائق)';
+          return p.gender === 'female'
+            ? (val.femaleRecitationRequired || 'ارفع نموذج تلاوة (تسجيل صوتي أو فيديو للمصحف بدون إظهار الوجه)')
+            : (val.recitationVideoRequired || 'ارفع فيديو التعريف والتلاوة الأساسي (1–3 دقائق)');
         }
-        return validateTeacherFiles(files, tr);
+        return validateTeacherFiles(files, tr, p.gender);
       }
       case 4: {
         const email = normalizeEmail(credentials.email);
@@ -745,7 +823,12 @@ export function useTeacherForm({ inviteToken = '' } = {}) {
     setSubmitting(true);
     setFieldError('');
     setUploadProgress(null);
-    const city = pCity(formData.personalInfo.address);
+    const city = String(formData.personalInfo.city || '').trim() || pCity(formData.personalInfo.address);
+    const countryVal = String(formData.personalInfo.country || 'مصر').trim();
+    const resolvedAddress = String(formData.personalInfo.address || '').trim() || `${city}، ${countryVal}`;
+    const resolvedWhatsapp = formData.personalInfo.whatsappSameAsPhone !== false
+      ? formData.personalInfo.phone
+      : (formData.personalInfo.whatsapp || formData.personalInfo.phone);
     let saveTimer;
     let saveTimedOut = false;
 
@@ -763,19 +846,20 @@ export function useTeacherForm({ inviteToken = '' } = {}) {
       const many = (key, purpose, label, enabled = true) => ({
         key, purpose, label, multiple: true, files: enabled ? files[key] || [] : [],
       });
+      const hasProfilePhoto = Boolean(files.profilePhoto);
       const hasGradCert = Boolean(files.graduationCertificate);
       const hasTajweedCerts = Boolean(files.tajweedCertificates?.length);
       const hasIjazatCerts = Boolean(files.ijazat?.length);
 
       const uploadedFiles = await uploadTeacherFiles([
-        one('profilePhoto', 'teacher-public', ul.profilePhoto || 'الصورة الشخصية'),
+        one('profilePhoto', 'teacher-public', ul.profilePhoto || 'الصورة الشخصية', hasProfilePhoto),
         one('idCardFront', 'teacher-private', ul.idCardFront || 'وجه البطاقة', Boolean(files.idCardFront)),
         one('idCardBack', 'teacher-private', ul.idCardBack || 'ظهر البطاقة', Boolean(files.idCardBack)),
         one('graduationCertificate', 'teacher-private', ul.graduationCertificate || 'شهادة التخرج', hasGradCert),
         many('tajweedCertificates', 'teacher-private', ul.tajweedCertificates || 'شهادات التجويد', hasTajweedCerts),
         many('ijazat', 'teacher-private', ul.ijazat || 'الإجازات', hasIjazatCerts),
         one('introductionVideo', 'teacher-public', ul.introductionVideo || 'الفيديو التعريفي', Boolean(files.introductionVideo)),
-        { ...many('recitationVideos', 'teacher-public', ul.recitationVideo || 'فيديو التعريف والتلاوة'), key: 'recitationVideo' },
+        { ...many('recitationVideos', 'teacher-public', ul.recitationVideo || 'نموذج التلاوة'), key: 'recitationVideo' },
         one('teachingMethodVideo', 'teacher-public', ul.teachingMethodVideo || 'فيديو طريقة التدريس', Boolean(files.teachingMethodVideo)),
       ], {
         upload: (file, purpose, options) => uploadFileDirect(file, purpose, {
@@ -793,24 +877,36 @@ export function useTeacherForm({ inviteToken = '' } = {}) {
       setUploadProgress({ saving: true });
 
       const qInfo = formData.quranInfo || {};
+      const selectedIjazatLabels = (Array.isArray(qInfo.selectedIjazat) ? qInfo.selectedIjazat : [])
+        .map((id) => IJAZAH_OPTIONS.find((opt) => opt.id === id)?.ar || '')
+        .filter(Boolean);
+      const ijazatCount = selectedIjazatLabels.length > 0
+        ? selectedIjazatLabels.length
+        : (hasIjazatCerts ? files.ijazat.length : 0);
+
       const payload = {
         personalInfo: JSON.stringify({
-          ...formData.personalInfo,
+          fullName: formData.personalInfo.fullName,
           gender: ['male', 'female'].includes(formData.personalInfo.gender) ? formData.personalInfo.gender : 'male',
           age: Number(formData.personalInfo.age),
+          country: countryVal,
           city,
-          whatsapp: formData.personalInfo.whatsapp || formData.personalInfo.phone,
+          address: resolvedAddress,
+          phone: formData.personalInfo.phone,
+          whatsapp: resolvedWhatsapp,
+          telegram: formData.personalInfo.telegram || '',
         }),
         academicInfo: JSON.stringify({
           university: formData.academicInfo.university,
-          graduationYear: Number(formData.academicInfo.graduationYear),
+          graduationYear: Number(formData.academicInfo.graduationYear) || new Date().getFullYear(),
           faculty: '—',
           specialization: 'تحفيظ قرآن',
           qualification: 'خريج',
         }),
         quranInfo: JSON.stringify({
-          numberOfIjazat: Math.max(0, Number(qInfo.numberOfIjazat) || (hasIjazatCerts ? files.ijazat.length : 0)),
-          memorizedParts: 30,
+          selectedIjazat: selectedIjazatLabels,
+          ijazaType: selectedIjazatLabels.join('، '),
+          numberOfIjazat: ijazatCount,
           teachingExperience: Math.max(0, Number(qInfo.teachingExperience) || 0),
           specializations: Array.isArray(qInfo.specializations) && qInfo.specializations.length ? qInfo.specializations : ['tajweed'],
         }),
@@ -895,7 +991,7 @@ export function useTeacherForm({ inviteToken = '' } = {}) {
     applicationReviewNote, applicationRequestedChanges,
     checkApplicationStatus, resetSubmittedApplication,
     credentials, setCredentials, authenticatedTeacher,
-    formData, files, setFile, update, setBio, toggleSpecialization, toggleLanguage,
+    formData, files, setFile, update, setBio, toggleIjazah, toggleSpecialization, toggleLanguage,
     verificationCode, setVerificationCode, isCodeSent, emailVerified,
     verifiedEmail, fieldError, draftRestored, draftSaved, clearDraft,
     sendCode, verifyCode, resetVerification, next, prev, submit,

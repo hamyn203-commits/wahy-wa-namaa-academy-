@@ -4,7 +4,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import {
   Info, Lock, Mail, Eye, EyeOff, ArrowLeft, ArrowRight,
   CheckCircle2, Clock, Shield, Video, AlertTriangle, Loader2, ChevronDown, ChevronUp, RotateCcw,
-  KeyRound, MessageCircle,
+  KeyRound, MessageCircle, Award, MapPin, Sparkles, Edit3, Mic,
 } from 'lucide-react';
 import GlobalHeader from '../../components/GlobalHeader';
 import GlobalFooter from '../../components/GlobalFooter';
@@ -13,9 +13,21 @@ import { useTeacherForm } from './useTeacherForm';
 import StepProgress from './StepProgress';
 import FileBox from './FileBox';
 import {
-  STEPS, COUNTRY_OPTIONS, VIDEO_GUIDE_KEYS,
-  SPECIALIZATION_OPTIONS, LANGUAGE_OPTIONS, countryLabel,
+  STEPS,
+  COUNTRY_OPTIONS,
+  VIDEO_GUIDE_KEYS,
+  SPECIALIZATION_OPTIONS,
+  LANGUAGE_OPTIONS,
+  IJAZAH_OPTIONS,
+  EXPERIENCE_OPTIONS,
+  UNIVERSITY_PRESETS,
+  AGE_OPTIONS,
+  GRADUATION_YEAR_OPTIONS,
+  BIO_TEMPLATES,
+  getGovernoratesForCountry,
+  countryLabel,
 } from './constants';
+import { ACADEMY_DEFAULT_AVATAR } from '../../lib/teacherMedia';
 import '../../styles/public-experience.css';
 import { useI18n } from '../../i18n';
 import { localizedPath, resolveIntlLocale } from '../../lib/locale';
@@ -104,7 +116,9 @@ export default function TeacherRegistration() {
   const [searchParams] = useSearchParams();
   const inviteToken = (searchParams.get('invite') || searchParams.get('token') || '').trim();
   const [showPass, setShowPass] = useState(false);
+  const [showConfirmPass, setShowConfirmPass] = useState(false);
   const [showOptionalUploads, setShowOptionalUploads] = useState(false);
+  const [customUniversityMode, setCustomUniversityMode] = useState(false);
   const f = useTeacherForm({ inviteToken });
   const [inviteState, setInviteState] = useState(() => ({
     status: inviteToken ? 'checking' : 'blocked',
@@ -360,6 +374,25 @@ export default function TeacherRegistration() {
   const s5 = tr.step5 || {};
   const hdr = tr.header || {};
   const nav = tr.nav || {};
+  const isFemale = f.formData.personalInfo?.gender === 'female';
+  const governorates = getGovernoratesForCountry(f.formData.personalInfo?.country || 'مصر');
+  const selectedIjazatIds = Array.isArray(f.formData.quranInfo?.selectedIjazat)
+    ? f.formData.quranInfo.selectedIjazat
+    : [];
+  const selectedIjazatLabels = selectedIjazatIds
+    .map((id) => {
+      const opt = IJAZAH_OPTIONS.find((item) => item.id === id);
+      return opt ? (isRTL ? opt.ar : opt.en) : '';
+    })
+    .filter(Boolean);
+  const isPresetUniversity = UNIVERSITY_PRESETS.some(
+    (u) => u.value === f.formData.academicInfo?.university
+  );
+  const showCustomUniversityInput = customUniversityMode || (
+    Boolean(f.formData.academicInfo?.university) && !isPresetUniversity
+  );
+  const passwordLongEnough = (f.credentials.password || '').length >= 8;
+  const passwordsMatch = Boolean(f.credentials.password) && f.credentials.password === f.credentials.confirmPassword;
 
   return (
     <>
@@ -465,26 +498,77 @@ export default function TeacherRegistration() {
               )}
 
               {f.step === 1 && (
-                <div className="space-y-5">
+                <div className="space-y-6">
                   <div className="flex gap-2 p-3 bg-[var(--wn-surface-mint)] border border-[var(--wn-border-mint)] rounded-xl text-sm text-[var(--wn-badge-emerald-text)]">
                     <Info size={18} className="shrink-0 mt-0.5" aria-hidden="true" />
                     <div className="space-y-1">
                       <p>
                         {skipEmailVerification
                           ? (isRTL
-                            ? 'أدخل بياناتك الأساسية والقرآنية بدقة — لا تحتاج لتأكيد البريد الإلكتروني بكود لأنك تسجّل برابط دعوة مباشر من الإدارة.'
-                            : 'Enter your personal and Quran profile details — no email verification code is needed with your direct admin invitation link.')
+                            ? 'اختيارات جاهزة وسريعة بدون كتابة مطوّلة — لا تحتاج لتأكيد البريد الإلكتروني لأنك تسجّل برابط دعوة مباشر من الإدارة.'
+                            : 'Fast structured selections — no email OTP verification needed with your direct admin invite link.')
                           : (isRTL
-                            ? 'أدخل بياناتك الأساسية والقرآنية بدقة — أكمل حسابك وملفاتك أولاً، وسيكون تأكيد البريد الإلكتروني في الخطوة الأخيرة قبل الإرسال.'
-                            : 'Enter your personal and Quran profile details — complete your account and files first; email verification comes at the final step before submission.')}
+                            ? 'أدخل بياناتك الأساسية والقرآنية باختيارات جاهزة وسريعة — تأكيد البريد الإلكتروني في الخطوة الأخيرة.'
+                            : 'Complete your personal & Quran profile with quick structured choices.')}
                       </p>
                       <p className="text-xs font-semibold">
                         {isRTL
-                          ? 'الخصوصية: السن والعنوان والجامعة وسنة التخرج ورقم الهاتف سرّية وتظهر لإدارة الأكاديمية فقط؛ أما ما يظهر للطلاب في ملفك فهو النبذة التعريفية التي تكتبها أدناه وفيديوهاتك وصور إجازاتك الموثّقة فقط.'
-                          : 'Privacy: Age, address, university, graduation year, and phone number are strictly Admin-only. Students only see your written bio, approved videos, and verified Ijazah certificate images.'}
+                          ? 'الخصوصية: السن والمحافظة والجامعة وسنة التخرج والهاتف سرّية للإدارة فقط؛ ويظهر للطلاب نبذتك التعريفية ومقاطعك وصور إجازاتك الموثّقة فقط.'
+                          : 'Privacy: Age, governorate, university, graduation year, and phone are Admin-only. Students only see your bio, approved media, and verified Ijazah images.'}
                       </p>
                     </div>
                   </div>
+
+                  {/* Gender / Division Selector Cards */}
+                  <div>
+                    <p className="block text-sm font-semibold text-[var(--wn-heading)] mb-2">
+                      {s1.genderLabel || 'النوع (القسم التعليمي) *'}
+                    </p>
+                    <div className="grid sm:grid-cols-2 gap-3">
+                      {[
+                        {
+                          value: 'male',
+                          title: isRTL ? 'معلم (قسم الرجال والبنين)' : 'Male Teacher (Men & Boys)',
+                          sub: isRTL ? 'تحفيظ وتجويد للرجال والأطفال' : 'Quran & Tajweed for men & children',
+                        },
+                        {
+                          value: 'female',
+                          title: isRTL ? 'معلمة (قسم السيدات والأطفال)' : 'Female Teacher (Ladies & Kids)',
+                          sub: isRTL ? 'خصوصية تامة: شعار الأكاديمية تلقائياً بدون صورة وجه' : 'Full privacy: Academy logo auto-applied, no face photo',
+                        },
+                      ].map((opt) => {
+                        const active = (f.formData.personalInfo.gender || 'male') === opt.value;
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() => f.update('personalInfo', 'gender', opt.value)}
+                            className={`rounded-xl border-2 p-3.5 text-start transition ${
+                              active
+                                ? 'border-[var(--wn-emerald)] bg-[var(--wn-emerald-soft)]'
+                                : 'border-[var(--wn-border)] bg-[var(--wn-surface)] hover:border-[var(--wn-emerald)]'
+                            }`}
+                          >
+                            <strong className="block text-sm font-bold text-[var(--wn-heading)]">{opt.title}</strong>
+                            <span className="mt-0.5 block text-xs text-[var(--wn-text-secondary)]">{opt.sub}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {isFemale ? (
+                      <div className="mt-2.5 flex items-start gap-2 rounded-xl border border-[var(--wn-border-gold)] bg-[var(--wn-gold-soft)] px-3.5 py-2.5 text-xs font-semibold text-[var(--wn-badge-gold-text)]">
+                        <Shield size={15} className="mt-0.5 shrink-0" aria-hidden="true" />
+                        <span>
+                          {isRTL
+                            ? 'خصوصية المعلمات مصونة 100%: يُوضع شعار أكاديمية وَحْيٌ وَنَمَاء تلقائياً كصورة للملف، ويمكنك رفع تسجيل صوتي نقي للتلاوة في الخطوة 3 بدون الحاجة لإظهار الوجه أبداً.'
+                            : 'Ladies privacy guaranteed: the Academy logo is automatically used as your avatar, and you may upload a clean audio recitation in Step 3 without showing your face.'}
+                        </span>
+                      </div>
+                    ) : null}
+                  </div>
+
+                  {/* Personal & Location Dropdowns (Zero Manual Typing for Country/Governorate/Age) */}
                   <div className="grid md:grid-cols-2 gap-4">
                     <Field htmlFor="reg-full-name" label={s1.fullNameLabel || 'الاسم الكامل *'}>
                       <input
@@ -492,62 +576,29 @@ export default function TeacherRegistration() {
                         className={inputCls}
                         value={f.formData.personalInfo.fullName}
                         onChange={(e) => f.update('personalInfo', 'fullName', e.target.value)}
-                        placeholder={s1.fullNamePlaceholder || 'الاسم رباعي'}
+                        placeholder={s1.fullNamePlaceholder || 'الاسم ثلاثي أو رباعي'}
                       />
                     </Field>
-                    <Field htmlFor="reg-gender" label={s1.genderLabel || 'النوع (القسم التعليمي) *'}>
+                    <Field htmlFor="reg-age" label={s1.ageLabel || 'السن (للإدارة فقط) *'}>
                       <select
-                        id="reg-gender"
+                        id="reg-age"
                         className={inputCls}
-                        value={f.formData.personalInfo.gender || 'male'}
-                        onChange={(e) => f.update('personalInfo', 'gender', e.target.value)}
+                        value={String(f.formData.personalInfo.age || '25')}
+                        onChange={(e) => f.update('personalInfo', 'age', e.target.value)}
                       >
-                        <option value="male">{s1.genderMale || 'معلم (حلقات الرجال والبنين)'}</option>
-                        <option value="female">{s1.genderFemale || 'معلمة (قسم السيدات والفتيات والأطفال)'}</option>
+                        {AGE_OPTIONS.map((ageVal) => (
+                          <option key={ageVal} value={String(ageVal)}>
+                            {isRTL ? `${ageVal} سنة` : `${ageVal} yrs`}
+                          </option>
+                        ))}
                       </select>
                     </Field>
-                    <Field htmlFor="reg-age" label={s1.ageLabel || 'السن *'}>
-                      <input
-                        id="reg-age"
-                        type="number"
-                        min={18}
-                        max={80}
-                        className={inputCls}
-                        value={f.formData.personalInfo.age}
-                        onChange={(e) => f.update('personalInfo', 'age', e.target.value)}
-                      />
-                    </Field>
-                    <Field htmlFor="reg-address" label={s1.addressLabel || 'العنوان *'}>
-                      <input
-                        id="reg-address"
-                        className={inputCls}
-                        value={f.formData.personalInfo.address}
-                        onChange={(e) => f.update('personalInfo', 'address', e.target.value)}
-                        placeholder={s1.addressPlaceholder || 'المدينة، الشارع...'}
-                      />
-                    </Field>
-                    <Field htmlFor="reg-university" label={s1.universityLabel || 'خريج أي (الجامعة / المعهد) *'}>
-                      <input
-                        id="reg-university"
-                        className={inputCls}
-                        value={f.formData.academicInfo.university}
-                        onChange={(e) => f.update('academicInfo', 'university', e.target.value)}
-                      />
-                    </Field>
-                    <Field htmlFor="reg-grad-year" label={s1.graduationYearLabel || 'سنة التخرج *'}>
-                      <input
-                        id="reg-grad-year"
-                        type="number"
-                        className={inputCls}
-                        value={f.formData.academicInfo.graduationYear}
-                        onChange={(e) => f.update('academicInfo', 'graduationYear', e.target.value)}
-                      />
-                    </Field>
-                    <Field htmlFor="reg-country" label={s1.countryLabel || 'البلد *'}>
+
+                    <Field htmlFor="reg-country" label={s1.countryLabel || 'الدولة *'}>
                       <select
                         id="reg-country"
                         className={inputCls}
-                        value={f.formData.personalInfo.country}
+                        value={f.formData.personalInfo.country || 'مصر'}
                         onChange={(e) => f.update('personalInfo', 'country', e.target.value)}
                       >
                         {COUNTRY_OPTIONS.map((c) => (
@@ -557,6 +608,28 @@ export default function TeacherRegistration() {
                         ))}
                       </select>
                     </Field>
+
+                    <Field
+                      htmlFor="reg-governorate"
+                      label={
+                        <span className="inline-flex items-center gap-1">
+                          <MapPin size={14} className="text-[var(--wn-emerald)]" aria-hidden="true" />
+                          <span>{isRTL ? 'المحافظة / المدينة *' : 'Governorate / City *'}</span>
+                        </span>
+                      }
+                    >
+                      <select
+                        id="reg-governorate"
+                        className={inputCls}
+                        value={f.formData.personalInfo.city || governorates[0] || ''}
+                        onChange={(e) => f.update('personalInfo', 'city', e.target.value)}
+                      >
+                        {governorates.map((gov) => (
+                          <option key={gov} value={gov}>{gov}</option>
+                        ))}
+                      </select>
+                    </Field>
+
                     <Field htmlFor="reg-phone" label={s1.phoneLabel || 'رقم التليفون *'}>
                       <input
                         id="reg-phone"
@@ -568,33 +641,192 @@ export default function TeacherRegistration() {
                         onChange={(e) => f.update('personalInfo', 'phone', e.target.value)}
                       />
                     </Field>
-                    <Field htmlFor="reg-whatsapp" label={s1.whatsappLabel || 'واتساب (اختياري للتواصل)'}>
-                      <input
-                        id="reg-whatsapp"
-                        type="tel"
-                        dir="ltr"
+
+                    <Field htmlFor="reg-grad-year" label={s1.graduationYearLabel || 'سنة التخرج *'}>
+                      <select
+                        id="reg-grad-year"
                         className={inputCls}
-                        placeholder={s1.whatsappPlaceholder || 'نفس الرقم أو مختلف'}
-                        value={f.formData.personalInfo.whatsapp}
-                        onChange={(e) => f.update('personalInfo', 'whatsapp', e.target.value)}
-                      />
-                    </Field>
-                    <Field htmlFor="reg-telegram" label={s1.telegramLabel || 'تليجرام (اختياري)'}>
-                      <input
-                        id="reg-telegram"
-                        dir="ltr"
-                        className={inputCls}
-                        placeholder={s1.telegramPlaceholder || '@username'}
-                        value={f.formData.personalInfo.telegram}
-                        onChange={(e) => f.update('personalInfo', 'telegram', e.target.value)}
-                      />
+                        value={String(f.formData.academicInfo.graduationYear || GRADUATION_YEAR_OPTIONS[0])}
+                        onChange={(e) => f.update('academicInfo', 'graduationYear', e.target.value)}
+                      >
+                        {GRADUATION_YEAR_OPTIONS.map((yr) => (
+                          <option key={yr} value={String(yr)}>
+                            {yr > new Date().getFullYear()
+                              ? (isRTL ? `طالب جامعي حالياً (${yr})` : `Current Student (${yr})`)
+                              : String(yr)}
+                          </option>
+                        ))}
+                      </select>
                     </Field>
                   </div>
 
-                  <div className="border-t border-[var(--wn-border)] pt-4 space-y-4">
-                    <p className="font-semibold text-[var(--wn-heading)]">
-                      {s1.quranSectionTitle || 'الخبرة القرآنية والنبذة التعريفية'}
+                  {/* Smart WhatsApp Same-as-Phone Toggle */}
+                  <div className="rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] p-3.5 space-y-3">
+                    <label className="flex items-center gap-2.5 text-sm font-semibold text-[var(--wn-heading)] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        className="h-4 w-4 accent-[var(--wn-emerald)]"
+                        checked={f.formData.personalInfo.whatsappSameAsPhone !== false}
+                        onChange={(e) => f.update('personalInfo', 'whatsappSameAsPhone', e.target.checked)}
+                      />
+                      <span>
+                        {isRTL ? 'رقم الواتساب هو نفس رقم الهاتف المدخل أعلاه' : 'WhatsApp number is the same as my phone number'}
+                      </span>
+                    </label>
+                    {f.formData.personalInfo.whatsappSameAsPhone === false ? (
+                      <Field htmlFor="reg-whatsapp" label={s1.whatsappLabel || 'رقم واتساب مختلف'}>
+                        <input
+                          id="reg-whatsapp"
+                          type="tel"
+                          dir="ltr"
+                          className={inputCls}
+                          placeholder="+2010XXXXXXXX"
+                          value={f.formData.personalInfo.whatsapp}
+                          onChange={(e) => f.update('personalInfo', 'whatsapp', e.target.value)}
+                        />
+                      </Field>
+                    ) : null}
+                  </div>
+
+                  {/* University Quick Presets + Custom Option */}
+                  <div className="space-y-2.5">
+                    <p className="block text-sm font-semibold text-[var(--wn-heading)]">
+                      {s1.universityLabel || 'الجامعة / المعهد (سرّي للإدارة فقط) *'}
                     </p>
+                    <div className="flex flex-wrap gap-2">
+                      {UNIVERSITY_PRESETS.map((uni) => {
+                        const active = !customUniversityMode && f.formData.academicInfo.university === uni.value;
+                        return (
+                          <button
+                            key={uni.value}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() => {
+                              setCustomUniversityMode(false);
+                              f.update('academicInfo', 'university', uni.value);
+                            }}
+                            className={`min-h-[40px] rounded-full border px-3.5 py-1.5 text-xs font-semibold transition ${
+                              active
+                                ? 'border-[var(--wn-emerald)] bg-[var(--wn-emerald)] text-[var(--wn-text-inverse)]'
+                                : 'border-[var(--wn-border)] bg-[var(--wn-surface)] text-[var(--wn-text-primary)] hover:border-[var(--wn-emerald)]'
+                            }`}
+                          >
+                            {isRTL ? uni.ar : uni.en}
+                          </button>
+                        );
+                      })}
+                      <button
+                        type="button"
+                        aria-pressed={showCustomUniversityInput}
+                        onClick={() => {
+                          setCustomUniversityMode(true);
+                          if (isPresetUniversity) f.update('academicInfo', 'university', '');
+                        }}
+                        className={`min-h-[40px] rounded-full border px-3.5 py-1.5 text-xs font-semibold transition ${
+                          showCustomUniversityInput
+                            ? 'border-[var(--wn-gold)] bg-[var(--wn-gold-soft)] text-[var(--wn-badge-gold-text)]'
+                            : 'border-[var(--wn-border)] bg-[var(--wn-surface)] text-[var(--wn-text-primary)] hover:border-[var(--wn-emerald)]'
+                        }`}
+                      >
+                        {isRTL ? 'جامعة / معهد آخر' : 'Other University'}
+                      </button>
+                    </div>
+                    {showCustomUniversityInput ? (
+                      <input
+                        id="reg-university"
+                        className={inputCls}
+                        placeholder={isRTL ? 'اكتب اسم الجامعة أو المعهد...' : 'Enter university or institute name...'}
+                        value={f.formData.academicInfo.university}
+                        onChange={(e) => f.update('academicInfo', 'university', e.target.value)}
+                      />
+                    ) : null}
+                  </div>
+
+                  {/* Quran Experience, Structured Ijazat & Public Bio */}
+                  <div className="border-t border-[var(--wn-border)] pt-5 space-y-5">
+                    <p className="font-bold text-base text-[var(--wn-heading)]">
+                      {s1.quranSectionTitle || 'الخبرة القرآنية والإجازات والنبذة التعريفية'}
+                    </p>
+
+                    {/* Teaching Experience Pills */}
+                    <div>
+                      <p className="block text-sm font-medium text-[var(--wn-text-primary)] mb-2">
+                        {s1.experienceYears || 'سنوات الخبرة في تعليم القرآن الكريم'}
+                      </p>
+                      <div className="flex flex-wrap gap-2">
+                        {EXPERIENCE_OPTIONS.map((exp) => {
+                          const active = Number(f.formData.quranInfo?.teachingExperience ?? 2) === exp.value;
+                          return (
+                            <button
+                              key={exp.value}
+                              type="button"
+                              aria-pressed={active}
+                              onClick={() => f.update('quranInfo', 'teachingExperience', exp.value)}
+                              className={`min-h-[42px] rounded-full border px-4 py-1.5 text-xs font-semibold transition ${
+                                active
+                                  ? 'border-[var(--wn-emerald)] bg-[var(--wn-emerald)] text-[var(--wn-text-inverse)]'
+                                  : 'border-[var(--wn-border)] bg-[var(--wn-surface)] text-[var(--wn-text-primary)] hover:border-[var(--wn-emerald)]'
+                              }`}
+                            >
+                              {isRTL ? exp.ar : exp.en}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Structured Ijazat Multi-Select Chips (Zero Manual Typing!) */}
+                    <div className="rounded-2xl border border-[var(--wn-border-gold)] bg-[var(--wn-gold-soft)]/45 p-4 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="m-0 inline-flex items-center gap-1.5 text-sm font-bold text-[var(--wn-heading)]">
+                          <Award size={16} className="text-[var(--wn-gold)]" aria-hidden="true" />
+                          <span>
+                            {isRTL ? 'الإجازات القرآنية والمتون (اختر من الخانات)' : 'Quran Ijazat & Mutun (Select Options)'}
+                          </span>
+                        </p>
+                        <span className="rounded-full bg-[var(--wn-surface)] border border-[var(--wn-border-gold)] px-2.5 py-0.5 text-xs font-bold text-[var(--wn-badge-gold-text)]">
+                          {selectedIjazatIds.length > 0
+                            ? (isRTL ? `المختار: ${selectedIjazatIds.length}` : `Selected: ${selectedIjazatIds.length}`)
+                            : (isRTL ? 'بدون إجازة حالياً' : 'No Ijazah yet')}
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          aria-pressed={selectedIjazatIds.length === 0}
+                          onClick={() => f.toggleIjazah('none')}
+                          className={`min-h-[40px] rounded-full border px-3.5 py-1.5 text-xs font-bold transition ${
+                            selectedIjazatIds.length === 0
+                              ? 'border-[var(--wn-emerald)] bg-[var(--wn-emerald)] text-[var(--wn-text-inverse)]'
+                              : 'border-[var(--wn-border)] bg-[var(--wn-surface)] text-[var(--wn-text-primary)] hover:border-[var(--wn-emerald)]'
+                          }`}
+                        >
+                          {isRTL ? 'لا يوجد إجازة حالياً' : 'No Ijazah currently'}
+                        </button>
+
+                        {IJAZAH_OPTIONS.map((opt) => {
+                          const active = selectedIjazatIds.includes(opt.id);
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              aria-pressed={active}
+                              onClick={() => f.toggleIjazah(opt.id)}
+                              className={`min-h-[40px] rounded-full border px-3.5 py-1.5 text-xs font-semibold transition ${
+                                active
+                                  ? 'border-[var(--wn-gold)] bg-[var(--wn-emerald-deep)] text-[var(--wn-mark-gold-light)] shadow-sm'
+                                  : 'border-[var(--wn-border)] bg-[var(--wn-surface)] text-[var(--wn-text-primary)] hover:border-[var(--wn-gold)]'
+                              }`}
+                            >
+                              {active ? '✓ ' : ''}{isRTL ? opt.ar : opt.en}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Student-Facing Bio + 1-Tap Professional Templates */}
                     <Field
                       htmlFor="reg-bio"
                       label={
@@ -603,6 +835,22 @@ export default function TeacherRegistration() {
                           : 'Short Public Bio (Shown to Students & Parents)'
                       }
                     >
+                      <div className="mb-2 flex flex-wrap items-center gap-1.5">
+                        <span className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--wn-text-secondary)]">
+                          <Sparkles size={12} className="text-[var(--wn-gold)]" aria-hidden="true" />
+                          <span>{isRTL ? 'قوالب سريعة:' : 'Quick templates:'}</span>
+                        </span>
+                        {BIO_TEMPLATES.map((tpl) => (
+                          <button
+                            key={tpl.id}
+                            type="button"
+                            onClick={() => f.setBio(isRTL ? tpl.ar : tpl.en)}
+                            className="rounded-full border border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)] px-2.5 py-1 text-[11px] font-bold text-[var(--wn-badge-emerald-text)] hover:border-[var(--wn-emerald)]"
+                          >
+                            {isRTL ? tpl.arLabel : tpl.enLabel}
+                          </button>
+                        ))}
+                      </div>
                       <textarea
                         id="reg-bio"
                         rows={4}
@@ -622,30 +870,6 @@ export default function TeacherRegistration() {
                           : `${(f.formData.bio || '').length}/500 chars — This bio is shown to students alongside your videos and verified Ijazah images.`}
                       </span>
                     </Field>
-                    <div className="grid md:grid-cols-2 gap-4">
-                      <Field htmlFor="reg-exp-years" label={s1.experienceYears || 'سنوات الخبرة في التحفيظ'}>
-                        <input
-                          id="reg-exp-years"
-                          type="number"
-                          min={0}
-                          max={60}
-                          className={inputCls}
-                          value={f.formData.quranInfo?.teachingExperience ?? 0}
-                          onChange={(e) => f.update('quranInfo', 'teachingExperience', e.target.value)}
-                        />
-                      </Field>
-                      <Field htmlFor="reg-ijazat-count" label={s1.ijazatCount || 'عدد الإجازات القرآنية'}>
-                        <input
-                          id="reg-ijazat-count"
-                          type="number"
-                          min={0}
-                          max={20}
-                          className={inputCls}
-                          value={f.formData.quranInfo?.numberOfIjazat ?? 0}
-                          onChange={(e) => f.update('quranInfo', 'numberOfIjazat', e.target.value)}
-                        />
-                      </Field>
-                    </div>
 
                     <div>
                       <p className="block text-sm font-medium text-[var(--wn-text-primary)] mb-2">
@@ -770,14 +994,39 @@ export default function TeacherRegistration() {
                     </div>
                   </Field>
                   <Field htmlFor="reg-confirm-password" label={s3.confirmPasswordLabel || 'تأكيد كلمة المرور *'}>
-                    <input
-                      id="reg-confirm-password"
-                      type="password"
-                      className={inputCls}
-                      value={f.credentials.confirmPassword}
-                      onChange={(e) => f.setCredentials((p) => ({ ...p, confirmPassword: e.target.value }))}
-                    />
+                    <div className="relative">
+                      <Lock
+                        className="absolute start-3 top-1/2 -translate-y-1/2 text-[var(--wn-text-tertiary)] pointer-events-none"
+                        size={18}
+                        aria-hidden="true"
+                      />
+                      <input
+                        id="reg-confirm-password"
+                        type={showConfirmPass ? 'text' : 'password'}
+                        className={`${inputCls} ps-10 pe-12`}
+                        value={f.credentials.confirmPassword}
+                        onChange={(e) => f.setCredentials((p) => ({ ...p, confirmPassword: e.target.value }))}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowConfirmPass((v) => !v)}
+                        aria-label={showConfirmPass ? (s3.hidePasswordAria || 'إخفاء كلمة المرور') : (s3.showPasswordAria || 'إظهار كلمة المرور')}
+                        className="absolute end-1 top-1/2 -translate-y-1/2 min-h-[44px] min-w-[44px] grid place-items-center text-[var(--wn-text-tertiary)] hover:text-[var(--wn-heading)]"
+                      >
+                        {showConfirmPass ? <EyeOff size={18} aria-hidden="true" /> : <Eye size={18} aria-hidden="true" />}
+                      </button>
+                    </div>
                   </Field>
+                  <div className="flex flex-wrap gap-3 text-xs pt-1">
+                    <span className={`inline-flex items-center gap-1 font-semibold ${passwordLongEnough ? 'text-[var(--wn-emerald)]' : 'text-[var(--wn-text-secondary)]'}`}>
+                      <CheckCircle2 size={14} aria-hidden="true" />
+                      <span>{isRTL ? '8 أحرف على الأقل' : 'At least 8 characters'}</span>
+                    </span>
+                    <span className={`inline-flex items-center gap-1 font-semibold ${passwordsMatch ? 'text-[var(--wn-emerald)]' : 'text-[var(--wn-text-secondary)]'}`}>
+                      <CheckCircle2 size={14} aria-hidden="true" />
+                      <span>{isRTL ? 'تطابق كلمتي المرور' : 'Passwords match'}</span>
+                    </span>
+                  </div>
                 </div>
               )}
 
@@ -787,65 +1036,133 @@ export default function TeacherRegistration() {
                     <Info size={18} className="shrink-0 mt-0.5" aria-hidden="true" />
                     <div>
                       <p className="font-bold">
-                        {isRTL ? 'بسّطنا التقديم: ملفان أساسيان فقط يكفيان لإرسال طلبك!' : 'Simplified application: only 2 essential files are needed!'}
+                        {isRTL ? 'بسّطنا التقديم: ملف واحد أساسي فقط يكفي لإرسال طلبك!' : 'Streamlined application: only 1 essential recitation sample is needed!'}
                       </p>
                       <p className="text-xs mt-1">
-                        {isRTL
-                          ? 'صورة شخصية + فيديو واحد (1–3 دقائق) يجمع تعريفاً سريعاً بنفسك وتلاوة واضحة. البطاقة الشخصية وباقي المرفقات اختيارية بالكامل.'
-                          : 'Profile photo + one short video (1–3 min) with a quick intro and clear Quran recitation. ID card and all other files are completely optional.'}
+                        {isFemale
+                          ? (isRTL
+                              ? 'لا حاجة لرفع صورة شخصية (يُعتمد شعار الأكاديمية تلقائياً حفاظاً على الخصوصية)، ويمكنك رفع تسجيل صوتي نقي أو فيديو للمصحف بدون إظهار الوجه.'
+                              : 'No personal photo needed (the Academy logo is automatically applied), and you can upload a clean audio recitation or Mushaf-only video without showing your face.')
+                          : (isRTL
+                              ? 'الصورة الشخصية اختيارية — إن لم ترفع صورة، يُعتمد شعار أكاديمية وَحْيٌ وَنَمَاء تلقائياً لملفك. ارفع فيديو تلاوة وتعريف (1–3 دقائق) وأرسل طلبك فوراً.'
+                              : 'Profile photo is optional — if skipped, the official Wahy Wa Namaa logo is applied automatically. Upload one 1–3 min intro & recitation video and submit.')}
                       </p>
                     </div>
                   </div>
 
-                  <div>
-                    <FileBox
-                      id="profilePhoto"
-                      label={s4.profilePhotoLabel || 'صورة شخصية 4×6 *'}
-                      hint={s4.imageHint || 'JPG أو PNG فقط'}
-                      accept=".jpg,.jpeg,.jfif,.png,image/jpeg,image/png"
-                      allowedMimeTypes={['image/jpeg', 'image/png']}
-                      allowedExtensions={['.jpg', '.jpeg', '.jfif', '.png']}
-                      maxBytes={100 * 1024 * 1024}
-                      captureKind="image"
-                      file={f.files.profilePhoto}
-                      onChange={(file) => f.setFile('profilePhoto', file)}
-                      preview={(file) => <ProfilePhotoPreview file={file} alt={s4.profilePhotoAlt || 'معاينة الصورة الشخصية'} />}
-                    />
+                  {/* Optional Profile Photo with Automatic Academy Logo Preview */}
+                  <div className="rounded-2xl border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] p-4 space-y-3">
+                    <div className="flex flex-wrap items-center gap-4">
+                      <div className="h-16 w-16 shrink-0 rounded-2xl border border-[var(--wn-border-gold)] bg-gradient-to-br from-[var(--wn-emerald-deep)] to-[var(--wn-emerald)] p-2.5 grid place-items-center overflow-hidden">
+                        <img
+                          src={ACADEMY_DEFAULT_AVATAR}
+                          alt={isRTL ? 'شعار أكاديمية وَحْيٌ وَنَمَاء' : 'Wahy Wa Namaa Academy Logo'}
+                          className="h-full w-full object-contain"
+                        />
+                      </div>
+                      <div className="flex-1 min-w-[200px]">
+                        <p className="m-0 text-sm font-bold text-[var(--wn-heading)]">
+                          {isFemale
+                            ? (isRTL ? 'صورة الملف للمعلمات: شعار الأكاديمية تلقائياً' : 'Ladies Avatar: Academy Logo Auto-Applied')
+                            : (isRTL ? 'صورة الملف الشخصي (اختياري)' : 'Profile Photo (Optional)')}
+                        </p>
+                        <p className="m-0 mt-0.5 text-xs text-[var(--wn-text-secondary)]">
+                          {f.files.profilePhoto
+                            ? (isRTL ? 'تم اختيار صورتك الشخصية — ويمكنك إزالتها في أي وقت للعودة لشعار الأكاديمية.' : 'Personal photo selected — remove anytime to use the Academy logo.')
+                            : (isRTL ? 'إن لم ترفع صورة شخصية، سيُعرض شعار أكاديمية وَحْيٌ وَنَمَاء تلقائياً كصورة لملفك.' : 'If you skip uploading a photo, the official Wahy Wa Namaa Academy logo will be used automatically.')}
+                        </p>
+                      </div>
+                    </div>
+
+                    {!isFemale ? (
+                      <FileBox
+                        id="profilePhoto"
+                        label={isRTL ? 'رفع صورة شخصية (اختياري — يُستخدم شعار الأكاديمية إن لم تُرفع)' : 'Upload Profile Photo (Optional — defaults to Academy Logo)'}
+                        hint={s4.imageHint || 'JPG أو PNG فقط'}
+                        accept=".jpg,.jpeg,.jfif,.png,image/jpeg,image/png"
+                        allowedMimeTypes={['image/jpeg', 'image/png']}
+                        allowedExtensions={['.jpg', '.jpeg', '.jfif', '.png']}
+                        maxBytes={100 * 1024 * 1024}
+                        captureKind="image"
+                        file={f.files.profilePhoto}
+                        onChange={(file) => f.setFile('profilePhoto', file)}
+                        preview={(file) => <ProfilePhotoPreview file={file} alt={s4.profilePhotoAlt || 'معاينة الصورة الشخصية'} />}
+                      />
+                    ) : null}
                   </div>
 
                   <div className="border-t border-[var(--wn-border)] pt-4">
                     <div className="flex items-center gap-2 mb-2">
-                      <Video className="text-[var(--wn-emerald)]" size={20} aria-hidden="true" />
+                      {isFemale
+                        ? <Mic className="text-[var(--wn-emerald)]" size={20} aria-hidden="true" />
+                        : <Video className="text-[var(--wn-emerald)]" size={20} aria-hidden="true" />}
                       <p className="font-semibold text-[var(--wn-heading)]">
-                        {isRTL ? 'فيديو التعريف والتلاوة الأساسي (فيديو واحد يكفي) *' : 'Primary Intro & Recitation Video (1 video is enough) *'}
+                        {isFemale
+                          ? (isRTL ? 'نموذج التلاوة والتعريف الصوتي (صوت نقي أو فيديو للمصحف بدون وجه) *' : 'Audio Recitation or Mushaf-Only Video Sample *')
+                          : (isRTL ? 'فيديو التعريف والتلاوة الأساسي (فيديو واحد يكفي) *' : 'Primary Intro & Recitation Video (1 video is enough) *')}
                       </p>
                     </div>
                     <ul className="text-sm text-[var(--wn-badge-gold-text)] space-y-1 mb-3 bg-[var(--wn-gold-soft)] border border-[var(--wn-gold)]/35 rounded-lg p-3">
                       <li>
-                        • {isRTL
-                          ? 'فيديو واحد من دقيقة إلى 3 دقائق: عرّف بنفسك وخبرتك في 30 ثانية ثم اتلُ آيات قصيرة بصوت واضح.'
-                          : 'One 1–3 minute video: briefly introduce yourself (30 sec), then recite a few Quran verses clearly.'}
+                        • {isFemale
+                          ? (isRTL
+                              ? 'سجّلي مقطعاً صوتياً (MP3 / M4A / WAV) أو فيديو لصفحة المصحف من دقيقة إلى 3 دقائق: تعريف سريع بأسلوبك ثم تلاوة عطرة بصوت واضح.'
+                              : 'Upload a 1–3 minute clean audio (MP3/M4A/WAV) or Mushaf-only video: brief voice intro + clear Quran recitation.')
+                          : (isRTL
+                              ? 'فيديو واحد من دقيقة إلى 3 دقائق: عرّف بنفسك وخبرتك في 30 ثانية ثم اتلُ آيات قصيرة بصوت واضح.'
+                              : 'One 1–3 minute video: briefly introduce yourself (30 sec), then recite a few Quran verses clearly.')}
                       </li>
-                      {VIDEO_GUIDE_KEYS.slice(0, 2).map((item) => (
+                      {VIDEO_GUIDE_KEYS.slice(0, 3).map((item) => (
                         <li key={item.key}>• {s4.videoGuide?.[item.key] || item.fallback}</li>
                       ))}
                     </ul>
                     <FileBox
                       id="reciteVid"
-                      label={isRTL ? 'ارفع فيديو التعريف والتلاوة (1–3 دقائق) *' : 'Upload Intro & Recitation Video (1–3 min) *'}
-                      hint={s4.recitationVideoHint || 'MP4 أو WebM أو MOV — الحد الأقصى 100 MB'}
-                      accept=".mp4,.webm,.mov,video/mp4,video/webm,video/quicktime"
-                      allowedMimeTypes={['video/mp4', 'video/webm', 'video/quicktime']}
-                      allowedExtensions={['.mp4', '.webm', '.mov']}
+                      label={
+                        isFemale
+                          ? (isRTL ? 'ارفع التسجيل الصوتي أو فيديو المصحف (1–3 دقائق) *' : 'Upload Audio or Mushaf Video (1–3 min) *')
+                          : (isRTL ? 'ارفع فيديو التعريف والتلاوة (1–3 دقائق) *' : 'Upload Intro & Recitation Video (1–3 min) *')
+                      }
+                      hint={
+                        isFemale
+                          ? (isRTL ? 'MP3 / M4A / WAV / OGG أو MP4 / WebM / MOV — الحد الأقصى 100 MB' : 'MP3 / M4A / WAV / OGG or MP4 / WebM / MOV — max 100 MB')
+                          : (s4.recitationVideoHint || 'MP4 أو WebM أو MOV — الحد الأقصى 100 MB')
+                      }
+                      accept={
+                        isFemale
+                          ? '.mp3,.m4a,.wav,.ogg,.aac,.mp4,.webm,.mov,audio/*,video/mp4,video/webm,video/quicktime'
+                          : '.mp4,.webm,.mov,video/mp4,video/webm,video/quicktime'
+                      }
+                      allowedMimeTypes={
+                        isFemale
+                          ? [
+                              'video/mp4', 'video/webm', 'video/quicktime',
+                              'audio/mpeg', 'audio/mp3', 'audio/wav', 'audio/x-wav',
+                              'audio/ogg', 'audio/webm', 'audio/mp4', 'audio/aac', 'audio/m4a', 'audio/x-m4a',
+                            ]
+                          : ['video/mp4', 'video/webm', 'video/quicktime']
+                      }
+                      allowedExtensions={
+                        isFemale
+                          ? ['.mp4', '.webm', '.mov', '.mp3', '.wav', '.ogg', '.m4a', '.aac']
+                          : ['.mp4', '.webm', '.mov']
+                      }
                       maxBytes={100 * 1024 * 1024}
-                      captureKind="video"
+                      captureKind={isFemale ? undefined : 'video'}
                       multiple
                       files={f.files.recitationVideos}
                       onChange={(selectedFiles) => f.setFile('recitationVideos', selectedFiles)}
                     />
                   </div>
 
-                  <div className="border-t border-[var(--wn-border)] pt-4">
+                  <div className={`border-t border-[var(--wn-border)] pt-4 ${selectedIjazatIds.length > 0 ? 'rounded-2xl border border-[var(--wn-border-gold)] bg-[var(--wn-gold-soft)]/35 p-4' : ''}`}>
+                    {selectedIjazatIds.length > 0 ? (
+                      <p className="mb-2 text-xs font-bold text-[var(--wn-badge-gold-text)]">
+                        {isRTL
+                          ? `اخترت (${selectedIjazatLabels.join('، ')}) — يمكنك رفع صور الإجازات هنا لتظهر موثّقة في ملفك للطلاب:`
+                          : `You selected (${selectedIjazatLabels.join(', ')}) — upload your Ijazah images to display verified badges to students:`}
+                      </p>
+                    ) : null}
                     <FileBox
                       id="ijazat"
                       label={
@@ -1082,21 +1399,24 @@ export default function TeacherRegistration() {
                   <div className="grid sm:grid-cols-2 gap-4 text-sm">
                     <ReviewBlock
                       title={isRTL ? 'بيانات الإدارة (سرّية لا تظهر للطلاب)' : 'Admin-Only Details (Private)'}
+                      editLabel={isRTL ? 'تعديل' : 'Edit'}
+                      onEdit={() => f.setStep(1)}
                       items={[
                         f.formData.personalInfo.fullName,
                         f.formData.personalInfo.gender === 'female'
                           ? (s5.genderFemaleSummary || 'معلمة (قسم السيدات والفتيات)')
                           : (s5.genderMaleSummary || 'معلم (قسم الرجال والبنين)'),
                         formatMsg(s5.ageLine || 'السن: {age}', { age: f.formData.personalInfo.age }),
-                        f.formData.personalInfo.address,
-                        countryLabel(f.formData.personalInfo.country, tr),
+                        `${f.formData.personalInfo.city || ''} — ${countryLabel(f.formData.personalInfo.country, tr)}`,
                         f.formData.personalInfo.phone,
                         f.formData.academicInfo.university,
                         formatMsg(s5.graduationLine || 'تخرج {year}', { year: f.formData.academicInfo.graduationYear }),
                       ]}
                     />
                     <ReviewBlock
-                      title={isRTL ? 'النبذة والخبرة (تظهر للطلاب بعد الاعتماد)' : 'Student-Facing Bio & Experience'}
+                      title={isRTL ? 'النبذة والإجازات (تظهر للطلاب بعد الاعتماد)' : 'Student-Facing Bio & Ijazat'}
+                      editLabel={isRTL ? 'تعديل' : 'Edit'}
+                      onEdit={() => f.setStep(1)}
                       items={[
                         f.formData.bio?.trim()
                           ? f.formData.bio.trim()
@@ -1104,13 +1424,15 @@ export default function TeacherRegistration() {
                         formatMsg(isRTL ? 'الخبرة: {years} سنوات' : 'Experience: {years} years', {
                           years: f.formData.quranInfo?.teachingExperience || 0,
                         }),
-                        formatMsg(s5.ijazatLine || 'الإجازات: {count}', {
-                          count: f.formData.quranInfo?.numberOfIjazat || 0,
-                        }),
+                        selectedIjazatLabels.length > 0
+                          ? (isRTL ? `الإجازات: ${selectedIjazatLabels.join('، ')}` : `Ijazat: ${selectedIjazatLabels.join(', ')}`)
+                          : (isRTL ? 'الإجازات: لا يوجد حالياً' : 'Ijazat: None currently'),
                       ]}
                     />
                     <ReviewBlock
                       title={s5.accountBlock || 'الحساب'}
+                      editLabel={!f.authenticatedTeacher ? (isRTL ? 'تعديل' : 'Edit') : ''}
+                      onEdit={!f.authenticatedTeacher ? () => f.setStep(2) : undefined}
                       items={[
                         (f.credentials?.email && !String(f.credentials.email).endsWith('@phone.wahywanamaa.local'))
                           ? f.credentials.email
@@ -1122,11 +1444,15 @@ export default function TeacherRegistration() {
                     />
                     <ReviewBlock
                       title={s5.filesBlock || 'الملفات'}
+                      editLabel={isRTL ? 'تعديل' : 'Edit'}
+                      onEdit={() => f.setStep(3)}
                       items={[
-                        f.files.profilePhoto ? (s5.photoOk || '✓ صورة 4×6') : (s5.photoMissing || '✗ صورة'),
+                        f.files.profilePhoto
+                          ? (s5.photoOk || '✓ صورة شخصية مرفوعة')
+                          : (isRTL ? '✓ صورة الملف: شعار أكاديمية وَحْيٌ وَنَمَاء تلقائياً' : '✓ Avatar: Official Academy Logo (automatic)'),
                         f.files.recitationVideos?.length
-                          ? formatMsg(s5.reciteVidOk || '✓ {count} فيديو تلاوة وتعريف', { count: f.files.recitationVideos.length })
-                          : (s5.reciteVidMissing || '✗ فيديو التعريف والتلاوة'),
+                          ? formatMsg(isRTL ? '✓ {count} نموذج تلاوة وتعريف' : '✓ {count} recitation sample(s)', { count: f.files.recitationVideos.length })
+                          : (s5.reciteVidMissing || '✗ نموذج التلاوة'),
                         f.files.idCardFront ? (isRTL ? '✓ وجه البطاقة (اختياري)' : '✓ ID Front (Optional)') : null,
                         f.files.idCardBack ? (s5.idBackOk || '✓ ظهر البطاقة (اختياري)') : null,
                         f.files.graduationCertificate ? (s5.gradCertOk || '✓ شهادة التخرج (اختياري)') : null,
@@ -1134,7 +1460,7 @@ export default function TeacherRegistration() {
                           ? formatMsg(s5.tajweedCertOk || '✓ شهادات تجويد: {count}', { count: f.files.tajweedCertificates.length })
                           : null,
                         f.files.ijazat?.length
-                          ? formatMsg(s5.ijazatOk || '✓ الإجازات: {count}', { count: f.files.ijazat.length })
+                          ? formatMsg(s5.ijazatOk || '✓ صور الإجازات: {count}', { count: f.files.ijazat.length })
                           : null,
                         f.files.introductionVideo ? (s5.introVidOk || '✓ فيديو تعريفي منفصل (اختياري)') : null,
                         f.files.teachingMethodVideo ? (s5.methodVidOk || '✓ فيديو طريقة التدريس (اختياري)') : null,
@@ -1243,10 +1569,22 @@ function Field({ label, htmlFor, children }) {
   );
 }
 
-function ReviewBlock({ title, items }) {
+function ReviewBlock({ title, items, onEdit, editLabel }) {
   return (
     <div className="bg-[var(--wn-surface-soft)] rounded-xl p-4 border border-[var(--wn-border)]">
-      <p className="font-bold text-[var(--wn-heading)] mb-2">{title}</p>
+      <div className="flex items-center justify-between gap-2 mb-2">
+        <p className="m-0 font-bold text-[var(--wn-heading)]">{title}</p>
+        {onEdit && editLabel ? (
+          <button
+            type="button"
+            onClick={onEdit}
+            className="inline-flex items-center gap-1 text-xs font-bold text-[var(--wn-emerald)] hover:underline"
+          >
+            <Edit3 size={12} aria-hidden="true" />
+            <span>{editLabel}</span>
+          </button>
+        ) : null}
+      </div>
       {items.filter(Boolean).map((item, i) => (
         <p key={i} className="text-[var(--wn-text-secondary)]">{item}</p>
       ))}

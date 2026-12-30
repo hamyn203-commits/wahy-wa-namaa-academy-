@@ -919,8 +919,8 @@ requireContains(
 );
 requireContains(
   'backend/routes/teachers.js',
-  'new teacher applications must require profile photo and primary recitation video',
-  /TEACHER_PROFILE_PHOTO_REQUIRED[\s\S]{0,700}TEACHER_RECITATION_VIDEO_REQUIRED/
+  'new teacher applications must require primary recitation media and default missing profile photo to Academy logo',
+  /TEACHER_RECITATION_VIDEO_REQUIRED[\s\S]*?profilePhoto:\s*profilePhoto\s*\|\|\s*'\/assets\/logo\.png'/
 );
 requireContains(
   'backend/routes/teachers.js',
