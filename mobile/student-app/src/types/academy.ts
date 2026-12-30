@@ -272,12 +272,49 @@ export interface GuardianInvitation {
   expiresAt?: string;
 }
 
+export interface PublicTeacherCareerExperience {
+  _id?: string;
+  role: string;
+  institution: string;
+  startYear?: number | null;
+  endYear?: number | null;
+  current?: boolean;
+  highlights?: string;
+}
+
+export interface PublicTeacherIjazahEntry {
+  _id?: string;
+  riwayah: string;
+  sheikhName: string;
+  year?: number | null;
+  sanadSummary?: string;
+  certificateUrl?: string;
+  verifiedByAdmin?: boolean;
+}
+
+export interface PublicTeacherEducationAward {
+  _id?: string;
+  kind: 'degree' | 'course' | 'award' | 'competition';
+  title: string;
+  issuer?: string;
+  year?: number | null;
+}
+
+export interface PublicTeacherCareerProfile {
+  headline?: string;
+  teachingPhilosophy?: string;
+  experiences?: PublicTeacherCareerExperience[];
+  ijazahVault?: PublicTeacherIjazahEntry[];
+  educationAwards?: PublicTeacherEducationAward[];
+}
+
 export interface PublicTeacher {
   _id: string;
   isFeatured?: boolean;
   isVerified?: boolean;
   hourlyRate?: number;
   languages?: string[];
+  careerProfile?: PublicTeacherCareerProfile;
   personalInfo?: {
     fullName?: string;
     country?: string;

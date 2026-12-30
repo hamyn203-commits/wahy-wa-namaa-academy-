@@ -170,6 +170,7 @@ function ThemedRootStack() {
         <Stack.Screen name="reviews" />
         <Stack.Screen name="notifications" />
         <Stack.Screen name="portfolio" />
+        <Stack.Screen name="career-cv" />
         <Stack.Screen name="profile" />
         <Stack.Screen name="student/[studentId]" />
         <Stack.Screen name="session-chat/[sessionId]" />

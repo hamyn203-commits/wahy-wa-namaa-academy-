@@ -194,6 +194,13 @@ function teacherDossierPayload(teacher, gate, auditEntries = [], activity = {}, 
       personalInfo: raw.personalInfo,
       academicInfo: raw.academicInfo,
       quranInfo: raw.quranInfo,
+      careerProfile: raw.careerProfile || {
+        headline: '',
+        teachingPhilosophy: '',
+        experiences: [],
+        ijazahVault: [],
+        educationAwards: [],
+      },
       languages: raw.languages || [],
       hourlyRate: raw.hourlyRate,
       isFeatured: Boolean(raw.isFeatured),
@@ -280,12 +287,20 @@ function teacherDossierPayload(teacher, gate, auditEntries = [], activity = {}, 
         user: {
           bio: raw.user?.bio || '',
         },
+        careerProfile: raw.careerProfile || {
+          headline: '',
+          teachingPhilosophy: '',
+          experiences: [],
+          ijazahVault: [],
+          educationAwards: [],
+        },
       },
       proposed: {
         personalInfo: profileChange.proposed?.personalInfo || {},
         academicInfo: profileChange.proposed?.academicInfo || {},
         quranInfo: profileChange.proposed?.quranInfo || {},
         user: profileChange.proposed?.user || {},
+        careerProfile: profileChange.proposed?.careerProfile || null,
         media: {
           profilePhoto: Boolean(profileChange.proposed?.media?.profilePhoto),
           introductionVideo: Boolean(profileChange.proposed?.media?.introductionVideo),
@@ -332,7 +347,7 @@ function validateDirectUploadList(values, purpose, owner) {
 }
 
 const PUBLIC_TEACHER_SELECT =
-  'user slug personalInfo.fullName personalInfo.gender personalInfo.country personalInfo.city academicInfo quranInfo languages rating stats portfolioStats hourlyRate isVerified isFeatured media availabilityTimezone availabilityRules createdAt';
+  'user slug personalInfo.fullName personalInfo.gender personalInfo.country personalInfo.city academicInfo quranInfo careerProfile languages rating stats portfolioStats hourlyRate isVerified isFeatured media availabilityTimezone availabilityRules createdAt';
 
 const PUBLIC_TEACHER_LIST_SELECT =
   'user slug personalInfo.fullName personalInfo.gender personalInfo.country personalInfo.city academicInfo.university academicInfo.faculty academicInfo.specialization academicInfo.qualification quranInfo languages rating stats portfolioStats hourlyRate isVerified isFeatured media.profilePhoto media.introductionVideo media.recitationVideo media.teachingMethodVideo media.recitationAudio media.audioRecordings availabilityTimezone availabilityRules createdAt';
@@ -398,6 +413,22 @@ function sanitizePublicTeacher(doc) {
       name: teacher.user.name,
       avatar: isFemaleTeacher ? '' : normalizePublicMediaField(teacher.user.avatar),
       bio: teacher.user.bio,
+    };
+  }
+
+  if (teacher.careerProfile && typeof teacher.careerProfile === 'object') {
+    const rawCp = teacher.careerProfile;
+    teacher.careerProfile = {
+      headline: String(rawCp.headline || '').trim(),
+      teachingPhilosophy: String(rawCp.teachingPhilosophy || '').trim(),
+      experiences: Array.isArray(rawCp.experiences) ? rawCp.experiences : [],
+      ijazahVault: Array.isArray(rawCp.ijazahVault)
+        ? rawCp.ijazahVault.map((entry) => ({
+            ...(entry || {}),
+            certificateUrl: normalizePublicMediaField(entry?.certificateUrl),
+          }))
+        : [],
+      educationAwards: Array.isArray(rawCp.educationAwards) ? rawCp.educationAwards : [],
     };
   }
 
@@ -1471,6 +1502,37 @@ router.get('/admin/:id/profile-change/media/:kind', protect, authorize('admin'),
   }
 });
 
+router.get('/admin/:id/profile-change/ijazah-cert/:index', protect, authorize('admin'), async (req, res) => {
+  try {
+    const idx = Number.parseInt(String(req.params.index || ''), 10);
+    if (!Number.isInteger(idx) || idx < 0 || idx >= 12) {
+      return res.status(400).json({ error: 'Invalid Ijazah certificate index' });
+    }
+    const request = await TeacherProfileChangeRequest.findOne({
+      teacher: req.params.id,
+      status: 'pending',
+    }).sort({ createdAt: -1 }).lean();
+
+    const reference = request?.proposed?.careerProfile?.ijazahVault?.[idx]?.certificateUrl;
+    if (!reference) return res.status(404).json({ error: 'Proposed Ijazah certificate not found' });
+
+    await logAdminAction({
+      req,
+      action: 'teacher.profile-change.ijazah-cert-opened',
+      entityType: 'teacher',
+      entityId: req.params.id,
+      reason: String(req.query.reason || 'profile-change-review').slice(0, 240),
+      metadata: { requestId: String(request._id), ijazahIndex: idx },
+    }).catch(() => {});
+
+    return streamAdminTeacherAsset(reference, res, {
+      fallbackContentType: 'image/jpeg',
+    });
+  } catch (error) {
+    return res.status(500).json({ error: safeErrorMessage(error, 500) });
+  }
+});
+
 router.put('/admin/:id/profile-change/review', protect, authorize('admin'), async (req, res) => {
   try {
     const action = String(req.body?.action || '');
@@ -1498,7 +1560,15 @@ router.put('/admin/:id/profile-change/review', protect, authorize('admin'), asyn
     if (!userDoc) return res.status(404).json({ error: 'Teacher account not found' });
 
     const previousMediaSnapshot = { ...(teacher.media?.toObject?.() || teacher.media || {}) };
+    const previousIjazahCerts = new Set(
+      (teacher.careerProfile?.ijazahVault || [])
+        .map((item) => String(item?.certificateUrl || '').trim())
+        .filter(Boolean)
+    );
     const proposedMedia = request.proposed?.media || {};
+    const proposedIjazahCerts = Array.isArray(request.proposed?.careerProfile?.ijazahVault)
+      ? request.proposed.careerProfile.ijazahVault.map((item) => String(item?.certificateUrl || '').trim()).filter(Boolean)
+      : null;
     const ownerForCleanup = String(teacher.user?._id || teacher.user || request.user || '');
 
     if (action === 'approve') {
@@ -1522,12 +1592,27 @@ router.put('/admin/:id/profile-change/review', protect, authorize('admin'), asyn
           await deleteStoredReference(oldRef, { purpose: 'teacher-public', owner: ownerForCleanup }).catch(() => {});
         }
       }
+      if (proposedIjazahCerts && ownerForCleanup) {
+        const keptSet = new Set(proposedIjazahCerts);
+        for (const oldCert of previousIjazahCerts) {
+          if (!keptSet.has(oldCert)) {
+            await deleteStoredReference(oldCert, { purpose: 'teacher-public', owner: ownerForCleanup }).catch(() => {});
+          }
+        }
+      }
     } else {
       request.status = 'rejected';
       for (const mediaKey of ['profilePhoto', 'introductionVideo', 'recitationVideo', 'teachingMethodVideo']) {
         const rejectedRef = proposedMedia[mediaKey];
         if (rejectedRef && rejectedRef !== previousMediaSnapshot[mediaKey] && rejectedRef !== '/default-teacher.png' && ownerForCleanup) {
           await deleteStoredReference(rejectedRef, { purpose: 'teacher-public', owner: ownerForCleanup }).catch(() => {});
+        }
+      }
+      if (proposedIjazahCerts && ownerForCleanup) {
+        for (const rejectedCert of proposedIjazahCerts) {
+          if (!previousIjazahCerts.has(rejectedCert)) {
+            await deleteStoredReference(rejectedCert, { purpose: 'teacher-public', owner: ownerForCleanup }).catch(() => {});
+          }
         }
       }
     }

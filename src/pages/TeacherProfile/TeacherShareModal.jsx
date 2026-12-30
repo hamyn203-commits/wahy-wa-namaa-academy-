@@ -4,6 +4,7 @@ import {
   Copy,
   Download,
   ExternalLink,
+  FileText,
   MessageCircle,
   QrCode,
   Send,
@@ -67,6 +68,7 @@ export default function TeacherShareModal({
   clipTitle = '',
   locale = 'ar',
   isRTL = true,
+  onOpenPrintableCv = null,
 }) {
   const canvasRef = useRef(null);
   const [copied, setCopied] = useState(false);
@@ -382,14 +384,29 @@ export default function TeacherShareModal({
               <ShieldCheck size={14} className="text-[var(--wn-emerald)]" aria-hidden="true" />
               <span>{isRTL ? 'بطاقة تعريف رقمية جاهزة للنشر (PNG + QR Code)' : 'Ready-to-post Scholar Card (PNG + QR Code)'}</span>
             </span>
-            <button
-              type="button"
-              onClick={handleDownloadCard}
-              className="wn-btn wn-btn--secondary min-h-[38px] px-3 text-xs"
-            >
-              <Download size={14} aria-hidden="true" />
-              <span>{isRTL ? 'تحميل البطاقة PNG' : 'Download PNG Card'}</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {typeof onOpenPrintableCv === 'function' ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenPrintableCv();
+                  }}
+                  className="wn-btn wn-btn--primary min-h-[38px] px-3 text-xs"
+                >
+                  <FileText size={14} aria-hidden="true" />
+                  <span>{isRTL ? 'السيرة الذاتية PDF' : 'Printable PDF CV'}</span>
+                </button>
+              ) : null}
+              <button
+                type="button"
+                onClick={handleDownloadCard}
+                className="wn-btn wn-btn--secondary min-h-[38px] px-3 text-xs"
+              >
+                <Download size={14} aria-hidden="true" />
+                <span>{isRTL ? 'تحميل البطاقة PNG' : 'Download PNG Card'}</span>
+              </button>
+            </div>
           </div>
           <div className="overflow-hidden rounded-2xl border border-[var(--wn-border)] bg-[var(--wn-emerald-deep)]">
             <canvas ref={canvasRef} className="block h-auto w-full" />

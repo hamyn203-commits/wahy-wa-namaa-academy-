@@ -5,8 +5,12 @@ import {
   ArrowLeft,
   ArrowRight,
   Award,
+  Briefcase,
   CheckCircle,
+  CheckCircle2,
   Clock,
+  Eye,
+  FileText,
   GraduationCap,
   MapPin,
   Play,
@@ -18,6 +22,7 @@ import {
   Star,
   Users,
   Video,
+  X,
 } from 'lucide-react';
 import GlobalHeader from '../../components/GlobalHeader';
 import GlobalFooter from '../../components/GlobalFooter';
@@ -39,6 +44,7 @@ import { buildTrialUrlWithJourney, mergeTrialJourney } from '../../lib/trialJour
 import { getProfileCopy, languageName, specName } from './teacherLabels';
 import TeacherMediaShowcase from './TeacherMediaShowcase';
 import TeacherShareModal from './TeacherShareModal';
+import PrintableTeacherCvModal from './PrintableTeacherCvModal';
 import QuickBookingSidebar from './QuickBookingSidebar';
 import '../../styles/public-experience.css';
 import './TeacherProfile.css';
@@ -93,8 +99,17 @@ export default function TeacherProfile() {
   const [activeSection, setActiveSection] = useState('all');
   const [shareOpen, setShareOpen] = useState(false);
   const [shareClipTitle, setShareClipTitle] = useState('');
+  const [cvModalOpen, setCvModalOpen] = useState(() => searchParams.get('printCv') === '1');
+  const [certLightbox, setCertLightbox] = useState(null);
+  const [showAllExperiences, setShowAllExperiences] = useState(false);
   const tabRefs = useRef([]);
   const viewedRef = useRef('');
+
+  useEffect(() => {
+    if (searchParams.get('printCv') === '1') {
+      setCvModalOpen(true);
+    }
+  }, [searchParams]);
 
   useEffect(() => {
     window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
@@ -387,7 +402,12 @@ export default function TeacherProfile() {
   ));
 
   const experienceYears = Number(teacher.quranInfo?.teachingExperience || 0);
-  const ijazatCount = Number(teacher.quranInfo?.numberOfIjazat || 0);
+  const careerProfile = teacher.careerProfile || {};
+  const careerExperiences = Array.isArray(careerProfile.experiences) ? careerProfile.experiences : [];
+  const careerIjazahVault = Array.isArray(careerProfile.ijazahVault) ? careerProfile.ijazahVault : [];
+  const careerEducationAwards = Array.isArray(careerProfile.educationAwards) ? careerProfile.educationAwards : [];
+  const visibleExperiences = showAllExperiences ? careerExperiences : careerExperiences.slice(0, 3);
+  const ijazatCount = Math.max(Number(teacher.quranInfo?.numberOfIjazat || 0), careerIjazahVault.length);
   const studentsTotal = Number(teacher.stats?.totalStudents || 0);
   const primarySpec = specializations[0] ? specName(specializations[0], locale, t) : '';
 
@@ -495,6 +515,14 @@ export default function TeacherProfile() {
                 )}
                 <button
                   type="button"
+                  onClick={() => setCvModalOpen(true)}
+                  className="wn-tp-banner-ghost-btn min-h-[42px]"
+                >
+                  <FileText size={15} aria-hidden="true" />
+                  <span>{locale === 'ar' ? 'السيرة PDF' : 'PDF CV'}</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => {
                     setShareClipTitle('');
                     setShareOpen(true);
@@ -568,6 +596,11 @@ export default function TeacherProfile() {
 
                 <div>
                   <h1 className="wn-tp-title font-black">{name}</h1>
+                  {careerProfile.headline ? (
+                    <p className="mt-1.5 text-sm sm:text-base font-bold text-[var(--wn-mark-gold-light)] leading-snug">
+                      {careerProfile.headline}
+                    </p>
+                  ) : null}
                   <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-sm text-[var(--wn-mint)]">
                     {ratingCount > 0 && ratingAverage > 0 && (
                       <span className="inline-flex items-center gap-1.5 font-extrabold text-[var(--wn-mark-gold-light)]">
@@ -731,7 +764,68 @@ export default function TeacherProfile() {
                       )}
                     </div>
 
-                    {(teacher.quranInfo?.sheikhName || teacher.quranInfo?.sanad || teacher.quranInfo?.ijazaType) && (
+                    {careerProfile.teachingPhilosophy ? (
+                      <blockquote className="rounded-2xl border border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)] p-4 text-sm leading-7 font-semibold text-[var(--wn-heading)]">
+                        <span className="mb-1 block text-xs font-extrabold text-[var(--wn-emerald)]">
+                          {locale === 'ar' ? 'منهجيتي في التعليم' : 'Teaching Philosophy'}
+                        </span>
+                        “{careerProfile.teachingPhilosophy}”
+                      </blockquote>
+                    ) : null}
+
+                    {careerIjazahVault.length > 0 ? (
+                      <div className="space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 text-[var(--wn-text-gold)]">
+                            <Award size={18} aria-hidden="true" />
+                            <h3 className="text-base font-extrabold text-[var(--wn-heading)]">
+                              {locale === 'ar' ? 'خزانة الإجازات والأسانيد الموثّقة' : 'Verified Ijazah & Sanad Vault'}
+                            </h3>
+                          </div>
+                          <span className="inline-flex items-center gap-1 rounded-full bg-[var(--wn-gold-soft)] px-3 py-1 text-xs font-extrabold text-[var(--wn-badge-gold-text)]">
+                            <CheckCircle2 size={12} aria-hidden="true" />
+                            <span>{locale === 'ar' ? `${careerIjazahVault.length} إجازات معتمدة` : `${careerIjazahVault.length} Verified`}</span>
+                          </span>
+                        </div>
+                        <div className="grid gap-3 sm:grid-cols-2">
+                          {careerIjazahVault.map((ij, idx) => {
+                            const certImg = teacherPublicImage(ij.certificateUrl);
+                            return (
+                              <article key={`${ij.riwayah}-${idx}`} className="wn-tp-parchment-card">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="wn-tp-parchment-seal">
+                                    <ShieldCheck size={14} aria-hidden="true" />
+                                    <span>{ij.verifiedByAdmin ? (locale === 'ar' ? 'إجازة موثّقة من الإدارة' : 'Admin Verified') : (locale === 'ar' ? 'إجازة بالسند' : 'Sanad Ijazah')}</span>
+                                  </span>
+                                  {ij.year ? (
+                                    <span className="rounded-full bg-[var(--wn-surface)] px-2.5 py-0.5 text-xs font-bold text-[var(--wn-text-secondary)]">
+                                      {ij.year}
+                                    </span>
+                                  ) : null}
+                                </div>
+                                <h4 className="wn-tp-parchment-title">{ij.riwayah}</h4>
+                                <p className="text-xs font-bold text-[var(--wn-heading)]">
+                                  {locale === 'ar' ? `المُجيز: ${ij.sheikhName}` : `Certifying Sheikh: ${ij.sheikhName}`}
+                                </p>
+                                {ij.sanadSummary ? (
+                                  <p className="text-xs leading-relaxed text-[var(--wn-text-secondary)]">{ij.sanadSummary}</p>
+                                ) : null}
+                                {certImg ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => setCertLightbox({ url: certImg, title: `${ij.riwayah} — ${ij.sheikhName}` })}
+                                    className="mt-1 inline-flex w-fit items-center gap-1.5 rounded-xl border border-[var(--wn-border-gold)] bg-[var(--wn-surface)] px-3 py-1.5 text-xs font-extrabold text-[var(--wn-heading)] hover:border-[var(--wn-emerald)]"
+                                  >
+                                    <Eye size={13} aria-hidden="true" />
+                                    <span>{locale === 'ar' ? 'عرض صورة الإجازة الموثّقة' : 'View verified certificate'}</span>
+                                  </button>
+                                ) : null}
+                              </article>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ) : (teacher.quranInfo?.sheikhName || teacher.quranInfo?.sanad || teacher.quranInfo?.ijazaType) ? (
                       <div className="wn-tp-sanad-box">
                         <div className="flex items-center gap-2 text-[var(--wn-text-gold)]">
                           <Award size={18} aria-hidden="true" />
@@ -751,22 +845,88 @@ export default function TeacherProfile() {
                           )}
                         </div>
                       </div>
-                    )}
+                    ) : null}
 
-                    {(teacher.academicInfo?.university || teacher.academicInfo?.faculty || teacher.academicInfo?.specialization) && (
-                      <div className="border-t border-[var(--wn-border)] pt-5">
-                        <h3 className="text-base font-extrabold text-[var(--wn-heading)]">{copy.academicTitle}</h3>
-                        <div className="mt-2 grid gap-1.5 text-sm text-[var(--wn-text-secondary)]">
-                          {teacher.academicInfo?.university && (
-                            <p>{teacher.academicInfo.university}{teacher.academicInfo?.faculty ? ` — ${teacher.academicInfo.faculty}` : ''}</p>
-                          )}
-                          {teacher.academicInfo?.specialization && (
-                            <p>{copy.specializationLabel} {teacher.academicInfo.specialization}</p>
-                          )}
-                          {teacher.academicInfo?.graduationYear && (
-                            <p>{copy.graduationLabel} {teacher.academicInfo.graduationYear}</p>
-                          )}
+                    {careerExperiences.length > 0 ? (
+                      <div className="border-t border-[var(--wn-border)] pt-5 space-y-3">
+                        <div className="flex items-center gap-2 text-[var(--wn-emerald)]">
+                          <Briefcase size={17} aria-hidden="true" />
+                          <h3 className="text-base font-extrabold text-[var(--wn-heading)]">
+                            {locale === 'ar' ? 'المسار المهني والخبرات التدريسية' : 'Career Timeline & Teaching Experience'}
+                          </h3>
                         </div>
+                        <ol className="wn-tp-timeline">
+                          {visibleExperiences.map((exp, idx) => (
+                            <li key={`${exp.role}-${idx}`} className="wn-tp-timeline__item">
+                              <span className="wn-tp-timeline__dot" aria-hidden="true" />
+                              <div className="wn-tp-timeline__content">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <strong className="text-sm font-extrabold text-[var(--wn-heading)]">{exp.role}</strong>
+                                  {exp.startYear ? (
+                                    <span className="rounded-full bg-[var(--wn-emerald-soft)] px-2.5 py-0.5 text-xs font-bold text-[var(--wn-badge-emerald-text)]">
+                                      {exp.startYear} – {exp.current ? (locale === 'ar' ? 'حتى الآن' : 'Present') : (exp.endYear || '…')}
+                                    </span>
+                                  ) : null}
+                                </div>
+                                <p className="mt-0.5 text-xs font-bold text-[var(--wn-text-secondary)]">{exp.institution}</p>
+                                {exp.highlights ? (
+                                  <p className="mt-1.5 text-xs leading-relaxed text-[var(--wn-text-tertiary)]">{exp.highlights}</p>
+                                ) : null}
+                              </div>
+                            </li>
+                          ))}
+                        </ol>
+                        {careerExperiences.length > 3 ? (
+                          <button
+                            type="button"
+                            onClick={() => setShowAllExperiences((prev) => !prev)}
+                            className="text-xs font-extrabold text-[var(--wn-emerald)] underline underline-offset-4"
+                          >
+                            {showAllExperiences
+                              ? (locale === 'ar' ? 'عرض أقل' : 'Show fewer')
+                              : (locale === 'ar' ? `عرض المسار الكامل (${careerExperiences.length})` : `View full timeline (${careerExperiences.length})`)}
+                          </button>
+                        ) : null}
+                      </div>
+                    ) : null}
+
+                    {(teacher.academicInfo?.university || teacher.academicInfo?.faculty || teacher.academicInfo?.specialization || careerEducationAwards.length > 0) && (
+                      <div className="border-t border-[var(--wn-border)] pt-5 space-y-3">
+                        <h3 className="text-base font-extrabold text-[var(--wn-heading)]">{copy.academicTitle}</h3>
+                        {(teacher.academicInfo?.university || teacher.academicInfo?.faculty || teacher.academicInfo?.specialization) ? (
+                          <div className="grid gap-1.5 text-sm text-[var(--wn-text-secondary)]">
+                            {teacher.academicInfo?.university && (
+                              <p>{teacher.academicInfo.university}{teacher.academicInfo?.faculty ? ` — ${teacher.academicInfo.faculty}` : ''}</p>
+                            )}
+                            {teacher.academicInfo?.specialization && (
+                              <p>{copy.specializationLabel} {teacher.academicInfo.specialization}</p>
+                            )}
+                            {teacher.academicInfo?.graduationYear && (
+                              <p>{copy.graduationLabel} {teacher.academicInfo.graduationYear}</p>
+                            )}
+                          </div>
+                        ) : null}
+                        {careerEducationAwards.length > 0 ? (
+                          <div className="grid gap-2.5 sm:grid-cols-2">
+                            {careerEducationAwards.map((ed, idx) => (
+                              <div key={`${ed.title}-${idx}`} className="rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] p-3 text-xs space-y-1">
+                                <span className="inline-block rounded-full bg-[var(--wn-emerald-soft)] px-2.5 py-0.5 font-bold text-[var(--wn-badge-emerald-text)]">
+                                  {ed.kind === 'award'
+                                    ? (locale === 'ar' ? 'جائزة وتكريم' : 'Award')
+                                    : ed.kind === 'competition'
+                                      ? (locale === 'ar' ? 'مسابقة قرآنية' : 'Competition')
+                                      : ed.kind === 'course'
+                                        ? (locale === 'ar' ? 'دورة وتأهيل' : 'Certification')
+                                        : (locale === 'ar' ? 'مؤهل أكاديمي' : 'Degree')}
+                                </span>
+                                <strong className="block text-sm font-extrabold text-[var(--wn-heading)]">{ed.title}</strong>
+                                {(ed.issuer || ed.year) ? (
+                                  <p className="text-[var(--wn-text-secondary)]">{[ed.issuer, ed.year].filter(Boolean).join(' · ')}</p>
+                                ) : null}
+                              </div>
+                            ))}
+                          </div>
+                        ) : null}
                       </div>
                     )}
 
@@ -880,7 +1040,53 @@ export default function TeacherProfile() {
         clipTitle={shareClipTitle}
         locale={locale}
         isRTL={isRTL}
+        onOpenPrintableCv={() => setCvModalOpen(true)}
       />
+
+      <PrintableTeacherCvModal
+        open={cvModalOpen}
+        onClose={() => setCvModalOpen(false)}
+        teacher={teacher}
+        teacherName={name}
+        slug={teacherSlug}
+        teacherId={canonicalId}
+        isFemale={isFemale}
+        totalWorksCount={totalWorksCount}
+        locale={locale}
+        isRTL={isRTL}
+        t={t}
+      />
+
+      {certLightbox ? (
+        <div
+          className="wn-tp-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={certLightbox.title}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setCertLightbox(null);
+          }}
+        >
+          <div className="wn-tp-share-modal max-w-2xl">
+            <div className="flex items-center justify-between gap-3">
+              <strong className="text-sm font-black text-[var(--wn-heading)]">{certLightbox.title}</strong>
+              <button
+                type="button"
+                onClick={() => setCertLightbox(null)}
+                aria-label={locale === 'ar' ? 'إغلاق' : 'Close'}
+                className="grid h-9 w-9 place-items-center rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] text-[var(--wn-heading)]"
+              >
+                <X size={16} aria-hidden="true" />
+              </button>
+            </div>
+            <img
+              src={certLightbox.url}
+              alt={certLightbox.title}
+              className="max-h-[72vh] w-full rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] object-contain"
+            />
+          </div>
+        </div>
+      ) : null}
 
       <GlobalFooter />
     </>

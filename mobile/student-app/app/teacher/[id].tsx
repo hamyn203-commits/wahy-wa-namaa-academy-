@@ -17,8 +17,11 @@ import { Audio, ResizeMode, Video } from 'expo-av';
 import {
   Award,
   BookOpen,
+  Briefcase,
   CalendarClock,
+  CheckCircle2,
   Clock,
+  Eye,
   FileText,
   FolderOpen,
   Globe,
@@ -29,6 +32,7 @@ import {
   Pin,
   Play,
   Share2,
+  ShieldCheck,
   Sparkles,
   Square,
   Star,
@@ -138,6 +142,7 @@ export default function StudentTeacherPortfolioScreen() {
   const [activeTab, setActiveTab] = useState<ShowcaseTab>('media');
   const [selectedCollection, setSelectedCollection] = useState('');
   const [expandedPostIds, setExpandedPostIds] = useState<Record<string, boolean>>({});
+  const [showAllExperiences, setShowAllExperiences] = useState(false);
   const [likedIds, setLikedIds] = useState<Record<string, boolean>>({});
   const [likeDelta, setLikeDelta] = useState<Record<string, number>>({});
 
@@ -230,6 +235,20 @@ export default function StudentTeacherPortfolioScreen() {
 
   const isFemale = String(teacher?.personalInfo?.gender || '').toLowerCase() === 'female';
   const teacherName = teacher?.personalInfo?.fullName || teacher?.user?.name || (ar ? 'معلّم معتمد' : 'Certified Tutor');
+  const careerProfile = teacher?.careerProfile;
+  const careerExperiences = useMemo(
+    () => (Array.isArray(careerProfile?.experiences) ? careerProfile.experiences : []),
+    [careerProfile?.experiences]
+  );
+  const careerIjazahVault = useMemo(
+    () => (Array.isArray(careerProfile?.ijazahVault) ? careerProfile.ijazahVault : []),
+    [careerProfile?.ijazahVault]
+  );
+  const careerEducationAwards = useMemo(
+    () => (Array.isArray(careerProfile?.educationAwards) ? careerProfile.educationAwards : []),
+    [careerProfile?.educationAwards]
+  );
+  const ijazatDisplayCount = Math.max(Number(teacher?.quranInfo?.numberOfIjazat || 0), careerIjazahVault.length);
   const safePhotoUrl = isFemale ? '' : resolveTeacherPhotoUrl(teacher);
   const legacyVideos = useMemo(() => resolveTeacherVideos(teacher), [teacher]);
 
@@ -566,6 +585,11 @@ export default function StudentTeacherPortfolioScreen() {
                     </Text>
                     {teacher.isVerified ? <UserCheck size={16} color={colors.emerald} /> : null}
                   </View>
+                  {careerProfile?.headline ? (
+                    <Text style={[styles.identityHeadline, { textAlign: align }]} numberOfLines={2}>
+                      {careerProfile.headline}
+                    </Text>
+                  ) : null}
                   <View style={[styles.pillsWrap, { flexDirection: rowDir }]}>
                     <View style={styles.goldChip}>
                       <Star size={12} color={colors.goldDark} fill={colors.gold} />
@@ -588,12 +612,12 @@ export default function StudentTeacherPortfolioScreen() {
                         </Text>
                       </View>
                     ) : null}
-                    {Number(teacher.quranInfo?.numberOfIjazat || 0) > 0 || teacher.quranInfo?.ijazaType ? (
+                    {ijazatDisplayCount > 0 || teacher.quranInfo?.ijazaType ? (
                       <View style={styles.metaChip}>
                         <Award size={11} color={colors.emerald} />
                         <Text style={styles.metaChipText}>
-                          {Number(teacher.quranInfo?.numberOfIjazat || 0) > 0
-                            ? `${teacher.quranInfo?.numberOfIjazat} ${ar ? 'إجازة' : 'Ijazah'}`
+                          {ijazatDisplayCount > 0
+                            ? `${ijazatDisplayCount} ${ar ? 'إجازة' : 'Ijazah'}`
                             : (ar ? 'مجاز بالسند' : 'Sanad')}
                         </Text>
                       </View>
@@ -758,7 +782,74 @@ export default function StudentTeacherPortfolioScreen() {
               </View>
             ) : activeTab === 'about' ? (
               <View style={styles.stack}>
-                {teacher.quranInfo?.ijazaType || teacher.quranInfo?.sanad ? (
+                {/* Teaching Philosophy Quote */}
+                {careerProfile?.teachingPhilosophy ? (
+                  <View style={styles.philosophyCard}>
+                    <Text style={[styles.philosophyLabel, { textAlign: align }]}>
+                      {ar ? 'منهجية المعلّم في التدريس' : 'Teaching Philosophy'}
+                    </Text>
+                    <Text style={[styles.philosophyBody, { textAlign: align }]}>
+                      “{careerProfile.teachingPhilosophy}”
+                    </Text>
+                  </View>
+                ) : null}
+
+                {/* Verified Ijazah & Sanad Vault */}
+                {careerIjazahVault.length > 0 ? (
+                  <View style={styles.stack}>
+                    <View style={[styles.postTopRow, { flexDirection: rowDir }]}>
+                      <View style={[styles.inlineRow, { flexDirection: rowDir }]}>
+                        <Award size={18} color={colors.goldDark} />
+                        <Text style={[styles.sanadTitle, { textAlign: align }]}>
+                          {ar ? 'خزانة الإجازات والأسانيد الموثّقة' : 'Verified Ijazah & Sanad Vault'}
+                        </Text>
+                      </View>
+                    </View>
+                    {careerIjazahVault.map((ij, idx) => {
+                      const certUri = resolveAbsoluteUrl(ij.certificateUrl);
+                      return (
+                        <View key={`${ij.riwayah}-${idx}`} style={styles.sanadCard}>
+                          <View style={[styles.postTopRow, { flexDirection: rowDir }]}>
+                            <View style={[styles.verifiedPill, { flexDirection: rowDir }]}>
+                              <ShieldCheck size={12} color={colors.goldDark} />
+                              <Text style={styles.verifiedPillText}>
+                                {ij.verifiedByAdmin
+                                  ? (ar ? 'إجازة موثّقة من الإدارة' : 'Admin Verified')
+                                  : (ar ? 'إجازة بالسند' : 'Sanad Ijazah')}
+                              </Text>
+                            </View>
+                            {ij.year ? <Text style={styles.postCollection}>{ij.year}</Text> : null}
+                          </View>
+                          <Text style={[styles.postTitle, { textAlign: align }]}>{ij.riwayah}</Text>
+                          <Text style={[styles.metaBio, { textAlign: align }]}>
+                            {ar ? `المُجيز: ${ij.sheikhName}` : `Certifying Sheikh: ${ij.sheikhName}`}
+                          </Text>
+                          {ij.sanadSummary ? (
+                            <Text style={[styles.cardDesc, { textAlign: align }]}>{ij.sanadSummary}</Text>
+                          ) : null}
+                          {certUri ? (
+                            <Pressable
+                              onPress={() =>
+                                setLightbox({
+                                  images: [certUri],
+                                  index: 0,
+                                  title: `${ij.riwayah} — ${ij.sheikhName}`,
+                                })
+                              }
+                              style={[styles.viewCertBtn, { flexDirection: rowDir }]}
+                              accessibilityRole="button"
+                            >
+                              <Eye size={14} color={colors.emeraldDark} />
+                              <Text style={styles.viewCertBtnText}>
+                                {ar ? 'عرض صورة الإجازة الموثّقة' : 'View Verified Certificate'}
+                              </Text>
+                            </Pressable>
+                          ) : null}
+                        </View>
+                      );
+                    })}
+                  </View>
+                ) : teacher.quranInfo?.ijazaType || teacher.quranInfo?.sanad ? (
                   <View style={styles.sanadCard}>
                     <View style={[styles.postTopRow, { flexDirection: rowDir }]}>
                       <Award size={18} color={colors.goldDark} />
@@ -771,6 +862,44 @@ export default function StudentTeacherPortfolioScreen() {
                     ) : null}
                     {teacher.quranInfo?.sanad ? (
                       <Text style={[styles.cardDesc, { textAlign: align }]}>{teacher.quranInfo.sanad}</Text>
+                    ) : null}
+                  </View>
+                ) : null}
+
+                {/* Career Timeline (Compact 3-item Student-First view with expand toggle) */}
+                {careerExperiences.length > 0 ? (
+                  <View style={styles.postCard}>
+                    <View style={[styles.inlineRow, { flexDirection: rowDir }]}>
+                      <Briefcase size={17} color={colors.emerald} />
+                      <Text style={[styles.postTitle, { textAlign: align, flex: 1 }]}>
+                        {ar ? 'المسار المهني والخبرات' : 'Career Timeline'}
+                      </Text>
+                    </View>
+                    {(showAllExperiences ? careerExperiences : careerExperiences.slice(0, 3)).map((exp, idx) => (
+                      <View key={`${exp.role}-${idx}`} style={[styles.timelineItem, { flexDirection: rowDir }]}>
+                        <View style={styles.timelineDot} />
+                        <View style={styles.flex}>
+                          <Text style={[styles.timelineRole, { textAlign: align }]}>{exp.role}</Text>
+                          <Text style={[styles.metaBio, { textAlign: align }]}>
+                            {exp.institution}
+                            {exp.startYear
+                              ? ` • ${exp.startYear} – ${exp.current ? (ar ? 'الآن' : 'Present') : (exp.endYear || '…')}`
+                              : ''}
+                          </Text>
+                          {exp.highlights ? (
+                            <Text style={[styles.cardDesc, { textAlign: align }]}>{exp.highlights}</Text>
+                          ) : null}
+                        </View>
+                      </View>
+                    ))}
+                    {careerExperiences.length > 3 ? (
+                      <Pressable onPress={() => setShowAllExperiences((prev) => !prev)}>
+                        <Text style={[styles.readMoreText, { textAlign: align }]}>
+                          {showAllExperiences
+                            ? (ar ? 'عرض أقل' : 'Show fewer')
+                            : (ar ? `عرض المسار الكامل (${careerExperiences.length})` : `View full timeline (${careerExperiences.length})`)}
+                        </Text>
+                      </Pressable>
                     ) : null}
                   </View>
                 ) : null}
@@ -790,6 +919,23 @@ export default function StudentTeacherPortfolioScreen() {
                         .filter(Boolean)
                         .join(' • ')}
                     </Text>
+                  ) : null}
+                  {careerEducationAwards.length > 0 ? (
+                    <View style={styles.awardsList}>
+                      {careerEducationAwards.map((ed, idx) => (
+                        <View key={`${ed.title}-${idx}`} style={[styles.awardItem, { flexDirection: rowDir }]}>
+                          <CheckCircle2 size={14} color={colors.emerald} />
+                          <View style={styles.flex}>
+                            <Text style={[styles.timelineRole, { textAlign: align }]}>{ed.title}</Text>
+                            {(ed.issuer || ed.year) ? (
+                              <Text style={[styles.cardDesc, { textAlign: align }]}>
+                                {[ed.issuer, ed.year].filter(Boolean).join(' • ')}
+                              </Text>
+                            ) : null}
+                          </View>
+                        </View>
+                      ))}
+                    </View>
                   ) : null}
                   <Text style={[styles.postBody, { textAlign: align }]}>
                     {teacher.user?.bio
@@ -1183,4 +1329,59 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   lightboxBtnText: { color: colors.white, fontSize: 13, fontFamily: fonts.bold },
+  identityHeadline: { fontSize: 12.5, fontFamily: fonts.bold, color: colors.emerald, marginTop: 2, marginBottom: 4 },
+  philosophyCard: {
+    backgroundColor: colors.emeraldSoft,
+    borderRadius: radius.xl,
+    borderWidth: 1,
+    borderColor: colors.borderMint,
+    padding: spacing.lg,
+    gap: 6,
+  },
+  philosophyLabel: { fontSize: 11.5, fontFamily: fonts.extraBold, color: colors.emeraldDark },
+  philosophyBody: { fontSize: 13.5, fontFamily: fonts.semiBold, color: colors.textPrimary, lineHeight: 22 },
+  inlineRow: { alignItems: 'center', gap: spacing.xs },
+  verifiedPill: {
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: colors.white,
+    borderRadius: radius.pill,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderWidth: 1,
+    borderColor: colors.gold,
+  },
+  verifiedPillText: { fontSize: 11, fontFamily: fonts.bold, color: colors.goldDark },
+  viewCertBtn: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    marginTop: 4,
+    backgroundColor: colors.white,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.gold,
+    paddingVertical: 9,
+    paddingHorizontal: 12,
+  },
+  viewCertBtnText: { fontSize: 12, fontFamily: fonts.extraBold, color: colors.emeraldDark },
+  timelineItem: {
+    alignItems: 'flex-start',
+    gap: 10,
+    paddingTop: 8,
+    borderTopWidth: 1,
+    borderTopColor: colors.borderSoft,
+  },
+  timelineDot: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    backgroundColor: colors.gold,
+    borderWidth: 2,
+    borderColor: colors.emerald,
+    marginTop: 6,
+  },
+  timelineRole: { fontSize: 14, fontFamily: fonts.extraBold, color: colors.textPrimary },
+  awardsList: { gap: 8, marginTop: 4, marginBottom: 6 },
+  awardItem: { alignItems: 'flex-start', gap: 8 },
 });

@@ -354,6 +354,7 @@ router.get('/public', async (req, res) => {
             { 'media.teachingMethodVideo': { $in: candidateRefs } },
             { 'media.additionalVideos': { $in: candidateRefs } },
             { 'media.audioRecordings': { $in: candidateRefs } },
+            { 'careerProfile.ijazahVault.certificateUrl': { $in: candidateRefs } },
           ],
         });
         const canQueryPortfolio = Boolean(mongoose.connection?.db) || TeacherPortfolioItem.exists !== mongoose.Model.exists;

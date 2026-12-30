@@ -45,6 +45,41 @@ const TeacherSchema = new mongoose.Schema({
       enum: ['children', 'adults', 'women', 'non-arabic', 'tajweed', 'ijaza', 'arabic-language']
     }]
   },
+  careerProfile: {
+    headline: { type: String, trim: true, maxlength: 160, default: '' },
+    teachingPhilosophy: { type: String, trim: true, maxlength: 600, default: '' },
+    experiences: {
+      type: [{
+        role: { type: String, required: true, trim: true, maxlength: 120 },
+        institution: { type: String, required: true, trim: true, maxlength: 140 },
+        startYear: { type: Number, min: 1960, max: 2035 },
+        endYear: { type: Number, min: 1960, max: 2035, default: null },
+        current: { type: Boolean, default: false },
+        highlights: { type: String, trim: true, maxlength: 300, default: '' },
+      }],
+      default: [],
+    },
+    ijazahVault: {
+      type: [{
+        riwayah: { type: String, required: true, trim: true, maxlength: 140 },
+        sheikhName: { type: String, required: true, trim: true, maxlength: 140 },
+        year: { type: Number, min: 1960, max: 2035, default: null },
+        sanadSummary: { type: String, trim: true, maxlength: 400, default: '' },
+        certificateUrl: { type: String, trim: true, maxlength: 600, default: '' },
+        verifiedByAdmin: { type: Boolean, default: false },
+      }],
+      default: [],
+    },
+    educationAwards: {
+      type: [{
+        kind: { type: String, enum: ['degree', 'course', 'award', 'competition'], default: 'degree' },
+        title: { type: String, required: true, trim: true, maxlength: 140 },
+        issuer: { type: String, trim: true, maxlength: 140, default: '' },
+        year: { type: Number, min: 1960, max: 2035, default: null },
+      }],
+      default: [],
+    },
+  },
   documents: {
     // idCard is kept for backwards compatibility with legacy teacher records.
     idCard: { type: String, default: 'not-provided' },
