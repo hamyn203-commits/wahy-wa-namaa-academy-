@@ -71,6 +71,7 @@ const RevertsProgram = lazyPage(() => import('./pages/Programs/Reverts'));
 const KidsProgram = lazyPage(() => import('./pages/Programs/Kids'));
 const IjazahProgram = lazyPage(() => import('./pages/Programs/Ijazah'));
 const ParentsGiftOffer = lazyPage(() => import('./pages/Offers/ParentsGiftOffer'));
+const DynamicOfferPage = lazyPage(() => import('./pages/Offers/DynamicOfferPage'));
 const TracksPage = lazyPage(() => import('./pages/Tracks'));
 const MobileAppPage = lazyPage(() => import('./pages/Mobile'));
 const LeaderboardPage = lazyPage(() => import('./pages/Leaderboard'));
@@ -164,6 +165,7 @@ function pageRoutes() {
       <Route path="programs/kids" element={<StudentPublicRedirect><KidsProgram /></StudentPublicRedirect>} />
       <Route path="programs/ijazah" element={<StudentPublicRedirect><IjazahProgram /></StudentPublicRedirect>} />
       <Route path="offers/parents-gift" element={<StudentPublicRedirect><ParentsGiftOffer /></StudentPublicRedirect>} />
+      <Route path="offers/:slug" element={<StudentPublicRedirect><DynamicOfferPage /></StudentPublicRedirect>} />
       <Route path="kids" element={<StudentPublicRedirect><KidsProgram /></StudentPublicRedirect>} />
       <Route path="tracks" element={<StudentPublicRedirect><TracksPage /></StudentPublicRedirect>} />
       <Route path="leaderboard" element={<StudentShell><LeaderboardPage /></StudentShell>} />

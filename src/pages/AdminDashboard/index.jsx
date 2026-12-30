@@ -40,9 +40,10 @@ import AdminPortfolioModerationPanel from './AdminPortfolioModerationPanel';
 const AdminAnalyticsTab = lazy(() => import('./AdminAnalyticsTab'));
 const AdminGrowthTab = lazy(() => import('./AdminGrowthTab'));
 const AdminVisitsCenter = lazy(() => import('./AdminVisitsCenter'));
+const AdminOffersTab = lazy(() => import('./AdminOffersTab'));
 
 const ALLOWED_TABS = [
-  'overview', 'analytics', 'visits', 'people', 'sessions', 'system',
+  'overview', 'analytics', 'visits', 'offers', 'people', 'sessions', 'system',
   'messages', 'teachers', 'withdrawals', 'courses', 'blog', 'growth', 'audit',
 ];
 
@@ -1333,6 +1334,12 @@ export default function AdminDashboard() {
             {tab === 'visits' && (
               <Suspense fallback={<Skeleton className="h-44 w-full" />}>
                 <AdminVisitsCenter />
+              </Suspense>
+            )}
+
+            {tab === 'offers' && (
+              <Suspense fallback={<Skeleton className="h-44 w-full" />}>
+                <AdminOffersTab />
               </Suspense>
             )}
 

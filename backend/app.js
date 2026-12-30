@@ -472,6 +472,7 @@ app.get('/api/launch-readiness', async (_req, res) => {
 });
 
 app.use('/api/markets', require('./routes/markets'));
+app.use('/api/offers', require('./routes/offers'));
 app.use('/api/seo', require('./routes/seo'));
 app.use('/api/auth', require('./routes/auth'));
 app.use('/api/auth', require('./routes/verification'));

@@ -1,5 +1,5 @@
 import {
-  Activity, AlertTriangle, BookOpen, CalendarClock, CreditCard, FileText, GraduationCap, History,
+  Activity, AlertTriangle, BookOpen, CalendarClock, CreditCard, FileText, Gift, GraduationCap, History,
   Home, LogOut, Mail, Menu, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen,
   Settings, ShieldCheck, Sparkles, TrendingUp, UserRoundCheck, Users, WalletCards, X,
 } from 'lucide-react';
@@ -50,6 +50,7 @@ const NAV_GROUPS = [
     en: 'Content & System',
     items: [
       { id: 'messages', icon: Mail, badgeTone: 'gold' },
+      { id: 'offers', icon: Gift, badgeTone: 'gold' },
       { id: 'courses', icon: BookOpen },
       { id: 'growth', icon: TrendingUp },
       { id: 'blog', icon: FileText },
@@ -112,7 +113,9 @@ export default function AdminDashboardShell({
               ? (isRTL ? 'الزيارات والتتبع' : 'Traffic & Funnel')
               : item.id === 'visits'
                 ? (isRTL ? 'ذكاء الزيارات والحملات' : 'Visits & Campaigns')
-                : item.id
+                : item.id === 'offers'
+                  ? (isRTL ? 'العروض والحملات' : 'Offers & Campaigns')
+                  : item.id
           )),
       })),
     })),
