@@ -74,6 +74,7 @@ export const TASK_TYPES = [
 ];
 
 export const INITIAL_FORM = {
+  bio: '',
   personalInfo: {
     fullName: '', age: '', gender: 'male', country: 'مصر', address: '',
     phone: '', whatsapp: '', telegram: '',
@@ -84,7 +85,6 @@ export const INITIAL_FORM = {
   quranInfo: {
     teachingExperience: 0,
     numberOfIjazat: 0,
-    memorizedParts: 30,
     specializations: ['tajweed'],
   },
   languages: ['arabic'],

@@ -315,6 +315,7 @@ export interface PublicTeacher {
   hourlyRate?: number;
   languages?: string[];
   careerProfile?: PublicTeacherCareerProfile;
+  publicIjazahImages?: string[];
   personalInfo?: {
     fullName?: string;
     country?: string;

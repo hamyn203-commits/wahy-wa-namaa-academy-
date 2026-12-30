@@ -5,7 +5,6 @@ import {
   ArrowLeft,
   ArrowRight,
   Award,
-  Briefcase,
   CheckCircle,
   CheckCircle2,
   Clock,
@@ -36,7 +35,7 @@ import { useI18n } from '../../i18n';
 import { useSEO } from '../../hooks/useSEO';
 import { localizedPath, resolveIntlLocale } from '../../lib/locale';
 import { trackIntent } from '../../lib/analytics';
-import { teacherPublicAudio, teacherPublicImage, teacherPublicVideo } from '../../lib/teacherMedia';
+import { isFallbackTeacherImage, teacherPublicAudio, teacherPublicImage, teacherPublicVideo } from '../../lib/teacherMedia';
 import { fetchTeacherBundle, getCachedTeacherBundle } from '../../lib/teacherProfileCache';
 import { useAuth } from '../../hooks/useAuth.jsx';
 import { useStudentTeacherLock } from '../../hooks/useStudentTeacherLock';
@@ -101,7 +100,6 @@ export default function TeacherProfile() {
   const [shareClipTitle, setShareClipTitle] = useState('');
   const [cvModalOpen, setCvModalOpen] = useState(() => searchParams.get('printCv') === '1');
   const [certLightbox, setCertLightbox] = useState(null);
-  const [showAllExperiences, setShowAllExperiences] = useState(false);
   const tabRefs = useRef([]);
   const viewedRef = useRef('');
 
@@ -403,11 +401,21 @@ export default function TeacherProfile() {
 
   const experienceYears = Number(teacher.quranInfo?.teachingExperience || 0);
   const careerProfile = teacher.careerProfile || {};
-  const careerExperiences = Array.isArray(careerProfile.experiences) ? careerProfile.experiences : [];
   const careerIjazahVault = Array.isArray(careerProfile.ijazahVault) ? careerProfile.ijazahVault : [];
-  const careerEducationAwards = Array.isArray(careerProfile.educationAwards) ? careerProfile.educationAwards : [];
-  const visibleExperiences = showAllExperiences ? careerExperiences : careerExperiences.slice(0, 3);
-  const ijazatCount = Math.max(Number(teacher.quranInfo?.numberOfIjazat || 0), careerIjazahVault.length);
+  const vaultCertUrls = new Set(
+    careerIjazahVault
+      .map((ij) => teacherPublicImage(ij?.certificateUrl))
+      .filter((url) => !isFallbackTeacherImage(url))
+  );
+  const extraIjazahImages = (Array.isArray(teacher.publicIjazahImages) ? teacher.publicIjazahImages : [])
+    .map((url) => teacherPublicImage(url))
+    .filter((url) => !isFallbackTeacherImage(url) && !vaultCertUrls.has(url));
+  const totalIjazahGalleryCount = vaultCertUrls.size + extraIjazahImages.length;
+  const ijazatCount = Math.max(
+    Number(teacher.quranInfo?.numberOfIjazat || 0),
+    careerIjazahVault.length,
+    totalIjazahGalleryCount,
+  );
   const studentsTotal = Number(teacher.stats?.totalStudents || 0);
   const primarySpec = specializations[0] ? specName(specializations[0], locale, t) : '';
 
@@ -810,7 +818,7 @@ export default function TeacherProfile() {
                                 {ij.sanadSummary ? (
                                   <p className="text-xs leading-relaxed text-[var(--wn-text-secondary)]">{ij.sanadSummary}</p>
                                 ) : null}
-                                {certImg ? (
+                                {certImg && !isFallbackTeacherImage(certImg) ? (
                                   <button
                                     type="button"
                                     onClick={() => setCertLightbox({ url: certImg, title: `${ij.riwayah} — ${ij.sheikhName}` })}
@@ -847,88 +855,46 @@ export default function TeacherProfile() {
                       </div>
                     ) : null}
 
-                    {careerExperiences.length > 0 ? (
+                    {extraIjazahImages.length > 0 ? (
                       <div className="border-t border-[var(--wn-border)] pt-5 space-y-3">
-                        <div className="flex items-center gap-2 text-[var(--wn-emerald)]">
-                          <Briefcase size={17} aria-hidden="true" />
-                          <h3 className="text-base font-extrabold text-[var(--wn-heading)]">
-                            {locale === 'ar' ? 'المسار المهني والخبرات التدريسية' : 'Career Timeline & Teaching Experience'}
-                          </h3>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 text-[var(--wn-text-gold)]">
+                            <Award size={18} aria-hidden="true" />
+                            <h3 className="text-base font-extrabold text-[var(--wn-heading)]">
+                              {locale === 'ar' ? 'صور الإجازات الموثّقة' : 'Verified Ijazah Certificate Images'}
+                            </h3>
+                          </div>
+                          <span className="inline-flex items-center gap-1 rounded-full bg-[var(--wn-gold-soft)] px-3 py-1 text-xs font-extrabold text-[var(--wn-badge-gold-text)]">
+                            <CheckCircle2 size={12} aria-hidden="true" />
+                            <span>{locale === 'ar' ? 'معتمدة من الإدارة' : 'Admin Verified'}</span>
+                          </span>
                         </div>
-                        <ol className="wn-tp-timeline">
-                          {visibleExperiences.map((exp, idx) => (
-                            <li key={`${exp.role}-${idx}`} className="wn-tp-timeline__item">
-                              <span className="wn-tp-timeline__dot" aria-hidden="true" />
-                              <div className="wn-tp-timeline__content">
-                                <div className="flex flex-wrap items-center justify-between gap-2">
-                                  <strong className="text-sm font-extrabold text-[var(--wn-heading)]">{exp.role}</strong>
-                                  {exp.startYear ? (
-                                    <span className="rounded-full bg-[var(--wn-emerald-soft)] px-2.5 py-0.5 text-xs font-bold text-[var(--wn-badge-emerald-text)]">
-                                      {exp.startYear} – {exp.current ? (locale === 'ar' ? 'حتى الآن' : 'Present') : (exp.endYear || '…')}
-                                    </span>
-                                  ) : null}
-                                </div>
-                                <p className="mt-0.5 text-xs font-bold text-[var(--wn-text-secondary)]">{exp.institution}</p>
-                                {exp.highlights ? (
-                                  <p className="mt-1.5 text-xs leading-relaxed text-[var(--wn-text-tertiary)]">{exp.highlights}</p>
-                                ) : null}
-                              </div>
-                            </li>
+                        <div className="grid gap-3 grid-cols-2 sm:grid-cols-3">
+                          {extraIjazahImages.map((imgUrl, idx) => (
+                            <button
+                              key={`${imgUrl}-${idx}`}
+                              type="button"
+                              onClick={() => setCertLightbox({
+                                url: imgUrl,
+                                title: locale === 'ar' ? `صورة الإجازة الموثّقة (${idx + 1})` : `Verified Ijazah Certificate (${idx + 1})`,
+                              })}
+                              className="group relative overflow-hidden rounded-2xl border border-[var(--wn-border-gold)] bg-[var(--wn-surface-soft)] aspect-[4/3] focus:outline-none focus:ring-2 focus:ring-[var(--wn-emerald)]"
+                            >
+                              <img
+                                src={imgUrl}
+                                alt={locale === 'ar' ? `صورة إجازة قرآنية ${idx + 1}` : `Quran Ijazah certificate ${idx + 1}`}
+                                className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+                                loading="lazy"
+                              />
+                              <span className="absolute bottom-2 end-2 inline-flex items-center gap-1 rounded-full bg-[var(--wn-surface)]/90 px-2.5 py-1 text-xs font-extrabold text-[var(--wn-heading)]">
+                                <Eye size={12} aria-hidden="true" />
+                                <span>{locale === 'ar' ? 'عرض' : 'View'}</span>
+                              </span>
+                            </button>
                           ))}
-                        </ol>
-                        {careerExperiences.length > 3 ? (
-                          <button
-                            type="button"
-                            onClick={() => setShowAllExperiences((prev) => !prev)}
-                            className="text-xs font-extrabold text-[var(--wn-emerald)] underline underline-offset-4"
-                          >
-                            {showAllExperiences
-                              ? (locale === 'ar' ? 'عرض أقل' : 'Show fewer')
-                              : (locale === 'ar' ? `عرض المسار الكامل (${careerExperiences.length})` : `View full timeline (${careerExperiences.length})`)}
-                          </button>
-                        ) : null}
+                        </div>
                       </div>
                     ) : null}
-
-                    {(teacher.academicInfo?.university || teacher.academicInfo?.faculty || teacher.academicInfo?.specialization || careerEducationAwards.length > 0) && (
-                      <div className="border-t border-[var(--wn-border)] pt-5 space-y-3">
-                        <h3 className="text-base font-extrabold text-[var(--wn-heading)]">{copy.academicTitle}</h3>
-                        {(teacher.academicInfo?.university || teacher.academicInfo?.faculty || teacher.academicInfo?.specialization) ? (
-                          <div className="grid gap-1.5 text-sm text-[var(--wn-text-secondary)]">
-                            {teacher.academicInfo?.university && (
-                              <p>{teacher.academicInfo.university}{teacher.academicInfo?.faculty ? ` — ${teacher.academicInfo.faculty}` : ''}</p>
-                            )}
-                            {teacher.academicInfo?.specialization && (
-                              <p>{copy.specializationLabel} {teacher.academicInfo.specialization}</p>
-                            )}
-                            {teacher.academicInfo?.graduationYear && (
-                              <p>{copy.graduationLabel} {teacher.academicInfo.graduationYear}</p>
-                            )}
-                          </div>
-                        ) : null}
-                        {careerEducationAwards.length > 0 ? (
-                          <div className="grid gap-2.5 sm:grid-cols-2">
-                            {careerEducationAwards.map((ed, idx) => (
-                              <div key={`${ed.title}-${idx}`} className="rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] p-3 text-xs space-y-1">
-                                <span className="inline-block rounded-full bg-[var(--wn-emerald-soft)] px-2.5 py-0.5 font-bold text-[var(--wn-badge-emerald-text)]">
-                                  {ed.kind === 'award'
-                                    ? (locale === 'ar' ? 'جائزة وتكريم' : 'Award')
-                                    : ed.kind === 'competition'
-                                      ? (locale === 'ar' ? 'مسابقة قرآنية' : 'Competition')
-                                      : ed.kind === 'course'
-                                        ? (locale === 'ar' ? 'دورة وتأهيل' : 'Certification')
-                                        : (locale === 'ar' ? 'مؤهل أكاديمي' : 'Degree')}
-                                </span>
-                                <strong className="block text-sm font-extrabold text-[var(--wn-heading)]">{ed.title}</strong>
-                                {(ed.issuer || ed.year) ? (
-                                  <p className="text-[var(--wn-text-secondary)]">{[ed.issuer, ed.year].filter(Boolean).join(' · ')}</p>
-                                ) : null}
-                              </div>
-                            ))}
-                          </div>
-                        ) : null}
-                      </div>
-                    )}
 
                     {specializations.length > 0 && (
                       <div className="border-t border-[var(--wn-border)] pt-5">

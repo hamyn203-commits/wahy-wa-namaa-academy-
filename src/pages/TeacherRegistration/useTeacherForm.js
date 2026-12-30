@@ -214,6 +214,7 @@ export function useTeacherForm({ inviteToken = '' } = {}) {
           setFormData((prev) => ({
             ...prev,
             ...d.formData,
+            bio: typeof d.formData.bio === 'string' ? d.formData.bio : prev.bio,
             personalInfo: { ...prev.personalInfo, ...(d.formData.personalInfo || {}) },
             academicInfo: { ...prev.academicInfo, ...(d.formData.academicInfo || {}) },
             quranInfo: { ...prev.quranInfo, ...(d.formData.quranInfo || {}) },
@@ -437,6 +438,7 @@ export function useTeacherForm({ inviteToken = '' } = {}) {
       p.whatsapp,
       a.university,
       a.graduationYear,
+      fd?.bio,
       emailValue,
     ];
     return fields.filter((val) => String(val ?? '').trim().length > 0).length;
@@ -521,6 +523,11 @@ export function useTeacherForm({ inviteToken = '' } = {}) {
   const update = (section, field, value) => {
     setFieldError('');
     setFormData((p) => ({ ...p, [section]: { ...p[section], [field]: value } }));
+  };
+
+  const setBio = (value) => {
+    setFieldError('');
+    setFormData((p) => ({ ...p, bio: String(value || '').slice(0, 500) }));
   };
 
   const toggleSpecialization = (specId) => {
@@ -803,10 +810,11 @@ export function useTeacherForm({ inviteToken = '' } = {}) {
         }),
         quranInfo: JSON.stringify({
           numberOfIjazat: Math.max(0, Number(qInfo.numberOfIjazat) || (hasIjazatCerts ? files.ijazat.length : 0)),
-          memorizedParts: Math.min(30, Math.max(1, Number(qInfo.memorizedParts ?? 30))),
+          memorizedParts: 30,
           teachingExperience: Math.max(0, Number(qInfo.teachingExperience) || 0),
           specializations: Array.isArray(qInfo.specializations) && qInfo.specializations.length ? qInfo.specializations : ['tajweed'],
         }),
+        bio: String(formData.bio || '').trim().slice(0, 500),
         languages: JSON.stringify(Array.isArray(formData.languages) && formData.languages.length ? formData.languages : ['arabic']),
         availability: JSON.stringify([]),
         email: rawAccountEmail,
@@ -887,7 +895,7 @@ export function useTeacherForm({ inviteToken = '' } = {}) {
     applicationReviewNote, applicationRequestedChanges,
     checkApplicationStatus, resetSubmittedApplication,
     credentials, setCredentials, authenticatedTeacher,
-    formData, files, setFile, update, toggleSpecialization, toggleLanguage,
+    formData, files, setFile, update, setBio, toggleSpecialization, toggleLanguage,
     verificationCode, setVerificationCode, isCodeSent, emailVerified,
     verifiedEmail, fieldError, draftRestored, draftSaved, clearDraft,
     sendCode, verifyCode, resetVerification, next, prev, submit,
