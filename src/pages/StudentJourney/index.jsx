@@ -31,7 +31,6 @@ function normalizeTeacher(raw) {
     ...raw,
     _id: String(raw._id || ''),
     personalInfo: raw.personalInfo && typeof raw.personalInfo === 'object' ? raw.personalInfo : {},
-    academicInfo: raw.academicInfo && typeof raw.academicInfo === 'object' ? raw.academicInfo : {},
     quranInfo: {
       ...(raw.quranInfo && typeof raw.quranInfo === 'object' ? raw.quranInfo : {}),
       specializations,

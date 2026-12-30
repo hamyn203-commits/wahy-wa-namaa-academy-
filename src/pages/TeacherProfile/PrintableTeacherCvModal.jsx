@@ -1,9 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   Award,
-  Briefcase,
   CheckCircle2,
-  GraduationCap,
   MapPin,
   Printer,
   ShieldCheck,
@@ -11,6 +9,7 @@ import {
 } from 'lucide-react';
 import WahyNamaaEmblem from '../../components/WahyNamaaEmblem';
 import { drawQrToCanvas } from '../../lib/qrMatrix';
+import { isFallbackTeacherImage, teacherPublicImage } from '../../lib/teacherMedia';
 import { languageName, specName } from './teacherLabels';
 
 function readQrPalette() {
@@ -22,16 +21,6 @@ function readQrPalette() {
     fg: pick('--wn-mark-obsidian', 'rgb(4, 30, 22)'),
     bg: pick('--wn-mark-ivory', 'rgb(250, 247, 240)'),
   };
-}
-
-function awardKindLabel(kind, isRTL) {
-  const map = {
-    degree: isRTL ? 'مؤهل أكاديمي' : 'Academic Degree',
-    course: isRTL ? 'دورة وتأهيل' : 'Certification / Course',
-    award: isRTL ? 'جائزة وتكريم' : 'Award & Honor',
-    competition: isRTL ? 'مسابقة قرآنية' : 'Quran Competition',
-  };
-  return map[kind] || map.degree;
 }
 
 export default function PrintableTeacherCvModal({
@@ -71,13 +60,18 @@ export default function PrintableTeacherCvModal({
   if (!open || !teacher) return null;
 
   const career = teacher.careerProfile || {};
-  const experiences = Array.isArray(career.experiences) ? career.experiences : [];
   const ijazahVault = Array.isArray(career.ijazahVault) ? career.ijazahVault : [];
-  const educationAwards = Array.isArray(career.educationAwards) ? career.educationAwards : [];
+  const publicIjazahImages = Array.from(
+    new Set(
+      (Array.isArray(teacher.publicIjazahImages) ? teacher.publicIjazahImages : [])
+        .map((url) => teacherPublicImage(url))
+        .filter((url) => !isFallbackTeacherImage(url))
+    )
+  );
   const specializations = Array.isArray(teacher.quranInfo?.specializations) ? teacher.quranInfo.specializations : [];
   const languages = Array.isArray(teacher.languages) ? teacher.languages : [];
   const experienceYears = Number(teacher.quranInfo?.teachingExperience || 0);
-  const ijazatCount = Math.max(Number(teacher.quranInfo?.numberOfIjazat || 0), ijazahVault.length);
+  const ijazatCount = Math.max(Number(teacher.quranInfo?.numberOfIjazat || 0), ijazahVault.length, publicIjazahImages.length);
   const studentsCount = Number(teacher.stats?.totalStudents || 0);
 
   return (
@@ -255,66 +249,21 @@ export default function PrintableTeacherCvModal({
               </section>
             ) : null}
 
-            {/* Career Timeline */}
-            {experiences.length > 0 ? (
+            {/* Verified Ijazah Certificate Scans */}
+            {publicIjazahImages.length > 0 ? (
               <section className="space-y-2.5">
                 <h3 className="wn-tp-cv-heading">
-                  <Briefcase size={15} aria-hidden="true" />
-                  <span>{isRTL ? 'المسار المهني والخبرات التدريسية' : 'Career Timeline & Teaching Experience'}</span>
+                  <Award size={15} aria-hidden="true" />
+                  <span>{isRTL ? 'صور الإجازات الموثّقة' : 'Verified Ijazah Certificate Images'}</span>
                 </h3>
-                <div className="space-y-2.5">
-                  {experiences.map((exp, idx) => (
-                    <div key={`${exp.role}-${idx}`} className="rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface)] p-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <strong className="text-sm font-extrabold text-[var(--wn-heading)]">{exp.role}</strong>
-                        {exp.startYear ? (
-                          <span className="text-xs font-bold text-[var(--wn-emerald)]">
-                            {exp.startYear} – {exp.current ? (isRTL ? 'الآن' : 'Present') : (exp.endYear || '…')}
-                          </span>
-                        ) : null}
-                      </div>
-                      <p className="text-xs font-semibold text-[var(--wn-text-secondary)]">{exp.institution}</p>
-                      {exp.highlights ? (
-                        <p className="mt-1 text-xs leading-relaxed text-[var(--wn-text-tertiary)]">{exp.highlights}</p>
-                      ) : null}
-                    </div>
-                  ))}
-                </div>
-              </section>
-            ) : null}
-
-            {/* Academic Qualifications & Awards */}
-            {(teacher.academicInfo?.university || educationAwards.length > 0) ? (
-              <section className="space-y-2.5">
-                <h3 className="wn-tp-cv-heading">
-                  <GraduationCap size={15} aria-hidden="true" />
-                  <span>{isRTL ? 'المؤهلات الأكاديمية والتكريمات' : 'Academic Degrees & Honors'}</span>
-                </h3>
-                <div className="grid gap-2 sm:grid-cols-2">
-                  {teacher.academicInfo?.university ? (
-                    <div className="rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] p-3 text-xs space-y-0.5">
-                      <strong className="block text-[var(--wn-heading)]">
-                        {teacher.academicInfo.qualification || (isRTL ? 'مؤهل جامعي' : 'University Degree')}
-                        {teacher.academicInfo.specialization ? ` — ${teacher.academicInfo.specialization}` : ''}
-                      </strong>
-                      <span className="block text-[var(--wn-text-secondary)]">
-                        {teacher.academicInfo.university}
-                        {teacher.academicInfo.faculty ? ` · ${teacher.academicInfo.faculty}` : ''}
-                        {teacher.academicInfo.graduationYear ? ` (${teacher.academicInfo.graduationYear})` : ''}
-                      </span>
-                    </div>
-                  ) : null}
-                  {educationAwards.map((ed, idx) => (
-                    <div key={`${ed.title}-${idx}`} className="rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] p-3 text-xs space-y-0.5">
-                      <span className="inline-block text-xs font-bold text-[var(--wn-emerald)]">
-                        {awardKindLabel(ed.kind, isRTL)}
-                      </span>
-                      <strong className="block text-[var(--wn-heading)]">{ed.title}</strong>
-                      {(ed.issuer || ed.year) ? (
-                        <span className="block text-[var(--wn-text-secondary)]">
-                          {[ed.issuer, ed.year].filter(Boolean).join(' · ')}
-                        </span>
-                      ) : null}
+                <div className="grid gap-2.5 grid-cols-2 sm:grid-cols-3">
+                  {publicIjazahImages.map((imgUrl, idx) => (
+                    <div key={`${imgUrl}-${idx}`} className="overflow-hidden rounded-xl border border-[var(--wn-border-gold)] bg-[var(--wn-surface-soft)] aspect-[4/3]">
+                      <img
+                        src={imgUrl}
+                        alt={isRTL ? `صورة إجازة ${idx + 1}` : `Ijazah image ${idx + 1}`}
+                        className="h-full w-full object-cover"
+                      />
                     </div>
                   ))}
                 </div>

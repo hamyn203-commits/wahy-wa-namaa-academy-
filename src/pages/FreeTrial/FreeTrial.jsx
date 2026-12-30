@@ -1781,7 +1781,7 @@ function TrialFlow({ searchParams }) {
                             const isSelected = String(selectedTeacherId) === tid;
                             const rating = Number(tc.rating?.average);
                             const exp = Number(tc.quranInfo?.teachingExperience);
-                            const university = tc.academicInfo?.university || '';
+                            const bioSnippet = String(tc.user?.bio || '').trim();
 
                             return (
                               <div
@@ -1805,7 +1805,7 @@ function TrialFlow({ searchParams }) {
                                   <TeacherAvatar src={photo} name={name} alt="" size="md" />
                                   <div className="wn-ft-tutor-card__meta">
                                     <strong><bdi>{name}</bdi></strong>
-                                    {university && <small>{university}</small>}
+                                    {bioSnippet && <small className="line-clamp-1">{bioSnippet}</small>}
                                     <small>
                                       {rating > 0 ? (
                                         <span className="inline-flex items-center gap-0.5 me-1.5">

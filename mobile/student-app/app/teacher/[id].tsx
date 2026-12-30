@@ -17,9 +17,7 @@ import { Audio, ResizeMode, Video } from 'expo-av';
 import {
   Award,
   BookOpen,
-  Briefcase,
   CalendarClock,
-  CheckCircle2,
   Clock,
   Eye,
   FileText,
@@ -142,7 +140,6 @@ export default function StudentTeacherPortfolioScreen() {
   const [activeTab, setActiveTab] = useState<ShowcaseTab>('media');
   const [selectedCollection, setSelectedCollection] = useState('');
   const [expandedPostIds, setExpandedPostIds] = useState<Record<string, boolean>>({});
-  const [showAllExperiences, setShowAllExperiences] = useState(false);
   const [likedIds, setLikedIds] = useState<Record<string, boolean>>({});
   const [likeDelta, setLikeDelta] = useState<Record<string, number>>({});
 
@@ -236,19 +233,30 @@ export default function StudentTeacherPortfolioScreen() {
   const isFemale = String(teacher?.personalInfo?.gender || '').toLowerCase() === 'female';
   const teacherName = teacher?.personalInfo?.fullName || teacher?.user?.name || (ar ? 'معلّم معتمد' : 'Certified Tutor');
   const careerProfile = teacher?.careerProfile;
-  const careerExperiences = useMemo(
-    () => (Array.isArray(careerProfile?.experiences) ? careerProfile.experiences : []),
-    [careerProfile?.experiences]
-  );
   const careerIjazahVault = useMemo(
     () => (Array.isArray(careerProfile?.ijazahVault) ? careerProfile.ijazahVault : []),
     [careerProfile?.ijazahVault]
   );
-  const careerEducationAwards = useMemo(
-    () => (Array.isArray(careerProfile?.educationAwards) ? careerProfile.educationAwards : []),
-    [careerProfile?.educationAwards]
+  const extraIjazahImages = useMemo(() => {
+    const vaultSet = new Set(
+      careerIjazahVault
+        .map((ij) => resolveAbsoluteUrl(ij.certificateUrl))
+        .filter(Boolean)
+    );
+    const raw = Array.isArray(teacher?.publicIjazahImages) ? teacher.publicIjazahImages : [];
+    return Array.from(
+      new Set(
+        raw
+          .map((u) => resolveAbsoluteUrl(u))
+          .filter((u) => Boolean(u) && !vaultSet.has(u))
+      )
+    );
+  }, [careerIjazahVault, teacher?.publicIjazahImages]);
+  const ijazatDisplayCount = Math.max(
+    Number(teacher?.quranInfo?.numberOfIjazat || 0),
+    careerIjazahVault.length,
+    extraIjazahImages.length
   );
-  const ijazatDisplayCount = Math.max(Number(teacher?.quranInfo?.numberOfIjazat || 0), careerIjazahVault.length);
   const safePhotoUrl = isFemale ? '' : resolveTeacherPhotoUrl(teacher);
   const legacyVideos = useMemo(() => resolveTeacherVideos(teacher), [teacher]);
 
@@ -380,7 +388,7 @@ export default function StudentTeacherPortfolioScreen() {
     ...(postAndPhotoItems.length > 0
       ? [{ key: 'posts' as const, label: ar ? 'المنشورات والصور' : 'Posts & Photos', count: postAndPhotoItems.length }]
       : []),
-    { key: 'about', label: ar ? 'السيرة والسند' : 'Bio & Sanad' },
+    { key: 'about', label: ar ? 'النبذة والإجازات' : 'Bio & Ijazah' },
     { key: 'reviews', label: ar ? 'آراء الطلاب' : 'Reviews', count: reviews.length },
   ];
 
@@ -537,9 +545,10 @@ export default function StudentTeacherPortfolioScreen() {
       <IslamicHero
         title={teacherName}
         subtitle={
-          teacher?.academicInfo?.specialization
-          || teacher?.academicInfo?.qualification
-          || (ar ? 'معلّم قرآن كريم وتجويد معتمد' : 'Certified Quran & Tajweed Tutor')
+          teacher?.careerProfile?.headline
+          || (isFemale
+            ? (ar ? 'معلّمة قرآن كريم وتجويد معتمدة · قسم السيدات' : 'Certified Female Quran Tutor · Ladies Section')
+            : (ar ? 'معلّم قرآن كريم وتجويد معتمد' : 'Certified Quran & Tajweed Tutor'))
         }
         isRTL={isRTL}
         onBack={() => router.back()}
@@ -782,6 +791,19 @@ export default function StudentTeacherPortfolioScreen() {
               </View>
             ) : activeTab === 'about' ? (
               <View style={styles.stack}>
+                {/* Teacher Public Bio (Strictly what the tutor wrote for students) */}
+                <View style={styles.postCard}>
+                  <Text style={[styles.postTitle, { textAlign: align }]}>
+                    {ar ? 'النبذة التعريفية' : 'About the Tutor'}
+                  </Text>
+                  <Text style={[styles.postBody, { textAlign: align }]}>
+                    {teacher.user?.bio
+                      || (ar
+                        ? 'معلّم معتمد في أكاديمية وَحْيٌ وَنَمَاء لتعليم القرآن الكريم والتجويد بخطة متدرّجة تراعي عمر الطالب ووقته.'
+                        : 'Certified tutor at Wahy Wa Namaa Academy teaching Quran memorization and Tajweed with structured plans.')}
+                  </Text>
+                </View>
+
                 {/* Teaching Philosophy Quote */}
                 {careerProfile?.teachingPhilosophy ? (
                   <View style={styles.philosophyCard}>
@@ -866,84 +888,37 @@ export default function StudentTeacherPortfolioScreen() {
                   </View>
                 ) : null}
 
-                {/* Career Timeline (Compact 3-item Student-First view with expand toggle) */}
-                {careerExperiences.length > 0 ? (
-                  <View style={styles.postCard}>
-                    <View style={[styles.inlineRow, { flexDirection: rowDir }]}>
-                      <Briefcase size={17} color={colors.emerald} />
-                      <Text style={[styles.postTitle, { textAlign: align, flex: 1 }]}>
-                        {ar ? 'المسار المهني والخبرات' : 'Career Timeline'}
-                      </Text>
-                    </View>
-                    {(showAllExperiences ? careerExperiences : careerExperiences.slice(0, 3)).map((exp, idx) => (
-                      <View key={`${exp.role}-${idx}`} style={[styles.timelineItem, { flexDirection: rowDir }]}>
-                        <View style={styles.timelineDot} />
-                        <View style={styles.flex}>
-                          <Text style={[styles.timelineRole, { textAlign: align }]}>{exp.role}</Text>
-                          <Text style={[styles.metaBio, { textAlign: align }]}>
-                            {exp.institution}
-                            {exp.startYear
-                              ? ` • ${exp.startYear} – ${exp.current ? (ar ? 'الآن' : 'Present') : (exp.endYear || '…')}`
-                              : ''}
-                          </Text>
-                          {exp.highlights ? (
-                            <Text style={[styles.cardDesc, { textAlign: align }]}>{exp.highlights}</Text>
-                          ) : null}
-                        </View>
-                      </View>
-                    ))}
-                    {careerExperiences.length > 3 ? (
-                      <Pressable onPress={() => setShowAllExperiences((prev) => !prev)}>
-                        <Text style={[styles.readMoreText, { textAlign: align }]}>
-                          {showAllExperiences
-                            ? (ar ? 'عرض أقل' : 'Show fewer')
-                            : (ar ? `عرض المسار الكامل (${careerExperiences.length})` : `View full timeline (${careerExperiences.length})`)}
+                {/* Verified Ijazah Certificate Images Gallery */}
+                {extraIjazahImages.length > 0 ? (
+                  <View style={styles.sanadCard}>
+                    <View style={[styles.postTopRow, { flexDirection: rowDir }]}>
+                      <View style={[styles.inlineRow, { flexDirection: rowDir }]}>
+                        <Award size={18} color={colors.goldDark} />
+                        <Text style={[styles.sanadTitle, { textAlign: align }]}>
+                          {ar ? 'صور الإجازات الموثّقة' : 'Verified Ijazah Certificates'}
                         </Text>
-                      </Pressable>
-                    ) : null}
-                  </View>
-                ) : null}
-
-                <View style={styles.postCard}>
-                  <Text style={[styles.postTitle, { textAlign: align }]}>
-                    {ar ? 'المؤهلات والنبذة التعريفية' : 'Qualifications & Bio'}
-                  </Text>
-                  {teacher.academicInfo?.university || teacher.academicInfo?.qualification || teacher.academicInfo?.specialization ? (
-                    <Text style={[styles.metaBio, { textAlign: align }]}>
-                      {[
-                        teacher.academicInfo?.degree,
-                        teacher.academicInfo?.qualification,
-                        teacher.academicInfo?.specialization,
-                        teacher.academicInfo?.university,
-                      ]
-                        .filter(Boolean)
-                        .join(' • ')}
-                    </Text>
-                  ) : null}
-                  {careerEducationAwards.length > 0 ? (
-                    <View style={styles.awardsList}>
-                      {careerEducationAwards.map((ed, idx) => (
-                        <View key={`${ed.title}-${idx}`} style={[styles.awardItem, { flexDirection: rowDir }]}>
-                          <CheckCircle2 size={14} color={colors.emerald} />
-                          <View style={styles.flex}>
-                            <Text style={[styles.timelineRole, { textAlign: align }]}>{ed.title}</Text>
-                            {(ed.issuer || ed.year) ? (
-                              <Text style={[styles.cardDesc, { textAlign: align }]}>
-                                {[ed.issuer, ed.year].filter(Boolean).join(' • ')}
-                              </Text>
-                            ) : null}
-                          </View>
-                        </View>
+                      </View>
+                    </View>
+                    <View style={[styles.albumGrid, { flexDirection: rowDir }]}>
+                      {extraIjazahImages.map((imgUri, idx) => (
+                        <Pressable
+                          key={`ijazah-img-${idx}`}
+                          onPress={() =>
+                            setLightbox({
+                              images: extraIjazahImages,
+                              index: idx,
+                              title: ar ? 'صور الإجازات الموثّقة' : 'Verified Ijazah Certificates',
+                            })
+                          }
+                          style={[styles.albumCell, extraIjazahImages.length === 1 && styles.albumCellFull]}
+                          accessibilityRole="button"
+                        >
+                          <Image source={{ uri: imgUri }} style={styles.albumImg} resizeMode="cover" />
+                        </Pressable>
                       ))}
                     </View>
-                  ) : null}
-                  <Text style={[styles.postBody, { textAlign: align }]}>
-                    {teacher.user?.bio
-                      || (ar
-                        ? 'معلّم معتمد في أكاديمية وَحْيٌ وَنَمَاء لتعليم القرآن الكريم والتجويد بخطة متدرّجة تراعي عمر الطالب ووقته.'
-                        : 'Certified tutor at Wahy Wa Namaa Academy teaching Quran memorization and Tajweed with structured plans.')}
-                  </Text>
-                </View>
+                  </View>
+                ) : null}
               </View>
             ) : (
               <View style={styles.stack}>

@@ -468,15 +468,22 @@ export default function TeacherRegistration() {
                 <div className="space-y-5">
                   <div className="flex gap-2 p-3 bg-[var(--wn-surface-mint)] border border-[var(--wn-border-mint)] rounded-xl text-sm text-[var(--wn-badge-emerald-text)]">
                     <Info size={18} className="shrink-0 mt-0.5" aria-hidden="true" />
-                    <span>
-                      {skipEmailVerification
-                        ? (isRTL
-                          ? 'أدخل بياناتك الأساسية والقرآنية بدقة — لا تحتاج لتأكيد البريد الإلكتروني بكود لأنك تسجّل برابط دعوة مباشر من الإدارة.'
-                          : 'Enter your personal and Quran profile details — no email verification code is needed with your direct admin invitation link.')
-                        : (isRTL
-                          ? 'أدخل بياناتك الأساسية والقرآنية بدقة — أكمل حسابك وملفاتك أولاً، وسيكون تأكيد البريد الإلكتروني في الخطوة الأخيرة قبل الإرسال.'
-                          : 'Enter your personal and Quran profile details — complete your account and files first; email verification comes at the final step before submission.')}
-                    </span>
+                    <div className="space-y-1">
+                      <p>
+                        {skipEmailVerification
+                          ? (isRTL
+                            ? 'أدخل بياناتك الأساسية والقرآنية بدقة — لا تحتاج لتأكيد البريد الإلكتروني بكود لأنك تسجّل برابط دعوة مباشر من الإدارة.'
+                            : 'Enter your personal and Quran profile details — no email verification code is needed with your direct admin invitation link.')
+                          : (isRTL
+                            ? 'أدخل بياناتك الأساسية والقرآنية بدقة — أكمل حسابك وملفاتك أولاً، وسيكون تأكيد البريد الإلكتروني في الخطوة الأخيرة قبل الإرسال.'
+                            : 'Enter your personal and Quran profile details — complete your account and files first; email verification comes at the final step before submission.')}
+                      </p>
+                      <p className="text-xs font-semibold">
+                        {isRTL
+                          ? 'الخصوصية: السن والعنوان والجامعة وسنة التخرج ورقم الهاتف سرّية وتظهر لإدارة الأكاديمية فقط؛ أما ما يظهر للطلاب في ملفك فهو النبذة التعريفية التي تكتبها أدناه وفيديوهاتك وصور إجازاتك الموثّقة فقط.'
+                          : 'Privacy: Age, address, university, graduation year, and phone number are strictly Admin-only. Students only see your written bio, approved videos, and verified Ijazah certificate images.'}
+                      </p>
+                    </div>
                   </div>
                   <div className="grid md:grid-cols-2 gap-4">
                     <Field htmlFor="reg-full-name" label={s1.fullNameLabel || 'الاسم الكامل *'}>
@@ -586,9 +593,36 @@ export default function TeacherRegistration() {
 
                   <div className="border-t border-[var(--wn-border)] pt-4 space-y-4">
                     <p className="font-semibold text-[var(--wn-heading)]">
-                      {s1.quranSectionTitle || 'الخبرة القرآنية والتخصصات'}
+                      {s1.quranSectionTitle || 'الخبرة القرآنية والنبذة التعريفية'}
                     </p>
-                    <div className="grid md:grid-cols-3 gap-4">
+                    <Field
+                      htmlFor="reg-bio"
+                      label={
+                        isRTL
+                          ? 'نبذة تعريفية عنك (تظهر للطالب وولي الأمر في ملفك)'
+                          : 'Short Public Bio (Shown to Students & Parents)'
+                      }
+                    >
+                      <textarea
+                        id="reg-bio"
+                        rows={4}
+                        maxLength={500}
+                        className={`${inputCls} resize-y min-h-[104px]`}
+                        placeholder={
+                          isRTL
+                            ? 'اكتب نبذة مختصرة بأسلوبك عن منهجك في تعليم القرآن والتجويد وما يميّز حصتك مع الطلاب...'
+                            : 'Write a short bio describing your Quran & Tajweed teaching approach for students and parents...'
+                        }
+                        value={f.formData.bio || ''}
+                        onChange={(e) => f.setBio(e.target.value)}
+                      />
+                      <span className="mt-1 block text-xs text-[var(--wn-text-secondary)]">
+                        {isRTL
+                          ? `${(f.formData.bio || '').length}/500 حرف — هذه النبذة هي النص التعريفي الذي يراه الطلاب إلى جانب فيديوهاتك وصور إجازاتك.`
+                          : `${(f.formData.bio || '').length}/500 chars — This bio is shown to students alongside your videos and verified Ijazah images.`}
+                      </span>
+                    </Field>
+                    <div className="grid md:grid-cols-2 gap-4">
                       <Field htmlFor="reg-exp-years" label={s1.experienceYears || 'سنوات الخبرة في التحفيظ'}>
                         <input
                           id="reg-exp-years"
@@ -598,17 +632,6 @@ export default function TeacherRegistration() {
                           className={inputCls}
                           value={f.formData.quranInfo?.teachingExperience ?? 0}
                           onChange={(e) => f.update('quranInfo', 'teachingExperience', e.target.value)}
-                        />
-                      </Field>
-                      <Field htmlFor="reg-mem-parts" label={s1.memorizedParts || 'عدد الأجزاء المحفوظة'}>
-                        <input
-                          id="reg-mem-parts"
-                          type="number"
-                          min={1}
-                          max={30}
-                          className={inputCls}
-                          value={f.formData.quranInfo?.memorizedParts ?? 30}
-                          onChange={(e) => f.update('quranInfo', 'memorizedParts', e.target.value)}
                         />
                       </Field>
                       <Field htmlFor="reg-ijazat-count" label={s1.ijazatCount || 'عدد الإجازات القرآنية'}>
@@ -823,6 +846,29 @@ export default function TeacherRegistration() {
                   </div>
 
                   <div className="border-t border-[var(--wn-border)] pt-4">
+                    <FileBox
+                      id="ijazat"
+                      label={
+                        isRTL
+                          ? 'صور الإجازات القرآنية (اختياري — تظهر صورها الموثّقة للطلاب في ملفك بعد الاعتماد)'
+                          : 'Quran Ijazah Certificate Images (Optional — verified images appear in your public profile)'
+                      }
+                      hint={
+                        isRTL
+                          ? 'JPG أو PNG لعرضها للطلاب في ملفك (أو PDF لمراجعة الإدارة)'
+                          : 'JPG or PNG to display to students (or PDF for Admin review)'
+                      }
+                      accept=".jpg,.jpeg,.jfif,.png,.pdf,image/jpeg,image/png,application/pdf"
+                      allowedMimeTypes={['image/jpeg', 'image/png', 'application/pdf']}
+                      allowedExtensions={['.jpg', '.jpeg', '.jfif', '.png', '.pdf']}
+                      maxBytes={25 * 1024 * 1024}
+                      multiple
+                      files={f.files.ijazat}
+                      onChange={(selectedFiles) => f.setFile('ijazat', selectedFiles)}
+                    />
+                  </div>
+
+                  <div className="border-t border-[var(--wn-border)] pt-4">
                     <button
                       type="button"
                       onClick={() => setShowOptionalUploads((open) => !open)}
@@ -832,8 +878,8 @@ export default function TeacherRegistration() {
                       <div>
                         <strong className="block text-sm text-[var(--wn-heading)]">
                           {isRTL
-                            ? 'مرفقات إضافية اختيارية (البطاقة الشخصية، الشهادات، الإجازات، أو فيديوهات إضافية)'
-                            : 'Optional Extra Attachments (ID Card, Certificates, Ijazat, or Extra Videos)'}
+                            ? 'مرفقات إضافية اختيارية للإدارة فقط (البطاقة الشخصية، شهادة التخرج، أو فيديوهات إضافية)'
+                            : 'Optional Extra Attachments for Admin Only (ID Card, Graduation Cert, or Extra Videos)'}
                         </strong>
                         <small className="block text-xs text-[var(--wn-text-secondary)] mt-0.5">
                           {isRTL
@@ -900,19 +946,6 @@ export default function TeacherRegistration() {
                           multiple
                           files={f.files.tajweedCertificates}
                           onChange={(selectedFiles) => f.setFile('tajweedCertificates', selectedFiles)}
-                        />
-
-                        <FileBox
-                          id="ijazat"
-                          label={isRTL ? 'الإجازات القرآنية (اختياري)' : 'Quran Ijazat (Optional)'}
-                          hint="JPG / PNG / PDF"
-                          accept=".jpg,.jpeg,.jfif,.png,.pdf,image/jpeg,image/png,application/pdf"
-                          allowedMimeTypes={['image/jpeg', 'image/png', 'application/pdf']}
-                          allowedExtensions={['.jpg', '.jpeg', '.jfif', '.png', '.pdf']}
-                          maxBytes={25 * 1024 * 1024}
-                          multiple
-                          files={f.files.ijazat}
-                          onChange={(selectedFiles) => f.setFile('ijazat', selectedFiles)}
                         />
 
                         <FileBox
@@ -1048,7 +1081,7 @@ export default function TeacherRegistration() {
                 <div className="space-y-5">
                   <div className="grid sm:grid-cols-2 gap-4 text-sm">
                     <ReviewBlock
-                      title={s5.personalBlock || 'البيانات'}
+                      title={isRTL ? 'بيانات الإدارة (سرّية لا تظهر للطلاب)' : 'Admin-Only Details (Private)'}
                       items={[
                         f.formData.personalInfo.fullName,
                         f.formData.personalInfo.gender === 'female'
@@ -1058,16 +1091,18 @@ export default function TeacherRegistration() {
                         f.formData.personalInfo.address,
                         countryLabel(f.formData.personalInfo.country, tr),
                         f.formData.personalInfo.phone,
+                        f.formData.academicInfo.university,
+                        formatMsg(s5.graduationLine || 'تخرج {year}', { year: f.formData.academicInfo.graduationYear }),
                       ]}
                     />
                     <ReviewBlock
-                      title={s5.educationBlock || 'التعليم والخبرة القرآنية'}
+                      title={isRTL ? 'النبذة والخبرة (تظهر للطلاب بعد الاعتماد)' : 'Student-Facing Bio & Experience'}
                       items={[
-                        f.formData.academicInfo.university,
-                        formatMsg(s5.graduationLine || 'تخرج {year}', { year: f.formData.academicInfo.graduationYear }),
-                        formatMsg(s5.experienceLine || 'الخبرة: {years} سنوات · الحفظ: {parts} جزء', {
+                        f.formData.bio?.trim()
+                          ? f.formData.bio.trim()
+                          : (isRTL ? 'لم تُكتب نبذة بعد (يمكن إضافتها لاحقاً من حسابك)' : 'No bio yet (can be added later from your dashboard)'),
+                        formatMsg(isRTL ? 'الخبرة: {years} سنوات' : 'Experience: {years} years', {
                           years: f.formData.quranInfo?.teachingExperience || 0,
-                          parts: f.formData.quranInfo?.memorizedParts || 30,
                         }),
                         formatMsg(s5.ijazatLine || 'الإجازات: {count}', {
                           count: f.formData.quranInfo?.numberOfIjazat || 0,

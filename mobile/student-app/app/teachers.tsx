@@ -509,7 +509,7 @@ export default function TeachersScreen() {
                         {item.isVerified ? <UserCheck size={16} color={colors.emerald} /> : null}
                       </View>
                       <Text style={[styles.teacherSpec, { textAlign: align }]} numberOfLines={1}>
-                        {item.academicInfo?.specialization
+                        {item.user?.bio?.trim()
                           || (teacherHasIjazah(item)
                             ? locale === 'ar' ? 'معلم قرآن مجاز بالسند' : 'Certified Ijazah Teacher'
                             : locale === 'ar' ? 'معلم قرآن وتجويد' : 'Quran & Tajweed Teacher')}
@@ -949,9 +949,10 @@ export default function TeachersScreen() {
                     {selectedTeacher?.isVerified ? <UserCheck size={16} color={colors.emerald} /> : null}
                   </View>
                   <Text style={[styles.teacherSpec, { textAlign: align }]} numberOfLines={1}>
-                    {selectedTeacher?.academicInfo?.specialization
-                      || selectedTeacher?.academicInfo?.qualification
-                      || (locale === 'ar' ? 'معلم قرآن كريم وتجويد' : 'Quran & Tajweed Teacher')}
+                    {selectedTeacher?.careerProfile?.headline
+                      || (teacherHasIjazah(selectedTeacher)
+                        ? (locale === 'ar' ? 'معلم قرآن مجاز بالسند' : 'Certified Ijazah Teacher')
+                        : (locale === 'ar' ? 'معلم قرآن كريم وتجويد' : 'Quran & Tajweed Teacher'))}
                   </Text>
                   {selectedPhotoUrl ? (
                     <Text style={[styles.tapHint, { textAlign: align }]}>
@@ -1106,22 +1107,15 @@ export default function TeachersScreen() {
                 )}
               </View>
 
-              {/* Quran Memorization & Ijazah / Sanad Section */}
-              {(selectedTeacher?.quranInfo?.memorizedParts || teacherHasIjazah(selectedTeacher)) ? (
+              {/* Ijazah / Sanad Section (Memorized Parts & Academic Info are Admin-only) */}
+              {teacherHasIjazah(selectedTeacher) ? (
                 <View style={styles.ijazahBox}>
                   <View style={[styles.nameRow, { flexDirection: rowDir }]}>
                     <Award size={16} color={colors.goldDark} />
                     <Text style={styles.infoBoxTitle}>
-                      {locale === 'ar' ? 'الحفظ والإجازة والسند' : 'Quran Memorization & Ijazah'}
+                      {locale === 'ar' ? 'الإجازة والسند الموثّق' : 'Verified Ijazah & Sanad'}
                     </Text>
                   </View>
-                  {selectedTeacher?.quranInfo?.memorizedParts ? (
-                    <Text style={[styles.bioText, { textAlign: align }]}>
-                      {locale === 'ar'
-                        ? `• مقدار الحفظ: ${selectedTeacher.quranInfo.memorizedParts} جزءاً من القرآن الكريم`
-                        : `• Memorized: ${selectedTeacher.quranInfo.memorizedParts} Juz`}
-                    </Text>
-                  ) : null}
                   {Number(selectedTeacher?.quranInfo?.numberOfIjazat || 0) > 0 ? (
                     <Text style={[styles.bioText, { textAlign: align }]}>
                       {locale === 'ar'
@@ -1150,29 +1144,10 @@ export default function TeachersScreen() {
                         : `• Chain (Sanad): ${selectedTeacher.quranInfo.sanad}`}
                     </Text>
                   ) : null}
-                  {teacherHasIjazah(selectedTeacher) ? (
-                    <Text style={[styles.verifiedDocHint, { textAlign: align }]}>
-                      {locale === 'ar'
-                        ? '✓ تمت مراجعة وثائق الإجازة وتوثيقها لدى إدارة الأكاديمية.'
-                        : '✓ Official Ijazah documents verified by Academy Administration.'}
-                    </Text>
-                  ) : null}
-                </View>
-              ) : null}
-
-              {/* Academic / Languages / Bio */}
-              {selectedTeacher?.academicInfo?.university || selectedTeacher?.academicInfo?.degree ? (
-                <View style={styles.infoBox}>
-                  <View style={[styles.nameRow, { flexDirection: rowDir }]}>
-                    <BookOpen size={15} color={colors.goldDark} />
-                    <Text style={styles.infoBoxTitle}>
-                      {locale === 'ar' ? 'المؤهل العلمي' : 'Academic Background'}
-                    </Text>
-                  </View>
-                  <Text style={[styles.bioText, { textAlign: align }]}>
-                    {[selectedTeacher.academicInfo?.degree, selectedTeacher.academicInfo?.university]
-                      .filter(Boolean)
-                      .join(' — ')}
+                  <Text style={[styles.verifiedDocHint, { textAlign: align }]}>
+                    {locale === 'ar'
+                      ? '✓ تمت مراجعة وثائق الإجازة وتوثيقها لدى إدارة الأكاديمية.'
+                      : '✓ Official Ijazah documents verified by Academy Administration.'}
                   </Text>
                 </View>
               ) : null}

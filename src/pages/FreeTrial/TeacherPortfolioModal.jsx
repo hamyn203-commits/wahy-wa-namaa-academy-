@@ -6,6 +6,7 @@ import {
   Calendar,
   CheckCircle2,
   Clock,
+  Eye,
   GraduationCap,
   Loader2,
   MapPin,
@@ -13,12 +14,13 @@ import {
   ShieldCheck,
   Star,
   Users,
+  X,
 } from 'lucide-react';
 import TeacherAvatar from '../../components/shared/TeacherAvatar';
 import TeacherMediaShowcase from '../TeacherProfile/TeacherMediaShowcase';
 import { getProfileCopy, languageName, specName } from '../TeacherProfile/teacherLabels';
 import { fetchTeacherBundle, getCachedTeacherBundle } from '../../lib/teacherProfileCache';
-import { teacherPublicAudio, teacherPublicImage, teacherPublicVideo } from '../../lib/teacherMedia';
+import { isFallbackTeacherImage, teacherPublicAudio, teacherPublicImage, teacherPublicVideo } from '../../lib/teacherMedia';
 import { resolveIntlLocale } from '../../lib/locale';
 import { useI18n } from '../../i18n';
 
@@ -74,6 +76,7 @@ export default function TeacherPortfolioModal({
   const [loading, setLoading] = useState(!warm);
   const [selectedDay, setSelectedDay] = useState('');
   const [pickedSlotIso, setPickedSlotIso] = useState('');
+  const [ijazahLightbox, setIjazahLightbox] = useState(null);
 
   // Full-page scroll lock + real phone/browser hardware Back button support
   useEffect(() => {
@@ -295,26 +298,20 @@ export default function TeacherPortfolioModal({
           copy={copy}
         />
 
-        {/* Academic Credentials, Bio & Specializations */}
+        {/* Teacher Public Bio & Verified Ijazah Images */}
         <section className="wn-ft-portfolio__card">
           <h3>
             <GraduationCap size={17} aria-hidden="true" />
-            <span>{isRTL ? 'السيرة والمؤهلات والتخصصات' : 'Bio, qualifications & specialties'}</span>
+            <span>{isRTL ? 'النبذة التعريفية وصور الإجازات' : 'Bio & Verified Ijazah Certificates'}</span>
           </h3>
-          {teacher.user?.bio && (
+          {teacher.user?.bio ? (
             <p className="m-0 text-sm leading-7 text-[var(--wn-text-secondary)]">{teacher.user.bio}</p>
+          ) : (
+            <p className="m-0 text-sm leading-7 text-[var(--wn-text-secondary)]">
+              {copy.noBio}
+            </p>
           )}
           <div className="wn-ft-portfolio__facts">
-            {teacher.academicInfo?.university && (
-              <div>
-                <span>{isRTL ? 'الجامعة والمؤهل' : 'Academic background'}</span>
-                <strong>
-                  {teacher.academicInfo.university}
-                  {teacher.academicInfo.faculty ? ` — ${teacher.academicInfo.faculty}` : ''}
-                  {teacher.academicInfo.qualification ? ` (${teacher.academicInfo.qualification})` : ''}
-                </strong>
-              </div>
-            )}
             {teacher.quranInfo?.ijazaType && (
               <div>
                 <span>{isRTL ? 'الرواية / الإجازة' : 'Riwayah / Ijazah'}</span>
@@ -328,6 +325,52 @@ export default function TeacherPortfolioModal({
               </div>
             )}
           </div>
+          {(() => {
+            const rawImgs = Array.isArray(teacher.publicIjazahImages) ? teacher.publicIjazahImages : [];
+            const vaultImgs = Array.isArray(teacher.careerProfile?.ijazahVault)
+              ? teacher.careerProfile.ijazahVault.map((entry) => entry?.certificateUrl).filter(Boolean)
+              : [];
+            const imgs = Array.from(
+              new Set(
+                [...rawImgs, ...vaultImgs]
+                  .map((url) => teacherPublicImage(url))
+                  .filter((url) => !isFallbackTeacherImage(url))
+              )
+            );
+            if (!imgs.length) return null;
+            return (
+              <div className="space-y-2 pt-2">
+                <p className="m-0 text-xs font-extrabold text-[var(--wn-heading)] inline-flex items-center gap-1.5">
+                  <Award size={14} className="text-[var(--wn-text-gold)]" aria-hidden="true" />
+                  <span>{isRTL ? 'صور الإجازات الموثّقة' : 'Verified Ijazah Certificates'}</span>
+                </p>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                  {imgs.map((imgUrl, idx) => (
+                    <button
+                      key={`${imgUrl}-${idx}`}
+                      type="button"
+                      onClick={() => setIjazahLightbox({
+                        url: imgUrl,
+                        title: isRTL ? `صورة الإجازة الموثّقة (${idx + 1})` : `Verified Ijazah Certificate (${idx + 1})`,
+                      })}
+                      className="group relative overflow-hidden rounded-xl border border-[var(--wn-border-gold)] bg-[var(--wn-surface-soft)] aspect-[4/3] focus:outline-none focus:ring-2 focus:ring-[var(--wn-emerald)]"
+                    >
+                      <img
+                        src={imgUrl}
+                        alt={isRTL ? `إجازة قرآنية ${idx + 1}` : `Ijazah certificate ${idx + 1}`}
+                        className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+                        loading="lazy"
+                      />
+                      <span className="absolute bottom-1.5 end-1.5 inline-flex items-center gap-1 rounded-full bg-[var(--wn-surface)]/90 px-2 py-0.5 text-xs font-bold text-[var(--wn-heading)]">
+                        <Eye size={11} aria-hidden="true" />
+                        <span>{isRTL ? 'تكبير' : 'View'}</span>
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
           {specializations.length > 0 && (
             <div className="wn-ft-pill-row">
               {specializations.map((spec) => (
@@ -343,6 +386,37 @@ export default function TeacherPortfolioModal({
             </div>
           )}
         </section>
+
+        {ijazahLightbox ? (
+          <div
+            className="fixed inset-0 z-50 grid place-items-center bg-[var(--wn-mark-obsidian)]/80 p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-label={ijazahLightbox.title}
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setIjazahLightbox(null);
+            }}
+          >
+            <div className="w-full max-w-2xl rounded-2xl border border-[var(--wn-border)] bg-[var(--wn-surface)] p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <strong className="text-sm font-black text-[var(--wn-heading)]">{ijazahLightbox.title}</strong>
+                <button
+                  type="button"
+                  onClick={() => setIjazahLightbox(null)}
+                  aria-label={isRTL ? 'إغلاق' : 'Close'}
+                  className="grid h-9 w-9 place-items-center rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] text-[var(--wn-heading)]"
+                >
+                  <X size={16} aria-hidden="true" />
+                </button>
+              </div>
+              <img
+                src={ijazahLightbox.url}
+                alt={ijazahLightbox.title}
+                className="max-h-[72vh] w-full rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] object-contain"
+              />
+            </div>
+          </div>
+        ) : null}
 
         {/* Live Teacher Availability Schedule */}
         <section className="wn-ft-portfolio__card">

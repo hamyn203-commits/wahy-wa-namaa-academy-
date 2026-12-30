@@ -347,10 +347,32 @@ function validateDirectUploadList(values, purpose, owner) {
 }
 
 const PUBLIC_TEACHER_SELECT =
-  'user slug personalInfo.fullName personalInfo.gender personalInfo.country personalInfo.city academicInfo quranInfo careerProfile languages rating stats portfolioStats hourlyRate isVerified isFeatured media availabilityTimezone availabilityRules createdAt';
+  'user slug personalInfo.fullName personalInfo.gender personalInfo.country personalInfo.city quranInfo careerProfile languages rating stats portfolioStats hourlyRate isVerified isFeatured media availabilityTimezone availabilityRules createdAt';
 
 const PUBLIC_TEACHER_LIST_SELECT =
-  'user slug personalInfo.fullName personalInfo.gender personalInfo.country personalInfo.city academicInfo.university academicInfo.faculty academicInfo.specialization academicInfo.qualification quranInfo languages rating stats portfolioStats hourlyRate isVerified isFeatured media.profilePhoto media.introductionVideo media.recitationVideo media.teachingMethodVideo media.recitationAudio media.audioRecordings availabilityTimezone availabilityRules createdAt';
+  'user slug personalInfo.fullName personalInfo.gender personalInfo.country personalInfo.city quranInfo languages rating stats portfolioStats hourlyRate isVerified isFeatured media.profilePhoto media.introductionVideo media.recitationVideo media.teachingMethodVideo media.recitationAudio media.audioRecordings availabilityTimezone availabilityRules createdAt';
+
+const SAFE_PUBLIC_IJAZAH_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const SAFE_PUBLIC_IJAZAH_EXT_MIME = {
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.jfif': 'image/jpeg',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+};
+
+function isSafeIjazahImageRef(value) {
+  const raw = String(value || '').trim();
+  if (!raw || raw === 'not-provided') return false;
+  const cleanPath = raw.split('?')[0].split('#')[0].toLowerCase();
+  if (cleanPath.endsWith('.pdf')) return false;
+  return /\.(?:jpe?g|jfif|png|webp)$/i.test(cleanPath) || /^https?:\/\//i.test(raw);
+}
+
+function clampSafePublicIjazahMime(contentType) {
+  const normalized = String(contentType || '').split(';')[0].trim().toLowerCase();
+  return SAFE_PUBLIC_IJAZAH_IMAGE_MIMES.has(normalized) ? normalized : null;
+}
 
 function normalizePublicMediaField(value) {
   const raw = String(value || '').trim();
@@ -362,10 +384,47 @@ function normalizePublicMediaField(value) {
   return raw;
 }
 
+function buildPublicIjazahImages(teacher) {
+  const images = [];
+  const seen = new Set();
+  const pushUnique = (url) => {
+    const clean = String(url || '').trim();
+    if (!clean || seen.has(clean)) return;
+    seen.add(clean);
+    images.push(clean);
+  };
+
+  if (Array.isArray(teacher?.careerProfile?.ijazahVault)) {
+    for (const entry of teacher.careerProfile.ijazahVault) {
+      const normalized = normalizePublicMediaField(entry?.certificateUrl);
+      if (normalized && !normalized.split('?')[0].toLowerCase().endsWith('.pdf')) {
+        pushUnique(normalized);
+      }
+    }
+  }
+
+  const isPublicApproved =
+    (teacher?.status === undefined || teacher.status === 'approved')
+    && teacher?.isVerified !== false
+    && teacher?.isPublic !== false;
+  const teacherId = teacher?._id ? String(teacher._id) : '';
+  if (isPublicApproved && teacherId && Array.isArray(teacher?.documents?.ijazat)) {
+    teacher.documents.ijazat.forEach((ref, index) => {
+      if (isSafeIjazahImageRef(ref)) {
+        pushUnique(`/api/teachers/${encodeURIComponent(teacherId)}/ijazah-image/${index}`);
+      }
+    });
+  }
+
+  return images;
+}
+
 function sanitizePublicTeacher(doc) {
   const teacher = typeof doc?.toObject === 'function' ? doc.toObject() : { ...doc };
+  const publicIjazahImages = buildPublicIjazahImages(teacher);
 
   delete teacher.documents;
+  delete teacher.academicInfo;
   delete teacher.reviewNotes;
   delete teacher.reviewChecklist;
   delete teacher.reviewStartedAt;
@@ -382,6 +441,12 @@ function sanitizePublicTeacher(doc) {
       country: teacher.personalInfo.country,
       city: teacher.personalInfo.city,
     };
+  }
+
+  if (teacher.quranInfo && typeof teacher.quranInfo === 'object') {
+    const nextQuranInfo = { ...teacher.quranInfo };
+    delete nextQuranInfo.memorizedParts;
+    teacher.quranInfo = nextQuranInfo;
   }
 
   const isFemaleTeacher = String(teacher.personalInfo?.gender || '').toLowerCase() === 'female';
@@ -421,16 +486,16 @@ function sanitizePublicTeacher(doc) {
     teacher.careerProfile = {
       headline: String(rawCp.headline || '').trim(),
       teachingPhilosophy: String(rawCp.teachingPhilosophy || '').trim(),
-      experiences: Array.isArray(rawCp.experiences) ? rawCp.experiences : [],
       ijazahVault: Array.isArray(rawCp.ijazahVault)
         ? rawCp.ijazahVault.map((entry) => ({
             ...(entry || {}),
             certificateUrl: normalizePublicMediaField(entry?.certificateUrl),
           }))
         : [],
-      educationAwards: Array.isArray(rawCp.educationAwards) ? rawCp.educationAwards : [],
     };
   }
+
+  teacher.publicIjazahImages = publicIjazahImages;
 
   if (teacher.availabilityRules && typeof teacher.availabilityRules === 'object') {
     const { normalizeAvailabilityRules } = require('../services/sessionScheduling');
@@ -584,8 +649,9 @@ router.post(
     try {
       const {
         personalInfo, academicInfo, quranInfo, languages, availability,
-        email, password, verificationToken, phoneVerificationToken, inviteToken
+        email, password, verificationToken, phoneVerificationToken, inviteToken, bio
       } = req.body;
+      const cleanBio = String(bio || '').trim().slice(0, 500);
       const rawInviteToken = String(inviteToken || req.headers?.['x-teacher-invite'] || '').trim();
       const parsedPersonalForVerification = parseSafeMultipartJson(personalInfo, {});
       const rawEmailInput = String(email || '').trim().toLowerCase();
@@ -781,6 +847,7 @@ router.post(
             password,
             phone: normalizedPhone || parsedPersonal.phone,
             role: 'teacher',
+            ...(cleanBio ? { bio: cleanBio } : {}),
             emailVerified: verifiedEmailViaOtp,
             isActive: true,
           });
@@ -813,6 +880,7 @@ router.post(
             password,
             phone: normalizedPhone || parsedPersonal.phone,
             role: 'teacher',
+            ...(cleanBio ? { bio: cleanBio } : {}),
             emailVerified: verifiedEmailViaOtp,
           });
 
@@ -1015,7 +1083,13 @@ router.post(
     } else {
       teacher = await Teacher.create(teacherPayload);
     }
-    await User.findByIdAndUpdate(userId, { $set: { role: 'teacher', 'onboarding.teacherApplicationReady': true } });
+    await User.findByIdAndUpdate(userId, {
+      $set: {
+        role: 'teacher',
+        ...(cleanBio ? { bio: cleanBio } : {}),
+        'onboarding.teacherApplicationReady': true,
+      },
+    });
 
     if (inviteReservation) {
       await finalizeTeacherInviteUsage({
@@ -1231,7 +1305,6 @@ router.get('/', async (req, res) => {
       const regex = new RegExp(escaped, 'i');
       filter.$or = [
         { 'personalInfo.fullName': regex },
-        { 'academicInfo.specialization': regex },
         { 'quranInfo.specializations': regex },
         { languages: regex },
       ];
@@ -1273,7 +1346,6 @@ router.get('/', async (req, res) => {
         if (searchRegex) {
           const haystacks = [
             item.personalInfo?.fullName,
-            item.academicInfo?.specialization,
             ...(item.quranInfo?.specializations || []),
             ...(item.languages || []),
           ];
@@ -2866,6 +2938,97 @@ router.get('/admin/:id/document/:kind{/:index}', protect, authorize('admin'), as
   }
 });
 
+router.get('/:id/ijazah-image/:index', async (req, res) => {
+  try {
+    const teacherKey = String(req.params.id || '').trim();
+    const index = Number.parseInt(String(req.params.index || ''), 10);
+    if (!Number.isInteger(index) || index < 0 || index > 20) {
+      return res.status(404).json({ error: 'Certificate image not found' });
+    }
+
+    let ijazatList = [];
+    if (isMockMode && !isDBConnected() && Teacher.findOne === mongoose.Model.findOne) {
+      const mockTeacher = findMockTeacherById(teacherKey);
+      if (!mockTeacher || mockTeacher.status !== 'approved' || mockTeacher.isVerified !== true || mockTeacher.isPublic === false) {
+        return res.status(404).json({ error: 'Certificate image not found' });
+      }
+      ijazatList = Array.isArray(mockTeacher.documents?.ijazat) ? mockTeacher.documents.ijazat : [];
+    } else {
+      const isObjectId = mongoose.Types.ObjectId.isValid(teacherKey);
+      const isSlug = /^[a-z0-9-]{3,80}$/i.test(teacherKey);
+      if (!isObjectId && !isSlug) {
+        return res.status(404).json({ error: 'Certificate image not found' });
+      }
+      const teacher = await Teacher.findOne({
+        ...(isObjectId ? { _id: teacherKey } : { slug: teacherKey.toLowerCase() }),
+        status: 'approved',
+        isVerified: true,
+        isPublic: { $ne: false },
+      })
+        .select('documents.ijazat')
+        .lean();
+      if (!teacher) {
+        return res.status(404).json({ error: 'Certificate image not found' });
+      }
+      ijazatList = Array.isArray(teacher.documents?.ijazat) ? teacher.documents.ijazat : [];
+    }
+
+    const stored = ijazatList[index];
+    if (!isSafeIjazahImageRef(stored)) {
+      return res.status(404).json({ error: 'Certificate image not found' });
+    }
+
+    res.setHeader('Cache-Control', 'public, max-age=3600, stale-while-revalidate=86400');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    res.setHeader('Content-Disposition', 'inline');
+
+    if (/^https?:\/\//i.test(stored)) {
+      const result = await objectStorage.getPrivateObject(stored, {
+        ifNoneMatch: req.headers['if-none-match'],
+      });
+      if (!result) return res.status(404).json({ error: 'Certificate image not found' });
+      if (result.statusCode === 304) return res.status(304).end();
+
+      const safeMime = clampSafePublicIjazahMime(result.blob?.contentType);
+      if (!safeMime) {
+        return res.status(404).json({ error: 'Certificate image not found' });
+      }
+      res.setHeader('Content-Type', safeMime);
+      if (result.blob?.etag) res.setHeader('ETag', result.blob.etag);
+
+      if (result.stream?.pipe) return result.stream.pipe(res);
+      const reader = result.stream?.getReader?.();
+      if (!reader) return res.status(404).json({ error: 'Certificate image not found' });
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        res.write(Buffer.from(value));
+      }
+      return res.end();
+    }
+
+    if (!String(stored).startsWith('private/teachers/')) {
+      return res.status(404).json({ error: 'Certificate image not found' });
+    }
+
+    const filename = path.basename(stored);
+    const ext = path.extname(filename).toLowerCase();
+    const safeMime = SAFE_PUBLIC_IJAZAH_EXT_MIME[ext];
+    if (!safeMime) {
+      return res.status(404).json({ error: 'Certificate image not found' });
+    }
+    const absolutePath = path.join(privateUploadDir, filename);
+    if (!fs.existsSync(absolutePath)) {
+      return res.status(404).json({ error: 'Certificate image not found' });
+    }
+    res.setHeader('Content-Type', safeMime);
+    return res.sendFile(absolutePath);
+  } catch {
+    return res.status(500).json({ error: 'Failed to load certificate image' });
+  }
+});
+
 router.get('/:id', async (req, res) => {
   try {
     const teacherKey = String(req.params.id || '').trim();
@@ -2890,7 +3053,7 @@ router.get('/:id', async (req, res) => {
       isVerified: true,
       isPublic: { $ne: false },
     })
-      .select(PUBLIC_TEACHER_SELECT)
+      .select(`${PUBLIC_TEACHER_SELECT} documents.ijazat`)
       .populate('user', 'name avatar bio')
       .lean();
 
