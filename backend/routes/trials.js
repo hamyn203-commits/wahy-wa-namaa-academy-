@@ -312,6 +312,164 @@ const TRACK_LABELS_AR = Object.freeze({
   kids_foundation: 'تأسيس القراءة والقرآن للأطفال',
 });
 
+const COUNTRY_NAME_TO_ISO = Object.freeze({
+  'مصر': 'EG',
+  egypt: 'EG',
+  'السعودية': 'SA',
+  'المملكة العربية السعودية': 'SA',
+  'saudi arabia': 'SA',
+  ksa: 'SA',
+  'الإمارات': 'AE',
+  'الامارات': 'AE',
+  uae: 'AE',
+  'united arab emirates': 'AE',
+  'الكويت': 'KW',
+  kuwait: 'KW',
+  'قطر': 'QA',
+  qatar: 'QA',
+  'البحرين': 'BH',
+  bahrain: 'BH',
+  'عُمان': 'OM',
+  'عمان': 'OM',
+  oman: 'OM',
+  'الأردن': 'JO',
+  'الاردن': 'JO',
+  jordan: 'JO',
+  'فلسطين': 'PS',
+  palestine: 'PS',
+  'لبنان': 'LB',
+  lebanon: 'LB',
+  'سوريا': 'SY',
+  syria: 'SY',
+  'العراق': 'IQ',
+  iraq: 'IQ',
+  'اليمن': 'YE',
+  yemen: 'YE',
+  'المغرب': 'MA',
+  morocco: 'MA',
+  'تونس': 'TN',
+  tunisia: 'TN',
+  'الجزائر': 'DZ',
+  algeria: 'DZ',
+  'ليبيا': 'LY',
+  libya: 'LY',
+  'السودان': 'SD',
+  sudan: 'SD',
+  'تركيا': 'TR',
+  turkey: 'TR',
+  'ماليزيا': 'MY',
+  malaysia: 'MY',
+  'إندونيسيا': 'ID',
+  'اندونيسيا': 'ID',
+  indonesia: 'ID',
+  'باكستان': 'PK',
+  pakistan: 'PK',
+  'بريطانيا': 'GB',
+  'المملكة المتحدة': 'GB',
+  uk: 'GB',
+  'united kingdom': 'GB',
+  'أمريكا': 'US',
+  'امريكا': 'US',
+  'الولايات المتحدة': 'US',
+  usa: 'US',
+  'united states': 'US',
+  'كندا': 'CA',
+  canada: 'CA',
+  'ألمانيا': 'DE',
+  'المانيا': 'DE',
+  germany: 'DE',
+  'فرنسا': 'FR',
+  france: 'FR',
+  'أستراليا': 'AU',
+  'استراليا': 'AU',
+  australia: 'AU',
+});
+
+const DIAL_PREFIX_TO_ISO = Object.freeze([
+  ['966', 'SA'],
+  ['971', 'AE'],
+  ['965', 'KW'],
+  ['974', 'QA'],
+  ['973', 'BH'],
+  ['968', 'OM'],
+  ['962', 'JO'],
+  ['970', 'PS'],
+  ['961', 'LB'],
+  ['963', 'SY'],
+  ['964', 'IQ'],
+  ['967', 'YE'],
+  ['212', 'MA'],
+  ['216', 'TN'],
+  ['213', 'DZ'],
+  ['218', 'LY'],
+  ['249', 'SD'],
+  ['90', 'TR'],
+  ['60', 'MY'],
+  ['62', 'ID'],
+  ['92', 'PK'],
+  ['44', 'GB'],
+  ['49', 'DE'],
+  ['33', 'FR'],
+  ['61', 'AU'],
+  ['20', 'EG'],
+  ['1', 'US'],
+]);
+
+function resolveCountryCodeForTrial(trial, fallbackCode = 'EG') {
+  const safeFallback = /^[A-Z]{2}$/.test(String(fallbackCode || '').trim().toUpperCase())
+    ? String(fallbackCode).trim().toUpperCase()
+    : 'EG';
+  if (!trial || typeof trial !== 'object') return safeFallback;
+
+  const explicit = String(trial.interestedCountryCode || '').trim().toUpperCase();
+  if (/^[A-Z]{2}$/.test(explicit)) return explicit;
+
+  const rawCountry = String(trial.country || '').trim();
+  if (/^[A-Za-z]{2}$/.test(rawCountry)) return rawCountry.toUpperCase();
+  if (rawCountry) {
+    const mapped = COUNTRY_NAME_TO_ISO[rawCountry] || COUNTRY_NAME_TO_ISO[rawCountry.toLowerCase()];
+    if (mapped) return mapped;
+  }
+
+  const rawDigits = String(trial.whatsappPhone || trial.phone || '').replace(/\D+/g, '');
+  const normalizedDigits = rawDigits.startsWith('00') ? rawDigits.slice(2) : rawDigits;
+  if (normalizedDigits.startsWith('01') && normalizedDigits.length === 11) return 'EG';
+  for (const [prefix, iso] of DIAL_PREFIX_TO_ISO) {
+    if (normalizedDigits.startsWith(prefix)) return iso;
+  }
+
+  return safeFallback;
+}
+
+function formatClosingOfferLine(closingOffer, locale = 'ar') {
+  const plan = closingOffer?.recommendedPlan;
+  if (!plan) return '';
+  const totalMajor = Number(plan.totalAmountMinor || 0) / 100;
+  const formattedTotal = Number.isInteger(totalMajor) ? String(totalMajor) : totalMajor.toFixed(2);
+  const currency = String(plan.currency || closingOffer?.currency || 'EGP').toUpperCase();
+  const planName = locale === 'ar'
+    ? (plan.name?.ar || plan.planKey)
+    : (plan.name?.en || plan.planKey);
+  const hint = closingOffer?.localCurrencyHint;
+  const localNote = currency === 'USD' && hint && Number(hint.ratePerUsd) > 0
+    ? (() => {
+        const approx = Math.round(totalMajor * Number(hint.ratePerUsd));
+        return locale === 'ar'
+          ? ` (تقريباً ${approx} ${hint.symbolAr || hint.code})`
+          : ` (~${approx} ${hint.symbolEn || hint.code})`;
+      })()
+    : '';
+
+  if (locale !== 'ar') {
+    const priceText = currency === 'USD' ? `$${formattedTotal} USD${localNote}` : `${formattedTotal} ${currency}`;
+    return `Recommended Package: ${planName} (${plan.sessionCount} sessions) — ${priceText}`;
+  }
+  const priceText = currency === 'EGP'
+    ? `${formattedTotal} ج.م`
+    : (currency === 'USD' ? `$${formattedTotal} دولار${localNote}` : `${formattedTotal} ${currency}`);
+  return `• الباقة المقترحة: ${planName} (${plan.sessionCount} حصص) — ${priceText}`;
+}
+
 function resolveRecommendedPlanKeyForTrial(trial) {
   const explicit = String(trial?.assessment?.recommendedPlanKey || '').trim();
   if (explicit && isActivePlan(explicit)) return explicit;
@@ -373,7 +531,7 @@ function buildPostTrialClosingOffer({ trial, countryCode = 'EG' } = {}) {
   };
 }
 
-function buildPostTrialWhatsappSummary({ trial, reportUrl, locale = 'ar' } = {}) {
+function buildPostTrialWhatsappSummary({ trial, reportUrl, closingOffer = null, locale = 'ar' } = {}) {
   if (!trial) return '';
   const studentName = String(trial.studentName || (locale === 'ar' ? 'الطالب' : 'Student')).trim();
   const teacherName = String(
@@ -384,15 +542,23 @@ function buildPostTrialWhatsappSummary({ trial, reportUrl, locale = 'ar' } = {})
   ).trim();
   const levelKey = trial.assessment?.level || 'beginner';
   const trackKey = trial.assessment?.recommendedTrack || trial.preferredTrack || 'memorization';
+  const strengths = String(trial.assessment?.strengths || '').trim();
   const notes = String(trial.assessment?.notes || '').trim();
   const milestone = String(trial.assessment?.nextMilestone || '').trim();
+  const effectiveOffer = closingOffer || buildPostTrialClosingOffer({
+    trial,
+    countryCode: resolveCountryCodeForTrial(trial, 'EG'),
+  });
+  const offerLine = formatClosingOfferLine(effectiveOffer, locale);
 
   if (locale !== 'ar') {
     return [
       `Assalamu alaikum — Trial Assessment Report for ${studentName} (Wahy Wa Namaa Academy)`,
       teacherName ? `Tutor: ${teacherName}` : '',
       `Assessed Level: ${levelKey} | Recommended Track: ${trackKey}`,
+      strengths ? `Observed Strengths: ${strengths}` : '',
       milestone ? `First 30-Day Goal: ${milestone}` : '',
+      offerLine,
       notes ? `Tutor Notes: ${notes}` : '',
       reportUrl ? `View full report & subscribe with one click:\n${reportUrl}` : '',
     ].filter(Boolean).join('\n');
@@ -401,12 +567,14 @@ function buildPostTrialWhatsappSummary({ trial, reportUrl, locale = 'ar' } = {})
   return [
     `السلام عليكم ورحمة الله وبركاته 🌟`,
     `تم بحمد الله إتمام الحصة التجريبية للطالب/ة: *${studentName}* في أكاديمية وَحْيٌ وَنَمَاء.`,
-    teacherName ? `المعلّم: ${teacherName}` : '',
+    teacherName ? `• المعلّم: ${teacherName}` : '',
     `• المستوى المحدّد: ${LEVEL_LABELS_AR[levelKey] || levelKey}`,
     `• المسار المقترح: ${TRACK_LABELS_AR[trackKey] || trackKey}`,
+    strengths ? `• أبرز نقاط التميّز: ${strengths}` : '',
     milestone ? `• هدف الشهر الأول: ${milestone}` : '',
+    offerLine,
     notes ? `• ملاحظة المعلّم: ${notes}` : '',
-    reportUrl ? `\n📄 رابط التقرير الكامل والباقة المقترحة لإكمال الاشتراك مباشرة:\n${reportUrl}` : '',
+    reportUrl ? `\n📄 رابط التقرير الكامل وإكمال الاشتراك مباشرة بضغطة واحدة:\n${reportUrl}` : '',
   ].filter(Boolean).join('\n');
 }
 
@@ -2859,15 +3027,20 @@ router.get('/', protect, authorize('admin', 'teacher'), async (req, res) => {
           const trackingUrl = buildTrialTrackingUrl(t._id, 'ar');
           const trackingUrlEn = buildTrialTrackingUrl(t._id, 'en');
           const closingRescue = computeClosingRescueMeta(t);
+          const isReadyToClose = t.status === 'completed' || Boolean(t.assessment?.evaluatedAt);
+          const closingOffer = isReadyToClose
+            ? buildPostTrialClosingOffer({ trial: t, countryCode: resolveCountryCodeForTrial(t, 'EG') })
+            : null;
           return {
             ...t,
             trackingUrl,
             negotiationSla: computeNegotiationSla(t),
             closingRescue,
-            ...(t.status === 'completed'
+            ...(isReadyToClose
               ? {
-                  closingWhatsAppMessage: buildPostTrialWhatsappSummary({ trial: t, reportUrl: trackingUrl, locale: 'ar' }),
-                  closingWhatsAppMessageEn: buildPostTrialWhatsappSummary({ trial: t, reportUrl: trackingUrlEn, locale: 'en' }),
+                  closingOffer,
+                  closingWhatsAppMessage: buildPostTrialWhatsappSummary({ trial: t, reportUrl: trackingUrl, closingOffer, locale: 'ar' }),
+                  closingWhatsAppMessageEn: buildPostTrialWhatsappSummary({ trial: t, reportUrl: trackingUrlEn, closingOffer, locale: 'en' }),
                 }
               : {}),
           };
@@ -2971,25 +3144,35 @@ router.get('/by-session/:sessionId', protect, authorize('admin', 'teacher'), asy
   }
   try {
     if (!isObjectIdLike(req.params.sessionId)) return res.status(400).json({ error: 'معرف الحصة غير صالح' });
-    const trial = await TrialRequest.findOne({ scheduledSession: req.params.sessionId })
-      .select('studentName guardianName age gender preferredTrack currentLevel assignedTeacher status assessment notes')
+    const rawTrial = await TrialRequest.findOne({ scheduledSession: req.params.sessionId })
+      .select('studentName guardianName age gender country interestedCountryCode whatsappPhone phone additionalLearners familyStudyMode preferredTrack currentLevel assignedTeacher status assessment notes')
       .lean();
-    if (!trial) return res.status(404).json({ error: 'لا يوجد طلب تجريبي مرتبط بهذه الحصة' });
+    if (!rawTrial) return res.status(404).json({ error: 'لا يوجد طلب تجريبي مرتبط بهذه الحصة' });
     if (req.user.role === 'teacher') {
       const teacherDoc = await Teacher.findOne({ user: req.user.id }).select('_id');
-      if (!teacherDoc || String(trial.assignedTeacher || '') !== String(teacherDoc._id)) {
+      if (!teacherDoc || String(rawTrial.assignedTeacher || '') !== String(teacherDoc._id)) {
         return res.status(403).json({ error: 'غير مصرح بالاطلاع على هذا الطلب' });
       }
     }
-    const reportUrl = buildTrialTrackingUrl(trial._id);
-    const hasAssessment = trial.status === 'completed' || Boolean(trial.assessment?.evaluatedAt);
+    await ensurePricingConfigLoaded();
+    const reportUrl = buildTrialTrackingUrl(rawTrial._id);
+    const hasAssessment = rawTrial.status === 'completed' || Boolean(rawTrial.assessment?.evaluatedAt);
+    const closingOffer = buildPostTrialClosingOffer({
+      trial: rawTrial,
+      countryCode: resolveCountryCodeForTrial(rawTrial, 'EG'),
+    });
     const whatsappSummary = hasAssessment
-      ? buildPostTrialWhatsappSummary({ trial, reportUrl, locale: 'ar' })
+      ? buildPostTrialWhatsappSummary({ trial: rawTrial, reportUrl, closingOffer, locale: 'ar' })
       : '';
+    // Never expose raw parent/student contact numbers to teacher role
+    const safeTrial = { ...rawTrial };
+    delete safeTrial.whatsappPhone;
+    delete safeTrial.phone;
     return res.json({
       success: true,
-      trial,
+      trial: safeTrial,
       reportUrl,
+      closingOffer,
       ...(whatsappSummary ? { whatsappSummary } : {}),
     });
   } catch (error) {
@@ -3172,17 +3355,17 @@ router.post('/admin/:id/convert-to-student', protect, authorize('admin'), async 
     const shouldCreateSubscription = req.body?.createSubscription !== false;
     let selectedQuote = null;
     if (shouldCreateSubscription) {
-      const planKey = String(req.body?.planKey || 'focused').trim();
+      const explicitPlan = String(req.body?.planKey || '').trim();
+      const planKey = explicitPlan || resolveRecommendedPlanKeyForTrial(trial);
       const plan = isActivePlan(planKey) ? getSubscriptionTier(planKey) : null;
       if (!plan) {
         return res.status(400).json({ error: 'باقة الاشتراك غير معروفة', code: 'INVALID_PLAN_KEY' });
       }
-      const requestedPack = Number(req.body?.sessionCount);
+      const requestedPack = Number(req.body?.sessionCount || trial.assessment?.recommendedSessionsPerMonth || 0);
       const sessionCount = plan.allowedSessionPacks.includes(requestedPack)
         ? requestedPack
         : plan.allowedSessionPacks[0];
-      const rawCountry = String(trial.country || '').trim().toUpperCase();
-      const countryCode = (!rawCountry || rawCountry === 'EG' || trial.country === 'مصر') ? 'EG' : rawCountry;
+      const countryCode = resolveCountryCodeForTrial(trial, 'EG');
       await ensurePricingConfigLoaded();
       selectedQuote = quoteSubscription({ planKey: plan.key, sessionCount, countryCode });
     }
@@ -4041,11 +4224,12 @@ router.put('/:id/assess', protect, authorize('teacher', 'admin'), async (req, re
     const reportUrl = buildTrialTrackingUrl(trial._id);
     const closingOffer = buildPostTrialClosingOffer({
       trial,
-      countryCode: detectCountryFromRequest(req),
+      countryCode: resolveCountryCodeForTrial(trial, detectCountryFromRequest(req)),
     });
     const whatsappSummary = buildPostTrialWhatsappSummary({
       trial,
       reportUrl,
+      closingOffer,
       locale: 'ar',
     });
 
@@ -4076,4 +4260,5 @@ module.exports.createTrialRequest = createTrialRequest;
 module.exports.buildTrialTrackingUrl = buildTrialTrackingUrl;
 module.exports.buildPostTrialClosingOffer = buildPostTrialClosingOffer;
 module.exports.buildPostTrialWhatsappSummary = buildPostTrialWhatsappSummary;
+module.exports.resolveCountryCodeForTrial = resolveCountryCodeForTrial;
 module.exports.computeClosingRescueMeta = computeClosingRescueMeta;

@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
-import { Award, CheckCircle2, PhoneOff, Sparkles, Star, X } from 'lucide-react';
+import { Award, CheckCircle2, Copy, MessageCircle, PhoneOff, Sparkles, Star, X } from 'lucide-react';
 import api from '../../lib/api';
 import { useI18n } from '../../i18n';
 import { useToast } from '../../context/ToastProvider';
@@ -126,6 +126,11 @@ export default function InRoomHarvestCard({
   const [recommendedTrack, setRecommendedTrack] = useState(
     () => roomProfile?.track || 'memorization'
   );
+  const [recommendedPlanKey, setRecommendedPlanKey] = useState('private');
+  const [recommendedSessionsPerMonth, setRecommendedSessionsPerMonth] = useState(8);
+  const [strengths, setStrengths] = useState('');
+  const [nextMilestone, setNextMilestone] = useState('');
+  const [trialClosingReport, setTrialClosingReport] = useState(null);
   const [studentRows, setStudentRows] = useState([]);
   const [submitting, setSubmitting] = useState(false);
   const [completionConfirmed, setCompletionConfirmed] = useState(false);
@@ -205,6 +210,11 @@ export default function InRoomHarvestCard({
       setNextHomework(savedDraft?.nextHomework ?? autoHomeworkSuggestion);
       setRecommendedTrack(savedDraft?.recommendedTrack ?? (roomProfile?.track || 'memorization'));
       setRecommendedLevel(savedDraft?.recommendedLevel ?? 'beginner');
+      setRecommendedPlanKey(savedDraft?.recommendedPlanKey ?? 'private');
+      setRecommendedSessionsPerMonth(savedDraft?.recommendedSessionsPerMonth ?? 8);
+      setStrengths(savedDraft?.strengths ?? '');
+      setNextMilestone(savedDraft?.nextMilestone ?? '');
+      setTrialClosingReport(null);
       setFromAyah(savedDraft?.fromAyah ?? '');
       setToAyah(savedDraft?.toAyah ?? '');
       setOverallNotes(savedDraft?.overallNotes ?? '');
@@ -258,6 +268,14 @@ export default function InRoomHarvestCard({
       overallNotes,
       recommendedLevel,
       recommendedTrack,
+      ...(isTrialMode
+        ? {
+            recommendedPlanKey,
+            recommendedSessionsPerMonth,
+            strengths,
+            nextMilestone,
+          }
+        : {}),
       studentRows,
     }),
     [
@@ -270,6 +288,11 @@ export default function InRoomHarvestCard({
       overallNotes,
       recommendedLevel,
       recommendedTrack,
+      isTrialMode,
+      recommendedPlanKey,
+      recommendedSessionsPerMonth,
+      strengths,
+      nextMilestone,
       studentRows,
     ]
   );
@@ -295,6 +318,14 @@ export default function InRoomHarvestCard({
       overallNotes: adopted.overallNotes ?? '',
       recommendedLevel: adopted.recommendedLevel ?? 'beginner',
       recommendedTrack: adopted.recommendedTrack ?? (roomProfile?.track || 'memorization'),
+      ...(isTrialMode
+        ? {
+            recommendedPlanKey: adopted.recommendedPlanKey ?? 'private',
+            recommendedSessionsPerMonth: adopted.recommendedSessionsPerMonth ?? 8,
+            strengths: adopted.strengths ?? '',
+            nextMilestone: adopted.nextMilestone ?? '',
+          }
+        : {}),
       studentRows: mergedRows,
     };
     draftRevisionRef.current = revision;
@@ -308,6 +339,12 @@ export default function InRoomHarvestCard({
     setOverallNotes(nextPayload.overallNotes);
     setRecommendedLevel(nextPayload.recommendedLevel);
     setRecommendedTrack(nextPayload.recommendedTrack);
+    if (isTrialMode) {
+      setRecommendedPlanKey(nextPayload.recommendedPlanKey);
+      setRecommendedSessionsPerMonth(nextPayload.recommendedSessionsPerMonth);
+      setStrengths(nextPayload.strengths);
+      setNextMilestone(nextPayload.nextMilestone);
+    }
     setStudentRows(mergedRows);
 
     const progress = saveProgressRef.current;
@@ -339,7 +376,7 @@ export default function InRoomHarvestCard({
       setSaveError('');
       if (progress && !progress.busy) setSubmitting(false);
     }
-  }, [memMistakes, tajMistakes, roomProfile?.track]);
+  }, [memMistakes, tajMistakes, roomProfile?.track, isTrialMode]);
 
   const refreshDraftFromStorage = useCallback(() => {
     if (!draftKey) return;
@@ -585,7 +622,7 @@ export default function InRoomHarvestCard({
           progress.reportsSaved = true;
         }
       } else if (isTrialMode && !progress.harvestSaved) {
-        await api.put(
+        const trialRes = await api.put(
           `/api/sessions/${encodeURIComponent(sessionId)}/complete`,
           {
             evaluation: {
@@ -594,11 +631,18 @@ export default function InRoomHarvestCard({
               surahRecited: surahRecited.trim(),
               recommendedLevel,
               recommendedTrack,
+              recommendedPlanKey,
+              recommendedSessionsPerMonth,
+              ...(strengths.trim() ? { strengths: strengths.trim() } : {}),
+              ...(nextMilestone.trim() ? { nextMilestone: nextMilestone.trim() } : {}),
               overallNotes: overallNotes.trim(),
             },
           },
           { auth: true }
         );
+        if (trialRes?.trialReport) {
+          setTrialClosingReport(trialRes.trialReport);
+        }
       } else if (!progress.harvestSaved) {
         const cleanHw = nextHomework.trim();
         await api.put(
@@ -821,6 +865,93 @@ export default function InRoomHarvestCard({
                 </div>
               </div>
 
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <div className="wn-compass-label">
+                    {wf.recommendedPlanLabel || 'Recommended Plan'}
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {[
+                      ['private', wf.trialPlans?.private || 'Private 30m'],
+                      ['private_intensive', wf.trialPlans?.private_intensive || 'Intensive 60m'],
+                      ['mini', wf.trialPlans?.mini || 'Siblings'],
+                      ['focused', wf.trialPlans?.focused || 'Focused Group'],
+                    ].map(([key, label]) => (
+                      <button
+                        key={key}
+                        type="button"
+                        disabled={submitting}
+                        onClick={() => {
+                          setRecommendedPlanKey(key);
+                          if (!key.startsWith('private') && recommendedSessionsPerMonth === 4) {
+                            setRecommendedSessionsPerMonth(8);
+                          }
+                        }}
+                        className={`wn-compass-pill ${recommendedPlanKey === key ? 'is-selected' : ''}`}
+                        aria-pressed={recommendedPlanKey === key}
+                      >
+                        <span>{label}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="wn-compass-label">
+                    {wf.monthlySessionsLabel || 'Monthly Sessions'}
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {(recommendedPlanKey.startsWith('private') ? [4, 8, 12, 24] : [8, 12, 24]).map((pack) => (
+                      <button
+                        key={pack}
+                        type="button"
+                        disabled={submitting}
+                        onClick={() => setRecommendedSessionsPerMonth(pack)}
+                        className={`wn-compass-pill ${recommendedSessionsPerMonth === pack ? 'is-selected' : ''}`}
+                        aria-pressed={recommendedSessionsPerMonth === pack}
+                      >
+                        <span>
+                          {fmtTpl(wf.sessionsUnitLabel || '{count} sessions', { count: String(pack) })}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div>
+                  <label className="wn-compass-label block" htmlFor="wn-harvest-strengths">
+                    {wf.strengthsLabel || 'Observed Strengths'}
+                  </label>
+                  <input
+                    id="wn-harvest-strengths"
+                    type="text"
+                    maxLength={400}
+                    disabled={submitting}
+                    value={strengths}
+                    onChange={(e) => setStrengths(e.target.value)}
+                    placeholder={wf.strengthsPlaceholder || 'e.g. Calm tone, quick memorization'}
+                    className="wn-harvest-input"
+                  />
+                </div>
+                <div>
+                  <label className="wn-compass-label block" htmlFor="wn-harvest-milestone">
+                    {wf.milestoneLabel || 'First 30-Day Goal'}
+                  </label>
+                  <input
+                    id="wn-harvest-milestone"
+                    type="text"
+                    maxLength={300}
+                    disabled={submitting}
+                    value={nextMilestone}
+                    onChange={(e) => setNextMilestone(e.target.value)}
+                    placeholder={wf.milestonePlaceholder || 'e.g. Complete Juz Amma with Tajweed'}
+                    className="wn-harvest-input"
+                  />
+                </div>
+              </div>
+
               <div>
                 <label className="wn-compass-label block" htmlFor="wn-harvest-notes">
                   {wf.notesLabel || 'Tutor Notes for Student & Guardian'}
@@ -1010,9 +1141,45 @@ export default function InRoomHarvestCard({
           </fieldset>
 
           {harvestSaved && !clearPending && (
-            <p role="status" className="wn-compass-sub">
-              {wf.harvestSavedOnlyToast || 'Session harvest saved'}
-            </p>
+            <div role="status" className="space-y-2">
+              <p className="wn-compass-sub">
+                {wf.harvestSavedOnlyToast || 'Session harvest saved'}
+              </p>
+              {isTrialMode && trialClosingReport?.reportUrl ? (
+                <div className="rounded-xl border border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)] p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-bold text-[var(--wn-badge-emerald-text)]">
+                    {wf.trialReportReadyBanner || 'Trial report & direct checkout link ready'}
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+                          navigator.clipboard.writeText(trialClosingReport.reportUrl).then(() => {
+                            toast.success(wf.checkoutLinkCopiedToast || 'Report & checkout link copied');
+                          }).catch(() => {});
+                        }
+                      }}
+                      className="min-h-[34px] inline-flex items-center gap-1 rounded-lg border border-[var(--wn-border)] bg-[var(--wn-surface)] px-2.5 font-bold text-[var(--wn-heading)]"
+                    >
+                      <Copy size={13} aria-hidden="true" />
+                      <span>{wf.copyCheckoutLinkBtn || 'Copy Checkout Link'}</span>
+                    </button>
+                    {trialClosingReport.whatsappSummary ? (
+                      <a
+                        href={`https://api.whatsapp.com/send?text=${encodeURIComponent(trialClosingReport.whatsappSummary)}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="min-h-[34px] inline-flex items-center gap-1 rounded-lg bg-[var(--wn-emerald)] px-2.5 font-bold text-[var(--wn-text-inverse)] no-underline"
+                      >
+                        <MessageCircle size={13} aria-hidden="true" />
+                        <span>{wf.shareWhatsAppBtn || 'Share on WhatsApp'}</span>
+                      </a>
+                    ) : null}
+                  </div>
+                </div>
+              ) : null}
+            </div>
           )}
           {!harvestSaved && completionConfirmed && isMultiStudentMode && (
             <p role="status" className="wn-compass-sub">

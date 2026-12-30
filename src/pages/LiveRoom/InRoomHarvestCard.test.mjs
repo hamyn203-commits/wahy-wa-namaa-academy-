@@ -217,7 +217,7 @@ async function mountHarvest(overrides = {}, failures = {}, localization = {}, op
   const mocks = {
     react: hooks,
     'react/jsx-runtime': jsxRuntime,
-    'lucide-react': Object.fromEntries(['Award', 'CheckCircle2', 'PhoneOff', 'Sparkles', 'Star', 'X'].map((name) => [name, name])),
+    'lucide-react': Object.fromEntries(['Award', 'CheckCircle2', 'Copy', 'MessageCircle', 'PhoneOff', 'Sparkles', 'Star', 'X'].map((name) => [name, name])),
     '../../lib/api': { default: api },
     '../../i18n': { useI18n: () => ({ t: dictionary, isRTL: Boolean(localization.isRTL) }) },
     '../../context/ToastProvider': { useToast: () => toast },

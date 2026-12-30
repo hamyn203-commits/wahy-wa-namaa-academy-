@@ -2127,16 +2127,24 @@ router.put('/:id/complete', protect, authorize('teacher'), async (req, res) => {
           );
           if (updatedTrial?._id) {
             const trialsMod = require('./trials');
+            const trialSnapshot = {
+              ...(updatedTrial.toObject ? updatedTrial.toObject() : updatedTrial),
+              assignedTeacher: teacher,
+            };
             const reportUrl = typeof trialsMod.buildTrialTrackingUrl === 'function'
               ? trialsMod.buildTrialTrackingUrl(updatedTrial._id)
               : '';
+            const countryCode = typeof trialsMod.resolveCountryCodeForTrial === 'function'
+              ? trialsMod.resolveCountryCodeForTrial(trialSnapshot, 'EG')
+              : 'EG';
+            const closingOffer = typeof trialsMod.buildPostTrialClosingOffer === 'function'
+              ? trialsMod.buildPostTrialClosingOffer({ trial: trialSnapshot, countryCode })
+              : null;
             const whatsappSummary = typeof trialsMod.buildPostTrialWhatsappSummary === 'function'
               ? trialsMod.buildPostTrialWhatsappSummary({
-                  trial: {
-                    ...(updatedTrial.toObject ? updatedTrial.toObject() : updatedTrial),
-                    assignedTeacher: teacher,
-                  },
+                  trial: trialSnapshot,
                   reportUrl,
+                  closingOffer,
                   locale: 'ar',
                 })
               : '';
@@ -2145,22 +2153,11 @@ router.put('/:id/complete', protect, authorize('teacher'), async (req, res) => {
               referenceNumber: updatedTrial.referenceNumber || '',
               reportUrl,
               whatsappSummary,
+              closingOffer,
             };
             const { deliverTrialAssessmentReady } = require('../services/trialLifecycle');
-            const closingOffer = typeof trialsMod.buildPostTrialClosingOffer === 'function'
-              ? trialsMod.buildPostTrialClosingOffer({
-                  trial: {
-                    ...(updatedTrial.toObject ? updatedTrial.toObject() : updatedTrial),
-                    assignedTeacher: teacher,
-                  },
-                  countryCode: String(updatedTrial.interestedCountryCode || updatedTrial.country || 'EG').trim().toUpperCase().slice(0, 2) || 'EG',
-                })
-              : null;
             void deliverTrialAssessmentReady(
-              {
-                ...(updatedTrial.toObject ? updatedTrial.toObject() : updatedTrial),
-                assignedTeacher: teacher,
-              },
+              trialSnapshot,
               { reportUrl, closingOffer }
             ).catch((deliverErr) => console.warn('[sessions] trial assessment delivery warning:', deliverErr?.message || deliverErr));
           }
