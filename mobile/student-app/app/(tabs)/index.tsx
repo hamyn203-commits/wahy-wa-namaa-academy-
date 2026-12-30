@@ -335,6 +335,66 @@ export default function HomeScreen() {
   const subTotal = Math.max(1, Number(subscription?.sessionCount || 1));
   const subRemaining = Math.max(0, Number(subscription?.sessionsRemaining || 0));
   const subRatio = Math.min(100, Math.round((subRemaining / subTotal) * 100));
+  const [renewingSub, setRenewingSub] = useState(false);
+
+  const subNeedsQuickRenew = Boolean(
+    subscription
+    && (
+      (subscription.status === 'active' && subRemaining <= 2)
+      || subscription.status === 'completed'
+    )
+  );
+
+  const handleQuickRenew = useCallback(async () => {
+    if (!subscription?._id || renewingSub) return;
+    setRenewingSub(true);
+    try {
+      const res = await api.post<{
+        subscription?: {
+          _id: string;
+          sessionCount?: number;
+          totalAmountMinor?: number;
+          currency?: string;
+          section?: string;
+          pricingSnapshot?: { nameAr?: string; nameEn?: string };
+        };
+      }>(
+        `/api/subscriptions/${encodeURIComponent(subscription._id)}/renew`,
+        { sessionCount: Number(subscription.sessionCount || 8) },
+        { auth: true }
+      );
+      const renewed = res?.subscription;
+      if (renewed?._id) {
+        router.push({
+          pathname: '/manual-payment',
+          params: {
+            subscriptionId: renewed._id,
+            planName: locale === 'ar'
+              ? (renewed.pricingSnapshot?.nameAr || subscription.planKey)
+              : (renewed.pricingSnapshot?.nameEn || subscription.planKey),
+            sessionCount: String(renewed.sessionCount || subscription.sessionCount || 8),
+            totalAmount: renewed.totalAmountMinor ? String(Math.round(renewed.totalAmountMinor / 100)) : '',
+            currency: renewed.currency || 'EGP',
+            section: renewed.section || '',
+          },
+        });
+        return;
+      }
+      router.push('/plans');
+    } catch (err: unknown) {
+      const apiErr = err as { code?: string; data?: { subscription?: { _id?: string } } };
+      if (apiErr?.code === 'RENEWAL_ALREADY_EXISTS' && apiErr?.data?.subscription?._id) {
+        router.push({
+          pathname: '/manual-payment',
+          params: { subscriptionId: apiErr.data.subscription._id },
+        });
+      } else {
+        router.push('/plans');
+      }
+    } finally {
+      setRenewingSub(false);
+    }
+  }, [locale, renewingSub, router, subscription]);
 
   const dayIdx = Math.floor(Date.now() / 86400000) % DAILY_AYAHS.length;
   const dailyAyah = DAILY_AYAHS[dayIdx];
@@ -954,6 +1014,29 @@ export default function HomeScreen() {
                           <Text style={[styles.sessionMeta, { textAlign: align }]}>
                             {subscription.sessionsRemaining} / {subscription.sessionCount} ({subscription.status})
                           </Text>
+                          {subNeedsQuickRenew ? (
+                            <View style={styles.renewAlertBox}>
+                              <Text style={[styles.renewAlertText, { textAlign: align }]}>
+                                {subscription.status === 'completed'
+                                  ? (locale === 'ar'
+                                      ? 'اكتملت باقة حصصك — جدّد الآن بضغطة واحدة مع نفس المعلم.'
+                                      : 'Your package is complete — renew in one tap with the same tutor.')
+                                  : (locale === 'ar'
+                                      ? `متبقّي ${subRemaining} حصص فقط — جدّد مبكراً لتثبيت نفس المعلم والموعد.`
+                                      : `Only ${subRemaining} session(s) left — renew early to keep your tutor.`)}
+                              </Text>
+                              <PrimaryButton
+                                label={
+                                  renewingSub
+                                    ? (locale === 'ar' ? 'جاري تجهيز التجديد...' : 'Preparing renewal...')
+                                    : (locale === 'ar' ? 'تجديد الآن بضغطة واحدة' : 'Renew in One Tap')
+                                }
+                                onPress={() => void handleQuickRenew()}
+                                loading={renewingSub}
+                                style={styles.cardBtn}
+                              />
+                            </View>
+                          ) : null}
                         </>
                       ) : (
                         <>
@@ -1411,5 +1494,20 @@ const styles = StyleSheet.create({
     fontFamily: fonts.extraBold,
     color: colors.emeraldDark,
     flexShrink: 1,
+  },
+  renewAlertBox: {
+    marginTop: spacing.sm,
+    backgroundColor: colors.goldSoft,
+    borderRadius: radius.lg,
+    borderWidth: 1,
+    borderColor: colors.gold,
+    padding: spacing.md,
+    gap: spacing.xs,
+  },
+  renewAlertText: {
+    fontSize: 12.5,
+    fontFamily: fonts.bold,
+    color: colors.emeraldDeep,
+    lineHeight: 19,
   },
 });

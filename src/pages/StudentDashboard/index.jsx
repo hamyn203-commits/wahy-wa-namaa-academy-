@@ -1526,6 +1526,13 @@ export default function StudentDashboard() {
                     {ov.lowBalanceAlert || 'Your package balance is running low — renew to continue with the same tutor and group.'} ({currentSubscription.sessionsRemaining})
                   </div>
                 )}
+                {currentSubscription.status === 'completed' && !renewalSubscription && (
+                  <div role="status" className="rounded-xl border border-[var(--wn-status-warn-border)] bg-[var(--wn-status-warn-bg)] p-3 text-sm font-semibold text-[var(--wn-status-warn-text)]" data-testid="completed-renewal-alert">
+                    {isRTL
+                      ? 'اكتملت باقة حصصك بنجاح — جدّد الآن بضغطة واحدة للاستمرار مع نفس المعلم دون انقطاع.'
+                      : 'Your session package is complete — renew in one click to continue with the same tutor uninterrupted.'}
+                  </div>
+                )}
               </div>
               </div>
               <div className="wn-student-next-step__actions">
