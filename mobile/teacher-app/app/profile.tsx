@@ -18,13 +18,21 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import * as ImagePicker from 'expo-image-picker';
 import { ResizeMode, Video } from 'expo-av';
-import { AlertTriangle, Camera, CheckCircle2, Clock, Film, Play, Send, Share2, ShieldCheck, Sparkles, Star, Trash2, X } from 'lucide-react-native';
+import { AlertTriangle, Award, Camera, CheckCircle2, ChevronDown, Clock, Film, Play, Send, Share2, ShieldCheck, Sparkles, Star, Trash2, X } from 'lucide-react-native';
 import { useAuth } from '../src/context/AuthContext';
 import { useI18n } from '../src/i18n/I18nProvider';
 import { useTheme } from '../src/context/ThemeContext';
 import { api } from '../src/lib/api';
 import { API_BASE_URL, SITE_URL } from '../src/lib/config';
 import { buildProfileChangePayload, computeProfileCompleteness, hydrateTeacherProfileForm } from '../src/lib/contracts';
+import {
+  COUNTRY_OPTIONS,
+  EXPERIENCE_OPTIONS,
+  IJAZAH_OPTIONS,
+  formatSelectedIjazatText,
+  getGovernoratesForCountry,
+  parseSelectedIjazatIds,
+} from '../src/lib/teacherOptions';
 import { uploadTeacherProfilePhotoDirect, uploadTeacherPublicVideoDirect } from '../src/lib/directUpload';
 import { TeacherProfileChangeRequest, TeacherProfileData } from '../src/types/teacher';
 import { IslamicHero } from '../src/components/IslamicHero';
@@ -33,7 +41,11 @@ import { SkeletonDashboard } from '../src/components/SkeletonCard';
 import { StateView } from '../src/components/StateView';
 import { colors, fonts, radius, shadows, spacing } from '../src/theme/tokens';
 
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const ACADEMY_LOGO_AVATAR = require('../assets/icon.png');
+
 type VideoKind = 'introductionVideo' | 'recitationVideo' | 'teachingMethodVideo';
+type PickerKind = 'country' | 'city' | null;
 
 export default function TeacherProfileScreen() {
   const router = useRouter();
@@ -51,13 +63,16 @@ export default function TeacherProfileScreen() {
   const [teacher, setTeacher] = useState<TeacherProfileData | null>(null);
   const [changeReq, setChangeReq] = useState<TeacherProfileChangeRequest | null>(null);
   const [fullName, setFullName] = useState('');
+  const [country, setCountry] = useState('مصر');
   const [city, setCity] = useState('');
   const [university, setUniversity] = useState('');
   const [faculty, setFaculty] = useState('');
   const [qualification, setQualification] = useState('');
   const [experience, setExperience] = useState('0');
   const [ijazat, setIjazat] = useState('0');
+  const [selectedIjazat, setSelectedIjazat] = useState<string[]>([]);
   const [bio, setBio] = useState('');
+  const [pickerModal, setPickerModal] = useState<PickerKind>(null);
   const [pickedPhoto, setPickedPhoto] = useState<ImagePicker.ImagePickerAsset | null>(null);
   const [pickedVideos, setPickedVideos] = useState<Partial<Record<VideoKind, ImagePicker.ImagePickerAsset>>>({});
   const [previewVideo, setPreviewVideo] = useState<{ title: string; uri: string } | null>(null);
@@ -76,12 +91,14 @@ export default function TeacherProfileScreen() {
       setTeacher(td);
       const hydrated = hydrateTeacherProfileForm(td, user?.name || '', user?.bio || '');
       setFullName(hydrated.fullName);
+      setCountry(hydrated.country || 'مصر');
       setCity(hydrated.city);
       setUniversity(hydrated.university);
       setFaculty(hydrated.faculty);
       setQualification(hydrated.qualification);
       setExperience(hydrated.experience);
       setIjazat(hydrated.ijazat);
+      setSelectedIjazat(parseSelectedIjazatIds(hydrated.ijazaType));
       setBio(hydrated.bio);
       setChangeReq(reqRes.request || null);
     } catch (err) {
@@ -164,8 +181,22 @@ export default function TeacherProfileScreen() {
         }
       }
 
+      const ijazaTypeText = formatSelectedIjazatText(selectedIjazat);
+      const effectiveIjazatCount = selectedIjazat.length > 0 ? String(selectedIjazat.length) : ijazat;
+
       const payload = buildProfileChangePayload(
-        { fullName, city, university, faculty, qualification, experience, ijazat, bio },
+        {
+          fullName,
+          country,
+          city,
+          university,
+          faculty,
+          qualification,
+          experience,
+          ijazat: effectiveIjazatCount,
+          ijazaType: ijazaTypeText,
+          bio,
+        },
         media
       );
 
@@ -233,15 +264,38 @@ export default function TeacherProfileScreen() {
       color: palette.text,
     },
   ];
-  const videoLabels: Array<{ kind: VideoKind; ar: string; en: string }> = [
-    { kind: 'introductionVideo', ar: 'فيديو تعريفي', en: 'Intro Video' },
-    { kind: 'recitationVideo', ar: 'فيديو تلاوة', en: 'Recitation Video' },
-    { kind: 'teachingMethodVideo', ar: 'فيديو أسلوب التدريس', en: 'Teaching Method Video' },
-  ];
+  const isFemaleTeacher = String(teacher?.personalInfo?.gender || '').toLowerCase() === 'female';
+  const rawPhoto = String(teacher?.media?.profilePhoto || '').trim();
+  const hasRealPhoto =
+    !isFemaleTeacher
+    && Boolean(rawPhoto)
+    && rawPhoto !== 'not-provided'
+    && !rawPhoto.toLowerCase().endsWith('/default-teacher.png')
+    && !rawPhoto.toLowerCase().endsWith('/assets/logo.png')
+    && !rawPhoto.toLowerCase().endsWith('/brand-logo-wn.png');
+
+  const videoLabels: Array<{ kind: VideoKind; ar: string; en: string }> = isFemaleTeacher
+    ? [
+        { kind: 'recitationVideo', ar: 'فيديو موشن جرافيك / تلاوة مصحف', en: 'Motion-Graphic / Mushaf Recitation' },
+      ]
+    : [
+        { kind: 'introductionVideo', ar: 'فيديو تعريفي', en: 'Intro Video' },
+        { kind: 'recitationVideo', ar: 'فيديو تلاوة', en: 'Recitation Video' },
+        { kind: 'teachingMethodVideo', ar: 'فيديو أسلوب التدريس', en: 'Teaching Method Video' },
+      ];
+
+  const governorateOptions = getGovernoratesForCountry(country);
+  const toggleIjazahId = (id: string) => {
+    if (hasPending) return;
+    setSelectedIjazat((prev) => {
+      const next = prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id];
+      setIjazat(String(next.length));
+      return next;
+    });
+  };
 
   const rawEmail = String(teacher?.user?.email || user?.email || '').trim();
   const displayEmail = rawEmail && !rawEmail.endsWith('@phone.wahywanamaa.local') ? rawEmail : '—';
-  const isFemaleTeacher = String(teacher?.personalInfo?.gender || '').toLowerCase() === 'female';
   const shareableProfileUrl = teacher?.slug
     ? `${SITE_URL}/${locale}/t/${encodeURIComponent(teacher.slug)}`
     : teacher?._id
@@ -343,12 +397,13 @@ export default function TeacherProfileScreen() {
                 <View style={[styles.card, { backgroundColor: palette.surface, borderColor: palette.border }]}>
                   <View style={[styles.rowBetween, { flexDirection: rowDir }]}>
                     <View style={{ flexDirection: rowDir, alignItems: 'center', gap: spacing.sm, flex: 1 }}>
-                      {teacher.media?.profilePhoto && teacher.media.profilePhoto !== 'not-provided' ? (
+                      <View style={styles.avatarRing}>
                         <Image
-                          source={{ uri: teacher.media.profilePhoto }}
-                          style={{ width: 48, height: 48, borderRadius: 24, backgroundColor: palette.surfaceAlt }}
+                          source={hasRealPhoto ? { uri: rawPhoto } : ACADEMY_LOGO_AVATAR}
+                          style={styles.avatarImage}
+                          resizeMode="cover"
                         />
-                      ) : null}
+                      </View>
                       <Text style={[styles.sectionTitle, { color: palette.text, flex: 1 }]} numberOfLines={1}>
                         {teacher.personalInfo?.fullName || user?.name || ''}
                       </Text>
@@ -521,8 +576,54 @@ export default function TeacherProfileScreen() {
                 <Text style={[styles.label, { textAlign: align, color: palette.text }]}>{t.profile.fullName}</Text>
                 <TextInput style={inputStyle} value={fullName} onChangeText={setFullName} editable={!hasPending} />
 
-                <Text style={[styles.label, { textAlign: align, color: palette.text }]}>{t.profile.city}</Text>
-                <TextInput style={inputStyle} value={city} onChangeText={setCity} editable={!hasPending} />
+                <View style={[styles.twoCol, { flexDirection: rowDir }]}>
+                  <View style={styles.flex}>
+                    <Text style={[styles.label, { textAlign: align, color: palette.text }]}>
+                      {locale === 'ar' ? 'الدولة' : 'Country'}
+                    </Text>
+                    <Pressable
+                      disabled={hasPending}
+                      onPress={() => setPickerModal('country')}
+                      style={[
+                        styles.pickerBtn,
+                        {
+                          flexDirection: rowDir,
+                          backgroundColor: palette.surfaceAlt,
+                          borderColor: palette.border,
+                          opacity: hasPending ? 0.6 : 1,
+                        },
+                      ]}
+                    >
+                      <Text style={[styles.pickerText, { color: palette.text }]} numberOfLines={1}>
+                        {country || (locale === 'ar' ? 'اختر الدولة' : 'Select country')}
+                      </Text>
+                      <ChevronDown size={16} color={palette.textSecondary} />
+                    </Pressable>
+                  </View>
+                  <View style={styles.flex}>
+                    <Text style={[styles.label, { textAlign: align, color: palette.text }]}>
+                      {locale === 'ar' ? 'المحافظة / المدينة' : t.profile.city}
+                    </Text>
+                    <Pressable
+                      disabled={hasPending}
+                      onPress={() => setPickerModal('city')}
+                      style={[
+                        styles.pickerBtn,
+                        {
+                          flexDirection: rowDir,
+                          backgroundColor: palette.surfaceAlt,
+                          borderColor: palette.border,
+                          opacity: hasPending ? 0.6 : 1,
+                        },
+                      ]}
+                    >
+                      <Text style={[styles.pickerText, { color: palette.text }]} numberOfLines={1}>
+                        {city || (locale === 'ar' ? 'اختر المحافظة' : 'Select city')}
+                      </Text>
+                      <ChevronDown size={16} color={palette.textSecondary} />
+                    </Pressable>
+                  </View>
+                </View>
 
                 <Text style={[styles.label, { textAlign: align, color: palette.text }]}>{t.profile.university}</Text>
                 <TextInput style={inputStyle} value={university} onChangeText={setUniversity} editable={!hasPending} />
@@ -533,27 +634,80 @@ export default function TeacherProfileScreen() {
                 <Text style={[styles.label, { textAlign: align, color: palette.text }]}>{t.profile.qualification}</Text>
                 <TextInput style={inputStyle} value={qualification} onChangeText={setQualification} editable={!hasPending} />
 
-                <View style={[styles.twoCol, { flexDirection: rowDir }]}>
-                  <View style={styles.flex}>
-                    <Text style={[styles.label, { textAlign: align, color: palette.text }]}>{t.profile.experience}</Text>
-                    <TextInput
-                      style={inputStyle}
-                      value={experience}
-                      onChangeText={setExperience}
-                      keyboardType="number-pad"
-                      editable={!hasPending}
-                    />
+                <Text style={[styles.label, { textAlign: align, color: palette.text }]}>{t.profile.experience}</Text>
+                <View style={[styles.chipsWrap, { flexDirection: rowDir }]}>
+                  {EXPERIENCE_OPTIONS.map((opt) => {
+                    const active = Number(experience) === opt.value;
+                    return (
+                      <Pressable
+                        key={opt.value}
+                        disabled={hasPending}
+                        onPress={() => setExperience(String(opt.value))}
+                        style={[
+                          styles.chip,
+                          {
+                            backgroundColor: active ? colors.emerald : palette.surfaceAlt,
+                            borderColor: active ? colors.emerald : palette.border,
+                            opacity: hasPending ? 0.6 : 1,
+                          },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.chipText,
+                            { color: active ? colors.textInverse : palette.text },
+                          ]}
+                        >
+                          {locale === 'ar' ? opt.ar : opt.en}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+
+                <View style={[styles.rowBetween, { flexDirection: rowDir, marginTop: 6 }]}>
+                  <View style={{ flexDirection: rowDir, alignItems: 'center', gap: 6 }}>
+                    <Award size={15} color={palette.gold} />
+                    <Text style={[styles.label, { marginTop: 0, color: palette.text }]}>
+                      {locale === 'ar' ? 'الإجازات والقراءات (اختياري)' : 'Ijazat & Qiraat (Optional)'}
+                    </Text>
                   </View>
-                  <View style={styles.flex}>
-                    <Text style={[styles.label, { textAlign: align, color: palette.text }]}>{t.profile.ijazat}</Text>
-                    <TextInput
-                      style={inputStyle}
-                      value={ijazat}
-                      onChangeText={setIjazat}
-                      keyboardType="number-pad"
-                      editable={!hasPending}
-                    />
-                  </View>
+                  <Text style={{ fontSize: 12, fontFamily: fonts.bold, color: palette.emerald }}>
+                    {selectedIjazat.length > 0
+                      ? (locale === 'ar' ? `محدّد: ${selectedIjazat.length}` : `${selectedIjazat.length} selected`)
+                      : (Number(ijazat) > 0
+                        ? (locale === 'ar' ? `المسجّل: ${ijazat}` : `Current: ${ijazat}`)
+                        : (locale === 'ar' ? 'اختياري' : 'Optional'))}
+                  </Text>
+                </View>
+                <View style={[styles.chipsWrap, { flexDirection: rowDir }]}>
+                  {IJAZAH_OPTIONS.map((opt) => {
+                    const active = selectedIjazat.includes(opt.id);
+                    return (
+                      <Pressable
+                        key={opt.id}
+                        disabled={hasPending}
+                        onPress={() => toggleIjazahId(opt.id)}
+                        style={[
+                          styles.chip,
+                          {
+                            backgroundColor: active ? colors.emerald : palette.surfaceAlt,
+                            borderColor: active ? colors.emerald : palette.border,
+                            opacity: hasPending ? 0.6 : 1,
+                          },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.chipText,
+                            { color: active ? colors.textInverse : palette.text },
+                          ]}
+                        >
+                          {locale === 'ar' ? opt.ar : opt.en}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
                 </View>
 
                 <Text style={[styles.label, { textAlign: align, color: palette.text }]}>{t.profile.bio}</Text>
@@ -627,6 +781,103 @@ export default function TeacherProfileScreen() {
           )}
         </ScrollView>
       </KeyboardAvoidingView>
+
+      {/* Structured Country / Governorate Picker Modal */}
+      <Modal
+        visible={Boolean(pickerModal)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setPickerModal(null)}
+      >
+        <View style={styles.videoBackdrop}>
+          <View style={[styles.pickerSheet, { backgroundColor: palette.surface, borderColor: palette.border }]}>
+            <View style={[styles.rowBetween, { flexDirection: rowDir }]}>
+              <Text style={[styles.sectionTitle, styles.flex, { textAlign: align, color: palette.text }]}>
+                {pickerModal === 'country'
+                  ? (locale === 'ar' ? 'اختر الدولة' : 'Select Country')
+                  : (locale === 'ar' ? `اختر المحافظة / المدينة (${country})` : `Select Governorate / City (${country})`)}
+              </Text>
+              <Pressable
+                onPress={() => setPickerModal(null)}
+                style={{ width: 36, height: 36, alignItems: 'center', justifyContent: 'center' }}
+              >
+                <X size={20} color={palette.textSecondary} />
+              </Pressable>
+            </View>
+            <ScrollView style={{ maxHeight: 360 }} showsVerticalScrollIndicator={false}>
+              {pickerModal === 'country'
+                ? COUNTRY_OPTIONS.map((opt) => {
+                    const active = country === opt.ar;
+                    return (
+                      <Pressable
+                        key={opt.code}
+                        onPress={() => {
+                          setCountry(opt.ar);
+                          const nextGovs = getGovernoratesForCountry(opt.ar);
+                          if (!nextGovs.includes(city)) setCity(nextGovs[0] || '');
+                          setPickerModal(null);
+                        }}
+                        style={[
+                          styles.pickerOption,
+                          {
+                            flexDirection: rowDir,
+                            backgroundColor: active ? palette.emeraldSoft : 'transparent',
+                            borderBottomColor: palette.border,
+                          },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.pickerOptionText,
+                            {
+                              color: active ? palette.emerald : palette.text,
+                              fontFamily: active ? fonts.extraBold : fonts.medium,
+                            },
+                          ]}
+                        >
+                          {locale === 'ar' ? opt.ar : `${opt.en} (${opt.ar})`}
+                        </Text>
+                        {active ? <CheckCircle2 size={16} color={palette.emerald} /> : null}
+                      </Pressable>
+                    );
+                  })
+                : governorateOptions.map((gov) => {
+                    const active = city === gov;
+                    return (
+                      <Pressable
+                        key={gov}
+                        onPress={() => {
+                          setCity(gov);
+                          setPickerModal(null);
+                        }}
+                        style={[
+                          styles.pickerOption,
+                          {
+                            flexDirection: rowDir,
+                            backgroundColor: active ? palette.emeraldSoft : 'transparent',
+                            borderBottomColor: palette.border,
+                          },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.pickerOptionText,
+                            {
+                              color: active ? palette.emerald : palette.text,
+                              fontFamily: active ? fonts.extraBold : fonts.medium,
+                            },
+                          ]}
+                        >
+                          {gov}
+                        </Text>
+                        {active ? <CheckCircle2 size={16} color={palette.emerald} /> : null}
+                      </Pressable>
+                    );
+                  })}
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
 
       {/* Inline Native Video Preview Modal */}
       <Modal
@@ -739,5 +990,68 @@ const styles = StyleSheet.create({
     height: 240,
     borderRadius: radius.md,
     backgroundColor: '#000',
+  },
+  avatarRing: {
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    borderWidth: 2,
+    borderColor: colors.gold,
+    backgroundColor: colors.emeraldDeep,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  avatarImage: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+  },
+  pickerBtn: {
+    minHeight: 46,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    paddingHorizontal: spacing.md,
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 6,
+  },
+  pickerText: {
+    flex: 1,
+    fontSize: 14,
+    fontFamily: fonts.medium,
+  },
+  chipsWrap: {
+    flexWrap: 'wrap',
+    gap: 6,
+    marginTop: 4,
+  },
+  chip: {
+    borderRadius: radius.pill,
+    borderWidth: 1,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+  },
+  chipText: {
+    fontSize: 12,
+    fontFamily: fonts.bold,
+  },
+  pickerSheet: {
+    width: '100%',
+    borderRadius: radius.xl,
+    borderWidth: 1,
+    padding: spacing.md,
+    gap: spacing.sm,
+  },
+  pickerOption: {
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 12,
+    paddingHorizontal: 10,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderRadius: radius.sm,
+  },
+  pickerOptionText: {
+    fontSize: 14,
   },
 });

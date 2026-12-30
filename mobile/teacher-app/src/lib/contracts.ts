@@ -98,12 +98,14 @@ export function getSessionEvaluation(session: TeacherSession | null | undefined)
 
 export interface TeacherProfileFormState {
   fullName: string;
+  country?: string;
   city: string;
   university: string;
   faculty: string;
   qualification: string;
   experience: string;
   ijazat: string;
+  ijazaType?: string;
   bio: string;
 }
 
@@ -114,16 +116,19 @@ export function hydrateTeacherProfileForm(
 ): TeacherProfileFormState {
   const exp = teacher?.quranInfo?.teachingExperience ?? teacher?.academicInfo?.teachingExperience ?? 0;
   const ijazat = teacher?.quranInfo?.numberOfIjazat ?? teacher?.academicInfo?.numberOfIjazat ?? 0;
+  const ijazaType = teacher?.quranInfo?.ijazaType ?? '';
   const bio = teacher?.user?.bio ?? teacher?.academicInfo?.bio ?? fallbackBio ?? '';
 
   return {
     fullName: teacher?.personalInfo?.fullName || teacher?.user?.name || fallbackUserName || '',
+    country: teacher?.personalInfo?.country || 'مصر',
     city: teacher?.personalInfo?.city || '',
     university: teacher?.academicInfo?.university || '',
     faculty: teacher?.academicInfo?.faculty || '',
     qualification: teacher?.academicInfo?.qualification || '',
     experience: String(exp),
     ijazat: String(ijazat),
+    ijazaType,
     bio,
   };
 }
@@ -137,11 +142,14 @@ export function buildProfileChangePayload(
 ) {
   const parsedExp = Number.parseInt(normalizeDigits(form.experience).trim(), 10);
   const parsedIjazat = Number.parseInt(normalizeDigits(form.ijazat).trim(), 10);
+  const cleanCountry = String(form.country || '').trim();
+  const hasIjazaType = typeof form.ijazaType === 'string';
 
   return {
     changes: {
       personalInfo: {
         fullName: form.fullName.trim(),
+        ...(cleanCountry ? { country: cleanCountry } : {}),
         city: form.city.trim(),
       },
       academicInfo: {
@@ -152,6 +160,7 @@ export function buildProfileChangePayload(
       quranInfo: {
         teachingExperience: Number.isFinite(parsedExp) && parsedExp >= 0 ? Math.min(80, parsedExp) : 0,
         numberOfIjazat: Number.isFinite(parsedIjazat) && parsedIjazat >= 0 ? Math.min(100, parsedIjazat) : 0,
+        ...(hasIjazaType ? { ijazaType: String(form.ijazaType || '').trim() } : {}),
       },
       user: {
         bio: form.bio.trim(),

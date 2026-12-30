@@ -1,7 +1,20 @@
 import { API_BASE_URL, SITE_URL } from './config';
 import { PublicTeacher } from '../types/academy';
 
-const DEFAULT_FALLBACK_MARKER = '/default-teacher.png';
+const DEFAULT_FALLBACK_MARKERS = new Set([
+  '/default-teacher.png',
+  '/assets/logo.png',
+  '/brand-logo-wn.png',
+]);
+
+function isDefaultAvatarPath(pathname: string): boolean {
+  const clean = String(pathname || '').trim().toLowerCase();
+  if (!clean) return true;
+  for (const marker of DEFAULT_FALLBACK_MARKERS) {
+    if (clean === marker || clean.endsWith(marker)) return true;
+  }
+  return false;
+}
 
 function unwrapPublicRef(reference: string): string {
   let current = String(reference || '').trim();
@@ -26,7 +39,7 @@ function unwrapPublicRef(reference: string): string {
 export function resolvePublicMediaUrl(raw?: string | null, kind: 'image' | 'video' = 'image'): string | null {
   const reference = String(raw || '').trim();
   if (!reference || reference === 'not-provided' || reference.startsWith('blob:')) return null;
-  if (reference === DEFAULT_FALLBACK_MARKER || reference.endsWith(DEFAULT_FALLBACK_MARKER)) return null;
+  if (isDefaultAvatarPath(reference)) return null;
   if (kind === 'image' && reference.startsWith('data:image/')) return reference;
   if (kind === 'video' && /\.(?:jpe?g|png|gif|webp|svg)(?:[?#]|$)/i.test(reference)) return null;
 
@@ -72,6 +85,12 @@ export function resolvePublicMediaUrl(raw?: string | null, kind: 'image' | 'vide
 
 export function resolveTeacherPhotoUrl(teacher?: PublicTeacher | null): string | null {
   if (!teacher) return null;
+  const rawGender = String(
+    (teacher as { gender?: string; personalInfo?: { gender?: string } }).personalInfo?.gender
+    || (teacher as { gender?: string }).gender
+    || ''
+  ).trim().toLowerCase();
+  if (rawGender === 'female') return null;
   const fromProfile = resolvePublicMediaUrl(teacher.media?.profilePhoto, 'image');
   if (fromProfile) return fromProfile;
   return resolvePublicMediaUrl(teacher.user?.avatar, 'image');

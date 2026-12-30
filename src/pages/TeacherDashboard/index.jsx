@@ -239,8 +239,8 @@ export default function TeacherDashboard() {
 
   const [profileChange, setProfileChange] = useState(null);
   const [profileEdit, setProfileEdit] = useState({
-    fullName: '', city: '', university: '', faculty: '', qualification: '',
-    teachingExperience: 0, numberOfIjazat: 0, bio: '',
+    fullName: '', country: 'مصر', city: '', university: '', faculty: '', qualification: '',
+    teachingExperience: 0, numberOfIjazat: 0, ijazaType: '', bio: '',
   });
   const [profileFiles, setProfileFiles] = useState({
     profilePhoto: null, introductionVideo: null, recitationVideo: null, teachingMethodVideo: null,
@@ -420,12 +420,14 @@ export default function TeacherDashboard() {
     if (!teacher) return;
     setProfileEdit({
       fullName: teacher.personalInfo?.fullName || user?.name || '',
+      country: teacher.personalInfo?.country || 'مصر',
       city: teacher.personalInfo?.city || '',
       university: teacher.academicInfo?.university || '',
       faculty: teacher.academicInfo?.faculty || '',
       qualification: teacher.academicInfo?.qualification || '',
       teachingExperience: Number(teacher.quranInfo?.teachingExperience || 0),
       numberOfIjazat: Number(teacher.quranInfo?.numberOfIjazat || 0),
+      ijazaType: teacher.quranInfo?.ijazaType || '',
       bio: teacher.user?.bio || '',
     });
   }, [profile?.teacher, user?.name]);
@@ -450,12 +452,14 @@ export default function TeacherDashboard() {
       const changes = { personalInfo: {}, academicInfo: {}, quranInfo: {}, user: {} };
 
       if (profileEdit.fullName.trim() !== String(teacher.personalInfo?.fullName || '').trim()) changes.personalInfo.fullName = profileEdit.fullName.trim();
+      if (profileEdit.country.trim() !== String(teacher.personalInfo?.country || '').trim()) changes.personalInfo.country = profileEdit.country.trim();
       if (profileEdit.city.trim() !== String(teacher.personalInfo?.city || '').trim()) changes.personalInfo.city = profileEdit.city.trim();
       if (profileEdit.university.trim() !== String(teacher.academicInfo?.university || '').trim()) changes.academicInfo.university = profileEdit.university.trim();
       if (profileEdit.faculty.trim() !== String(teacher.academicInfo?.faculty || '').trim()) changes.academicInfo.faculty = profileEdit.faculty.trim();
       if (profileEdit.qualification.trim() !== String(teacher.academicInfo?.qualification || '').trim()) changes.academicInfo.qualification = profileEdit.qualification.trim();
       if (Number(profileEdit.teachingExperience) !== Number(teacher.quranInfo?.teachingExperience || 0)) changes.quranInfo.teachingExperience = Number(profileEdit.teachingExperience);
       if (Number(profileEdit.numberOfIjazat) !== Number(teacher.quranInfo?.numberOfIjazat || 0)) changes.quranInfo.numberOfIjazat = Number(profileEdit.numberOfIjazat);
+      if (String(profileEdit.ijazaType || '').trim() !== String(teacher.quranInfo?.ijazaType || '').trim()) changes.quranInfo.ijazaType = String(profileEdit.ijazaType || '').trim();
       if (profileEdit.bio.trim() !== String(teacher.user?.bio || '').trim()) changes.user.bio = profileEdit.bio.trim();
 
       const result = await api.post('/api/teachers/dashboard/profile-change', { changes, media }, { auth: true });

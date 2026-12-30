@@ -107,7 +107,12 @@
   place-items: center;
 }
 
-.wn-plans-hero__visual > img {
+.wn-plans-hero__visual picture,
+.wn-plan-card__media picture {
+  display: contents;
+}
+
+.wn-plans-hero__visual img {
   width: min(100%, 510px);
   height: 360px;
   object-fit: contain;
@@ -560,7 +565,7 @@
 @media (max-width: 980px) {
   .wn-plans-hero__grid { grid-template-columns: 1fr; gap: 20px; padding-block: 50px 42px; }
   .wn-plans-hero__visual { min-height: 280px; }
-  .wn-plans-hero__visual > img { height: 285px; }
+  .wn-plans-hero__visual img { height: 285px; }
   .wn-plans-controls { align-items: stretch; flex-direction: column; }
   .wn-plans-frequency { align-self: flex-start; }
   .wn-plans-grid { grid-template-columns: repeat(2, 1fr); }
@@ -576,7 +581,7 @@
   .wn-plans-hero__copy h1 { font-size: clamp(34px, 11vw, 48px); }
   .wn-plans-hero__copy > p { font-size: 14px; }
   .wn-plans-hero__visual { min-height: 235px; }
-  .wn-plans-hero__visual > img { height: 235px; }
+  .wn-plans-hero__visual img { height: 235px; }
   .wn-plans-hero__price { transform: scale(.88); transform-origin: bottom right; }
   [dir="rtl"] .wn-plans-hero__price { transform-origin: bottom left; }
   .wn-plans-control-shell { margin-top: -14px; }

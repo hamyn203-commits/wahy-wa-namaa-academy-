@@ -1,7 +1,23 @@
-import { AlertTriangle, CheckCircle2, Loader2, Send, ShieldCheck, Sparkles, Video } from 'lucide-react';
+import { AlertTriangle, Award, CheckCircle2, Loader2, Send, ShieldCheck, Sparkles, Video } from 'lucide-react';
 import TeacherAvatar from '../../components/shared/TeacherAvatar';
 import { isFemaleTeacher, safeTeacherAvatarSrc } from '../../lib/teacherMedia';
 import { resolveIntlLocale } from '../../lib/locale';
+import {
+  COUNTRY_OPTIONS,
+  EXPERIENCE_OPTIONS,
+  IJAZAH_OPTIONS,
+  UNIVERSITY_PRESETS,
+  getGovernoratesForCountry,
+} from '../TeacherRegistration/constants';
+
+function parseSelectedIjazat(ijazaType = '') {
+  const raw = String(ijazaType || '').trim();
+  if (!raw) return [];
+  const lower = raw.toLowerCase();
+  return IJAZAH_OPTIONS.filter(
+    (opt) => raw.includes(opt.ar) || lower.includes(opt.en.toLowerCase()) || lower.includes(opt.id)
+  ).map((opt) => opt.id);
+}
 
 function formatMsg(template, vars = {}) {
   return Object.entries(vars).reduce(
@@ -34,6 +50,33 @@ export default function TeacherProfileTab({
   const displayEmail = rawEmail && !rawEmail.endsWith('@phone.wahywanamaa.local') ? rawEmail : '—';
   const pendingReview = profileChange?.status === 'pending';
   const female = isFemaleTeacher(teacher);
+  const isAr = locale === 'ar';
+  const currentCountry = profileEdit.country || teacher?.personalInfo?.country || 'مصر';
+  const governorates = getGovernoratesForCountry(currentCountry);
+  const cityOptions = profileEdit.city && !governorates.includes(profileEdit.city)
+    ? [profileEdit.city, ...governorates]
+    : governorates;
+  const selectedIjazatIds = parseSelectedIjazat(profileEdit.ijazaType);
+  const hasCustomExp = !EXPERIENCE_OPTIONS.some((opt) => Number(opt.value) === Number(profileEdit.teachingExperience));
+
+  const toggleIjazahOption = (id) => {
+    if (pendingReview) return;
+    setProfileEdit((current) => {
+      const currentIds = parseSelectedIjazat(current.ijazaType);
+      const nextIds = currentIds.includes(id)
+        ? currentIds.filter((item) => item !== id)
+        : [...currentIds, id];
+      const nextLabel = nextIds
+        .map((optId) => IJAZAH_OPTIONS.find((opt) => opt.id === optId)?.ar)
+        .filter(Boolean)
+        .join('، ');
+      return {
+        ...current,
+        ijazaType: nextLabel,
+        numberOfIjazat: nextIds.length,
+      };
+    });
+  };
 
   return (
     <div className="wn-teacher-profile-view">
@@ -140,10 +183,85 @@ export default function TeacherProfileTab({
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label htmlFor="profile-edit-fullName" className="block text-sm font-semibold text-[var(--wn-text-primary)]">
+                {acc.fieldFullName || 'الاسم العام'}
+              </label>
+              <input
+                id="profile-edit-fullName"
+                className="input-field w-full mt-1"
+                value={profileEdit.fullName}
+                disabled={pendingReview}
+                onChange={(event) => setProfileEdit((current) => ({ ...current, fullName: event.target.value }))}
+              />
+            </div>
+
+            <div>
+              <label htmlFor="profile-edit-country" className="block text-sm font-semibold text-[var(--wn-text-primary)]">
+                {acc.countryLabel || (isAr ? 'الدولة' : 'Country')}
+              </label>
+              <select
+                id="profile-edit-country"
+                className="input-field w-full mt-1"
+                value={currentCountry}
+                disabled={pendingReview}
+                onChange={(event) => {
+                  const nextCountry = event.target.value;
+                  const nextGovs = getGovernoratesForCountry(nextCountry);
+                  setProfileEdit((current) => ({
+                    ...current,
+                    country: nextCountry,
+                    city: nextGovs.includes(current.city) ? current.city : (nextGovs[0] || ''),
+                  }));
+                }}
+              >
+                {!COUNTRY_OPTIONS.some((item) => item.value === currentCountry) && currentCountry ? (
+                  <option value={currentCountry}>{currentCountry}</option>
+                ) : null}
+                {COUNTRY_OPTIONS.map((item) => (
+                  <option key={item.code} value={item.value}>{item.value}</option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label htmlFor="profile-edit-city" className="block text-sm font-semibold text-[var(--wn-text-primary)]">
+                {isAr ? 'المحافظة / المدينة' : (acc.fieldCity || 'Governorate / City')}
+              </label>
+              <select
+                id="profile-edit-city"
+                className="input-field w-full mt-1"
+                value={profileEdit.city || ''}
+                disabled={pendingReview}
+                onChange={(event) => setProfileEdit((current) => ({ ...current, city: event.target.value }))}
+              >
+                <option value="">{isAr ? 'اختر المحافظة / المدينة' : 'Select city'}</option>
+                {cityOptions.map((gov) => (
+                  <option key={gov} value={gov}>{gov}</option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label htmlFor="profile-edit-university" className="block text-sm font-semibold text-[var(--wn-text-primary)]">
+                {acc.fieldUniversity || 'الجامعة / جهة الدراسة'}
+              </label>
+              <input
+                id="profile-edit-university"
+                list="wn-teacher-university-presets"
+                className="input-field w-full mt-1"
+                value={profileEdit.university}
+                disabled={pendingReview}
+                onChange={(event) => setProfileEdit((current) => ({ ...current, university: event.target.value }))}
+              />
+              <datalist id="wn-teacher-university-presets">
+                {UNIVERSITY_PRESETS.map((uni) => (
+                  <option key={uni.value} value={uni.value} />
+                ))}
+              </datalist>
+            </div>
+
             {[
-              ['fullName', acc.fieldFullName || 'الاسم العام'],
-              ['city', acc.fieldCity || 'المدينة'],
-              ['university', acc.fieldUniversity || 'الجامعة / جهة الدراسة'],
               ['faculty', acc.fieldFaculty || 'الكلية'],
               ['qualification', acc.fieldQualification || 'المؤهل'],
             ].map(([key, label]) => {
@@ -163,35 +281,66 @@ export default function TeacherProfileTab({
                 </div>
               );
             })}
+
             <div>
               <label htmlFor="profile-edit-exp" className="block text-sm font-semibold text-[var(--wn-text-primary)]">
                 {acc.fieldExperience || 'سنوات الخبرة'}
               </label>
-              <input
+              <select
                 id="profile-edit-exp"
-                type="number"
-                min="0"
-                max="80"
                 className="input-field w-full mt-1"
-                value={profileEdit.teachingExperience}
+                value={String(profileEdit.teachingExperience ?? 0)}
                 disabled={pendingReview}
-                onChange={(event) => setProfileEdit((current) => ({ ...current, teachingExperience: event.target.value }))}
-              />
+                onChange={(event) => setProfileEdit((current) => ({ ...current, teachingExperience: Number(event.target.value) }))}
+              >
+                {hasCustomExp ? (
+                  <option value={String(profileEdit.teachingExperience)}>
+                    {isAr ? `${profileEdit.teachingExperience} سنوات` : `${profileEdit.teachingExperience} years`}
+                  </option>
+                ) : null}
+                {EXPERIENCE_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={String(opt.value)}>
+                    {isAr ? opt.ar : opt.en}
+                  </option>
+                ))}
+              </select>
             </div>
-            <div>
-              <label htmlFor="profile-edit-ijazat" className="block text-sm font-semibold text-[var(--wn-text-primary)]">
-                {acc.fieldIjazat || 'عدد الإجازات'}
-              </label>
-              <input
-                id="profile-edit-ijazat"
-                type="number"
-                min="0"
-                max="100"
-                className="input-field w-full mt-1"
-                value={profileEdit.numberOfIjazat}
-                disabled={pendingReview}
-                onChange={(event) => setProfileEdit((current) => ({ ...current, numberOfIjazat: event.target.value }))}
-              />
+          </div>
+
+          <div className="mt-4 rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+              <span className="inline-flex items-center gap-1.5 text-sm font-bold text-[var(--wn-heading)]">
+                <Award size={15} className="text-[var(--wn-gold)]" aria-hidden="true" />
+                <span>{isAr ? 'الإجازات والقراءات (اختياري — اختر من القائمة)' : 'Ijazat & Qiraat (Optional — Select)'}</span>
+              </span>
+              <span className="text-xs font-bold text-[var(--wn-badge-emerald-text)]">
+                {selectedIjazatIds.length > 0
+                  ? (isAr ? `محدّد: ${selectedIjazatIds.length}` : `Selected: ${selectedIjazatIds.length}`)
+                  : (Number(profileEdit.numberOfIjazat || 0) > 0
+                    ? (isAr ? `المسجّل حالياً: ${profileEdit.numberOfIjazat}` : `Current: ${profileEdit.numberOfIjazat}`)
+                    : (isAr ? 'بدون إجازات محددة' : 'None selected'))}
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {IJAZAH_OPTIONS.map((opt) => {
+                const active = selectedIjazatIds.includes(opt.id);
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    disabled={pendingReview}
+                    onClick={() => toggleIjazahOption(opt.id)}
+                    aria-pressed={active}
+                    className={`min-h-[36px] rounded-full border px-3 py-1 text-xs font-bold transition disabled:opacity-50 ${
+                      active
+                        ? 'border-[var(--wn-emerald)] bg-[var(--wn-emerald)] text-[var(--wn-text-inverse)]'
+                        : 'border-[var(--wn-border)] bg-[var(--wn-surface)] text-[var(--wn-text-primary)] hover:border-[var(--wn-emerald)]'
+                    }`}
+                  >
+                    {isAr ? opt.ar : opt.en}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
