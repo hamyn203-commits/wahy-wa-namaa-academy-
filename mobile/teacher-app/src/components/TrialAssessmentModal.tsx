@@ -13,7 +13,8 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { CheckCircle2, Share2, Sparkles, X } from 'lucide-react-native';
+import * as Clipboard from 'expo-clipboard';
+import { CheckCircle2, Copy, Share2, Sparkles, X } from 'lucide-react-native';
 import { useI18n } from '../i18n/I18nProvider';
 import { useTheme } from '../context/ThemeContext';
 import { api } from '../lib/api';
@@ -44,6 +45,24 @@ interface TrialAssessmentRecord {
     nextMilestone?: string;
     notes?: string;
     evaluatedAt?: string;
+  };
+}
+
+interface TrialClosingOffer {
+  currency?: string;
+  region?: string;
+  localCurrencyHint?: {
+    code?: string;
+    ratePerUsd?: number;
+    symbolAr?: string;
+    symbolEn?: string;
+  } | null;
+  recommendedPlan?: {
+    planKey?: string;
+    name?: { ar?: string; en?: string };
+    sessionCount?: number;
+    currency?: string;
+    totalAmountMinor?: number;
   };
 }
 
@@ -81,6 +100,7 @@ export function TrialAssessmentModal({ session, onClose, onSaved }: TrialAssessm
   const [notes, setNotes] = useState('');
   const [reportUrl, setReportUrl] = useState('');
   const [whatsappSummary, setWhatsappSummary] = useState('');
+  const [closingOffer, setClosingOffer] = useState<TrialClosingOffer | null>(null);
 
   useEffect(() => {
     if (!session?._id) return;
@@ -90,6 +110,7 @@ export function TrialAssessmentModal({ session, onClose, onSaved }: TrialAssessm
     setTrial(null);
     setReportUrl('');
     setWhatsappSummary('');
+    setClosingOffer(null);
 
     void (async () => {
       try {
@@ -98,6 +119,7 @@ export function TrialAssessmentModal({ session, onClose, onSaved }: TrialAssessm
           trialRequest?: TrialAssessmentRecord;
           reportUrl?: string;
           whatsappSummary?: string;
+          closingOffer?: TrialClosingOffer | null;
         }>(`/api/trials/by-session/${encodeURIComponent(session._id)}`, { auth: true });
         if (!active) return;
         const tr = res.trial || res.trialRequest || null;
@@ -120,6 +142,7 @@ export function TrialAssessmentModal({ session, onClose, onSaved }: TrialAssessm
         setNotes(tr.assessment?.notes || '');
         if (res.reportUrl) setReportUrl(res.reportUrl);
         if (res.whatsappSummary) setWhatsappSummary(res.whatsappSummary);
+        if (res.closingOffer) setClosingOffer(res.closingOffer);
       } catch (err) {
         if (!active) return;
         setLoadError(
@@ -152,6 +175,17 @@ export function TrialAssessmentModal({ session, onClose, onSaved }: TrialAssessm
     }
   };
 
+  const handleCopyLink = async () => {
+    if (!reportUrl) return;
+    await Clipboard.setStringAsync(reportUrl);
+    Alert.alert(
+      locale === 'ar' ? 'تم النسخ' : 'Copied',
+      locale === 'ar'
+        ? 'تم نسخ رابط التقرير والاشتراك الفوري.'
+        : 'Direct report & checkout link copied.'
+    );
+  };
+
   const handleSave = async () => {
     if (!trial?._id || saving) return;
     setSaving(true);
@@ -160,6 +194,7 @@ export function TrialAssessmentModal({ session, onClose, onSaved }: TrialAssessm
         trial?: TrialAssessmentRecord;
         reportUrl?: string;
         whatsappSummary?: string;
+        closingOffer?: TrialClosingOffer | null;
       }>(
         `/api/trials/${encodeURIComponent(trial._id)}/assess`,
         {
@@ -178,6 +213,7 @@ export function TrialAssessmentModal({ session, onClose, onSaved }: TrialAssessm
       const nextSummary = res.whatsappSummary || whatsappSummary;
       if (nextUrl) setReportUrl(nextUrl);
       if (nextSummary) setWhatsappSummary(nextSummary);
+      if (res.closingOffer) setClosingOffer(res.closingOffer);
 
       if (onSaved) await onSaved();
 
@@ -250,12 +286,42 @@ export function TrialAssessmentModal({ session, onClose, onSaved }: TrialAssessm
                         : 'Report published & ready for direct checkout'}
                     </Text>
                   </View>
+                  {closingOffer?.recommendedPlan ? (() => {
+                    const rec = closingOffer.recommendedPlan;
+                    const totalMajor = Number(rec.totalAmountMinor || 0) / 100;
+                    const fmtNum = Number.isInteger(totalMajor) ? String(totalMajor) : totalMajor.toFixed(2);
+                    const cur = String(rec.currency || closingOffer.currency || 'EGP').toUpperCase();
+                    const hint = closingOffer.localCurrencyHint;
+                    const approxText = cur === 'USD' && hint && Number(hint.ratePerUsd) > 0
+                      ? (locale === 'ar'
+                          ? ` (≈ ${Math.round(totalMajor * Number(hint.ratePerUsd))} ${hint.symbolAr || hint.code})`
+                          : ` (~${Math.round(totalMajor * Number(hint.ratePerUsd))} ${hint.symbolEn || hint.code})`)
+                      : '';
+                    const priceStr = cur === 'EGP'
+                      ? `${fmtNum} ج.م`
+                      : (cur === 'USD' ? `$${fmtNum} USD${approxText}` : `${fmtNum} ${cur}`);
+                    return (
+                      <Text style={[styles.offerLine, { textAlign: align, color: palette.text }]}>
+                        {locale === 'ar'
+                          ? `الباقة المقترحة: ${rec.name?.ar || rec.planKey} (${rec.sessionCount} حصص) — ${priceStr}`
+                          : `Recommended: ${rec.name?.en || rec.planKey} (${rec.sessionCount} sessions) — ${priceStr}`}
+                      </Text>
+                    );
+                  })() : null}
                   <PrimaryButton
                     label={locale === 'ar' ? 'مشاركة التقرير ورابط الاشتراك الآن' : 'Share Report & Subscribe Link'}
                     variant="gold"
                     onPress={() => void handleShare()}
                     icon={<Share2 size={15} color={colors.emeraldDeep} />}
                   />
+                  {reportUrl ? (
+                    <PrimaryButton
+                      label={locale === 'ar' ? 'نسخ رابط التقرير والاشتراك' : 'Copy Direct Checkout Link'}
+                      variant="secondary"
+                      onPress={() => void handleCopyLink()}
+                      icon={<Copy size={15} color={palette.emerald} />}
+                    />
+                  ) : null}
                 </View>
               ) : null}
 
@@ -320,7 +386,12 @@ export function TrialAssessmentModal({ session, onClose, onSaved }: TrialAssessm
                   return (
                     <Pressable
                       key={pl.value}
-                      onPress={() => setRecommendedPlanKey(pl.value)}
+                      onPress={() => {
+                        setRecommendedPlanKey(pl.value);
+                        if (!pl.value.startsWith('private') && recommendedSessionsPerMonth === 4) {
+                          setRecommendedSessionsPerMonth(8);
+                        }
+                      }}
                       style={[
                         styles.chip,
                         {
@@ -341,7 +412,7 @@ export function TrialAssessmentModal({ session, onClose, onSaved }: TrialAssessm
                 {locale === 'ar' ? 'عدد الحصص الشهري المقترح' : 'Recommended Monthly Sessions'}
               </Text>
               <View style={[styles.chipRow, { flexDirection: rowDir }]}>
-                {SESSION_PACK_OPTIONS.map((count) => {
+                {(recommendedPlanKey.startsWith('private') ? SESSION_PACK_OPTIONS : ([8, 12, 24] as const)).map((count) => {
                   const active = recommendedSessionsPerMonth === count;
                   return (
                     <Pressable
@@ -445,6 +516,7 @@ const styles = StyleSheet.create({
     gap: spacing.sm,
   },
   readyTitle: { flex: 1, fontSize: 13, fontFamily: fonts.extraBold },
+  offerLine: { fontSize: 12, fontFamily: fonts.bold, lineHeight: 19 },
   fieldLabel: { fontSize: 13, fontFamily: fonts.bold },
   chipRow: { flexWrap: 'wrap', gap: spacing.xs },
   chip: {

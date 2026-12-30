@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle, ArrowLeft, ArrowRight, CalendarClock, CheckCircle, Clock, Download,
+  AlertTriangle, ArrowLeft, ArrowRight, CalendarClock, CheckCircle, Clock, Copy, Download,
   ExternalLink, Loader2, MessageCircle, Phone, RefreshCw, Search, Sparkles, UserCheck, Users, XCircle,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
@@ -471,10 +471,17 @@ export default function AdminTrials() {
   const openConvert = (trial) => {
     setConvertResult(null);
     const validPlans = ['focused', 'mini', 'private', 'private_intensive'];
-    const nextPlan = validPlans.includes(trial.interestedPlanId) ? trial.interestedPlanId : 'focused';
+    const recommendedPlan = trial.assessment?.recommendedPlanKey || trial.closingOffer?.recommendedPlan?.planKey || '';
+    const nextPlan = validPlans.includes(recommendedPlan)
+      ? recommendedPlan
+      : (validPlans.includes(trial.interestedPlanId) ? trial.interestedPlanId : 'private');
     const allowedPacks = nextPlan.startsWith('private') ? [4, 8, 12, 24] : [8, 12, 24];
-    const requestedPack = Number(trial.interestedSessionCount);
-    const nextPack = allowedPacks.includes(requestedPack) ? requestedPack : (nextPlan.startsWith('private') ? 4 : 8);
+    const requestedPack = Number(
+      trial.assessment?.recommendedSessionsPerMonth
+      || trial.closingOffer?.recommendedPlan?.sessionCount
+      || trial.interestedSessionCount
+    );
+    const nextPack = allowedPacks.includes(requestedPack) ? requestedPack : (nextPlan.startsWith('private') ? 8 : 8);
     setConvertPlan(nextPlan);
     setConvertPack(nextPack);
     setConvertModal({ trial });
@@ -524,6 +531,13 @@ export default function AdminTrials() {
       ? `${window.location.origin}${localizedPaymentPath}${queryPart ? `?${queryPart}` : ''}`
       : '';
 
+    const planNoteAr = convertModal?.trial?.assessment?.nextMilestone
+      ? `\n🎯 هدف الشهر الأول: ${convertModal.trial.assessment.nextMilestone}`
+      : '';
+    const planNoteEn = convertModal?.trial?.assessment?.nextMilestone
+      ? `\n🎯 First 30-Day Goal: ${convertModal.trial.assessment.nextMilestone}`
+      : '';
+
     if (result.createdAccount && result.passwordSetupPath) {
       const [setupPathPart, setupHashPart] = String(result.passwordSetupPath).split('#');
       let finalHash = setupHashPart || '';
@@ -534,14 +548,14 @@ export default function AdminTrials() {
       }
       const setupUrl = `${window.location.origin}${localizedPath(setupPathPart || '/reset-password', locale)}${finalHash ? `#${finalHash}` : ''}`;
       const text = isRTL
-        ? `السلام عليكم ${result.student?.name || ''}، تم تجهيز حسابك في أكاديمية وَحْيٌ وَنَمَاء بعد الحصة التجريبية.\n١) اضغط الرابط التالي لتعيين كلمة مرور حسابك وتفعيله مباشرة:\n${setupUrl}${paymentUrl ? `\n٢) ثم إتمام الاشتراك ورفع إيصال التحويل من هنا:\n${paymentUrl}` : ''}`
-        : `Hello ${result.student?.name || ''}, your Wahy Wa Namaa Academy account is ready.\n1) Set your password here:\n${setupUrl}${paymentUrl ? `\n2) Complete your subscription here:\n${paymentUrl}` : ''}`;
+        ? `السلام عليكم ${result.student?.name || ''}، تم تجهيز حسابك وخطة اشتراكك في أكاديمية وَحْيٌ وَنَمَاء بعد الحصة التجريبية.${planNoteAr}\n١) اضغط الرابط التالي لتعيين كلمة مرور حسابك وتفعيله مباشرة:\n${setupUrl}${paymentUrl ? `\n٢) ثم إتمام الاشتراك ورفع إيصال التحويل من هنا:\n${paymentUrl}` : ''}`
+        : `Hello ${result.student?.name || ''}, your Wahy Wa Namaa Academy account & plan are ready.${planNoteEn}\n1) Set your password here:\n${setupUrl}${paymentUrl ? `\n2) Complete your subscription here:\n${paymentUrl}` : ''}`;
       return `https://wa.me/${digits}?text=${encodeURIComponent(text)}`;
     }
 
     const text = isRTL
-      ? `السلام عليكم ${result.student?.name || ''}، تم ربط طلبك في أكاديمية وَحْيٌ وَنَمَاء. لإتمام اشتراكك يرجى فتح الرابط التالي ورفع إيصال التحويل:\n${paymentUrl}`
-      : `Hello ${result.student?.name || ''}, your Wahy Wa Namaa Academy subscription is ready. Open this link and upload the transfer receipt:\n${paymentUrl}`;
+      ? `السلام عليكم ${result.student?.name || ''}، تم تجهيز اشتراكك في أكاديمية وَحْيٌ وَنَمَاء.${planNoteAr}\nلإتمام السداد والبدء فوراً مع نفس المعلّم افتح الرابط التالي:\n${paymentUrl}`
+      : `Hello ${result.student?.name || ''}, your Wahy Wa Namaa Academy subscription is ready.${planNoteEn}\nOpen this link to complete payment and start immediately:\n${paymentUrl}`;
     return `https://wa.me/${digits}?text=${encodeURIComponent(text)}`;
   };
 
@@ -1274,21 +1288,104 @@ export default function AdminTrials() {
                         </span>
                       </div>
                     ) : null}
-                    {trial.assessment?.level ? (
-                      <div className="pt-1 flex flex-wrap items-center gap-2">
-                        <p className="text-sm text-[var(--wn-emerald)]">
-                          {pt.card.assessment}: {pt.card.level} <strong>{trial.assessment.level}</strong> · {pt.card.recommendedTrack} <strong>{pt.tracks[trial.assessment.recommendedTrack] || trial.assessment.recommendedTrack}</strong>
-                          {trial.assessment.assignedCircle?.name ? (
-                            <> · {isRTL ? 'الحلقة المرشحة:' : 'Recommended circle:'} <strong>{trial.assessment.assignedCircle.name}</strong></>
+                    {(trial.assessment?.level || trial.status === 'completed') ? (
+                      <div className="mt-2 rounded-xl border border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)] p-3 space-y-2 text-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <p className="text-sm text-[var(--wn-heading)]">
+                            {trial.assessment?.level ? (
+                              <>
+                                {pt.card.assessment}: {pt.card.level} <strong>{trial.assessment.level}</strong> · {pt.card.recommendedTrack} <strong>{pt.tracks[trial.assessment.recommendedTrack] || trial.assessment.recommendedTrack}</strong>
+                              </>
+                            ) : (
+                              <strong>{isRTL ? 'الحصة التجريبية مكتملة — جاهز للإغلاق والاشتراك' : 'Trial completed — ready to close'}</strong>
+                            )}
+                            {trial.assessment?.assignedCircle?.name ? (
+                              <> · {isRTL ? 'الحلقة المرشحة:' : 'Recommended circle:'} <strong>{trial.assessment.assignedCircle.name}</strong></>
+                            ) : null}
+                          </p>
+                          {trial.closingOffer?.recommendedPlan ? (() => {
+                            const rec = trial.closingOffer.recommendedPlan;
+                            const totalMajor = Number(rec.totalAmountMinor || 0) / 100;
+                            const priceStr = rec.currency === 'EGP'
+                              ? `${Number.isInteger(totalMajor) ? totalMajor : totalMajor.toFixed(2)} ج.م`
+                              : `$${Number.isInteger(totalMajor) ? totalMajor : totalMajor.toFixed(2)} ${rec.currency}`;
+                            return (
+                              <span className="inline-flex items-center gap-1 rounded-full border border-[var(--wn-border-strong)] bg-[var(--wn-gold-soft)] px-2.5 py-0.5 font-extrabold text-[var(--wn-badge-gold-text)]">
+                                <Sparkles size={12} aria-hidden="true" />
+                                <span>
+                                  {isRTL
+                                    ? `${rec.name?.ar || rec.planKey} (${rec.sessionCount} حصص) · ${priceStr}`
+                                    : `${rec.name?.en || rec.planKey} (${rec.sessionCount} sessions) · ${priceStr}`}
+                                </span>
+                              </span>
+                            );
+                          })() : null}
+                        </div>
+
+                        {(trial.assessment?.strengths || trial.assessment?.nextMilestone) ? (
+                          <div className="text-[var(--wn-text-secondary)] space-y-0.5">
+                            {trial.assessment?.strengths ? (
+                              <p><strong>{isRTL ? 'نقاط التميّز:' : 'Strengths:'}</strong> {trial.assessment.strengths}</p>
+                            ) : null}
+                            {trial.assessment?.nextMilestone ? (
+                              <p><strong>{isRTL ? 'هدف الشهر الأول:' : '30-Day Goal:'}</strong> {trial.assessment.nextMilestone}</p>
+                            ) : null}
+                          </div>
+                        ) : null}
+
+                        <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                          {trial.trackingUrl ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+                                  navigator.clipboard.writeText(trial.trackingUrl).then(() => {
+                                    toast.success(isRTL ? 'تم نسخ رابط التقرير والاشتراك الفوري' : 'Direct report & checkout link copied');
+                                  }).catch(() => {});
+                                }
+                              }}
+                              className="min-h-[34px] inline-flex items-center gap-1.5 rounded-lg border border-[var(--wn-border)] bg-[var(--wn-surface)] px-2.5 font-bold text-[var(--wn-heading)] hover:border-[var(--wn-emerald)]"
+                            >
+                              <Copy size={13} aria-hidden="true" />
+                              <span>{isRTL ? 'نسخ رابط التقرير والاشتراك المباشر' : 'Copy Report & Checkout Link'}</span>
+                            </button>
                           ) : null}
-                        </p>
-                        <button
-                          type="button"
-                          onClick={() => navigate(localizedPath('/admin/subscriptions', locale))}
-                          className="text-xs font-bold px-2.5 py-1 rounded-lg border border-[var(--wn-border-mint)] bg-[var(--wn-surface-mint)] text-[var(--wn-emerald)] hover:opacity-90"
-                        >
-                          {isRTL ? 'متابعة الاشتراك والتسكين' : 'Open Subscriptions'}
-                        </button>
+
+                          {(() => {
+                            const waHref = buildTrialWhatsAppUrl(trial, session, isRTL, intlLocale, pt.card.teacherFallback);
+                            if (!waHref) return null;
+                            return (
+                              <a
+                                href={waHref}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="min-h-[34px] inline-flex items-center gap-1.5 rounded-lg bg-[var(--wn-emerald)] px-3 font-bold text-[var(--wn-text-inverse)] no-underline hover:opacity-90"
+                              >
+                                <MessageCircle size={13} aria-hidden="true" />
+                                <span>{isRTL ? 'إرسال رسالة الإغلاق بالتقييم والسعر على واتساب' : 'Send Closing Offer on WhatsApp'}</span>
+                              </a>
+                            );
+                          })()}
+
+                          {!trial.studentUser ? (
+                            <button
+                              type="button"
+                              onClick={() => openConvert(trial)}
+                              className="min-h-[34px] inline-flex items-center gap-1.5 rounded-lg border border-[var(--wn-border-strong)] bg-[var(--wn-surface)] px-2.5 font-bold text-[var(--wn-badge-emerald-text)] hover:bg-[var(--wn-surface-mint)]"
+                            >
+                              <Sparkles size={13} aria-hidden="true" />
+                              <span>{isRTL ? 'توليد فاتورة اشتراك فورية' : 'Create Payment Link'}</span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => navigate(localizedPath('/admin/subscriptions', locale))}
+                              className="min-h-[34px] inline-flex items-center gap-1.5 rounded-lg border border-[var(--wn-border-mint)] bg-[var(--wn-surface)] px-2.5 font-bold text-[var(--wn-emerald)] hover:opacity-90"
+                            >
+                              {isRTL ? 'متابعة الاشتراك والتسكين' : 'Open Subscriptions'}
+                            </button>
+                          )}
+                        </div>
                       </div>
                     ) : null}
                   </div>

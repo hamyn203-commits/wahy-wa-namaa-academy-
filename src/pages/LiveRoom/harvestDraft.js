@@ -5,6 +5,8 @@ export const HARVEST_DRAFT_TOMBSTONE_KIND = 'wn_harvest_draft_cleared';
 const HARVEST_DRAFT_KIND = 'wn_harvest_draft';
 const MAX_STUDENT_ROWS = 200;
 const VALID_RECOMMENDED_LEVELS = new Set(['beginner', 'intermediate', 'advanced', 'ijazah']);
+const VALID_RECOMMENDED_PLANS = new Set(['focused', 'mini', 'private', 'private_intensive']);
+const VALID_RECOMMENDED_PACKS = new Set([4, 8, 12, 24]);
 const RESTORABLE_ROW_FIELDS = [
   'attendanceStatus',
   'memorization',
@@ -99,6 +101,17 @@ export function sanitizeHarvestDraft(input) {
   if (typeof input.recommendedTrack === 'string' && input.recommendedTrack.trim()) {
     draft.recommendedTrack = input.recommendedTrack.trim().slice(0, 64);
   }
+  if (typeof input.recommendedPlanKey === 'string' && VALID_RECOMMENDED_PLANS.has(input.recommendedPlanKey)) {
+    draft.recommendedPlanKey = input.recommendedPlanKey;
+  }
+  if (input.recommendedSessionsPerMonth !== undefined && input.recommendedSessionsPerMonth !== null) {
+    const pack = Number(input.recommendedSessionsPerMonth);
+    if (VALID_RECOMMENDED_PACKS.has(pack)) draft.recommendedSessionsPerMonth = pack;
+  }
+  const strengths = readText(input.strengths, 400);
+  if (strengths !== undefined) draft.strengths = strengths;
+  const nextMilestone = readText(input.nextMilestone, 300);
+  if (nextMilestone !== undefined) draft.nextMilestone = nextMilestone;
 
   if (Array.isArray(input.studentRows)) {
     const seen = new Set();
