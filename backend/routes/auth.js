@@ -845,11 +845,15 @@ router.post('/login', async (req, res) => {
     } else {
       const normalizedPhone = normalizePhone(identifier);
       const syntheticEmails = allSyntheticPhoneEmails(identifier);
-      const phoneFilters = [];
-      if (normalizedPhone) phoneFilters.push({ phoneNormalized: normalizedPhone });
-      if (syntheticEmails.length) phoneFilters.push({ email: { $in: syntheticEmails } });
-      if (phoneFilters.length) {
-        const candidates = await User.find({ $or: phoneFilters })
+      const normalizedUsername = identifier.toLowerCase();
+      const loginFilters = [];
+      if (/^[a-z0-9._-]{3,40}$/.test(normalizedUsername)) {
+        loginFilters.push({ username: normalizedUsername });
+      }
+      if (normalizedPhone) loginFilters.push({ phoneNormalized: normalizedPhone });
+      if (syntheticEmails.length) loginFilters.push({ email: { $in: syntheticEmails } });
+      if (loginFilters.length) {
+        const candidates = await User.find({ $or: loginFilters })
           .select('+password +refreshTokenVersion +phoneNormalized +failedLoginAttempts +lockUntil')
           .limit(5);
         if (candidates.length === 1) {
@@ -1718,6 +1722,7 @@ router.post('/change-password', verifyAccessToken, async (req, res) => {
     }
 
     user.password = newPassword;
+    user.mustChangePassword = false;
     user.failedLoginAttempts = 0;
     user.lockUntil = null;
     user.sessionsRevokedAt = new Date();

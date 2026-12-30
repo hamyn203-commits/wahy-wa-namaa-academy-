@@ -36,6 +36,8 @@ import TeacherInviteLinksPanel from './TeacherInviteLinksPanel';
 import InstantTrainingRoomsPanel from './InstantTrainingRoomsPanel';
 import TeacherSafeActionModal from './TeacherSafeActionModal';
 import AdminPortfolioModerationPanel from './AdminPortfolioModerationPanel';
+import AdminAddTeacherPanel from './AdminAddTeacherPanel';
+import TeacherCredentialsHandoffModal from './TeacherCredentialsHandoffModal';
 
 const AdminAnalyticsTab = lazy(() => import('./AdminAnalyticsTab'));
 const AdminGrowthTab = lazy(() => import('./AdminGrowthTab'));
@@ -118,10 +120,7 @@ export default function AdminDashboard() {
   const [lessons, setLessons] = useState([]);
 
   const [replyText, setReplyText] = useState({});
-  const [teacherForm, setTeacherForm] = useState({
-    name: '', email: '', password: '', phone: '', country: '', city: '', gender: 'male', hourlyRate: 50, isPublic: true,
-  });
-  const [teacherFiles, setTeacherFiles] = useState({ profilePhoto: null, recitationVideo: null });
+  const [createdCredentialsHandoff, setCreatedCredentialsHandoff] = useState(null);
   const [payoutModal, setPayoutModal] = useState(null);
   const [confirmDeleteModal, setConfirmDeleteModal] = useState(null);
   const [teacherSafeModal, setTeacherSafeModal] = useState(null);
@@ -134,7 +133,6 @@ export default function AdminDashboard() {
   const [uploading, setUploading] = useState(false);
   const [seeding, setSeeding] = useState(false);
   const [seedingCatalog, setSeedingCatalog] = useState(false);
-  const [addingTeacher, setAddingTeacher] = useState(false);
   const [creatingCourse, setCreatingCourse] = useState(false);
   const [addingLesson, setAddingLesson] = useState(false);
   const [togglingCourseId, setTogglingCourseId] = useState(null);
@@ -904,35 +902,18 @@ export default function AdminDashboard() {
     }
   };
 
-  const addTeacher = async (e) => {
-    e.preventDefault();
-    if (addingTeacher) return;
-    setAddingTeacher(true);
-    try {
-      const uploadedFiles = {};
-      if (teacherFiles.profilePhoto) {
-        uploadedFiles.profilePhoto = await uploadFileDirect(teacherFiles.profilePhoto, 'teacher-public');
-      }
-      if (teacherFiles.recitationVideo) {
-        uploadedFiles.recitationVideo = await uploadFileDirect(teacherFiles.recitationVideo, 'teacher-public');
-      }
-      const created = await api.post('/api/admin/teachers', {
-        ...teacherForm,
-        isPublic: teacherForm.isPublic !== false,
-        uploadedFiles: Object.keys(uploadedFiles).length ? uploadedFiles : undefined,
-      }, { auth: true });
-      toast.success(tt.teacherCreatedReview);
-      setTeacherForm({ name: '', email: '', password: '', phone: '', country: '', city: '', gender: 'male', hourlyRate: 50, isPublic: true });
-      setTeacherFiles({ profilePhoto: null, recitationVideo: null });
+  const handleAdminTeacherCreated = async (created) => {
+    await load();
+    if (created?.credentialsCard) {
+      setCreatedCredentialsHandoff({
+        teacherId: created?.teacher?._id || '',
+        credentialsCard: created.credentialsCard,
+        delivery: created.delivery || null,
+        gate: created.gate || null,
+      });
+    } else if (created?.teacher?._id) {
       setTeachersSubTab('review');
-      await load();
-      if (created?.teacher?._id) {
-        await openTeacherDossier(created.teacher._id);
-      }
-    } catch (e) {
-      toast.error(e.message || tt.teacherCreateFailed);
-    } finally {
-      setAddingTeacher(false);
+      await openTeacherDossier(created.teacher._id);
     }
   };
 
@@ -1254,18 +1235,6 @@ export default function AdminDashboard() {
   const twModal = ta.tabs.withdrawals.modal;
   const tModals = ta.tabs.modals;
 
-  const teacherFormFields = [
-    { key: 'name', type: 'text', required: true, label: tTeachers.fields.name },
-    { key: 'phone', type: 'tel', required: !teacherForm.email?.trim(), label: tTeachers.fields.phone },
-    {
-      key: 'email',
-      type: 'email',
-      required: !teacherForm.phone?.trim(),
-      label: isRTL ? 'البريد الإلكتروني (اختياري — يكفي رقم الهاتف)' : 'Email (optional — phone is enough)',
-    },
-    { key: 'password', type: 'password', required: true, label: tTeachers.fields.password },
-  ];
-
   return (
     <>
       <SEOHead page={{ title: ta.seo.dashboardTitle, description: ta.seo.dashboardDesc, noindex: true, canonical: false }} />
@@ -1487,8 +1456,12 @@ export default function AdminDashboard() {
                         alert: portfolioPendingCount > 0,
                       },
                       {
+                        id: 'add',
+                        label: isRTL ? '➕ إضافة معلم جديد' : '➕ Add New Teacher',
+                      },
+                      {
                         id: 'invites',
-                        label: isRTL ? 'الدعوات والإضافة المباشرة' : 'Invites & Direct Add',
+                        label: isRTL ? 'روابط دعوة التسجيل' : 'Registration Invite Links',
                       },
                       {
                         id: 'training',
@@ -1624,140 +1597,34 @@ export default function AdminDashboard() {
                   <InstantTrainingRoomsPanel />
                 )}
 
+                {teachersSubTab === 'add' && (
+                  <AdminAddTeacherPanel onCreated={handleAdminTeacherCreated} />
+                )}
+
                 {teachersSubTab === 'invites' && (
                   <div className="space-y-6">
-                    <TeacherInviteLinksPanel onOpenDossier={openTeacherDossier} />
-
-                    <form onSubmit={addTeacher} className="wn-dashboard-surface space-y-3">
+                    <div className="wn-dashboard-surface border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)]/50 flex flex-wrap items-center justify-between gap-3">
                       <div>
-                        <h3 className="font-bold text-[var(--wn-heading)] flex items-center gap-2">
-                          <Plus size={18} aria-hidden="true" />
-                          <span>{tTeachers.addTitle}</span>
+                        <h3 className="text-sm font-extrabold text-[var(--wn-heading)]">
+                          {isRTL ? 'تريد إنشاء حساب معلم مباشرةً وإرسال اسم المستخدم وكلمة السر تلقائياً؟' : 'Want to create a teacher account directly and auto-send credentials?'}
                         </h3>
-                        <p className="text-xs text-[var(--wn-text-secondary)] mt-1">
+                        <p className="text-xs text-[var(--wn-text-secondary)] mt-0.5">
                           {isRTL
-                            ? 'يدخل الحساب الجديد بوابة المراجعة (Teacher 360) تلقائياً لاستكمال أو فحص الوسائط والوثائق قبل التفعيل العام.'
-                            : 'New teacher accounts enter the Teacher 360 Review Gate automatically so media and IDs can be verified before going live.'}
+                            ? 'انتقل إلى لوحة «إضافة معلم جديد» الكاملة لتعبئة البيانات المنظّمة وإرسال بيانات الدخول فورياً عبر واتساب والبريد.'
+                            : 'Switch to the dedicated Add New Teacher panel to create a full structured profile and dispatch login details immediately.'}
                         </p>
                       </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        {teacherFormFields.map((field) => (
-                          <div key={field.key}>
-                            <label htmlFor={`${formId}-tf-${field.key}`} className="block text-xs font-semibold text-[var(--wn-text-secondary)] mb-1">
-                              {field.label}
-                            </label>
-                            <input
-                              id={`${formId}-tf-${field.key}`}
-                              required={field.required}
-                              type={field.type}
-                              placeholder={field.label}
-                              value={teacherForm[field.key]}
-                              onChange={(e) => setTeacherForm((p) => ({ ...p, [field.key]: e.target.value }))}
-                              className="w-full min-h-[44px] border border-[var(--wn-border)] bg-[var(--wn-surface)] text-[var(--wn-text-primary)] rounded-lg px-3 py-2 text-sm"
-                            />
-                          </div>
-                        ))}
-                      </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-                        <div>
-                          <label htmlFor={`${formId}-tf-country`} className="block text-xs font-semibold text-[var(--wn-text-secondary)] mb-1">
-                            {tTeachers.fields.country}
-                          </label>
-                          <input
-                            id={`${formId}-tf-country`}
-                            placeholder={tTeachers.fields.country}
-                            value={teacherForm.country}
-                            onChange={(e) => setTeacherForm((p) => ({ ...p, country: e.target.value }))}
-                            className="w-full min-h-[44px] border border-[var(--wn-border)] bg-[var(--wn-surface)] text-[var(--wn-text-primary)] rounded-lg px-3 py-2 text-sm"
-                          />
-                        </div>
-                        <div>
-                          <label htmlFor={`${formId}-tf-city`} className="block text-xs font-semibold text-[var(--wn-text-secondary)] mb-1">
-                            {tTeachers.fields.city}
-                          </label>
-                          <input
-                            id={`${formId}-tf-city`}
-                            placeholder={tTeachers.fields.city}
-                            value={teacherForm.city}
-                            onChange={(e) => setTeacherForm((p) => ({ ...p, city: e.target.value }))}
-                            className="w-full min-h-[44px] border border-[var(--wn-border)] bg-[var(--wn-surface)] text-[var(--wn-text-primary)] rounded-lg px-3 py-2 text-sm"
-                          />
-                        </div>
-                        <div>
-                          <label htmlFor={`${formId}-tf-gender`} className="block text-xs font-semibold text-[var(--wn-text-secondary)] mb-1">
-                            {tTeachers.fields.gender}
-                          </label>
-                          <select
-                            id={`${formId}-tf-gender`}
-                            value={teacherForm.gender || 'male'}
-                            onChange={(e) => setTeacherForm((p) => ({ ...p, gender: e.target.value }))}
-                            className="w-full min-h-[44px] border border-[var(--wn-border)] bg-[var(--wn-surface)] text-[var(--wn-text-primary)] rounded-lg px-3 py-2 text-sm"
-                            aria-label={tTeachers.fields.gender}
-                          >
-                            <option value="male">{tTeachers.fields.genderMale}</option>
-                            <option value="female">{tTeachers.fields.genderFemale}</option>
-                          </select>
-                        </div>
-                        <div>
-                          <label htmlFor={`${formId}-tf-rate`} className="block text-xs font-semibold text-[var(--wn-text-secondary)] mb-1">
-                            {tTeachers.fields.hourlyRate}
-                          </label>
-                          <input
-                            id={`${formId}-tf-rate`}
-                            type="number"
-                            min="10"
-                            max="1000"
-                            placeholder={tTeachers.fields.hourlyRate}
-                            value={teacherForm.hourlyRate ?? 50}
-                            onChange={(e) => setTeacherForm((p) => ({ ...p, hourlyRate: Number(e.target.value) }))}
-                            className="w-full min-h-[44px] border border-[var(--wn-border)] bg-[var(--wn-surface)] text-[var(--wn-text-primary)] rounded-lg px-3 py-2 text-sm"
-                          />
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] p-3 text-xs">
-                        <label className="block space-y-1">
-                          <span className="font-bold text-[var(--wn-heading)]">
-                            {isRTL ? 'الصورة الشخصية للمعلم (اختياري الآن أو من ملف 360)' : 'Profile Photo (optional)'}
-                          </span>
-                          <input
-                            type="file"
-                            accept="image/jpeg,image/png,image/webp"
-                            onChange={(e) => setTeacherFiles((p) => ({ ...p, profilePhoto: e.target.files?.[0] || null }))}
-                            className="block w-full text-xs text-[var(--wn-text-secondary)]"
-                          />
-                        </label>
-                        <label className="block space-y-1">
-                          <span className="font-bold text-[var(--wn-heading)]">
-                            {isRTL ? 'فيديو التلاوة النموذجية (اختياري الآن أو من ملف 360)' : 'Recitation Video (optional)'}
-                          </span>
-                          <input
-                            type="file"
-                            accept="video/mp4,video/webm,video/quicktime"
-                            onChange={(e) => setTeacherFiles((p) => ({ ...p, recitationVideo: e.target.files?.[0] || null }))}
-                            className="block w-full text-xs text-[var(--wn-text-secondary)]"
-                          />
-                        </label>
-                      </div>
-
-                      <label className="flex items-center gap-2 text-xs font-bold text-[var(--wn-text-primary)] min-h-11 py-1 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={teacherForm.isPublic !== false}
-                          onChange={(e) => setTeacherForm((p) => ({ ...p, isPublic: e.target.checked }))}
-                          className="w-4 h-4 accent-[var(--wn-emerald)]"
-                        />
-                        <span>{isRTL ? 'يظهر للعام في صفحة المعلمين فور اكتمال اعتماده' : 'Visible in public directory once approved'}</span>
-                      </label>
                       <button
-                        type="submit"
-                        disabled={addingTeacher}
-                        className="w-full min-h-[44px] py-2 bg-[var(--wn-emerald)] hover:bg-[var(--wn-emerald-hover)] text-[var(--wn-text-inverse)] rounded-lg text-sm font-bold inline-flex items-center justify-center gap-2 disabled:opacity-60"
+                        type="button"
+                        onClick={() => setTeachersSubTab('add')}
+                        className="wn-btn wn-btn--primary min-h-[42px] px-4 text-xs font-extrabold inline-flex items-center gap-1.5"
                       >
-                        {addingTeacher && <Loader2 size={15} className="animate-spin" aria-hidden="true" />}
-                        <span>{addingTeacher ? tTeachers.fields.submitting : tTeachers.fields.submitReview}</span>
+                        <Plus size={15} aria-hidden="true" />
+                        <span>{isRTL ? 'فتح نموذج إضافة معلم جديد' : 'Open Add New Teacher'}</span>
                       </button>
-                    </form>
+                    </div>
+
+                    <TeacherInviteLinksPanel onOpenDossier={openTeacherDossier} />
                   </div>
                 )}
 
@@ -2329,6 +2196,21 @@ export default function AdminDashboard() {
             </form>
           )}
         </Modal>
+        <TeacherCredentialsHandoffModal
+          open={Boolean(createdCredentialsHandoff)}
+          onClose={() => setCreatedCredentialsHandoff(null)}
+          teacherId={createdCredentialsHandoff?.teacherId}
+          credentialsCard={createdCredentialsHandoff?.credentialsCard}
+          delivery={createdCredentialsHandoff?.delivery}
+          gate={createdCredentialsHandoff?.gate}
+          onOpenDossier={(id) => {
+            setTeachersSubTab('review');
+            void openTeacherDossier(id);
+          }}
+          onTeacherApproved={async () => {
+            await load();
+          }}
+        />
       </AdminDashboardShell>
     </>
   );

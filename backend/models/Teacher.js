@@ -196,6 +196,13 @@ const TeacherSchema = new mongoose.Schema({
   isVerified: { type: Boolean, default: false },
   isFeatured: { type: Boolean, default: false },
   isPublic: { type: Boolean, default: true },
+  credentialsDispatch: {
+    lastSentAt: { type: Date, default: null },
+    lastSentBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+    lastChannels: { type: [String], default: [] },
+    lastDeliveryStatus: { type: String, trim: true, maxlength: 80, default: '' },
+    sendCount: { type: Number, default: 0, min: 0 },
+  },
   onboardingTraining: {
     status: {
       type: String,
