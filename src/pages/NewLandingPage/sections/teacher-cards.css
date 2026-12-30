@@ -301,3 +301,212 @@
   .wn-tutor-filters button { padding-inline: .75rem; }
   .wn-tutor-card__avatar { width: 4.25rem; height: 4.25rem; }
 }
+
+/* ── Wave 3: Sovereign "Listen to Our Tutors" Audio/Video Discovery Strip ─ */
+.wn-listen-strip {
+  margin-block-start: 1.5rem;
+  border-radius: var(--wn-radius-xl);
+  border: 1px solid color-mix(in srgb, var(--wn-gold) 42%, var(--wn-emerald-deep));
+  background: linear-gradient(135deg, var(--wn-mark-obsidian) 0%, var(--wn-emerald-deep) 60%, var(--wn-emerald) 100%);
+  padding: clamp(1.1rem, 2.4vw, 1.65rem);
+  color: var(--wn-mark-ivory);
+  box-shadow: var(--wn-shadow-md);
+}
+
+.wn-listen-strip__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-block-end: 1rem;
+}
+
+.wn-listen-strip__kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  border-radius: var(--wn-radius-pill);
+  border: 1px solid color-mix(in srgb, var(--wn-mark-gold-light) 35%, transparent);
+  background: color-mix(in srgb, var(--wn-mark-gold) 18%, transparent);
+  padding: 0.2rem 0.7rem;
+  font-size: var(--wn-text-xs);
+  font-weight: 800;
+  color: var(--wn-mark-gold-light);
+}
+
+.wn-listen-strip__title {
+  margin: 0.45rem 0 0;
+  font-size: clamp(1.05rem, 2vw, 1.35rem);
+  font-weight: 900;
+  color: var(--wn-mark-ivory);
+}
+
+.wn-listen-strip__all {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: var(--wn-text-sm);
+  font-weight: 800;
+  color: var(--wn-mark-gold-light);
+}
+
+.wn-listen-rail {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16.5rem), 1fr));
+  gap: 0.85rem;
+}
+
+.wn-listen-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  border-radius: var(--wn-radius-lg);
+  border: 1px solid color-mix(in srgb, var(--wn-mark-ivory) 16%, transparent);
+  background: color-mix(in srgb, var(--wn-mark-obsidian) 58%, transparent);
+  padding: 0.9rem;
+  transition: border-color var(--wn-dur-fast) var(--wn-ease), transform var(--wn-dur-fast) var(--wn-ease);
+}
+
+.wn-listen-card:hover,
+.wn-listen-card.is-playing {
+  border-color: var(--wn-mark-gold-light);
+}
+
+.wn-listen-card__top {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+}
+
+.wn-listen-card__seal {
+  display: grid;
+  place-items: center;
+  width: 2.75rem;
+  height: 2.75rem;
+  flex-shrink: 0;
+  border-radius: 50%;
+  border: 1.5px solid var(--wn-mark-gold);
+  background: var(--wn-emerald-deep);
+}
+
+.wn-listen-card__avatar {
+  width: 2.75rem;
+  height: 2.75rem;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 1.5px solid var(--wn-mark-gold);
+}
+
+.wn-listen-card__name {
+  display: block;
+  font-size: var(--wn-text-sm);
+  font-weight: 800;
+  color: var(--wn-mark-ivory);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wn-listen-card__sub {
+  display: block;
+  font-size: var(--wn-text-xs);
+  color: var(--wn-mint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wn-listen-card__play {
+  display: grid;
+  place-items: center;
+  width: 2.5rem;
+  height: 2.5rem;
+  flex-shrink: 0;
+  border-radius: 50%;
+  border: 0;
+  background: var(--wn-gold-cta-grad);
+  color: var(--wn-mark-obsidian);
+  cursor: pointer;
+  transition: transform var(--wn-dur-fast) var(--wn-ease);
+}
+
+.wn-listen-card__play:hover {
+  transform: scale(1.06);
+}
+
+.wn-listen-card__play.is-active {
+  background: var(--wn-mark-ivory);
+  color: var(--wn-mark-obsidian);
+}
+
+.wn-listen-card__clipmeta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.wn-listen-card__cliptitle {
+  font-size: var(--wn-text-xs);
+  font-weight: 700;
+  color: var(--wn-mark-gold-light);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wn-listen-card__likes {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  font-size: var(--wn-text-xs);
+  font-weight: 700;
+  color: var(--wn-mint);
+}
+
+.wn-listen-card__player {
+  overflow: hidden;
+  border-radius: var(--wn-radius-md);
+  background: var(--wn-mark-obsidian);
+  padding: 0.25rem;
+}
+
+.wn-listen-card__video {
+  display: block;
+  width: 100%;
+  max-height: 13rem;
+  object-fit: contain;
+  border-radius: var(--wn-radius-sm);
+}
+
+.wn-listen-card__actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-block-start: auto;
+  padding-block-start: 0.45rem;
+  border-block-start: 1px solid color-mix(in srgb, var(--wn-mark-ivory) 14%, transparent);
+}
+
+.wn-listen-card__link {
+  flex: 1;
+  text-align: center;
+  border-radius: var(--wn-radius-md);
+  border: 1px solid color-mix(in srgb, var(--wn-mark-ivory) 24%, transparent);
+  padding: 0.45rem 0.65rem;
+  font-size: var(--wn-text-xs);
+  font-weight: 700;
+  color: var(--wn-mark-ivory);
+}
+
+.wn-listen-card__cta {
+  flex: 1;
+  text-align: center;
+  border-radius: var(--wn-radius-md);
+  background: var(--wn-gold-cta-grad);
+  padding: 0.45rem 0.65rem;
+  font-size: var(--wn-text-xs);
+  font-weight: 900;
+  color: var(--wn-mark-obsidian);
+}

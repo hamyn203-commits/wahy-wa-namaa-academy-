@@ -29,6 +29,7 @@ import {
 import { useAuth } from '../src/context/AuthContext';
 import { useI18n } from '../src/i18n/I18nProvider';
 import { IslamicHero } from '../src/components/IslamicHero';
+import { ListenToTutorsStrip } from '../src/components/ListenToTutorsStrip';
 import { PrimaryButton } from '../src/components/PrimaryButton';
 import {
   loadSavedGuestTrials,
@@ -288,6 +289,11 @@ export default function GuestHomeScreen() {
             </View>
           </View>
         ) : null}
+
+        {/* Wave 3: Listen to Our Certified Tutors (Instant Audio/Video Discovery) */}
+        <View style={styles.section}>
+          <ListenToTutorsStrip />
+        </View>
 
         {/* Free Exploration Grid (Works 100% without Login!) */}
         <View style={styles.section}>

@@ -1,11 +1,26 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, RefreshControl, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
-import { BookOpenCheck, CalendarClock, CalendarRange, TrendingUp, Wallet } from 'lucide-react-native';
+import {
+  BookOpenCheck,
+  CalendarClock,
+  CalendarRange,
+  Eye,
+  Film,
+  Heart,
+  Play,
+  QrCode,
+  Share2,
+  Sparkles,
+  TrendingUp,
+  UserPlus,
+  Wallet,
+} from 'lucide-react-native';
 import { useI18n } from '../src/i18n/I18nProvider';
 import { useTheme } from '../src/context/ThemeContext';
 import { api } from '../src/lib/api';
+import { SITE_URL } from '../src/lib/config';
 import { formatCurrency } from '../src/lib/formatters';
 import { TeacherAnalytics } from '../src/types/teacher';
 import { IslamicHero } from '../src/components/IslamicHero';
@@ -70,6 +85,18 @@ export default function TeacherAnalyticsScreen() {
   const monthlyRevenue = data?.monthlyRevenueByCurrency?.[currency] || [];
   const maxCount = Math.max(1, ...(data?.monthlySessions || []).map((m) => m.count));
   const maxRevenue = Math.max(1, ...monthlyRevenue.map((m) => m.amount));
+  const insights = data?.portfolioInsights;
+
+  const handleShareProfileLink = async () => {
+    const slug = insights?.slug;
+    const url = slug
+      ? `${SITE_URL}/${locale}/t/${encodeURIComponent(slug)}?ref=${encodeURIComponent(slug)}`
+      : `${SITE_URL}/${locale}/teachers`;
+    const msg = ar
+      ? `استمع إلى تلاواتي وشروحاتي واحجز حصة تقييم مجانية معي على أكاديمية وَحْيٌ وَنَمَاء:\n${url}`
+      : `Listen to my recitations and book a free trial lesson on Wahy Wa Namaa Academy:\n${url}`;
+    await Share.share({ message: msg, url }).catch(() => {});
+  };
 
   return (
     <SafeAreaView style={[styles.safe, { backgroundColor: palette.bg }]} edges={['top', 'bottom']}>
@@ -161,6 +188,112 @@ export default function TeacherAnalyticsScreen() {
                 icon={<CalendarClock size={18} color={palette.gold} />}
               />
             </View>
+
+            {/* Wave 3: Creator & Portfolio Growth Insights */}
+            {insights ? (
+              <View style={[styles.insightsCard, { backgroundColor: palette.surface, borderColor: palette.gold }]}>
+                <View style={[styles.insightsHeader, { flexDirection: rowDir }]}>
+                  <View style={[styles.insightsIconWrap, { backgroundColor: palette.goldSoft }]}>
+                    <Sparkles size={18} color={colors.goldDark} />
+                  </View>
+                  <View style={styles.flex}>
+                    <Text style={[styles.sectionTitle, { textAlign: align, color: palette.text }]}>
+                      {ar ? 'نمو ملفي وتأثير معرض الأعمال' : 'Portfolio & Creator Growth'}
+                    </Text>
+                    <Text style={[styles.insightsSub, { textAlign: align, color: palette.textSecondary }]}>
+                      {ar
+                        ? `${insights.publishedCount} منشور معتمد${insights.pendingCount > 0 ? ` • ${insights.pendingCount} قيد المراجعة` : ''}`
+                        : `${insights.publishedCount} published${insights.pendingCount > 0 ? ` • ${insights.pendingCount} pending` : ''}`}
+                    </Text>
+                  </View>
+                </View>
+
+                <View style={styles.kpiMiniGrid}>
+                  <View style={[styles.kpiMiniBox, { backgroundColor: palette.surfaceAlt, borderColor: palette.border }]}>
+                    <Eye size={16} color={palette.emerald} />
+                    <Text style={[styles.kpiMiniVal, { color: palette.text }]}>{insights.viewsCount}</Text>
+                    <Text style={[styles.kpiMiniLabel, { color: palette.textSecondary }]}>
+                      {ar ? 'زيارة للملف' : 'Profile Views'}
+                    </Text>
+                  </View>
+                  <View style={[styles.kpiMiniBox, { backgroundColor: palette.surfaceAlt, borderColor: palette.border }]}>
+                    <Play size={16} color={palette.emerald} />
+                    <Text style={[styles.kpiMiniVal, { color: palette.text }]}>{insights.totalPlays}</Text>
+                    <Text style={[styles.kpiMiniLabel, { color: palette.textSecondary }]}>
+                      {ar ? 'تشغيل للتلاوات' : 'Clip Plays'}
+                    </Text>
+                  </View>
+                  <View style={[styles.kpiMiniBox, { backgroundColor: palette.surfaceAlt, borderColor: palette.border }]}>
+                    <Heart size={16} color={colors.danger} />
+                    <Text style={[styles.kpiMiniVal, { color: palette.text }]}>{insights.totalLikes}</Text>
+                    <Text style={[styles.kpiMiniLabel, { color: palette.textSecondary }]}>
+                      {ar ? 'إعجاب' : 'Likes'}
+                    </Text>
+                  </View>
+                  <View style={[styles.kpiMiniBox, { backgroundColor: palette.goldSoft, borderColor: palette.gold }]}>
+                    <UserPlus size={16} color={colors.goldDark} />
+                    <Text style={[styles.kpiMiniVal, { color: colors.goldDark }]}>{insights.referralTrialsCount}</Text>
+                    <Text style={[styles.kpiMiniLabel, { color: colors.goldDark }]}>
+                      {ar ? 'حجز عبر رابطك' : 'Referral Trials'}
+                    </Text>
+                  </View>
+                </View>
+
+                {insights.topItems.length > 0 ? (
+                  <View style={styles.topList}>
+                    <Text style={[styles.topListTitle, { textAlign: align, color: palette.textSecondary }]}>
+                      {ar ? 'أكثر أعمالك جذباً للطلاب' : 'Top Performing Works'}
+                    </Text>
+                    {insights.topItems.slice(0, 3).map((item) => (
+                      <View
+                        key={item._id}
+                        style={[styles.topRow, { flexDirection: rowDir, backgroundColor: palette.surfaceAlt, borderColor: palette.border }]}
+                      >
+                        <Text style={[styles.topItemTitle, { textAlign: align, color: palette.text }]} numberOfLines={1}>
+                          {item.surah || item.title}
+                        </Text>
+                        <View style={[styles.topMetrics, { flexDirection: rowDir }]}>
+                          <Play size={12} color={palette.emerald} />
+                          <Text style={[styles.topMetricVal, { color: palette.emerald }]}>{item.playsCount}</Text>
+                          <Heart size={12} color={colors.danger} />
+                          <Text style={[styles.topMetricVal, { color: colors.danger }]}>{item.likesCount}</Text>
+                        </View>
+                      </View>
+                    ))}
+                  </View>
+                ) : (
+                  <Text style={[styles.emptyLine, { textAlign: align, color: palette.textSecondary }]}>
+                    {ar
+                      ? 'ارفع تلاوتك الأولى وشارك رابط ملفك المختصر لبدء استقطاب الطلاب تلقائياً.'
+                      : 'Publish your first recitation and share your short link to attract students.'}
+                  </Text>
+                )}
+
+                <View style={[styles.insightActions, { flexDirection: rowDir }]}>
+                  <Pressable
+                    onPress={() => router.push('/portfolio')}
+                    style={[styles.insightActionBtn, { backgroundColor: palette.emerald }]}
+                  >
+                    <Film size={14} color="#FFF" />
+                    <Text style={styles.insightActionPrimaryText}>{ar ? 'نشر عمل جديد' : 'New Post'}</Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => router.push('/career-cv')}
+                    style={[styles.insightActionBtn, { backgroundColor: palette.goldSoft, borderWidth: 1, borderColor: palette.gold }]}
+                  >
+                    <QrCode size={14} color={colors.goldDark} />
+                    <Text style={[styles.insightActionSecText, { color: colors.goldDark }]}>{ar ? 'بطاقة QR' : 'QR Card'}</Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => void handleShareProfileLink()}
+                    style={[styles.insightActionBtn, { backgroundColor: palette.surfaceAlt, borderWidth: 1, borderColor: palette.border }]}
+                  >
+                    <Share2 size={14} color={palette.emerald} />
+                    <Text style={[styles.insightActionSecText, { color: palette.text }]}>{ar ? 'مشاركة' : 'Share'}</Text>
+                  </Pressable>
+                </View>
+              </View>
+            ) : null}
 
             {/* Trial-to-Paid Conversion Funnel Breakdown */}
             {data?.trialConversion ? (
@@ -287,4 +420,58 @@ const styles = StyleSheet.create({
   barFill: { height: '100%', borderRadius: radius.pill },
   countText: { width: 32, fontSize: 13, fontFamily: fonts.extraBold, textAlign: 'center' },
   amountText: { minWidth: 68, fontSize: 11, fontFamily: fonts.extraBold, textAlign: 'center' },
+  flex: { flex: 1 },
+  insightsCard: {
+    borderRadius: radius.xl,
+    borderWidth: 1.5,
+    padding: spacing.lg,
+    gap: spacing.md,
+    ...shadows.card,
+  },
+  insightsHeader: { alignItems: 'center', gap: spacing.sm },
+  insightsIconWrap: {
+    width: 38,
+    height: 38,
+    borderRadius: radius.md,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  insightsSub: { fontSize: 12, fontFamily: fonts.medium, marginTop: 2 },
+  kpiMiniGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
+  kpiMiniBox: {
+    width: '48%',
+    borderRadius: radius.md,
+    borderWidth: 1,
+    padding: spacing.sm,
+    alignItems: 'center',
+    gap: 3,
+  },
+  kpiMiniVal: { fontSize: 18, fontFamily: fonts.extraBold },
+  kpiMiniLabel: { fontSize: 11.5, fontFamily: fonts.bold, textAlign: 'center' },
+  topList: { gap: spacing.xs },
+  topListTitle: { fontSize: 12.5, fontFamily: fonts.bold, marginBottom: 2 },
+  topRow: {
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing.sm,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+  },
+  topItemTitle: { flex: 1, fontSize: 13, fontFamily: fonts.bold },
+  topMetrics: { alignItems: 'center', gap: 5 },
+  topMetricVal: { fontSize: 12, fontFamily: fonts.extraBold },
+  insightActions: { gap: spacing.xs },
+  insightActionBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    paddingVertical: 10,
+    borderRadius: radius.md,
+  },
+  insightActionPrimaryText: { fontSize: 12, fontFamily: fonts.bold, color: '#FFF' },
+  insightActionSecText: { fontSize: 12, fontFamily: fonts.bold },
 });

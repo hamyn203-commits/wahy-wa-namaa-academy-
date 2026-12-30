@@ -1597,7 +1597,7 @@ router.get('/analytics', protect, authorize('teacher'), async (req, res) => {
     const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
     const sevenDaysAhead = new Date(now.getTime() + (7 * 24 * 60 * 60 * 1000));
 
-    const [allSessions, tasks, ledgerEntries, balances] = await Promise.all([
+    const [allSessions, tasks, ledgerEntries, balances, portfolioItems] = await Promise.all([
       Session.find({ teacher: teacher._id })
         .sort({ scheduledAt: -1 })
         .limit(2000)
@@ -1611,6 +1611,12 @@ router.get('/analytics', protect, authorize('teacher'), async (req, res) => {
         createdAt: { $gte: sixMonthsAgo },
       }).sort({ createdAt: -1 }).limit(2000).select('amount currency createdAt').lean(),
       calculateTeacherBalance(teacher._id),
+      (mongoose.connection.readyState === 1 && typeof TeacherPortfolioItem.find === 'function')
+        ? TeacherPortfolioItem.find({ teacher: teacher._id })
+            .select('_id type title surah status playsCount likesCount isPinned')
+            .lean()
+            .catch(() => [])
+        : Promise.resolve([]),
     ]);
 
     const recentCompleted = allSessions.filter((session) => (
@@ -1678,6 +1684,21 @@ router.get('/analytics', protect, authorize('teacher'), async (req, res) => {
       return scheduledAt >= now && scheduledAt <= sevenDaysAhead;
     }).length;
 
+    const approvedPortfolio = (portfolioItems || []).filter((it) => it.status === 'approved');
+    const pendingPortfolioCount = (portfolioItems || []).filter((it) => it.status === 'pending').length;
+    const topPortfolioItems = [...approvedPortfolio]
+      .sort((a, b) => (Number(b.playsCount || 0) + Number(b.likesCount || 0) * 3) - (Number(a.playsCount || 0) + Number(a.likesCount || 0) * 3))
+      .slice(0, 5)
+      .map((it) => ({
+        _id: String(it._id),
+        type: it.type,
+        title: it.title,
+        surah: it.surah || '',
+        playsCount: Number(it.playsCount || 0),
+        likesCount: Number(it.likesCount || 0),
+        isPinned: Boolean(it.isPinned),
+      }));
+
     return res.json({
       monthlySessions: Object.entries(monthly)
         .sort(([a], [b]) => a.localeCompare(b))
@@ -1725,6 +1746,16 @@ router.get('/analytics', protect, authorize('teacher'), async (req, res) => {
         USD: Object.entries(monthlyRevUsd)
           .sort(([a], [b]) => a.localeCompare(b))
           .map(([month, amount]) => ({ month, amount })),
+      },
+      portfolioInsights: {
+        slug: String(teacher.slug || ''),
+        viewsCount: Number(teacher.portfolioStats?.viewsCount || 0),
+        totalPlays: Number(teacher.portfolioStats?.totalPlays || 0),
+        totalLikes: Number(teacher.portfolioStats?.totalLikes || 0),
+        referralTrialsCount: Number(teacher.portfolioStats?.referralTrialsCount || 0),
+        publishedCount: approvedPortfolio.length,
+        pendingCount: pendingPortfolioCount,
+        topItems: topPortfolioItems,
       },
     });
   } catch (error) {

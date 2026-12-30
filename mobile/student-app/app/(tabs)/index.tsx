@@ -35,6 +35,7 @@ import { useI18n } from '../../src/i18n/I18nProvider';
 import { api } from '../../src/lib/api';
 import { SITE_URL } from '../../src/lib/config';
 import { IslamicHero } from '../../src/components/IslamicHero';
+import { ListenToTutorsStrip } from '../../src/components/ListenToTutorsStrip';
 import { PrimaryButton } from '../../src/components/PrimaryButton';
 import { ProgressRing } from '../../src/components/ProgressRing';
 import { SkeletonDashboard } from '../../src/components/SkeletonCard';
@@ -796,6 +797,13 @@ export default function HomeScreen() {
                 </View>
               ) : null}
 
+              {/* Wave 3: Listen to Our Certified Tutors Strip */}
+              {!isManagedKid ? (
+                <View style={styles.sectionBlock}>
+                  <ListenToTutorsStrip />
+                </View>
+              ) : null}
+
               {/* Featured Certified Teachers Horizontal Strip */}
               {!isManagedKid && featuredTeachers.length > 0 ? (
                 <View style={styles.sectionBlock}>
@@ -815,11 +823,12 @@ export default function HomeScreen() {
                     {featuredTeachers.map((teacher) => {
                       const tName = teacher.personalInfo?.fullName || teacher.user?.name || t.sessions.teacherFallback;
                       const rating = Number(teacher.rating?.average || 5).toFixed(1);
-                      const photoUrl = resolveTeacherPhotoUrl(teacher);
+                      const isFemale = String(teacher.personalInfo?.gender || '').toLowerCase() === 'female';
+                      const photoUrl = isFemale ? '' : resolveTeacherPhotoUrl(teacher);
                       return (
                         <Pressable
                           key={teacher._id}
-                          onPress={() => router.push({ pathname: '/teachers', params: { teacherId: teacher._id } })}
+                          onPress={() => router.push(`/teacher/${encodeURIComponent(teacher._id)}` as never)}
                           style={({ pressed }) => [styles.teacherMiniCard, pressed && styles.tilePressed]}
                         >
                           <TeacherAvatar uri={photoUrl} name={tName} size={52} />
