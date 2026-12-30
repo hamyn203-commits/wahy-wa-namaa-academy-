@@ -733,6 +733,107 @@ export default function TeacherReviewDossier({
                   ))}
                 </div>
 
+                {profileChange.proposed?.careerProfile ? (
+                  <div className="mt-4 rounded-xl border border-[var(--wn-border-gold)] bg-[var(--wn-surface)] p-4 space-y-3 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <strong className="text-sm text-[var(--wn-heading)]">
+                        {isRTL ? 'تعديلات المسار المهني وخزانة الإجازات والسند' : 'Proposed Career Timeline & Ijazah Vault'}
+                      </strong>
+                      <span className="px-2.5 py-0.5 rounded-full bg-[var(--wn-gold-soft)] text-[var(--wn-badge-gold-text)] font-bold">
+                        {isRTL ? 'تُوثّق عند الاعتماد' : 'Verified on approval'}
+                      </span>
+                    </div>
+
+                    {profileChange.proposed.careerProfile.headline !== undefined ? (
+                      <div>
+                        <small className="block text-[var(--wn-text-tertiary)]">{isRTL ? 'العنوان المهني:' : 'Headline:'}</small>
+                        <p className="font-bold text-[var(--wn-heading)]">{profileChange.proposed.careerProfile.headline || dash}</p>
+                      </div>
+                    ) : null}
+
+                    {profileChange.proposed.careerProfile.teachingPhilosophy !== undefined ? (
+                      <div>
+                        <small className="block text-[var(--wn-text-tertiary)]">{isRTL ? 'منهجية التدريس:' : 'Teaching Philosophy:'}</small>
+                        <p className="text-[var(--wn-text-secondary)] leading-relaxed">{profileChange.proposed.careerProfile.teachingPhilosophy || dash}</p>
+                      </div>
+                    ) : null}
+
+                    {Array.isArray(profileChange.proposed.careerProfile.ijazahVault) ? (
+                      <div className="space-y-2">
+                        <strong className="block text-[var(--wn-emerald)]">
+                          {isRTL
+                            ? `خزانة الإجازات (${profileChange.proposed.careerProfile.ijazahVault.length})`
+                            : `Ijazah Vault (${profileChange.proposed.careerProfile.ijazahVault.length})`}
+                        </strong>
+                        {profileChange.proposed.careerProfile.ijazahVault.length === 0 ? (
+                          <p className="text-[var(--wn-text-tertiary)]">{isRTL ? 'قائمة فارغة' : 'Empty list'}</p>
+                        ) : (
+                          profileChange.proposed.careerProfile.ijazahVault.map((ij, idx) => (
+                            <div key={`${ij.riwayah}-${idx}`} className="rounded-lg border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] p-2.5 space-y-1">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <strong className="text-[var(--wn-heading)]">{ij.riwayah}</strong>
+                                {ij.year ? <span className="text-[var(--wn-text-tertiary)]">{ij.year}</span> : null}
+                              </div>
+                              <p className="text-[var(--wn-text-secondary)]">
+                                {isRTL ? `المُجيز: ${ij.sheikhName}` : `Certifying Sheikh: ${ij.sheikhName}`}
+                              </p>
+                              {ij.sanadSummary ? <p className="text-[var(--wn-text-tertiary)]">{ij.sanadSummary}</p> : null}
+                              {ij.certificateUrl ? (
+                                <button
+                                  type="button"
+                                  onClick={() => showAsset('profile-change-ijazah', 'profilePhoto', `${isRTL ? 'صورة إجازة' : 'Ijazah Certificate'}: ${ij.riwayah}`, idx)}
+                                  className="mt-1 inline-flex items-center gap-1.5 rounded-lg border border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)] px-2.5 py-1 text-xs font-bold text-[var(--wn-badge-emerald-text)]"
+                                >
+                                  <Eye size={13} aria-hidden="true" />
+                                  <span>{isRTL ? 'معاينة صورة الإجازة قبل الاعتماد' : 'Inspect certificate scan'}</span>
+                                </button>
+                              ) : null}
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    ) : null}
+
+                    {Array.isArray(profileChange.proposed.careerProfile.experiences) ? (
+                      <div className="space-y-1.5">
+                        <strong className="block text-[var(--wn-emerald)]">
+                          {isRTL
+                            ? `الخبرات المهنية (${profileChange.proposed.careerProfile.experiences.length})`
+                            : `Career Experiences (${profileChange.proposed.careerProfile.experiences.length})`}
+                        </strong>
+                        {profileChange.proposed.careerProfile.experiences.map((exp, idx) => (
+                          <div key={`${exp.role}-${idx}`} className="rounded-lg border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] p-2">
+                            <strong className="text-[var(--wn-heading)]">{exp.role}</strong> — {exp.institution}
+                            {exp.startYear ? (
+                              <span className="text-[var(--wn-text-tertiary)]">
+                                {' '}({exp.startYear}–{exp.current ? (isRTL ? 'الآن' : 'Present') : (exp.endYear || '…')})
+                              </span>
+                            ) : null}
+                            {exp.highlights ? <p className="mt-0.5 text-[var(--wn-text-secondary)]">{exp.highlights}</p> : null}
+                          </div>
+                        ))}
+                      </div>
+                    ) : null}
+
+                    {Array.isArray(profileChange.proposed.careerProfile.educationAwards) ? (
+                      <div className="space-y-1.5">
+                        <strong className="block text-[var(--wn-emerald)]">
+                          {isRTL
+                            ? `الشهادات والجوائز (${profileChange.proposed.careerProfile.educationAwards.length})`
+                            : `Education & Awards (${profileChange.proposed.careerProfile.educationAwards.length})`}
+                        </strong>
+                        {profileChange.proposed.careerProfile.educationAwards.map((ed, idx) => (
+                          <div key={`${ed.title}-${idx}`} className="rounded-lg border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] p-2">
+                            <strong className="text-[var(--wn-heading)]">{ed.title}</strong>
+                            {ed.issuer ? ` — ${ed.issuer}` : ''}
+                            {ed.year ? ` (${ed.year})` : ''}
+                          </div>
+                        ))}
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+
                 {profileChange.status === 'pending' ? (
                   <div className="mt-5 flex flex-wrap gap-2">
                     <button
@@ -1365,7 +1466,21 @@ export default function TeacherReviewDossier({
           teacherId={teacher._id}
           asset={selectedAsset}
           onClose={() => setSelectedAsset(null)}
-          loader={selectedAsset.category === 'document' ? onOpenDocument : selectedAsset.category === 'profile-change' ? onOpenProfileChangeMedia : onOpenMedia}
+          loader={
+            selectedAsset.category === 'document'
+              ? onOpenDocument
+              : selectedAsset.category === 'profile-change'
+                ? onOpenProfileChangeMedia
+                : selectedAsset.category === 'profile-change-ijazah'
+                  ? async (id, _kind, idx) => {
+                      const response = await api.request(
+                        `/api/teachers/admin/${id}/profile-change/ijazah-cert/${idx}?reason=profile-change-review`,
+                        { auth: true, json: false, method: 'GET' }
+                      );
+                      return response.blob();
+                    }
+                  : onOpenMedia
+          }
         />
       )}
 

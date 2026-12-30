@@ -25,6 +25,42 @@ export interface TeacherUser {
   isActive?: boolean;
 }
 
+export interface TeacherCareerExperience {
+  _id?: string;
+  role: string;
+  institution: string;
+  startYear?: number | null;
+  endYear?: number | null;
+  current?: boolean;
+  highlights?: string;
+}
+
+export interface TeacherIjazahEntry {
+  _id?: string;
+  riwayah: string;
+  sheikhName: string;
+  year?: number | null;
+  sanadSummary?: string;
+  certificateUrl?: string;
+  verifiedByAdmin?: boolean;
+}
+
+export interface TeacherEducationAward {
+  _id?: string;
+  kind: 'degree' | 'course' | 'award' | 'competition';
+  title: string;
+  issuer?: string;
+  year?: number | null;
+}
+
+export interface TeacherCareerProfile {
+  headline?: string;
+  teachingPhilosophy?: string;
+  experiences?: TeacherCareerExperience[];
+  ijazahVault?: TeacherIjazahEntry[];
+  educationAwards?: TeacherEducationAward[];
+}
+
 export interface TeacherProfileData {
   _id: string;
   slug?: string;
@@ -32,6 +68,7 @@ export interface TeacherProfileData {
   isVerified?: boolean;
   hourlyRate?: number;
   availabilityTimezone?: string;
+  careerProfile?: TeacherCareerProfile;
   portfolioStats?: {
     viewsCount?: number;
     totalPlays?: number;

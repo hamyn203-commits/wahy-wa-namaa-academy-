@@ -254,7 +254,7 @@ router.post('/profile-change', protect, authorize('teacher'), async (req, res) =
       });
     }
 
-    const teacher = await Teacher.findOne({ user: req.user.id }).select('_id status isVerified media');
+    const teacher = await Teacher.findOne({ user: req.user.id }).select('_id status isVerified media careerProfile');
     if (!teacher) return res.status(404).json({ error: 'Teacher profile not found' });
     if (teacher.status !== 'approved' || teacher.isVerified !== true) {
       return res.status(403).json({ error: 'Only approved tutors can submit public profile changes', code: 'TEACHER_NOT_APPROVED' });
@@ -288,6 +288,30 @@ router.post('/profile-change', protect, authorize('teacher'), async (req, res) =
         });
       }
       proposed.media[kind] = objectStorage.publicProxyUrl(reference);
+    }
+
+    // Validate scanned Ijazah certificate references inside careerProfile.ijazahVault
+    if (Array.isArray(proposed.careerProfile?.ijazahVault)) {
+      const existingApprovedCerts = new Set(
+        (teacher.careerProfile?.ijazahVault || [])
+          .map((item) => objectStorage.unwrapPublicProxyReference(item?.certificateUrl || ''))
+          .filter(Boolean)
+      );
+      for (const entry of proposed.careerProfile.ijazahVault) {
+        if (!entry.certificateUrl) continue;
+        const unwrapped = objectStorage.unwrapPublicProxyReference(entry.certificateUrl);
+        const alreadyApproved = existingApprovedCerts.has(unwrapped);
+        const ownedFresh =
+          objectStorage.referenceMatches(unwrapped, 'teacher-public', req.user.id)
+          && (objectStorage.getDriver() !== 'vercel-blob' || objectStorage.isVercelBlobReference(unwrapped));
+        if (!alreadyApproved && !ownedFresh) {
+          return res.status(400).json({
+            error: 'One or more Ijazah certificate files do not belong to this tutor account',
+            code: 'INVALID_IJAZAH_CERTIFICATE_MEDIA',
+          });
+        }
+        entry.certificateUrl = objectStorage.publicProxyUrl(unwrapped);
+      }
     }
 
     const changedFields = listChangedFields(proposed);

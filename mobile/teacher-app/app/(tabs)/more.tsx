@@ -56,7 +56,8 @@ export default function TeacherMoreScreen() {
       id: 'growth',
       title: isRTL ? 'البورتفوليو والنمو الشخصي' : 'Portfolio & Growth',
       items: [
-        { key: 'portfolio', label: isRTL ? 'معرض أعمالي ومشاركة ملفي' : 'My Portfolio & Share Link', sub: isRTL ? 'رفع التلاوات والفيديوهات + رابطك المختصر' : 'Upload recitations, videos & short link', route: '/portfolio' as const, icon: Film, color: palette.emerald, bg: palette.emeraldSoft },
+        { key: 'portfolio', label: isRTL ? 'معرض أعمالي ومشاركة ملفي' : 'My Portfolio & Share Link', sub: isRTL ? 'رفع التلاوات والفيديوهات والمنشورات والألبومات' : 'Publish recitations, videos, posts & albums', route: '/portfolio' as const, icon: Film, color: palette.emerald, bg: palette.emeraldSoft },
+        { key: 'career-cv', label: isRTL ? 'السجل المهني، الإجازات والـ QR' : 'Career, Ijazah Vault & QR Card', sub: isRTL ? 'المسار المهني + خزانة الإجازات الموثّقة + السيرة PDF' : 'Career timeline, verified Ijazahs & QR CV', route: '/career-cv' as const, icon: Award, color: palette.gold, bg: palette.goldSoft },
         { key: 'profile', label: t.home.profile, route: '/profile' as const, icon: UserRound, color: palette.emerald, bg: palette.emeraldSoft },
         { key: 'reviews', label: t.home.reviews, route: '/reviews' as const, icon: Star, color: palette.gold, bg: palette.goldSoft },
         { key: 'analytics', label: t.home.analytics, route: '/analytics' as const, icon: BarChart3, color: infoFg, bg: infoBg },
