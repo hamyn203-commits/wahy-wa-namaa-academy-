@@ -71,6 +71,11 @@ const TeacherPortfolioItemSchema = new mongoose.Schema({
     default: '',
     trim: true,
   },
+  originalAudioUrl: {
+    type: String,
+    default: '',
+    trim: true,
+  },
   mediaKind: {
     type: String,
     enum: ['none', 'video', 'audio', 'image'],

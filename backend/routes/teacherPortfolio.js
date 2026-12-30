@@ -37,6 +37,46 @@ const MAX_PINNED_ITEMS = 3;
 const MAX_GALLERY_IMAGES = 4;
 const PORTFOLIO_PREVIEW_PURPOSE = 'teacher-portfolio-preview';
 const ALLOWED_GALLERY_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const ALLOWED_MOTION_VIDEO_MIMES = new Set(['video/mp4', 'video/webm', 'video/quicktime']);
+
+function buildMotionGraphicPrompt({
+  teacherName = '',
+  gender = 'male',
+  title = '',
+  scriptText = '',
+  surah = '',
+  riwayah = '',
+} = {}) {
+  const isFemale = String(gender || '').toLowerCase() === 'female';
+  const cleanName = String(teacherName || (isFemale ? 'معلّمة معتمدة' : 'معلّم معتمد')).trim();
+  const cleanScript = String(scriptText || '').trim();
+  const cleanTitle = String(title || '').trim();
+  const privacyDirective = isFemale
+    ? 'STRICT PRIVACY: ZERO human faces, ZERO silhouettes, ZERO photographs of people. Pure abstract architectural Islamic geometry, animated golden calligraphy, and kinetic Arabic typography only.'
+    : 'Pure luxury Islamic motion graphics (zero static slides): architectural Mashrabiya arches, animated golden calligraphy, and kinetic Arabic typography synchronized to the voiceover.';
+
+  const lines = [
+    'Create a 100% continuous, ultra-fluid kinetic motion-graphics video (NO static slides, NO still clip-art, constant smooth camera drift, parallax morphing, glowing particles, and kinetic typography synced beat-by-beat to the attached Arabic voiceover).',
+    '',
+    'BRAND IDENTITY — WAHY WA NAMAA ACADEMY (أكاديمية وَحْيٌ وَنَمَاء):',
+    '- Color Palette: Obsidian Emerald (#041E16) background, Deep Royal Emerald (#07382A) depth layers, Brushed Heritage Gold (#C8A04B / #E7CA7E) accents, Warm Ivory (#FAF7F0) kinetic Arabic text.',
+    '- Typography: Elegant modern Arabic display calligraphy (Amiri / Cairo Bold), crisp RTL text animation with golden light sweep reveals and subtle audio waveform reacting to the voice.',
+    `- Visual Rule: ${privacyDirective}`,
+    `- Speaker: ${isFemale ? 'المعلّمة' : 'المعلّم'} ${cleanName}${riwayah ? ` (${riwayah})` : ''}${surah ? ` — ${surah}` : ''}.`,
+    cleanTitle ? `- Video Title Card: "${cleanTitle}"` : '',
+    '',
+    'PACING & MOTION CHOREOGRAPHY:',
+    '1. 0–4s Intro: Golden octagonal Wahy Wa Namaa emblem draws itself with light trails; name and title animate smoothly on emerald glass.',
+    '2. Main Body: Every key phrase morphs seamlessly into the next scene with continuous 3D camera push-in, floating geometric Islamic arch lines, gentle bokeh particles, and live golden audio visualizer bars.',
+    '3. Final 5s Outro: Smooth reveal of "أكاديمية وَحْيٌ وَنَمَاء" + "احجز حصتك التجريبية المجانية الآن" with golden shimmer.',
+    '',
+    cleanScript
+      ? `EXACT ARABIC VOICEOVER SCRIPT (sync kinetic Arabic captions cleanly to these spoken lines):\n"""\n${cleanScript}\n"""`
+      : 'Sync crisp, high-contrast Arabic kinetic captions cleanly to the attached voiceover recording.',
+  ];
+
+  return lines.filter((line) => line !== undefined).join('\n').trim();
+}
 
 const portfolioPrivateDir = path.join(__dirname, '..', 'uploads', 'private', 'teacher-portfolio');
 const externalStorage =
@@ -1430,16 +1470,28 @@ router.get('/admin/queue', authorize('admin'), async (req, res) => {
     ]);
 
     return res.json({
-      items: items.map((item) => ({
-        ...serializePortfolioItem(item, { viewer: req.user, includeModeration: true }),
-        teacherInfo: item.teacher ? {
+      items: items.map((item) => {
+        const teacherInfo = item.teacher ? {
           _id: item.teacher._id,
           slug: item.teacher.slug || '',
           fullName: item.teacher.personalInfo?.fullName || '',
           gender: item.teacher.personalInfo?.gender || 'male',
           country: item.teacher.personalInfo?.country || '',
-        } : null,
-      })),
+        } : null;
+        return {
+          ...serializePortfolioItem(item, { viewer: req.user, includeModeration: true }),
+          hasOriginalAudio: Boolean(item.originalAudioUrl),
+          motionGraphicPrompt: buildMotionGraphicPrompt({
+            teacherName: teacherInfo?.fullName,
+            gender: teacherInfo?.gender,
+            title: item.title,
+            scriptText: item.description,
+            surah: item.surah,
+            riwayah: item.riwayah,
+          }),
+          teacherInfo,
+        };
+      }),
       counts: { pending: pendingCount, approved: approvedCount, rejected: rejectedCount },
     });
   } catch (error) {
@@ -1516,5 +1568,194 @@ router.patch('/admin/:itemId/review', authorize('admin'), async (req, res) => {
   }
 });
 
+router.post(
+  '/admin/:itemId/upgrade-to-motion-video',
+  authorize('admin'),
+  (req, res, next) => {
+    uploadPortfolioFile.single('file')(req, res, (err) => {
+      if (err) {
+        return res.status(400).json({ error: err.message || 'فشل رفع فيديو الموشن جرافيك' });
+      }
+      return next();
+    });
+  },
+  async (req, res) => {
+    const cleanupLocalFile = () => {
+      if (req.file?.path && fs.existsSync(req.file.path)) {
+        try { fs.unlinkSync(req.file.path); } catch { /* ignore */ }
+      }
+    };
+
+    try {
+      const itemId = String(req.params.itemId || '').trim();
+      if (!mongoose.Types.ObjectId.isValid(itemId)) {
+        cleanupLocalFile();
+        return res.status(400).json({ error: 'Invalid item ID' });
+      }
+
+      const item = await TeacherPortfolioItem.findById(itemId);
+      if (!item) {
+        cleanupLocalFile();
+        return res.status(404).json({ error: 'Portfolio item not found' });
+      }
+
+      let newMediaUrl = '';
+      let newMime = '';
+      let newSize = 0;
+
+      if (req.file) {
+        const rawMime = String(req.file.mimetype || '').split(';', 1)[0].trim().toLowerCase();
+        const ext = path.extname(String(req.file.originalname || '')).toLowerCase();
+        const resolvedMime = ALLOWED_MOTION_VIDEO_MIMES.has(rawMime) ? rawMime : (EXT_TO_MIME[ext] || '');
+        if (!ALLOWED_MOTION_VIDEO_MIMES.has(resolvedMime)) {
+          cleanupLocalFile();
+          return res.status(400).json({ error: 'يرجى رفع ملف فيديو بصيغة MP4 أو WebM أو MOV فقط' });
+        }
+
+        if (externalStorage && req.file.buffer) {
+          const magicCheck = validateMagicBytes(req.file.buffer, resolvedMime);
+          if (!magicCheck.valid) {
+            return res.status(400).json({ error: 'توقيع ملف الفيديو غير صالح' });
+          }
+          const uploaded = await objectStorage.putPrivateBuffer({
+            purpose: 'teacher-public',
+            owner: String(req.user.id),
+            filename: req.file.originalname || `motion-video-${Date.now()}.mp4`,
+            contentType: resolvedMime,
+            buffer: req.file.buffer,
+          });
+          newMediaUrl = uploaded.url;
+        } else if (req.file.path) {
+          const fd = fs.openSync(req.file.path, 'r');
+          try {
+            const buf = Buffer.alloc(64);
+            const readLen = fs.readSync(fd, buf, 0, 64, 0);
+            const magicCheck = validateMagicBytes(buf.subarray(0, readLen), resolvedMime);
+            if (!magicCheck.valid) {
+              cleanupLocalFile();
+              return res.status(400).json({ error: 'توقيع ملف الفيديو غير صالح' });
+            }
+          } finally {
+            fs.closeSync(fd);
+          }
+          newMediaUrl = `private/teacher-portfolio/${path.basename(req.file.path)}`;
+        }
+        newMime = resolvedMime;
+        newSize = Number(req.file.size || 0);
+      } else if (req.body?.mediaRef) {
+        const refObj = typeof req.body.mediaRef === 'string'
+          ? { url: req.body.mediaRef }
+          : req.body.mediaRef;
+        const reference = String(refObj?.url || refObj?.pathname || '').trim();
+        const expectedMime = String(refObj?.contentType || 'video/mp4').split(';', 1)[0].trim().toLowerCase();
+        if (!reference) {
+          return res.status(400).json({ error: 'مرجع ملف الفيديو غير صالح' });
+        }
+        if (!ALLOWED_MOTION_VIDEO_MIMES.has(expectedMime)) {
+          return res.status(400).json({ error: 'يرجى رفع ملف فيديو بصيغة MP4 أو WebM أو MOV فقط' });
+        }
+        if (!objectStorage.isOwnedObjectReference(reference, 'teacher-public', req.user.id)) {
+          return res.status(400).json({ error: 'مرجع الفيديو لا يخص جلسة الإدارة الحالية' });
+        }
+        const magicVerify = await objectStorage.verifyUploadedObjectMagicBytes(reference, expectedMime, 100 * 1024 * 1024);
+        if (!magicVerify.ok) {
+          return res.status(400).json({ error: magicVerify.error || 'ملف الفيديو غير صالح', code: magicVerify.code });
+        }
+        newMediaUrl = reference;
+        newMime = expectedMime;
+        newSize = Math.max(0, Number(refObj?.size || 0));
+      } else {
+        return res.status(400).json({ error: 'يرجى اختيار فيديو الموشن جرافيك النهائي أولاً' });
+      }
+
+      const previousUrl = String(item.mediaUrl || '');
+      if (item.mediaKind === 'audio' && previousUrl && !item.originalAudioUrl) {
+        item.originalAudioUrl = previousUrl;
+      }
+
+      const nextTitle = String(req.body?.title || '').trim().slice(0, 140);
+      if (nextTitle.length >= 3) {
+        item.title = nextTitle;
+      }
+      const nextDuration = Number(req.body?.durationSeconds || 0);
+      if (Number.isFinite(nextDuration) && nextDuration > 0 && nextDuration <= 3600) {
+        item.durationSeconds = Math.round(nextDuration);
+      }
+
+      item.type = 'video_recitation';
+      item.mediaKind = 'video';
+      item.mediaUrl = newMediaUrl;
+      item.mediaMime = newMime;
+      item.mediaSize = newSize;
+      item.isMotionGraphicOrScreen = true;
+
+      const autoApprove = req.body?.autoApprove !== false && String(req.body?.autoApprove) !== 'false';
+      const note = String(req.body?.note || '').trim().slice(0, 500);
+      if (autoApprove) {
+        item.status = 'approved';
+        item.publishedAt = item.publishedAt || new Date();
+        item.reviewedBy = req.user.id;
+        item.reviewedAt = new Date();
+        item.moderationNote = note || 'تم تحويل التسجيل الصوتي إلى فيديو موشن جرافيك ونشره في المعرض.';
+      } else if (note) {
+        item.moderationNote = note;
+      }
+
+      const wantPin = req.body?.pinOnProfile === true || String(req.body?.pinOnProfile) === 'true';
+      if (wantPin && item.status === 'approved') {
+        const pinnedCount = await TeacherPortfolioItem.countDocuments({
+          teacher: item.teacher,
+          isPinned: true,
+          _id: { $ne: item._id },
+        });
+        if (pinnedCount < MAX_PINNED_ITEMS) {
+          item.isPinned = true;
+        }
+      }
+
+      await item.save();
+
+      logAdminAction({
+        actorId: req.user.id,
+        action: 'teacher_portfolio_upgraded_to_motion_video',
+        targetType: 'TeacherPortfolioItem',
+        targetId: String(item._id),
+        reason: item.moderationNote || 'Motion graphic video published',
+        metadata: {
+          teacherId: String(item.teacher),
+          title: item.title,
+          autoApprove,
+          isPinned: Boolean(item.isPinned),
+        },
+      }).catch(() => {});
+
+      notifyUser(item.teacherUser, {
+        type: 'teacher-portfolio-reviewed',
+        title: {
+          ar: 'تم تجهيز ونشر فيديو الموشن جرافيك الخاص بك!',
+          en: 'Your motion-graphic intro video is now live!',
+        },
+        message: {
+          ar: `حوّلت إدارة الأكاديمية تسجيلك الصوتي «${item.title}» إلى فيديو موشن جرافيك احترافي وأصبح منشوراً الآن للطلاب في ملفك.`,
+          en: `Academy administration transformed "${item.title}" into a motion-graphic video and published it live on your profile.`,
+        },
+        data: {
+          actionUrl: '/teacher/dashboard?tab=portfolio',
+          metadata: { portfolioItemId: String(item._id), upgradedToMotionVideo: true },
+        },
+      }).catch(() => {});
+
+      return res.json({
+        ok: true,
+        item: serializePortfolioItem(item, { viewer: req.user, includeModeration: true }),
+      });
+    } catch (error) {
+      cleanupLocalFile();
+      return res.status(500).json({ error: safeErrorMessage(error, 500) });
+    }
+  },
+);
+
 router.buildDiscoverClipsPayload = buildDiscoverClipsPayload;
+router.buildMotionGraphicPrompt = buildMotionGraphicPrompt;
 module.exports = router;

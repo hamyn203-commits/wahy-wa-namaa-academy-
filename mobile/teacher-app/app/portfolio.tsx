@@ -65,6 +65,7 @@ import { PrimaryButton } from '../src/components/PrimaryButton';
 import { SkeletonDashboard } from '../src/components/SkeletonCard';
 import { StateView } from '../src/components/StateView';
 import { VoiceDraft, VoiceFeedbackRecorder } from '../src/components/VoiceFeedbackRecorder';
+import { VoiceTeleprompterModal } from '../src/components/VoiceTeleprompterModal';
 import { colors, fonts, radius, shadows, spacing, TOUCH_MIN } from '../src/theme/tokens';
 
 type PortfolioType =
@@ -174,6 +175,7 @@ export default function TeacherPortfolioScreen() {
 
   // Add Work Modal Composer
   const [composerOpen, setComposerOpen] = useState(false);
+  const [teleprompterOpen, setTeleprompterOpen] = useState(false);
   const [workType, setWorkType] = useState<PortfolioType>('audio_recitation');
   const [title, setTitle] = useState('');
   const [collectionName, setCollectionName] = useState('');
@@ -764,7 +766,36 @@ export default function TeacherPortfolioScreen() {
               })}
             </View>
 
-            {/* 3. Add New Work Primary CTA */}
+            {/* 3. Voice Studio & Teleprompter CTA (Motion-Graphic Production Pipeline) */}
+            <Pressable
+              onPress={() => setTeleprompterOpen(true)}
+              style={({ pressed }) => [
+                styles.card,
+                {
+                  backgroundColor: colors.emeraldNight,
+                  borderColor: colors.gold,
+                  opacity: pressed ? 0.92 : 1,
+                },
+              ]}
+              accessibilityRole="button"
+            >
+              <View style={[styles.rowBetween, { flexDirection: rowDir }]}>
+                <View style={[styles.rowInline, { flexDirection: rowDir, flex: 1 }]}>
+                  <Mic size={18} color={colors.goldBright} />
+                  <Text style={[styles.sectionTitle, { color: colors.textInverse, textAlign: align, flex: 1 }]}>
+                    {ar ? 'استوديو التسجيل والـ Teleprompter (لموشن جرافيك)' : 'Voice Studio & Teleprompter'}
+                  </Text>
+                </View>
+                <Sparkles size={16} color={colors.goldBright} />
+              </View>
+              <Text style={[styles.hint, { color: 'rgba(250,247,240,0.84)', textAlign: align }]}>
+                {ar
+                  ? 'اقرأ سكريبتك الجاهز أمام الشاشة وسجّل صوتك بضغطة واحدة، وستحوّله الإدارة لفيديو موشن جرافيك وتنشره على ملفك!'
+                  : 'Read your personalized script on-screen and record in 1 tap — Admin transforms it into a motion-graphic video!'}
+              </Text>
+            </Pressable>
+
+            {/* 3b. Add New Work Primary CTA */}
             <PrimaryButton
               label={
                 ar
@@ -1363,6 +1394,15 @@ export default function TeacherPortfolioScreen() {
           </View>
         </View>
       </Modal>
+
+      <VoiceTeleprompterModal
+        visible={teleprompterOpen}
+        onClose={() => setTeleprompterOpen(false)}
+        onSubmitted={() => void loadPortfolio(true)}
+        teacherName={teacherMeta?.fullName || user?.name || ''}
+        isFemale={isFemale}
+        ownerId={String(user?._id || user?.id || '')}
+      />
     </SafeAreaView>
   );
 }

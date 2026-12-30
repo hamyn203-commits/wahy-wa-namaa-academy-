@@ -3,7 +3,10 @@ import {
   Award,
   CheckCircle2,
   Clock,
+  Copy,
+  Download,
   FileText,
+  Film,
   FolderOpen,
   GraduationCap,
   Headphones,
@@ -12,10 +15,14 @@ import {
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
+  Upload,
   Video,
   XCircle,
 } from 'lucide-react';
 import api from '../../lib/api';
+import { apiUrl } from '../../config';
+import { getAccessToken } from '../../lib/authSession';
+import { uploadFileDirect } from '../../lib/fileUpload';
 import { useI18n } from '../../i18n';
 import { useToast } from '../../context/ToastProvider';
 import EmptyState from '../../components/shared/EmptyState';
@@ -40,6 +47,8 @@ export default function AdminPortfolioModerationPanel({ onCountChange = null }) 
   const [loading, setLoading] = useState(true);
   const [notes, setNotes] = useState({});
   const [busyId, setBusyId] = useState('');
+  const [uploadingMotionId, setUploadingMotionId] = useState('');
+  const [uploadPercent, setUploadPercent] = useState(0);
 
   const loadQueue = useCallback(async (targetStatus = status) => {
     setLoading(true);
@@ -59,6 +68,96 @@ export default function AdminPortfolioModerationPanel({ onCountChange = null }) 
   useEffect(() => {
     loadQueue(status);
   }, [status, loadQueue]);
+
+  const handleCopyPrompt = async (item) => {
+    const prompt = String(item?.motionGraphicPrompt || '').trim();
+    if (!prompt) return;
+    try {
+      await navigator.clipboard.writeText(prompt);
+      toast?.success?.(
+        isAr
+          ? 'تم نسخ برومبت الموشن جرافيك المخصّص (شامل اسم المعلم وقواعد الخصوصية والنص المنطوق)!'
+          : 'Custom AI motion-graphic prompt copied!'
+      );
+    } catch {
+      toast?.error?.(isAr ? 'تعذّر النسخ التلقائي' : 'Could not copy prompt');
+    }
+  };
+
+  const handleUploadMotionVideo = async (item, file) => {
+    if (!file || uploadingMotionId || busyId) return;
+    const allowedTypes = ['video/mp4', 'video/webm', 'video/quicktime'];
+    const cleanType = String(file.type || '').toLowerCase();
+    const cleanName = String(file.name || '').toLowerCase();
+    if (!allowedTypes.includes(cleanType) && !/\.(mp4|webm|mov)$/i.test(cleanName)) {
+      toast?.error?.(isAr ? 'يرجى اختيار ملف فيديو بصيغة MP4 أو WebM أو MOV فقط' : 'Please select an MP4, WebM, or MOV video');
+      return;
+    }
+
+    setUploadingMotionId(item._id);
+    setUploadPercent(0);
+    const note = String(notes[item._id] || '').trim();
+
+    try {
+      let usedDirect = false;
+      try {
+        const blob = await uploadFileDirect(file, 'teacher-public', {
+          onUploadProgress: (evt) => {
+            if (evt?.percentage != null) setUploadPercent(Math.round(evt.percentage));
+          },
+        });
+        await api.post(
+          `/api/teacher-portfolio/admin/${item._id}/upgrade-to-motion-video`,
+          {
+            mediaRef: {
+              url: blob.url,
+              pathname: blob.pathname,
+              contentType: blob.contentType || file.type || 'video/mp4',
+              size: file.size,
+            },
+            note,
+            autoApprove: true,
+            pinOnProfile: true,
+          },
+          { auth: true }
+        );
+        usedDirect = true;
+      } catch (directErr) {
+        if (!/Vercel Blob is not the active storage driver|409/i.test(String(directErr?.message || ''))) {
+          throw directErr;
+        }
+      }
+
+      if (!usedDirect) {
+        const fd = new FormData();
+        fd.append('file', file);
+        fd.append('autoApprove', 'true');
+        fd.append('pinOnProfile', 'true');
+        if (note) fd.append('note', note);
+        const token = getAccessToken();
+        const res = await fetch(apiUrl(`/api/teacher-portfolio/admin/${item._id}/upgrade-to-motion-video`), {
+          method: 'POST',
+          credentials: 'include',
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+          body: fd,
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || (isAr ? 'فشل رفع فيديو الموشن جرافيك' : 'Motion video upload failed'));
+      }
+
+      toast?.success?.(
+        isAr
+          ? 'تم تحويل التسجيل إلى فيديو موشن جرافيك ونشره وتثبيته في ملف المعلم فوراً!'
+          : 'Upgraded to motion-graphic video and published live!'
+      );
+      await loadQueue(status);
+    } catch (err) {
+      toast?.error?.(err?.message || (isAr ? 'تعذّر رفع فيديو الموشن جرافيك' : 'Could not upload motion video'));
+    } finally {
+      setUploadingMotionId('');
+      setUploadPercent(0);
+    }
+  };
 
   const handleReview = async (itemId, decision) => {
     if (busyId) return;
@@ -206,6 +305,82 @@ export default function AdminPortfolioModerationPanel({ onCountChange = null }) 
                 )}
                 {item.mediaUrl && item.mediaKind === 'audio' && (
                   <audio src={item.mediaUrl} controls preload="metadata" className="w-full" />
+                )}
+
+                {/* Motion-Graphic Production Pipeline (for Teacher Voice Submissions & Videos) */}
+                {(item.mediaKind === 'audio' || item.mediaKind === 'video') && (
+                  <div className="rounded-xl border border-[var(--wn-border-gold)] bg-[var(--wn-gold-soft)] p-3 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-[var(--wn-badge-gold-text)]">
+                        <Film size={14} aria-hidden="true" />
+                        <span>
+                          {item.mediaKind === 'audio'
+                            ? (isAr ? 'خط إنتاج الموشن جرافيك (تحويل الصوت لفيديو)' : 'Motion-Graphic Production Pipeline')
+                            : (isAr ? 'استبدال بفيديو موشن جرافيك محدّث' : 'Replace with Updated Motion Video')}
+                        </span>
+                      </span>
+                      {item.hasOriginalAudio ? (
+                        <span className="rounded-full bg-[var(--wn-surface)] px-2 py-0.5 text-xs font-bold text-[var(--wn-emerald)]">
+                          {isAr ? 'محوّل من تسجيل صوتي ✓' : 'Upgraded from voice ✓'}
+                        </span>
+                      ) : null}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      {item.mediaUrl ? (
+                        <a
+                          href={item.mediaUrl}
+                          download
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="min-h-[34px] inline-flex items-center gap-1.5 rounded-lg border border-[var(--wn-border)] bg-[var(--wn-surface)] px-2.5 py-1 text-xs font-bold text-[var(--wn-heading)] hover:border-[var(--wn-emerald)]"
+                        >
+                          <Download size={13} aria-hidden="true" />
+                          <span>{isAr ? 'تحميل الصوت/الملف' : 'Download Source'}</span>
+                        </a>
+                      ) : null}
+
+                      {item.motionGraphicPrompt ? (
+                        <button
+                          type="button"
+                          onClick={() => handleCopyPrompt(item)}
+                          className="min-h-[34px] inline-flex items-center gap-1.5 rounded-lg border border-[var(--wn-border-mint)] bg-[var(--wn-surface-mint)] px-2.5 py-1 text-xs font-bold text-[var(--wn-badge-emerald-text)] hover:opacity-90"
+                        >
+                          <Copy size={13} aria-hidden="true" />
+                          <span>{isAr ? 'نسخ برومبت الموشن جرافيك (AI)' : 'Copy AI Motion Prompt'}</span>
+                        </button>
+                      ) : null}
+
+                      <label className="min-h-[34px] cursor-pointer inline-flex items-center gap-1.5 rounded-lg bg-[var(--wn-emerald)] px-3 py-1 text-xs font-extrabold text-[var(--wn-text-inverse)] hover:opacity-95">
+                        {uploadingMotionId === item._id ? (
+                          <>
+                            <Loader2 size={13} className="animate-spin" aria-hidden="true" />
+                            <span>
+                              {isAr
+                                ? `جارٍ الرفع والنشر${uploadPercent > 0 ? ` (${uploadPercent}%)` : '...'}`
+                                : `Uploading${uploadPercent > 0 ? ` (${uploadPercent}%)` : '...'}`}
+                            </span>
+                          </>
+                        ) : (
+                          <>
+                            <Upload size={13} aria-hidden="true" />
+                            <span>{isAr ? 'رفع فيديو الموشن ونشره فوراً' : 'Upload Final Video & Publish'}</span>
+                          </>
+                        )}
+                        <input
+                          type="file"
+                          accept="video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov"
+                          disabled={Boolean(uploadingMotionId) || Boolean(busyId)}
+                          className="sr-only"
+                          onChange={(e) => {
+                            const selected = e.target.files?.[0];
+                            e.target.value = '';
+                            if (selected) void handleUploadMotionVideo(item, selected);
+                          }}
+                        />
+                      </label>
+                    </div>
+                  </div>
                 )}
                 {Array.isArray(item.galleryImages) && item.galleryImages.length > 0 ? (
                   <div className={`grid gap-2 ${item.galleryImages.length > 1 ? 'grid-cols-2' : 'grid-cols-1'}`}>
