@@ -694,10 +694,28 @@ function CampaignsPanel({ isRTL }) {
 
   return (
     <div className="space-y-4">
-      <div className="rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] p-3 text-xs text-[var(--wn-text-secondary)]">
-        {isRTL
-          ? 'أدخل ميزانية كل حملة لتحصل على تكلفة العميل (CPL) وتكلفة المشترك (CAC). يُحسب ROAS فقط عندما تتطابق عملة الإنفاق مع العملة الوحيدة للإيراد، والإيراد صافٍ بعد الاسترداد. الأرقام لزوار جُدد اكتُسبوا خلال المدة.'
-          : 'Enter a budget per campaign to compute CPL and CAC. ROAS is shown only when the spend currency matches the single revenue currency, net of refunds. Numbers cover new visitors acquired in the window.'}
+      <div className="rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] p-3 flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--wn-text-secondary)]">
+        <span className="flex-1 min-w-[220px]">
+          {isRTL
+            ? 'أدخل ميزانية كل حملة لتحصل على تكلفة العميل (CPL) وتكلفة المشترك (CAC). يُحسب ROAS فقط عندما تتطابق عملة الإنفاق مع العملة الوحيدة للإيراد، والإيراد صافٍ بعد الاسترداد.'
+            : 'Enter a budget per campaign to compute CPL and CAC. ROAS is shown only when the spend currency matches the single revenue currency, net of refunds.'}
+        </span>
+        {data?.metaCapi ? (
+          <span
+            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-bold ${
+              data.metaCapi.configured
+                ? 'border-[var(--wn-status-success-border)] bg-[var(--wn-status-success-bg)] text-[var(--wn-status-success-text)]'
+                : 'border-[var(--wn-status-warn-border)] bg-[var(--wn-status-warn-bg)] text-[var(--wn-status-warn-text)]'
+            }`}
+          >
+            <ShieldCheck size={13} aria-hidden="true" />
+            <span>
+              {data.metaCapi.configured
+                ? (isRTL ? 'Meta CAPI نشط: Lead · Schedule · Purchase' : 'Meta CAPI Active: Lead · Schedule · Purchase')
+                : (isRTL ? 'Meta CAPI جاهز — أضف META_PIXEL_ID و META_CAPI_ACCESS_TOKEN' : 'Meta CAPI Ready — add META_PIXEL_ID & META_CAPI_ACCESS_TOKEN')}
+            </span>
+          </span>
+        ) : null}
       </div>
 
       <div className="wn-dashboard-surface flex flex-wrap items-end gap-2">
@@ -730,11 +748,18 @@ function CampaignsPanel({ isRTL }) {
 
       {error ? <ErrorBanner message={error} onRetry={load} isRTL={isRTL} /> : null}
 
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+      <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
         <StatCard icon={Users} color="emerald" label={isRTL ? 'زوار جدد' : 'New visitors'} value={Number(totals.visitors || 0)} />
         <StatCard icon={ShieldCheck} color="blue" label={isRTL ? 'تركوا بياناتهم' : 'Leads'} value={Number(totals.leads || 0)} />
         <StatCard icon={Sparkles} color="gold" label={isRTL ? 'حجزوا تجريبية' : 'Trials'} value={Number(totals.trials || 0)} />
-        <StatCard icon={Activity} color="emerald-deep" label={isRTL ? 'دفعوا' : 'Paid'} value={Number(totals.paid || 0)} />
+        <StatCard icon={UserRound} color="teal" label={isRTL ? 'حضروا التقييم' : 'Evaluated'} value={Number(totals.completedTrials || 0)} />
+        <StatCard
+          icon={Activity}
+          color="emerald-deep"
+          label={isRTL ? 'اشتركوا ودفعوا' : 'Paid'}
+          value={Number(totals.paid || 0)}
+          sub={totals.trials > 0 ? (isRTL ? `تحويل من التجربة: ${totals.trialToPaidRate || 0}%` : `Trial→Paid: ${totals.trialToPaidRate || 0}%`) : undefined}
+        />
       </div>
 
       <div className="wn-dashboard-surface overflow-x-auto">
@@ -752,7 +777,9 @@ function CampaignsPanel({ isRTL }) {
                 <th className="p-2 text-start">{isRTL ? 'الأسعار' : 'Pricing'}</th>
                 <th className="p-2 text-start">{isRTL ? 'بيانات' : 'Leads'}</th>
                 <th className="p-2 text-start">{isRTL ? 'تجارب' : 'Trials'}</th>
+                <th className="p-2 text-start">{isRTL ? 'حضروا التقييم' : 'Evaluated'}</th>
                 <th className="p-2 text-start">{isRTL ? 'مدفوع' : 'Paid'}</th>
+                <th className="p-2 text-start">{isRTL ? 'صافي الإيراد' : 'Net Revenue'}</th>
                 <th className="p-2 text-start">{isRTL ? 'نسبة العميل' : 'Lead rate'}</th>
                 <th className="p-2 text-start">{isRTL ? 'نقرات واتساب' : 'WA clicks'}</th>
                 <th className="p-2 text-start">{isRTL ? 'الإنفاق' : 'Spend'}</th>
@@ -771,7 +798,16 @@ function CampaignsPanel({ isRTL }) {
                   <td className="p-2 tabular-nums">{row.pricing}</td>
                   <td className="p-2 tabular-nums">{row.leads}</td>
                   <td className="p-2 tabular-nums">{row.trials}</td>
-                  <td className="p-2 tabular-nums">{row.paid}</td>
+                  <td className="p-2 tabular-nums">{Number(row.completedTrials || 0)}</td>
+                  <td className="p-2 tabular-nums font-bold text-[var(--wn-emerald-dark)]">{row.paid}</td>
+                  <td className="p-2 tabular-nums whitespace-nowrap text-xs font-semibold">
+                    {Object.entries(row.revenueByCurrency || {}).filter(([, m]) => Number(m) > 0).length > 0
+                      ? Object.entries(row.revenueByCurrency)
+                          .filter(([, m]) => Number(m) > 0)
+                          .map(([curr, minor]) => formatMinorMoney(minor, curr))
+                          .join(' · ')
+                      : '—'}
+                  </td>
                   <td className="p-2 tabular-nums">{row.rates.leadRate}%</td>
                   <td className="p-2 tabular-nums">
                     <span className={Number(row.whatsappClicks ?? 0) > 0 ? 'font-bold text-[var(--wn-emerald-dark)]' : 'text-[var(--wn-text-secondary)]'}>

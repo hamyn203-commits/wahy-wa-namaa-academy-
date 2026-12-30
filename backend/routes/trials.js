@@ -179,6 +179,39 @@ function buildTrialTrackingUrl(trialId, locale = 'ar') {
   return `${resolveFrontendOrigin()}/${safeLocale}/trial-track/${encodeURIComponent(String(trialId))}?t=${encodeURIComponent(token)}`;
 }
 
+function computeClosingRescueMeta(trial) {
+  if (!trial || typeof trial !== 'object') {
+    return {
+      needsRescue: false,
+      urgent: false,
+      hoursSinceCompleted: 0,
+      paidConverted: false,
+      followUpCount: 0,
+      lastFollowUpAt: null,
+    };
+  }
+  const isCompleted = trial.status === 'completed';
+  const paidConverted = Boolean(trial.paidConvertedAt);
+  const completedRefAt =
+    trial.assessment?.evaluatedAt
+    || trial.scheduledSession?.scheduledAt
+    || trial.updatedAt
+    || trial.createdAt;
+  const refMs = completedRefAt ? new Date(completedRefAt).getTime() : 0;
+  const hoursSinceCompleted = isCompleted && refMs > 0
+    ? Math.max(0, Math.round(((Date.now() - refMs) / 3600000) * 10) / 10)
+    : 0;
+  const needsRescue = isCompleted && !paidConverted;
+  return {
+    needsRescue,
+    urgent: needsRescue && hoursSinceCompleted >= 24,
+    hoursSinceCompleted,
+    paidConverted,
+    followUpCount: Number(trial.closingFollowUpCount || 0),
+    lastFollowUpAt: trial.lastClosingFollowUpAt || null,
+  };
+}
+
 function computeNegotiationSla(trial) {
   if (!trial || typeof trial !== 'object') {
     return { overdue: false, waitingMinutes: 0, thresholdMinutes: 120, lastSender: '' };
@@ -2281,6 +2314,8 @@ router.get('/', protect, authorize('admin', 'teacher'), async (req, res) => {
     if (gender && gender !== 'all') filtered = filtered.filter((t) => t.gender === gender);
     if (stage === 'incomplete') {
       filtered = filtered.filter((t) => t.bookingStage === 'contact_captured' && t.status === 'pending');
+    } else if (stage === 'closing_rescue') {
+      filtered = filtered.filter((t) => t.status === 'completed' && !t.paidConvertedAt);
     } else if (stage === 'completed') {
       filtered = filtered.filter((t) => t.bookingStage !== 'contact_captured');
     }
@@ -2294,12 +2329,17 @@ router.get('/', protect, authorize('admin', 'teacher'), async (req, res) => {
           .some((val) => String(val || '').toLowerCase().includes(term))
       );
     }
+    const completedMockCount = MOCK_TRIALS.filter((t) => t.status === 'completed').length;
+    const convertedPaidMockCount = MOCK_TRIALS.filter((t) => Boolean(t.paidConvertedAt)).length;
     const mockSummary = {
       totalAll: MOCK_TRIALS.length,
       pending: MOCK_TRIALS.filter((t) => t.status === 'pending').length,
       incompleteLeads: MOCK_TRIALS.filter((t) => t.bookingStage === 'contact_captured' && t.status === 'pending').length,
+      closingRescue: MOCK_TRIALS.filter((t) => t.status === 'completed' && !t.paidConvertedAt).length,
+      convertedPaid: convertedPaidMockCount,
+      trialToPaidRate: completedMockCount > 0 ? Math.round((convertedPaidMockCount / completedMockCount) * 1000) / 10 : 0,
       scheduled: MOCK_TRIALS.filter((t) => t.status === 'scheduled').length,
-      completed: MOCK_TRIALS.filter((t) => t.status === 'completed').length,
+      completed: completedMockCount,
       no_show: MOCK_TRIALS.filter((t) => t.status === 'no_show').length,
       cancelled: MOCK_TRIALS.filter((t) => t.status === 'cancelled').length,
       linkedStudents: MOCK_TRIALS.filter((t) => Boolean(t.studentUser)).length,
@@ -2325,6 +2365,9 @@ router.get('/', protect, authorize('admin', 'teacher'), async (req, res) => {
     if (req.user.role === 'admin' && stage === 'incomplete') {
       filter.bookingStage = 'contact_captured';
       filter.status = 'pending';
+    } else if (req.user.role === 'admin' && stage === 'closing_rescue') {
+      filter.status = 'completed';
+      filter.paidConvertedAt = null;
     } else if (req.user.role === 'admin' && stage === 'completed') {
       filter.bookingStage = { $ne: 'contact_captured' };
     }
@@ -2380,7 +2423,7 @@ router.get('/', protect, authorize('admin', 'teacher'), async (req, res) => {
         .populate('scheduledSession', 'scheduledAt meetingLink status meetingProvider')
         .populate('assessment.assignedCircle', 'name code track level')
         .populate('studentUser', 'name email')
-        .sort({ createdAt: -1 })
+        .sort(stage === 'closing_rescue' ? { 'assessment.evaluatedAt': 1, updatedAt: 1 } : { createdAt: -1 })
         .skip(skip)
         .limit(limitNum)
         .lean(),
@@ -2402,6 +2445,20 @@ router.get('/', protect, authorize('admin', 'teacher'), async (req, res) => {
                       ],
                     },
                   },
+                  closingRescue: {
+                    $sum: {
+                      $cond: [
+                        { $and: [{ $eq: ['$status', 'completed'] }, { $eq: [{ $ifNull: ['$paidConvertedAt', null] }, null] }] },
+                        1,
+                        0,
+                      ],
+                    },
+                  },
+                  convertedPaid: {
+                    $sum: {
+                      $cond: [{ $ne: [{ $ifNull: ['$paidConvertedAt', null] }, null] }, 1, 0],
+                    },
+                  },
                   scheduled: { $sum: { $cond: [{ $eq: ['$status', 'scheduled'] }, 1, 0] } },
                   completed: { $sum: { $cond: [{ $eq: ['$status', 'completed'] }, 1, 0] } },
                   no_show: { $sum: { $cond: [{ $eq: ['$status', 'no_show'] }, 1, 0] } },
@@ -2420,37 +2477,61 @@ router.get('/', protect, authorize('admin', 'teacher'), async (req, res) => {
 
     const presentedTrials = req.user.role === 'teacher'
       ? (trials || []).map(sanitizeTrialForTeacher)
-      : (trials || []).map((t) => ({
-          ...t,
-          trackingUrl: buildTrialTrackingUrl(t._id),
-          negotiationSla: computeNegotiationSla(t),
-        }));
+      : (trials || []).map((t) => {
+          const trackingUrl = buildTrialTrackingUrl(t._id, 'ar');
+          const trackingUrlEn = buildTrialTrackingUrl(t._id, 'en');
+          const closingRescue = computeClosingRescueMeta(t);
+          return {
+            ...t,
+            trackingUrl,
+            negotiationSla: computeNegotiationSla(t),
+            closingRescue,
+            ...(t.status === 'completed'
+              ? {
+                  closingWhatsAppMessage: buildPostTrialWhatsappSummary({ trial: t, reportUrl: trackingUrl, locale: 'ar' }),
+                  closingWhatsAppMessageEn: buildPostTrialWhatsappSummary({ trial: t, reportUrl: trackingUrlEn, locale: 'en' }),
+                }
+              : {}),
+          };
+        });
 
     let summary;
     if (req.user.role === 'admin') {
       const row = Array.isArray(aggRows) && aggRows[0] ? aggRows[0] : null;
       const list = Array.isArray(trials) ? trials : [];
-      summary = row
-        ? {
-            totalAll: Number(row.totalAll || 0),
-            pending: Number(row.pending || 0),
-            incompleteLeads: Number(row.incompleteLeads || 0),
-            scheduled: Number(row.scheduled || 0),
-            completed: Number(row.completed || 0),
-            no_show: Number(row.no_show || 0),
-            cancelled: Number(row.cancelled || 0),
-            linkedStudents: Number(row.linkedStudents || 0),
-          }
-        : {
-            totalAll: Number(total || list.length),
-            pending: list.filter((t) => t.status === 'pending').length,
-            incompleteLeads: list.filter((t) => t.bookingStage === 'contact_captured' && t.status === 'pending').length,
-            scheduled: list.filter((t) => t.status === 'scheduled').length,
-            completed: list.filter((t) => t.status === 'completed').length,
-            no_show: list.filter((t) => t.status === 'no_show').length,
-            cancelled: list.filter((t) => t.status === 'cancelled').length,
-            linkedStudents: list.filter((t) => Boolean(t.studentUser)).length,
-          };
+      if (row) {
+        const completedCount = Number(row.completed || 0);
+        const convertedPaidCount = Number(row.convertedPaid || 0);
+        summary = {
+          totalAll: Number(row.totalAll || 0),
+          pending: Number(row.pending || 0),
+          incompleteLeads: Number(row.incompleteLeads || 0),
+          closingRescue: Number(row.closingRescue || 0),
+          convertedPaid: convertedPaidCount,
+          trialToPaidRate: completedCount > 0 ? Math.round((convertedPaidCount / completedCount) * 1000) / 10 : 0,
+          scheduled: Number(row.scheduled || 0),
+          completed: completedCount,
+          no_show: Number(row.no_show || 0),
+          cancelled: Number(row.cancelled || 0),
+          linkedStudents: Number(row.linkedStudents || 0),
+        };
+      } else {
+        const completedCount = list.filter((t) => t.status === 'completed').length;
+        const convertedPaidCount = list.filter((t) => Boolean(t.paidConvertedAt)).length;
+        summary = {
+          totalAll: Number(total || list.length),
+          pending: list.filter((t) => t.status === 'pending').length,
+          incompleteLeads: list.filter((t) => t.bookingStage === 'contact_captured' && t.status === 'pending').length,
+          closingRescue: list.filter((t) => t.status === 'completed' && !t.paidConvertedAt).length,
+          convertedPaid: convertedPaidCount,
+          trialToPaidRate: completedCount > 0 ? Math.round((convertedPaidCount / completedCount) * 1000) / 10 : 0,
+          scheduled: list.filter((t) => t.status === 'scheduled').length,
+          completed: completedCount,
+          no_show: list.filter((t) => t.status === 'no_show').length,
+          cancelled: list.filter((t) => t.status === 'cancelled').length,
+          linkedStudents: list.filter((t) => Boolean(t.studentUser)).length,
+        };
+      }
     }
 
     res.json({
@@ -2972,6 +3053,84 @@ router.post('/admin/:id/convert-to-student', protect, authorize('admin'), async 
       error: safeErrorMessage(error, status),
       ...(error?.code ? { code: error.code } : {}),
     });
+  }
+});
+
+router.post('/admin/:id/closing-followup', protect, authorize('admin'), async (req, res) => {
+  try {
+    if (!isObjectIdLike(req.params.id)) {
+      return res.status(400).json({ error: 'معرف الطلب غير صالح' });
+    }
+    const note = String(req.body?.note || '').trim().slice(0, 300);
+    const now = new Date();
+    const update = {
+      $inc: { closingFollowUpCount: 1 },
+      $set: {
+        lastClosingFollowUpAt: now,
+        ...(note ? { closingFollowUpNote: note } : {}),
+      },
+    };
+    const updated = await TrialRequest.findByIdAndUpdate(req.params.id, update, { new: true })
+      .select('_id status closingFollowUpCount lastClosingFollowUpAt closingFollowUpNote paidConvertedAt')
+      .lean();
+    if (!updated) {
+      return res.status(404).json({ error: 'الطلب التجريبي غير موجود' });
+    }
+
+    await logAdminAction({
+      req,
+      action: 'trial.closing_followup_logged',
+      entityType: 'trial',
+      entityId: String(updated._id),
+      reason: note || 'تسجيل متابعة إغلاق الاشتراك بعد التقييم',
+      metadata: { closingFollowUpCount: updated.closingFollowUpCount },
+    }).catch(() => {});
+
+    return res.json({
+      success: true,
+      trialId: String(updated._id),
+      closingFollowUpCount: Number(updated.closingFollowUpCount || 0),
+      lastClosingFollowUpAt: updated.lastClosingFollowUpAt,
+      closingFollowUpNote: updated.closingFollowUpNote || '',
+    });
+  } catch (error) {
+    return res.status(500).json({ error: safeErrorMessage(error, 500) });
+  }
+});
+
+router.post('/admin/:id/mark-paid', protect, authorize('admin'), async (req, res) => {
+  try {
+    if (!isObjectIdLike(req.params.id)) {
+      return res.status(400).json({ error: 'معرف الطلب غير صالح' });
+    }
+    const markPaid = req.body?.paid !== false;
+    const now = new Date();
+    const update = markPaid
+      ? { $set: { paidConvertedAt: now } }
+      : { $unset: { paidConvertedAt: 1, paidPaymentId: 1, paidAmountMinor: 1, paidCurrency: 1 } };
+
+    const updated = await TrialRequest.findByIdAndUpdate(req.params.id, update, { new: true })
+      .select('_id paidConvertedAt')
+      .lean();
+    if (!updated) {
+      return res.status(404).json({ error: 'الطلب التجريبي غير موجود' });
+    }
+
+    await logAdminAction({
+      req,
+      action: markPaid ? 'trial.marked_paid_converted' : 'trial.unmarked_paid_converted',
+      entityType: 'trial',
+      entityId: String(updated._id),
+      reason: markPaid ? 'تأكيد إتمام الاشتراك المدفوع للطلب التجريبي' : 'إلغاء علامة الاشتراك المدفوع عن الطلب التجريبي',
+    }).catch(() => {});
+
+    return res.json({
+      success: true,
+      trialId: String(updated._id),
+      paidConvertedAt: updated.paidConvertedAt || null,
+    });
+  } catch (error) {
+    return res.status(500).json({ error: safeErrorMessage(error, 500) });
   }
 });
 
@@ -3515,3 +3674,4 @@ module.exports.createTrialRequest = createTrialRequest;
 module.exports.buildTrialTrackingUrl = buildTrialTrackingUrl;
 module.exports.buildPostTrialClosingOffer = buildPostTrialClosingOffer;
 module.exports.buildPostTrialWhatsappSummary = buildPostTrialWhatsappSummary;
+module.exports.computeClosingRescueMeta = computeClosingRescueMeta;

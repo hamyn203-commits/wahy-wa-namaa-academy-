@@ -16,6 +16,7 @@ const { resolveClientIp } = require('../middleware/userRateLimit');
 const { safeErrorMessage } = require('../utils/safeError');
 const { detectCountryFromRequest } = require('../config/geoPricing');
 const { logAdminAction } = require('../services/adminAudit');
+const { capiConfigured } = require('../services/metaCapi');
 const { SUPPORTED_CURRENCIES } = require('../utils/paymentIntegrity');
 const {
   isIntelEnabled,
@@ -1518,10 +1519,49 @@ async function enrichCampaignRows(days, rows) {
     }
   }
 
+  const completedTrialsByCampaign = new Map();
+  const canAggregateTrials = typeof TrialRequest?.aggregate === 'function'
+    && (
+      (mongoose.connection?.readyState === 1 && Boolean(mongoose.connection?.db))
+      || TrialRequest.aggregate !== mongoose.Model.aggregate
+    );
+  if (canAggregateTrials) {
+    try {
+      const completedTrialRows = await TrialRequest.aggregate([
+        { $match: { status: 'completed', createdAt: { $gte: since } } },
+        {
+          $group: {
+            _id: {
+              source: { $ifNull: ['$utmSource', ''] },
+              medium: { $ifNull: ['$utmMedium', ''] },
+              campaign: { $ifNull: ['$utmCampaign', ''] },
+              content: { $ifNull: ['$utmContent', ''] },
+            },
+            completedTrials: { $sum: 1 },
+          },
+        },
+        { $limit: 500 },
+      ]);
+      for (const row of completedTrialRows) {
+        const key = campaignKeyFrom({
+          source: row?._id?.source || 'direct',
+          medium: row?._id?.medium || '',
+          campaign: row?._id?.campaign || '',
+          content: row?._id?.content || '',
+        });
+        completedTrialsByCampaign.set(key, (completedTrialsByCampaign.get(key) || 0) + Number(row.completedTrials || 0));
+      }
+    } catch (trialAggError) {
+      console.warn('[analytics] completed trials aggregate failed:', trialAggError?.message || trialAggError);
+    }
+  }
+
   const spendCurrencyMismatch = [];
   const enriched = rows.map((row) => {
     const spend = spendByKey.get(row.campaignKey);
     const revenueByCurrency = revenueByCampaign.get(row.campaignKey) || {};
+    const completedTrials = Number(completedTrialsByCampaign.get(row.campaignKey) || 0);
+    const trialToPaidRate = row.trials > 0 ? Math.round((row.paid / row.trials) * 1000) / 10 : 0;
 
     const spendMinor = spend ? Number(spend.amountMinor) || 0 : null;
     const spendCurrency = spend ? spend.currency : null;
@@ -1560,6 +1600,8 @@ async function enrichCampaignRows(days, rows) {
 
     return {
       ...row,
+      completedTrials,
+      trialToPaidRate,
       whatsappClicks: Number(clicksByCampaign.get(row.campaignKey) || 0),
       spend: spend ? { amountMinor: spendMinor, currency: spendCurrency, notes: spend.notes || '' } : null,
       cplMinor,
@@ -1578,14 +1620,35 @@ router.get('/admin/campaigns', protect, authorize('admin'), requireIntelEnabled,
     const days = parseDaysWindow(req.query.days, 30);
     const baseRows = await buildCampaignRows(days);
     const { rows, spendCurrencyMismatch } = await enrichCampaignRows(days, baseRows);
-    const totals = rows.reduce((acc, row) => ({
-      visitors: acc.visitors + row.visitors,
-      leads: acc.leads + row.leads,
-      trials: acc.trials + row.trials,
-      paid: acc.paid + row.paid,
-    }), { visitors: 0, leads: 0, trials: 0, paid: 0 });
+    const netRevenueByCurrency = {};
+    const totals = rows.reduce((acc, row) => {
+      for (const [curr, minor] of Object.entries(row.revenueByCurrency || {})) {
+        netRevenueByCurrency[curr] = (netRevenueByCurrency[curr] || 0) + Number(minor || 0);
+      }
+      return {
+        visitors: acc.visitors + row.visitors,
+        leads: acc.leads + row.leads,
+        trials: acc.trials + row.trials,
+        completedTrials: acc.completedTrials + Number(row.completedTrials || 0),
+        paid: acc.paid + row.paid,
+      };
+    }, { visitors: 0, leads: 0, trials: 0, completedTrials: 0, paid: 0 });
+    totals.trialToPaidRate = totals.trials > 0
+      ? Math.round((totals.paid / totals.trials) * 1000) / 10
+      : 0;
+    totals.netRevenueByCurrency = netRevenueByCurrency;
 
-    return res.json({ days, rows, totals, spendCurrencyMismatch, degraded: false });
+    return res.json({
+      days,
+      rows,
+      totals,
+      spendCurrencyMismatch,
+      metaCapi: {
+        configured: capiConfigured(),
+        events: ['Lead', 'Schedule', 'Purchase'],
+      },
+      degraded: false,
+    });
   } catch (error) {
     return res.status(500).json({ error: safeErrorMessage(error, 'Failed to load campaigns') });
   }
