@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle, CheckCircle2, Circle, FileText, GraduationCap, Headphones,
+  AlertTriangle, CheckCircle2, Circle, ClipboardPaste, FileText, GraduationCap, Headphones,
   IdCard, KeyRound, Loader2, Send, ShieldCheck, UserRound, Video, X, XCircle, Clock3, History, Eye, Trash2, Save,
   Upload, Users, Wallet, Edit3, CheckCheck, PauseCircle,
 } from 'lucide-react';
@@ -10,6 +10,10 @@ import { useToast } from '../../context/ToastProvider';
 import { useI18n } from '../../i18n';
 import api from '../../lib/api';
 import { uploadFileDirect } from '../../lib/fileUpload';
+import {
+  extractImagesFromClipboardEvent,
+  readImagesFromNavigatorClipboard,
+} from '../../lib/clipboardImage';
 import { resolveIntlLocale } from '../../lib/locale';
 import AdminTeacherPortfolioStudio from './AdminTeacherPortfolioStudio';
 import { formatMsg, useFocusTrapDialog } from './adminFormat';
@@ -318,6 +322,35 @@ export default function TeacherReviewDossier({
       toast.error(err.message || (isRTL ? 'تعذر رفع الملف' : 'Failed to upload asset'));
     } finally {
       setUploadingAssetKey('');
+    }
+  };
+
+  const handlePasteAssetButton = async (fieldKey, purpose) => {
+    if (!teacher?._id || uploadingAssetKey) return;
+    const allowWebp = purpose === 'teacher-public';
+    const { files: pasted, errorCode } = await readImagesFromNavigatorClipboard({
+      allowWebp,
+      prefix: fieldKey,
+    });
+    if (pasted.length > 0) {
+      await handleAdminUploadAsset(fieldKey, purpose, pasted[0]);
+      return;
+    }
+    toast.info(
+      errorCode === 'unsupported' || errorCode === 'denied'
+        ? (isRTL ? 'اضغط داخل بطاقة الملف ثم اضغط Ctrl+V للصق الصورة مباشرة' : 'Click the card and press Ctrl+V to paste directly')
+        : (isRTL ? 'لا توجد صورة في الحافظة حالياً — انسخ الصورة أولاً (Ctrl+C)' : 'No image in clipboard — copy an image first')
+    );
+  };
+
+  const handleCardPasteAsset = async (e, fieldKey, purpose) => {
+    if (!teacher?._id || uploadingAssetKey) return;
+    const allowWebp = purpose === 'teacher-public';
+    const pasted = await extractImagesFromClipboardEvent(e, { allowWebp, prefix: fieldKey });
+    if (pasted.length > 0) {
+      e.preventDefault();
+      e.stopPropagation();
+      await handleAdminUploadAsset(fieldKey, purpose, pasted[0]);
     }
   };
 
@@ -1100,8 +1133,14 @@ export default function TeacherReviewDossier({
                   <div className="wn-admin-dossier__asset-grid">
                     {mediaItems.map(({ key, label, icon: Icon, accept }) => {
                       const isUploadingThis = uploadingAssetKey === key;
+                      const isImageField = key === 'profilePhoto';
                       return (
-                        <div key={key} className="rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] p-3 flex flex-col justify-between gap-2">
+                        <div
+                          key={key}
+                          tabIndex={isImageField ? 0 : undefined}
+                          onPaste={isImageField ? (e) => void handleCardPasteAsset(e, key, 'teacher-public') : undefined}
+                          className="rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] p-3 flex flex-col justify-between gap-2 focus:border-[var(--wn-emerald)] outline-none"
+                        >
                           <button
                             type="button"
                             disabled={!teacher.media?.[key]}
@@ -1116,27 +1155,40 @@ export default function TeacherReviewDossier({
                               </small>
                             </span>
                           </button>
-                          <label className="min-h-[44px] px-3 py-1.5 rounded-lg border border-[var(--wn-border-strong)] bg-[var(--wn-surface)] text-xs font-bold text-[var(--wn-heading)] inline-flex items-center justify-center gap-1.5 cursor-pointer hover:border-[var(--wn-emerald)]">
-                            {isUploadingThis ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : <Upload size={14} aria-hidden="true" />}
-                            <span>
-                              {isUploadingThis
-                                ? (isRTL ? 'جارٍ الرفع...' : 'Uploading...')
-                                : teacher.media?.[key]
-                                  ? (isRTL ? 'استبدال الملف' : 'Replace File')
-                                  : (isRTL ? 'رفع الملف الآن' : 'Upload Now')}
-                            </span>
-                            <input
-                              type="file"
-                              accept={accept}
-                              disabled={Boolean(uploadingAssetKey)}
-                              onChange={(e) => {
-                                const file = e.target.files?.[0];
-                                e.target.value = '';
-                                if (file) handleAdminUploadAsset(key, 'teacher-public', file);
-                              }}
-                              className="sr-only"
-                            />
-                          </label>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {isImageField ? (
+                              <button
+                                type="button"
+                                disabled={Boolean(uploadingAssetKey)}
+                                onClick={() => void handlePasteAssetButton(key, 'teacher-public')}
+                                className="min-h-[44px] flex-1 px-2.5 py-1.5 rounded-lg bg-[var(--wn-emerald)] text-[var(--wn-text-inverse)] text-xs font-extrabold inline-flex items-center justify-center gap-1.5 hover:bg-[var(--wn-emerald-hover)] disabled:opacity-55"
+                              >
+                                {isUploadingThis ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : <ClipboardPaste size={14} aria-hidden="true" />}
+                                <span>{isRTL ? 'لصق صورة' : 'Paste'}</span>
+                              </button>
+                            ) : null}
+                            <label className="min-h-[44px] flex-1 px-3 py-1.5 rounded-lg border border-[var(--wn-border-strong)] bg-[var(--wn-surface)] text-xs font-bold text-[var(--wn-heading)] inline-flex items-center justify-center gap-1.5 cursor-pointer hover:border-[var(--wn-emerald)]">
+                              {isUploadingThis ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : <Upload size={14} aria-hidden="true" />}
+                              <span>
+                                {isUploadingThis
+                                  ? (isRTL ? 'جارٍ الرفع...' : 'Uploading...')
+                                  : teacher.media?.[key]
+                                    ? (isRTL ? 'استبدال الملف' : 'Replace File')
+                                    : (isRTL ? 'رفع الملف الآن' : 'Upload Now')}
+                              </span>
+                              <input
+                                type="file"
+                                accept={accept}
+                                disabled={Boolean(uploadingAssetKey)}
+                                onChange={(e) => {
+                                  const file = e.target.files?.[0];
+                                  e.target.value = '';
+                                  if (file) handleAdminUploadAsset(key, 'teacher-public', file);
+                                }}
+                                className="sr-only"
+                              />
+                            </label>
+                          </div>
                         </div>
                       );
                     })}
@@ -1174,7 +1226,12 @@ export default function TeacherReviewDossier({
                       const isUploadingThis = uploadingAssetKey === key;
                       const DocIcon = key === 'graduationCertificate' ? FileText : IdCard;
                       return (
-                        <div key={key} className="rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] p-3 flex flex-col justify-between gap-2">
+                        <div
+                          key={key}
+                          tabIndex={0}
+                          onPaste={(e) => void handleCardPasteAsset(e, key, 'teacher-private')}
+                          className="rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] p-3 flex flex-col justify-between gap-2 focus:border-[var(--wn-emerald)] outline-none"
+                        >
                           <button
                             type="button"
                             disabled={!hasDoc}
@@ -1189,27 +1246,38 @@ export default function TeacherReviewDossier({
                               </small>
                             </span>
                           </button>
-                          <label className="min-h-[44px] px-3 py-1.5 rounded-lg border border-[var(--wn-border-strong)] bg-[var(--wn-surface)] text-xs font-bold text-[var(--wn-heading)] inline-flex items-center justify-center gap-1.5 cursor-pointer hover:border-[var(--wn-emerald)]">
-                            {isUploadingThis ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : <Upload size={14} aria-hidden="true" />}
-                            <span>
-                              {isUploadingThis
-                                ? (isRTL ? 'جارٍ الرفع...' : 'Uploading...')
-                                : hasDoc
-                                  ? (isRTL ? 'استبدال الوثيقة' : 'Replace Doc')
-                                  : (isRTL ? 'رفع الوثيقة' : 'Upload Doc')}
-                            </span>
-                            <input
-                              type="file"
-                              accept="image/jpeg,image/png,image/webp,application/pdf"
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
                               disabled={Boolean(uploadingAssetKey)}
-                              onChange={(e) => {
-                                const file = e.target.files?.[0];
-                                e.target.value = '';
-                                if (file) handleAdminUploadAsset(key, 'teacher-private', file);
-                              }}
-                              className="sr-only"
-                            />
-                          </label>
+                              onClick={() => void handlePasteAssetButton(key, 'teacher-private')}
+                              className="min-h-[44px] flex-1 px-2.5 py-1.5 rounded-lg bg-[var(--wn-emerald)] text-[var(--wn-text-inverse)] text-xs font-extrabold inline-flex items-center justify-center gap-1.5 hover:bg-[var(--wn-emerald-hover)] disabled:opacity-55"
+                            >
+                              {isUploadingThis ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : <ClipboardPaste size={14} aria-hidden="true" />}
+                              <span>{isRTL ? 'لصق صورة' : 'Paste'}</span>
+                            </button>
+                            <label className="min-h-[44px] flex-1 px-3 py-1.5 rounded-lg border border-[var(--wn-border-strong)] bg-[var(--wn-surface)] text-xs font-bold text-[var(--wn-heading)] inline-flex items-center justify-center gap-1.5 cursor-pointer hover:border-[var(--wn-emerald)]">
+                              {isUploadingThis ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : <Upload size={14} aria-hidden="true" />}
+                              <span>
+                                {isUploadingThis
+                                  ? (isRTL ? 'جارٍ الرفع...' : 'Uploading...')
+                                  : hasDoc
+                                    ? (isRTL ? 'استبدال' : 'Replace')
+                                    : (isRTL ? 'رفع ملف' : 'Upload')}
+                              </span>
+                              <input
+                                type="file"
+                                accept="image/jpeg,image/png,application/pdf"
+                                disabled={Boolean(uploadingAssetKey)}
+                                onChange={(e) => {
+                                  const file = e.target.files?.[0];
+                                  e.target.value = '';
+                                  if (file) handleAdminUploadAsset(key, 'teacher-private', file);
+                                }}
+                                className="sr-only"
+                              />
+                            </label>
+                          </div>
                         </div>
                       );
                     })}
