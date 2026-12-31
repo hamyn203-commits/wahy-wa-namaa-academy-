@@ -1736,9 +1736,18 @@ router.put('/admin/:id/profile-change/review', protect, authorize('admin'), asyn
       : null;
     const ownerForCleanup = String(teacher.user?._id || teacher.user || request.user || '');
 
+    const adminDirectOverride = Boolean(req.body?.adminDirectOverride);
     if (action === 'approve') {
       const mergedMedia = mergeTeacherMedia(previousMediaSnapshot, proposedMedia);
-      if (!coreMediaAreDistinct(mergedMedia)) {
+      const presentCoreRefs = [
+        mergedMedia.introductionVideo,
+        mergedMedia.recitationVideo,
+        mergedMedia.teachingMethodVideo,
+      ]
+        .map((v) => String(v || '').trim())
+        .filter((v) => v && v !== 'not-provided' && v !== '/default-teacher.png' && !v.toLowerCase().includes('placeholder'));
+      const hasDuplicateCoreMedia = presentCoreRefs.length > 1 && new Set(presentCoreRefs).size !== presentCoreRefs.length;
+      if (hasDuplicateCoreMedia && !adminDirectOverride) {
         return res.status(409).json({
           error: 'لا يمكن نشر التعديل لأن فيديوهات التعريف والتلاوة وطريقة التدريس يجب أن تكون ملفات مختلفة',
           code: 'TEACHER_CORE_MEDIA_MUST_BE_DISTINCT',
@@ -1796,6 +1805,7 @@ router.put('/admin/:id/profile-change/review', protect, authorize('admin'), asyn
       metadata: {
         requestId: String(request._id),
         changedFields: request.changedFields || [],
+        adminDirectOverride,
       },
     }).catch(() => {});
 
@@ -2091,6 +2101,8 @@ router.put('/admin/:id/review-checklist-bulk', protect, authorize('admin'), asyn
       ? req.body.keys.map((k) => String(k || '').trim()).filter(Boolean)
       : [];
     const status = String(req.body?.status || 'approved').trim();
+    const adminDirectOverride = Boolean(req.body?.adminDirectOverride);
+    const bulkNote = String(req.body?.note || '').trim().slice(0, 1000);
     if (!keys.length || status !== 'approved') {
       return res.status(400).json({ error: 'يرجى تحديد بنود صالحة للاعتماد الجماعي' });
     }
@@ -2104,18 +2116,22 @@ router.put('/admin/:id/review-checklist-bulk', protect, authorize('admin'), asyn
 
     for (const key of keys) {
       const itemState = gateByKey.get(key);
-      if (!itemState || !itemState.available) continue;
+      if (!itemState) continue;
+      if (!itemState.available && !adminDirectOverride) continue;
       const existing = teacher.reviewChecklist.find((entry) => entry.key === key);
+      const entryNote = itemState.available
+        ? ''
+        : (bulkNote || 'اعتماد مباشر بصلاحية الإدارة الكاملة');
       if (existing) {
         existing.status = 'approved';
-        existing.note = '';
+        existing.note = entryNote;
         existing.reviewedBy = req.user.id;
         existing.reviewedAt = new Date();
       } else {
         teacher.reviewChecklist.push({
           key,
           status: 'approved',
-          note: '',
+          note: entryNote,
           reviewedBy: req.user.id,
           reviewedAt: new Date(),
         });
@@ -2132,8 +2148,10 @@ router.put('/admin/:id/review-checklist-bulk', protect, authorize('admin'), asyn
       action: 'teacher.review-checklist.bulk-approved',
       entityType: 'teacher',
       entityId: teacher._id,
-      reason: 'اعتماد جماعي لبنود الملف المتاحة بعد الفحص',
-      metadata: { appliedKeys, readiness: gate.readiness },
+      reason: adminDirectOverride
+        ? (bulkNote || 'اعتماد جماعي مباشر لبنود الملف بصلاحية الإدارة الكاملة')
+        : 'اعتماد جماعي لبنود الملف المتاحة بعد الفحص',
+      metadata: { appliedKeys, readiness: gate.readiness, adminDirectOverride },
     }).catch(() => {});
 
     return res.json({ success: true, appliedKeys, gate, reviewChecklist: teacher.reviewChecklist });
@@ -2152,8 +2170,9 @@ router.put('/admin/:id/review-checklist/:key', protect, authorize('admin'), asyn
       return res.status(400).json({ error: 'Invalid review checklist item', code: 'INVALID_REVIEW_ITEM' });
     }
 
+    const adminDirectOverride = Boolean(req.body?.adminDirectOverride);
     const requiredForTeacher = itemRequiredForTeacher(teacher, itemDefinition);
-    const status = sanitizeChecklistStatus(req.body.status, requiredForTeacher);
+    const status = sanitizeChecklistStatus(req.body.status, adminDirectOverride ? false : requiredForTeacher);
     if (!status) {
       return res.status(400).json({ error: 'Invalid checklist status', code: 'INVALID_REVIEW_STATUS' });
     }
@@ -2746,25 +2765,64 @@ router.put('/admin/:id/review', protect, authorize('admin'), async (req, res) =>
     const teacher = await Teacher.findById(req.params.id);
     if (!teacher) return res.status(404).json({ error: 'Teacher not found' });
 
+    const adminDirectOverride = Boolean(req.body?.adminDirectOverride);
     const gate = buildTeacherReviewGate(teacher);
+    let overriddenBlockers = [];
     if (action === 'approve' && !gate.approvalReady) {
-      await logAdminAction({
-        req,
-        action: 'teacher.review.approval-blocked',
-        entityType: 'teacher',
-        entityId: teacher._id,
-        reason: 'Approval attempted before all required review items were complete.',
-        metadata: {
-          readiness: gate.readiness,
-          blockers: gate.blockers.map((item) => item.key),
-        },
-      }).catch(() => {});
+      if (!adminDirectOverride) {
+        await logAdminAction({
+          req,
+          action: 'teacher.review.approval-blocked',
+          entityType: 'teacher',
+          entityId: teacher._id,
+          reason: 'Approval attempted before all required review items were complete.',
+          metadata: {
+            readiness: gate.readiness,
+            blockers: gate.blockers.map((item) => item.key),
+          },
+        }).catch(() => {});
 
-      return res.status(409).json({
-        error: 'لا يمكن اعتماد المعلم قبل اكتمال قائمة المراجعة الإلزامية',
-        code: 'TEACHER_REVIEW_GATE_INCOMPLETE',
-        gate,
-      });
+        return res.status(409).json({
+          error: 'لا يمكن اعتماد المعلم قبل اكتمال قائمة المراجعة الإلزامية',
+          code: 'TEACHER_REVIEW_GATE_INCOMPLETE',
+          gate,
+        });
+      }
+
+      overriddenBlockers = gate.blockers.map((item) => item.key);
+      if (!Array.isArray(teacher.reviewChecklist)) {
+        teacher.reviewChecklist = [];
+      }
+      const overrideAt = new Date();
+      for (const item of gate.items || []) {
+        if (item.status === 'approved') continue;
+        const existing = teacher.reviewChecklist.find((entry) => entry.key === item.key);
+        const nextStatus = item.available || item.requiredForTeacher ? 'approved' : 'not-applicable';
+        const overrideNote = item.available
+          ? ''
+          : (note || 'اعتماد مباشر بصلاحية الإدارة الكاملة');
+        if (existing) {
+          existing.status = nextStatus;
+          existing.note = overrideNote;
+          existing.reviewedBy = req.user.id;
+          existing.reviewedAt = overrideAt;
+        } else {
+          teacher.reviewChecklist.push({
+            key: item.key,
+            status: nextStatus,
+            note: overrideNote,
+            reviewedBy: req.user.id,
+            reviewedAt: overrideAt,
+          });
+        }
+      }
+      // Guarantee official Academy Logo avatar if missing/placeholder upon direct approval
+      const currentPhoto = String(teacher.media?.profilePhoto || '').trim();
+      const isFemale = String(teacher.personalInfo?.gender || '').toLowerCase() === 'female';
+      if (isFemale || !currentPhoto || currentPhoto === 'not-provided' || currentPhoto === '/default-teacher.png' || currentPhoto.toLowerCase().includes('placeholder')) {
+        if (!teacher.media) teacher.media = {};
+        teacher.media.profilePhoto = '/assets/logo.png';
+      }
     }
 
     const previousStatus = teacher.status || null;
@@ -2772,7 +2830,11 @@ router.put('/admin/:id/review', protect, authorize('admin'), async (req, res) =>
     teacher.isVerified = action === 'approve';
     teacher.reviewNotes.push({
       admin: req.user.id,
-      note: note || (action === 'approve' ? 'تم اعتماد الملف بعد اكتمال قائمة المراجعة.' : ''),
+      note: note || (action === 'approve'
+        ? (overriddenBlockers.length > 0
+          ? 'تم اعتماد وتفعيل الملف مباشرةً بصلاحية الإدارة الكاملة.'
+          : 'تم اعتماد الملف بعد اكتمال قائمة المراجعة.')
+        : ''),
       date: new Date(),
     });
     if (!teacher.reviewStartedAt) teacher.reviewStartedAt = new Date();
@@ -2784,11 +2846,13 @@ router.put('/admin/:id/review', protect, authorize('admin'), async (req, res) =>
       action: `teacher.review.${action}`,
       entityType: 'teacher',
       entityId: teacher._id,
-      reason: note,
+      reason: note || (overriddenBlockers.length > 0 ? 'اعتماد مباشر بصلاحية الإدارة الكاملة' : ''),
       metadata: {
         previousStatus,
         newStatus: teacher.status,
         readiness: gate.readiness,
+        adminDirectOverride: overriddenBlockers.length > 0 || adminDirectOverride,
+        overriddenBlockers,
       },
     });
 

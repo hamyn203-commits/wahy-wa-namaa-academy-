@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useStat
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle, CheckCircle2, Eye, EyeOff, History, Loader2, MonitorPlay,
-  Plus, RefreshCw, ShieldCheck, Trash2, Users,
+  Plus, RefreshCw, ShieldCheck, Trash2, Users, XCircle,
 } from 'lucide-react';
 import SEOHead from '../../components/SEOHead';
 import EmptyState from '../../components/shared/EmptyState';
@@ -614,7 +614,15 @@ export default function AdminDashboard() {
     }
 
     try {
-      await api.put(`/api/teachers/admin/${id}/review`, { action, note }, { auth: true });
+      await api.put(
+        `/api/teachers/admin/${id}/review`,
+        {
+          action,
+          note: note || (action === 'approve' ? (isRTL ? 'اعتماد وتفعيل فوري بصلاحية الإدارة الكاملة' : 'Approved via full admin authority') : ''),
+          adminDirectOverride: action === 'approve',
+        },
+        { auth: true }
+      );
       const labels = {
         approve: tt.teacherApproved,
         reject: tt.teacherRejected,
@@ -628,6 +636,38 @@ export default function AdminDashboard() {
       toast.error(error.message || tt.teacherCreateFailed);
       return false;
     }
+  };
+
+  const approveAllPendingTeachers = async (teacherIds = []) => {
+    const ids = Array.isArray(teacherIds) ? teacherIds.filter(Boolean) : [];
+    if (ids.length === 0) return false;
+    let succeeded = 0;
+    let failed = 0;
+    for (const teacherId of ids) {
+      try {
+        await api.put(
+          `/api/teachers/admin/${teacherId}/review`,
+          {
+            action: 'approve',
+            adminDirectOverride: true,
+            note: isRTL ? 'اعتماد جماعي مباشر من طابور المراجعة بصلاحية الإدارة الكاملة' : 'Bulk direct approval from review queue',
+          },
+          { auth: true }
+        );
+        succeeded += 1;
+      } catch {
+        failed += 1;
+      }
+    }
+    await loadCore();
+    if (succeeded > 0 && failed === 0) {
+      toast.success(isRTL ? `تم اعتماد وتفعيل ${succeeded} معلماً دفعة واحدة بنجاح!` : `Approved ${succeeded} teachers successfully!`);
+    } else if (succeeded > 0) {
+      toast.warning(isRTL ? `تم اعتماد ${succeeded} وتعذّر اعتماد ${failed}` : `Approved ${succeeded}, failed ${failed}`);
+    } else {
+      toast.error(tt.teacherCreateFailed);
+    }
+    return succeeded > 0;
   };
 
   const openTeacherDossier = async (teacherId) => {
@@ -656,7 +696,7 @@ export default function AdminDashboard() {
     try {
       await api.put(
         `/api/teachers/admin/${teacherId}/review-checklist/${key}`,
-        { status, note },
+        { status, note, adminDirectOverride: true },
         { auth: true }
       );
       toast.success(status === 'approved' ? tt.checklistApproved : tt.checklistUpdated);
@@ -791,7 +831,7 @@ export default function AdminDashboard() {
       )
   );
 
-  const reviewTeacherProfileChange = async (teacherId, action, suppliedNote = '') => {
+  const reviewTeacherProfileChange = async (teacherId, action, suppliedNote = '', { skipOpenDossier = false } = {}) => {
     if (action === 'reject' && !suppliedNote) {
       setReviewPromptModal({ kind: 'profile-change', id: teacherId, action, note: '' });
       return false;
@@ -800,12 +840,18 @@ export default function AdminDashboard() {
     try {
       await api.put(
         `/api/teachers/admin/${teacherId}/profile-change/review`,
-        { action, note: suppliedNote.trim() },
+        {
+          action,
+          note: suppliedNote.trim() || (action === 'approve' ? (isRTL ? 'اعتماد ونشر التعديل مباشرةً بصلاحية الإدارة' : 'Approved directly by admin') : ''),
+          adminDirectOverride: action === 'approve',
+        },
         { auth: true }
       );
       toast.success(action === 'approve' ? tt.profileChangeApproved : tt.profileChangeRejected);
       setPendingProfileChanges((current) => current.filter((item) => String(item.teacher?._id || item.teacher) !== String(teacherId)));
-      await openTeacherDossier(teacherId);
+      if (!skipOpenDossier && teacherDossier?.teacher?._id) {
+        await openTeacherDossier(teacherId);
+      }
       await loadCore();
       return true;
     } catch (error) {
@@ -1290,6 +1336,9 @@ export default function AdminDashboard() {
                 onRetryCore={load}
                 onRefreshTeachers={loadPendingTeachers}
                 onOpenTeacher={openTeacherDossier}
+                onApproveTeacher={(teacherId) => review(teacherId, 'approve')}
+                onRequestChangesTeacher={(teacherId) => review(teacherId, 'request-changes')}
+                onRejectTeacher={(teacherId) => review(teacherId, 'reject')}
                 onNavigate={navigateAdmin}
                 onSelectTab={selectAdminTab}
               />
@@ -1565,13 +1614,32 @@ export default function AdminDashboard() {
                                     {formatMsg(tTeachers.fieldsCount, { count: (request.changedFields || []).length })} · {request.createdAt ? new Date(request.createdAt).toLocaleString(intlLocale) : ''}
                                   </small>
                                 </div>
-                                <button
-                                  type="button"
-                                  className="wn-btn wn-btn--primary min-h-[44px]"
-                                  onClick={() => openTeacherDossier(teacher._id)}
-                                >
-                                  {tTeachers.reviewChangesBtn}
-                                </button>
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <button
+                                    type="button"
+                                    className="min-h-[44px] px-3.5 py-2 rounded-lg bg-[var(--wn-emerald)] hover:bg-[var(--wn-emerald-hover)] text-[var(--wn-text-inverse)] text-xs font-extrabold inline-flex items-center gap-1.5"
+                                    onClick={() => void reviewTeacherProfileChange(teacher._id, 'approve', '', { skipOpenDossier: true })}
+                                  >
+                                    <CheckCircle2 size={15} aria-hidden="true" />
+                                    <span>{isRTL ? 'موافقة ونشر التعديل' : 'Approve & Publish'}</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="min-h-[44px] px-3 py-2 rounded-lg border border-[var(--wn-status-danger-border)] bg-[var(--wn-status-danger-bg)] text-[var(--wn-status-danger-text)] text-xs font-bold inline-flex items-center gap-1.5"
+                                    onClick={() => void reviewTeacherProfileChange(teacher._id, 'reject', '', { skipOpenDossier: true })}
+                                  >
+                                    <XCircle size={15} aria-hidden="true" />
+                                    <span>{isRTL ? 'رفض' : 'Reject'}</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="min-h-[44px] px-3 py-2 rounded-lg border border-[var(--wn-border-strong)] bg-[var(--wn-surface)] hover:border-[var(--wn-emerald)] text-[var(--wn-heading)] text-xs font-bold inline-flex items-center gap-1.5"
+                                    onClick={() => openTeacherDossier(teacher._id)}
+                                  >
+                                    <Eye size={15} aria-hidden="true" />
+                                    <span>{tTeachers.reviewChangesBtn}</span>
+                                  </button>
+                                </div>
                               </article>
                             );
                           })}
@@ -1585,6 +1653,10 @@ export default function AdminDashboard() {
                       error={pendingError}
                       onRefresh={loadPendingTeachers}
                       onOpenDossier={openTeacherDossier}
+                      onApprove={(teacherId) => review(teacherId, 'approve')}
+                      onRequestChanges={(teacherId) => review(teacherId, 'request-changes')}
+                      onReject={(teacherId) => review(teacherId, 'reject')}
+                      onApproveAll={approveAllPendingTeachers}
                     />
                   </div>
                 )}

@@ -248,7 +248,7 @@ export default function TeacherReviewDossier({
 
   const bulkApprovableKeys = useMemo(
     () => (gate?.items || [])
-      .filter((item) => item.available && item.status !== 'approved')
+      .filter((item) => item.status !== 'approved')
       .map((item) => item.key),
     [gate?.items]
   );
@@ -362,11 +362,12 @@ export default function TeacherReviewDossier({
         `/api/teachers/admin/${teacher._id}/review-checklist-bulk`,
         {
           keys: bulkApprovableKeys,
-          note: isRTL ? 'اعتماد جماعي لبنود المراجعة المستوفاة بعد الفحص' : 'Bulk checklist approval after review',
+          adminDirectOverride: true,
+          note: isRTL ? 'اعتماد جماعي لجميع بنود المراجعة بصلاحية الإدارة الكاملة' : 'Bulk checklist approval via full admin authority',
         },
         { auth: true }
       );
-      toast.success(isRTL ? `تم اعتماد ${bulkApprovableKeys.length} بنداً متاحاً دفعة واحدة` : `Approved ${bulkApprovableKeys.length} checklist items`);
+      toast.success(isRTL ? `تم اعتماد ${bulkApprovableKeys.length} بنداً دفعة واحدة` : `Approved ${bulkApprovableKeys.length} checklist items`);
       await onRefreshDossier?.(teacher._id);
     } catch (err) {
       toast.error(err.message || (isRTL ? 'تعذر الاعتماد الجماعي للبنود' : 'Bulk approval failed'));
@@ -486,8 +487,29 @@ export default function TeacherReviewDossier({
 
   const finalDecision = (action) => {
     if (action === 'approve') {
-      if (!gate?.approvalReady || submittingAction) return;
-      runAction(() => onReview(teacher._id, 'approve', t360.footer.approveDefaultNote));
+      if (submittingAction) return;
+      if (gate?.approvalReady) {
+        runAction(() => onReview(teacher._id, 'approve', t360.footer.approveDefaultNote));
+        return;
+      }
+      const missingLabels = (gate?.blockers || []).map((b) => b.label).filter(Boolean);
+      setConfirmModal({
+        title: isRTL ? 'اعتماد وتفعيل فوري بصلاحية الإدارة الكاملة' : 'Direct Admin Override Approval',
+        message: isRTL
+          ? (missingLabels.length > 0
+            ? `سيتم اعتماد وتفعيل حساب المعلم فوراً وتجاوز البنود غير المكتملة حالياً (${missingLabels.join('، ')}) مع تسجيل القرار في سجل التدقيق. يمكنك استكمال رفع أي ملفات لاحقاً في أي وقت.`
+            : 'سيتم اعتماد وتفعيل حساب المعلم فوراً بصلاحية الإدارة الكاملة وإخطاره بفتح الدخول.')
+          : 'Approve and activate this teacher immediately using full admin override? Missing items can be completed later.',
+        confirmText: isRTL ? 'تأكيد الاعتماد والتفعيل الآن' : 'Confirm Approve & Activate',
+        onConfirm: async () => {
+          const ok = await runAction(() => onReview(
+            teacher._id,
+            'approve',
+            isRTL ? 'اعتماد وتفعيل فوري بصلاحية الإدارة الكاملة.' : 'Approved via full admin override.'
+          ));
+          if (ok) setConfirmModal(null);
+        },
+      });
       return;
     }
 
@@ -681,8 +703,8 @@ export default function TeacherReviewDossier({
                     {bulkApproving ? <Loader2 size={15} className="animate-spin" aria-hidden="true" /> : <CheckCheck size={15} aria-hidden="true" />}
                     <span>
                       {isRTL
-                        ? `اعتماد كل البنود المتوفرة (${bulkApprovableKeys.length})`
-                        : `Approve All Available (${bulkApprovableKeys.length})`}
+                        ? `اعتماد كل البنود دفعة واحدة (${bulkApprovableKeys.length})`
+                        : `Approve All Items (${bulkApprovableKeys.length})`}
                     </span>
                   </button>
                 ) : null}
@@ -719,23 +741,31 @@ export default function TeacherReviewDossier({
                               <button
                                 type="button"
                                 className="is-approve"
-                                disabled={!item.available || item.status === 'approved' || submittingAction}
-                                onClick={() => runAction(() => onChecklist(teacher._id, item.key, 'approved', ''))}
+                                disabled={item.status === 'approved' || submittingAction}
+                                onClick={() => runAction(() => onChecklist(
+                                  teacher._id,
+                                  item.key,
+                                  'approved',
+                                  item.available ? '' : (isRTL ? 'اعتماد مباشر بصلاحية الإدارة الكاملة' : 'Approved via admin override')
+                                ))}
                               >
                                 {item.status === 'approved' ? t360.actions.approvedItem : t360.actions.approveItem}
                               </button>
                               <button type="button" className="is-change" disabled={submittingAction} onClick={() => requestChanges(item)}>
                                 {t360.actions.requestChange}
                               </button>
-                              {item.canMarkNotApplicable ? (
-                                <button
-                                  type="button"
-                                  disabled={item.status === 'not-applicable' || submittingAction}
-                                  onClick={() => runAction(() => onChecklist(teacher._id, item.key, 'not-applicable', ''))}
-                                >
-                                  {t360.actions.notApplicable}
-                                </button>
-                              ) : null}
+                              <button
+                                type="button"
+                                disabled={item.status === 'not-applicable' || submittingAction}
+                                onClick={() => runAction(() => onChecklist(
+                                  teacher._id,
+                                  item.key,
+                                  'not-applicable',
+                                  isRTL ? 'تجاوز البند بصلاحية الإدارة' : 'Waived by admin'
+                                ))}
+                              >
+                                {t360.actions.notApplicable}
+                              </button>
                             </div>
                           </article>
                         );
@@ -1628,11 +1658,13 @@ export default function TeacherReviewDossier({
               <button
                 type="button"
                 onClick={() => finalDecision('approve')}
-                disabled={!gate?.approvalReady || submittingAction}
+                disabled={submittingAction}
                 className="is-approve"
               >
                 {submittingAction ? <Loader2 size={17} className="animate-spin" aria-hidden="true" /> : <CheckCircle2 size={17} aria-hidden="true" />}
-                {t360.footer.approveFinal}
+                {gate?.approvalReady
+                  ? t360.footer.approveFinal
+                  : (isRTL ? 'اعتماد وتفعيل فوري (صلاحية الإدارة)' : 'Approve Now (Admin Override)')}
               </button>
             </footer> : null}
           </div>

@@ -181,6 +181,9 @@ export default function AdminExecutiveHome({
   onRetryCore,
   onRefreshTeachers,
   onOpenTeacher,
+  onApproveTeacher,
+  onRequestChangesTeacher,
+  onRejectTeacher,
   onNavigate,
   onSelectTab,
 }) {
@@ -539,6 +542,9 @@ export default function AdminExecutiveHome({
             error={pendingError}
             onRefresh={onRefreshTeachers}
             onOpenDossier={onOpenTeacher}
+            onApprove={onApproveTeacher}
+            onRequestChanges={onRequestChangesTeacher}
+            onReject={onRejectTeacher}
             compact
           />
         </article>
