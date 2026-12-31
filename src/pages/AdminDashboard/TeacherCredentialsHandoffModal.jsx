@@ -45,7 +45,7 @@ export default function TeacherCredentialsHandoffModal({
 
   const effectiveApproved = approvedLocal || Boolean(credentialsCard.isApproved);
   const requiredMissing = (gate?.items || []).filter((item) => item.requiredForTeacher && !item.available);
-  const canOneClickApprove = Boolean(teacherId && !effectiveApproved && requiredMissing.length === 0);
+  const canOneClickApprove = Boolean(teacherId && !effectiveApproved);
 
   const effectiveMessage = effectiveApproved && !credentialsCard.isApproved
     ? String(credentialsCard.whatsappMessage || '').replace(
@@ -88,7 +88,8 @@ export default function TeacherCredentialsHandoffModal({
         `/api/teachers/admin/${teacherId}/review`,
         {
           action: 'approve',
-          note: 'تم إنشاء الملف واعتماده مباشرةً من لوحة الإدارة بعد استيفاء البيانات والوسائط.',
+          adminDirectOverride: true,
+          note: 'تم إنشاء الملف واعتماده وتفعيله مباشرةً بصلاحية الإدارة الكاملة.',
         },
         { auth: true }
       );
@@ -144,13 +145,13 @@ export default function TeacherCredentialsHandoffModal({
               </strong>
               {!effectiveApproved ? (
                 <p className="mt-0.5 opacity-90">
-                  {canOneClickApprove
+                  {requiredMissing.length === 0
                     ? (isRTL
                       ? 'جميع المتطلبات الإلزامية مكتملة — يمكنك اعتماده الآن بضغطة واحدة ليدخل المعلم فور استلام كلمة السر.'
                       : 'All required checklist items are ready — approve in one click so the teacher can sign in right away.')
                     : (isRTL
-                      ? `يتبقى استكمال: ${requiredMissing.map((i) => i.label).join('، ')} من ملف المراجعة 360 حتى يُفتح الدخول للمعلم.`
-                      : `Still needed before login unlocks: ${requiredMissing.map((i) => i.label).join(', ')}.`)}
+                      ? `بصلاحية الإدارة الكاملة يمكنك اعتماد وتفعيل الحساب الآن بضغطة واحدة (ويمكنك استكمال: ${requiredMissing.map((i) => i.label).join('، ')} لاحقاً).`
+                      : `You can approve & activate immediately via full admin authority (${requiredMissing.map((i) => i.label).join(', ')} can be added later).`)}
                 </p>
               ) : null}
             </div>
