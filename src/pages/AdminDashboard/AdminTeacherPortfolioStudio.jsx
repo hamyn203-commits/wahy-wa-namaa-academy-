@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import {
   CheckCircle2,
+  ClipboardPaste,
   Copy,
   Edit3,
   Eye,
@@ -23,6 +24,10 @@ import api from '../../lib/api';
 import { useI18n } from '../../i18n';
 import { useToast } from '../../context/ToastProvider';
 import { uploadFileDirect } from '../../lib/fileUpload';
+import {
+  extractImagesFromClipboardEvent,
+  readImagesFromNavigatorClipboard,
+} from '../../lib/clipboardImage';
 import {
   ADMIN_MEDIA_TYPES,
   COLLECTION_PRESETS,
@@ -135,6 +140,31 @@ export default function AdminTeacherPortfolioStudio({ teacher, onTeacherMutated 
     if (dur > 0) {
       setComposer((prev) => ({ ...prev, durationSeconds: dur }));
     }
+  };
+
+  const handleComposerPaste = async (e) => {
+    if (publishing) return;
+    const pasted = await extractImagesFromClipboardEvent(e, { allowWebp: true, prefix: 'portfolio-img' });
+    if (pasted.length > 0) {
+      e.preventDefault();
+      await handleChooseNewFile(pasted[0]);
+      toast.success(isRTL ? 'تم لصق الصورة بنجاح' : 'Image pasted');
+    }
+  };
+
+  const handleComposerPasteBtn = async () => {
+    if (publishing) return;
+    const { files: pasted, errorCode } = await readImagesFromNavigatorClipboard({ allowWebp: true, prefix: 'portfolio-img' });
+    if (pasted.length > 0) {
+      await handleChooseNewFile(pasted[0]);
+      toast.success(isRTL ? 'تم لصق الصورة بنجاح' : 'Image pasted');
+      return;
+    }
+    toast.info(
+      errorCode === 'unsupported' || errorCode === 'denied'
+        ? (isRTL ? 'اضغط داخل النموذج ثم اضغط Ctrl+V للصق الصورة مباشرة' : 'Click the form and press Ctrl+V to paste')
+        : (isRTL ? 'لا توجد صورة في الحافظة حالياً — انسخ الصورة أولاً ثم الصقها' : 'No image in clipboard — copy an image first')
+    );
   };
 
   const resetComposer = () => {
@@ -373,6 +403,7 @@ export default function AdminTeacherPortfolioStudio({ teacher, onTeacherMutated 
       {composerOpen ? (
         <form
           onSubmit={handlePublish}
+          onPaste={(e) => void handleComposerPaste(e)}
           className="rounded-2xl border border-[var(--wn-border-mint)] bg-[var(--wn-surface-soft)] p-4 space-y-3"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -389,12 +420,23 @@ export default function AdminTeacherPortfolioStudio({ teacher, onTeacherMutated 
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
             <div className="space-y-2">
-              <label className="block rounded-xl border border-dashed border-[var(--wn-emerald)]/60 bg-[var(--wn-surface)] p-3 text-xs cursor-pointer hover:border-[var(--wn-emerald)]">
-                <strong className="block text-[var(--wn-heading)] mb-1">
-                  {selectedFile
-                    ? selectedFile.name
-                    : (isRTL ? 'اختر فيديو (MP4/WebM/MOV) أو صوت (MP3/M4A/WAV/OGG) أو صورة شهادة' : 'Pick video, audio, or certificate image')}
-                </strong>
+              <div className="rounded-xl border border-dashed border-[var(--wn-emerald)]/60 bg-[var(--wn-surface)] p-3 text-xs space-y-2 hover:border-[var(--wn-emerald)]">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <strong className="text-[var(--wn-heading)] truncate">
+                    {selectedFile
+                      ? selectedFile.name
+                      : (isRTL ? 'اختر فيديو / صوت أو الصق صورة شهادة مباشرة (Ctrl+V)' : 'Pick video/audio or paste image (Ctrl+V)')}
+                  </strong>
+                  <button
+                    type="button"
+                    disabled={publishing}
+                    onClick={() => void handleComposerPasteBtn()}
+                    className="min-h-[30px] px-2.5 py-1 rounded-lg bg-[var(--wn-emerald-soft)] border border-[var(--wn-border-mint)] text-[var(--wn-badge-emerald-text)] text-[11px] font-extrabold inline-flex items-center gap-1 hover:bg-[var(--wn-surface-mint)]"
+                  >
+                    <ClipboardPaste size={12} aria-hidden="true" />
+                    <span>{isRTL ? 'لصق صورة' : 'Paste Image'}</span>
+                  </button>
+                </div>
                 <input
                   type="file"
                   accept="video/mp4,video/webm,video/quicktime,audio/mpeg,audio/mp4,audio/wav,audio/ogg,audio/x-m4a,audio/aac,image/jpeg,image/png,image/webp"
@@ -403,9 +445,9 @@ export default function AdminTeacherPortfolioStudio({ teacher, onTeacherMutated 
                     const f = e.target.files?.[0];
                     if (f) void handleChooseNewFile(f);
                   }}
-                  className="block w-full text-[11px] text-[var(--wn-text-secondary)]"
+                  className="block w-full text-[11px] text-[var(--wn-text-secondary)] cursor-pointer"
                 />
-              </label>
+              </div>
 
               {previewUrl ? (
                 previewKind === 'audio' ? (

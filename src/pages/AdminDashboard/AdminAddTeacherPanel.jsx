@@ -20,6 +20,10 @@ import {
   getGovernoratesForCountry,
 } from '../TeacherRegistration/constants';
 import {
+  extractImagesFromClipboardEvent,
+} from '../../lib/clipboardImage';
+import PasteableImageZone from './PasteableImageZone';
+import {
   ADMIN_MEDIA_TYPES,
   COLLECTION_PRESETS,
   POPULAR_RIWAYAT,
@@ -146,6 +150,7 @@ export default function AdminAddTeacherPanel({ onCreated }) {
   });
   const [mediaDrafts, setMediaDrafts] = useState(() => [createEmptyMediaDraft(0)]);
   const mediaDraftsRef = useRef(mediaDrafts);
+  const [idSectionOpen, setIdSectionOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [uploadStage, setUploadStage] = useState('');
 
@@ -403,8 +408,43 @@ export default function AdminAddTeacherPanel({ onCreated }) {
     }
   };
 
+  const handleFormPaste = async (e) => {
+    if (submitting) return;
+    const allowWebp = !isFemale && !idSectionOpen && !form.hasIjazah && !files.profilePhoto;
+    const pasted = await extractImagesFromClipboardEvent(e, {
+      allowWebp,
+      prefix: idSectionOpen ? 'teacher-id' : (form.hasIjazah || isFemale ? 'teacher-ijazah' : 'teacher-photo'),
+    });
+    if (pasted.length === 0) return;
+
+    e.preventDefault();
+    if (idSectionOpen && !files.idCardFront) {
+      setFiles((p) => ({ ...p, idCardFront: pasted[0] }));
+      toast.success(isRTL ? 'تم لصق صورة وجه البطاقة بنجاح' : 'ID Front pasted');
+      return;
+    }
+    if (idSectionOpen && !files.idCardBack) {
+      setFiles((p) => ({ ...p, idCardBack: pasted[0] }));
+      toast.success(isRTL ? 'تم لصق صورة ظهر البطاقة بنجاح' : 'ID Back pasted');
+      return;
+    }
+    if (form.hasIjazah && files.ijazatFiles.length < 6) {
+      setFiles((p) => ({ ...p, ijazatFiles: [...p.ijazatFiles, ...pasted].slice(0, 6) }));
+      toast.success(isRTL ? 'تم لصق صورة الإجازة بنجاح' : 'Ijazah image pasted');
+      return;
+    }
+    if (!isFemale && !files.profilePhoto) {
+      setFiles((p) => ({ ...p, profilePhoto: pasted[0] }));
+      toast.success(isRTL ? 'تم لصق الصورة الشخصية بنجاح' : 'Profile photo pasted');
+      return;
+    }
+    setForm((p) => ({ ...p, hasIjazah: true }));
+    setFiles((p) => ({ ...p, ijazatFiles: [...p.ijazatFiles, ...pasted].slice(0, 6) }));
+    toast.success(isRTL ? 'تم فتح قسم الإجازات ولصق الصورة بنجاح' : 'Opened Ijazah section & pasted image');
+  };
+
   return (
-    <form onSubmit={handleSubmit} className="space-y-5">
+    <form onSubmit={handleSubmit} onPaste={(e) => void handleFormPaste(e)} className="space-y-5">
       {/* Header banner */}
       <div className="wn-dashboard-surface border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)]/50 flex flex-wrap items-center justify-between gap-3">
         <div className="space-y-1">
@@ -941,24 +981,20 @@ export default function AdminAddTeacherPanel({ onCreated }) {
                 />
               </div>
 
-              <label className="block rounded-xl border border-dashed border-[var(--wn-gold)]/50 bg-[var(--wn-surface)] p-3 text-xs cursor-pointer">
-                <span className="font-bold text-[var(--wn-heading)] flex items-center gap-1.5 mb-1.5">
-                  <Upload size={14} className="text-[var(--wn-gold)]" aria-hidden="true" />
-                  <span>{isRTL ? 'رفع صور/ملفات الإجازات (اختياري — حتى 6 ملفات)' : 'Upload Ijazah certificates (optional, up to 6)'}</span>
-                </span>
-                <input
-                  type="file"
-                  multiple
-                  accept="image/jpeg,image/png,application/pdf"
-                  onChange={(e) => setFiles((p) => ({ ...p, ijazatFiles: Array.from(e.target.files || []).slice(0, 6) }))}
-                  className="block w-full text-xs text-[var(--wn-text-secondary)]"
-                />
-                {files.ijazatFiles.length > 0 ? (
-                  <small className="block mt-1 font-bold text-[var(--wn-emerald-dark)]">
-                    {isRTL ? `تم اختيار ${files.ijazatFiles.length} ملف` : `${files.ijazatFiles.length} file(s) selected`}
-                  </small>
-                ) : null}
-              </label>
+              <PasteableImageZone
+                label={isRTL ? 'صور/ملفات الإجازات (اختياري — حتى 6 ملفات)' : 'Ijazah Certificates (optional, up to 6)'}
+                hint={isRTL ? 'الصق الصورة مباشرة (Ctrl+V) من واتساب بدون تحميل، أو اختر ملفاً' : 'Paste directly (Ctrl+V) without saving, or browse files'}
+                files={files.ijazatFiles}
+                multiple
+                maxFiles={6}
+                accept="image/jpeg,image/png,application/pdf"
+                allowPdf
+                allowWebp={false}
+                prefix="teacher-ijazah"
+                accentTone="gold"
+                disabled={submitting}
+                onChange={(nextList) => setFiles((p) => ({ ...p, ijazatFiles: Array.isArray(nextList) ? nextList : [] }))}
+              />
             </div>
           ) : null}
         </div>
@@ -1069,32 +1105,19 @@ export default function AdminAddTeacherPanel({ onCreated }) {
         {/* Profile photo (hidden for female, defaults to Academy logo) */}
         <div className="grid grid-cols-1 gap-3.5">
           {!isFemale ? (
-            <label className="rounded-xl border border-dashed border-[var(--wn-border)] bg-[var(--wn-surface-soft)] p-3.5 text-xs space-y-2 cursor-pointer">
-              <div className="flex items-center gap-2.5">
-                <img
-                  src="/assets/logo.png"
-                  alt=""
-                  className="w-10 h-10 rounded-full object-contain border border-[var(--wn-border)] bg-[var(--wn-surface)] p-1 shrink-0"
-                />
-                <div>
-                  <strong className="block text-[var(--wn-heading)]">
-                    {isRTL ? 'الصورة الشخصية (اختياري)' : 'Profile Photo (optional)'}
-                  </strong>
-                  <span className="text-[11px] text-[var(--wn-text-secondary)]">
-                    {isRTL ? 'بدون رفع يُثبّت شعار الأكاديمية تلقائياً' : 'Defaults to official Academy logo'}
-                  </span>
-                </div>
-              </div>
-              <input
-                type="file"
-                accept="image/jpeg,image/png,image/webp"
-                onChange={(e) => setFiles((p) => ({ ...p, profilePhoto: e.target.files?.[0] || null }))}
-                className="block w-full text-xs text-[var(--wn-text-secondary)]"
-              />
-              {files.profilePhoto ? (
-                <small className="block font-bold text-[var(--wn-emerald-dark)]">{files.profilePhoto.name}</small>
-              ) : null}
-            </label>
+            <PasteableImageZone
+              label={isRTL ? 'الصورة الشخصية للمعلّم (اختياري — لصق مباشر Ctrl+V)' : 'Profile Photo (optional — Ctrl+V paste)'}
+              hint={isRTL ? 'بدون رفع أو لصق يُثبّت شعار الأكاديمية تلقائياً' : 'Defaults to official Academy logo if left empty'}
+              files={files.profilePhoto ? [files.profilePhoto] : []}
+              multiple={false}
+              accept="image/jpeg,image/png,image/webp"
+              allowPdf={false}
+              allowWebp
+              prefix="teacher-avatar"
+              accentTone="emerald"
+              disabled={submitting}
+              onChange={(file) => setFiles((p) => ({ ...p, profilePhoto: file || null }))}
+            />
           ) : (
             <div className="rounded-xl border border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)]/40 p-3.5 flex items-center gap-3 text-xs">
               <img
@@ -1387,29 +1410,39 @@ export default function AdminAddTeacherPanel({ onCreated }) {
         </div>
 
         {/* Optional ID documents collapsible */}
-        <details className="rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] p-3 text-xs">
+        <details
+          open={idSectionOpen}
+          onToggle={(e) => setIdSectionOpen(Boolean(e.currentTarget.open))}
+          className="rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] p-3 text-xs"
+        >
           <summary className="cursor-pointer font-bold text-[var(--wn-heading)] select-none">
-            {isRTL ? 'إرفاق بطاقة الهوية (اختياري — سرّي للإدارة فقط)' : 'Attach ID Card (optional — Admin private)'}
+            {isRTL ? 'إرفاق أو لصق بطاقة الهوية (اختياري — سرّي للإدارة فقط)' : 'Attach or Paste ID Card (optional — Admin private)'}
           </summary>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-3">
-            <label className="block space-y-1">
-              <span className="font-semibold text-[var(--wn-text-secondary)]">{isRTL ? 'وجه البطاقة' : 'ID Front'}</span>
-              <input
-                type="file"
-                accept="image/jpeg,image/png,application/pdf"
-                onChange={(e) => setFiles((p) => ({ ...p, idCardFront: e.target.files?.[0] || null }))}
-                className="block w-full text-xs"
-              />
-            </label>
-            <label className="block space-y-1">
-              <span className="font-semibold text-[var(--wn-text-secondary)]">{isRTL ? 'ظهر البطاقة' : 'ID Back'}</span>
-              <input
-                type="file"
-                accept="image/jpeg,image/png,application/pdf"
-                onChange={(e) => setFiles((p) => ({ ...p, idCardBack: e.target.files?.[0] || null }))}
-                className="block w-full text-xs"
-              />
-            </label>
+            <PasteableImageZone
+              compact
+              label={isRTL ? 'وجه البطاقة' : 'ID Front'}
+              files={files.idCardFront ? [files.idCardFront] : []}
+              multiple={false}
+              accept="image/jpeg,image/png,application/pdf"
+              allowPdf
+              allowWebp={false}
+              prefix="teacher-id-front"
+              disabled={submitting}
+              onChange={(file) => setFiles((p) => ({ ...p, idCardFront: file || null }))}
+            />
+            <PasteableImageZone
+              compact
+              label={isRTL ? 'ظهر البطاقة' : 'ID Back'}
+              files={files.idCardBack ? [files.idCardBack] : []}
+              multiple={false}
+              accept="image/jpeg,image/png,application/pdf"
+              allowPdf
+              allowWebp={false}
+              prefix="teacher-id-back"
+              disabled={submitting}
+              onChange={(file) => setFiles((p) => ({ ...p, idCardBack: file || null }))}
+            />
           </div>
         </details>
 
