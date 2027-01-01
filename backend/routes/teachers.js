@@ -1747,6 +1747,273 @@ router.get('/featured', async (req, res) => {
   }
 });
 
+// ── Teacher Self-Onboarding & Targeted Asset Resubmission Gate ─────────────
+router.get('/my-application', protect, authorize('teacher'), async (req, res) => {
+  try {
+    if (isMockMode && !isDBConnected()) {
+      return res.json({
+        teacher: {
+          _id: 'mock-pending-teacher',
+          status: 'under-review',
+          isVerified: false,
+          fullName: req.user?.name || 'معلم جديد',
+          gender: 'male',
+          bio: '',
+        },
+        gate: {
+          items: [],
+          readiness: 60,
+          approvalReady: false,
+          requiredCount: 5,
+          completedRequired: 3,
+          blockers: [],
+        },
+        reviewNote: '',
+        requestedChanges: [],
+        canSelfUpdate: true,
+      });
+    }
+
+    const teacher = await Teacher.findOne({ user: req.user.id })
+      .populate('user', 'name email bio')
+      .lean();
+    if (!teacher) {
+      return res.status(404).json({
+        error: 'لم يتم العثور على طلب المعلم بعد',
+        code: 'TEACHER_APPLICATION_NOT_FOUND',
+      });
+    }
+
+    const gate = buildTeacherReviewGate(teacher);
+    const feedback = extractReviewFeedback(teacher);
+    const canSelfUpdate = ['pending', 'under-review', 'rejected'].includes(teacher.status);
+
+    return res.json({
+      teacher: {
+        _id: teacher._id,
+        status: teacher.status,
+        isVerified: Boolean(teacher.isVerified),
+        fullName: teacher.personalInfo?.fullName || teacher.user?.name || '',
+        gender: teacher.personalInfo?.gender || 'male',
+        country: teacher.personalInfo?.country || '',
+        city: teacher.personalInfo?.city || '',
+        university: teacher.academicInfo?.university || '',
+        qualification: teacher.academicInfo?.qualification || '',
+        teachingExperience: Number(teacher.quranInfo?.teachingExperience || 0),
+        bio: teacher.user?.bio || '',
+        updatedAt: teacher.updatedAt,
+      },
+      gate,
+      reviewNote: feedback.reviewNote || '',
+      requestedChanges: feedback.requestedChanges || [],
+      canSelfUpdate,
+    });
+  } catch (error) {
+    return res.status(500).json({ error: safeErrorMessage(error, 500) });
+  }
+});
+
+router.patch('/my-application/assets', protect, authorize('teacher'), async (req, res) => {
+  try {
+    const teacher = await Teacher.findOne({ user: req.user.id }).select('+storageOwner');
+    if (!teacher) {
+      return res.status(404).json({
+        error: 'لم يتم العثور على طلب المعلم',
+        code: 'TEACHER_APPLICATION_NOT_FOUND',
+      });
+    }
+
+    if (teacher.status === 'approved' && teacher.isVerified === true) {
+      return res.status(403).json({
+        error: 'حسابك معتمد بالفعل؛ يرجى إرسال التعديلات عبر طلب تعديل الملف العام لمراجعة الإدارة.',
+        code: 'ALREADY_APPROVED_USE_PROFILE_CHANGE',
+      });
+    }
+
+    if (teacher.status === 'suspended') {
+      return res.status(403).json({
+        error: 'الحساب موقوف حالياً؛ يرجى التواصل مع الإدارة.',
+        code: 'TEACHER_SUSPENDED',
+      });
+    }
+
+    const uploadedFiles = req.body?.uploadedFiles && typeof req.body.uploadedFiles === 'object'
+      ? req.body.uploadedFiles
+      : {};
+    const bioDraft = typeof req.body?.bio === 'string' ? req.body.bio.trim().slice(0, 1200) : undefined;
+    const isFemale = String(teacher.personalInfo?.gender || '').toLowerCase() === 'female';
+
+    const publicKeys = ['profilePhoto', 'introductionVideo', 'recitationVideo', 'teachingMethodVideo'];
+    const privateKeys = ['idCardFront', 'idCardBack', 'graduationCertificate'];
+    const privateArrayKeys = ['tajweedCertificates', 'ijazat'];
+    const fieldToChecklistKey = {
+      profilePhoto: 'profile-photo',
+      introductionVideo: 'introduction-video',
+      recitationVideo: 'recitation-video',
+      teachingMethodVideo: 'teaching-method-video',
+      idCardFront: 'id-card-front',
+      idCardBack: 'id-card-back',
+      graduationCertificate: 'graduation-certificate',
+      tajweedCertificates: 'tajweed-certificates',
+      ijazat: 'ijazat',
+    };
+
+    const extractRef = (val) => String(val?.url || val?.pathname || val || '').trim();
+    const extractRefList = (val) => (Array.isArray(val) ? val : [val]).map(extractRef).filter(Boolean).slice(0, 10);
+    const updatedFields = [];
+    const touchedChecklistKeys = new Set();
+
+    for (const key of publicKeys) {
+      const ref = extractRef(uploadedFiles[key]);
+      if (!ref) continue;
+      if (key === 'profilePhoto' && isFemale) {
+        teacher.media = teacher.media || {};
+        teacher.media.profilePhoto = '/assets/logo.png';
+        updatedFields.push('media.profilePhoto');
+        touchedChecklistKeys.add('profile-photo');
+        continue;
+      }
+      if (!objectStorage.isOwnedObjectReference(ref, 'teacher-public', req.user.id)) {
+        return res.status(400).json({
+          error: `ملف ${key} لا يخص حساب المعلم الحالي`,
+          code: 'INVALID_ASSET_OWNER',
+        });
+      }
+      teacher.media = teacher.media || {};
+      teacher.media[key] = ref;
+      updatedFields.push(`media.${key}`);
+      if (fieldToChecklistKey[key]) touchedChecklistKeys.add(fieldToChecklistKey[key]);
+    }
+
+    for (const key of privateKeys) {
+      const ref = extractRef(uploadedFiles[key]);
+      if (!ref) continue;
+      if (!objectStorage.isOwnedObjectReference(ref, 'teacher-private', req.user.id)) {
+        return res.status(400).json({
+          error: `مستند ${key} لا يخص حساب المعلم الحالي`,
+          code: 'INVALID_ASSET_OWNER',
+        });
+      }
+      teacher.documents = teacher.documents || {};
+      teacher.documents[key] = ref;
+      if (key === 'idCardFront') teacher.documents.idCard = ref;
+      if (key === 'graduationCertificate') teacher.documents.graduationCertificateAvailable = true;
+      updatedFields.push(`documents.${key}`);
+      if (fieldToChecklistKey[key]) touchedChecklistKeys.add(fieldToChecklistKey[key]);
+    }
+
+    for (const key of privateArrayKeys) {
+      const refs = extractRefList(uploadedFiles[key]);
+      if (refs.length === 0) continue;
+      for (const ref of refs) {
+        if (!objectStorage.isOwnedObjectReference(ref, 'teacher-private', req.user.id)) {
+          return res.status(400).json({
+            error: `أحد ملفات ${key} لا يخص حساب المعلم الحالي`,
+            code: 'INVALID_ASSET_OWNER',
+          });
+        }
+      }
+      teacher.documents = teacher.documents || {};
+      const existingList = Array.isArray(teacher.documents[key]) ? teacher.documents[key].filter(Boolean) : [];
+      teacher.documents[key] = [...existingList, ...refs].slice(0, 10);
+      if (key === 'tajweedCertificates') teacher.documents.tajweedCertificatesAvailable = true;
+      if (key === 'ijazat') {
+        teacher.documents.ijazatAvailable = true;
+        if (teacher.quranInfo && Number(teacher.quranInfo.numberOfIjazat || 0) < teacher.documents[key].length) {
+          teacher.quranInfo.numberOfIjazat = teacher.documents[key].length;
+        }
+      }
+      updatedFields.push(`documents.${key}`);
+      if (fieldToChecklistKey[key]) touchedChecklistKeys.add(fieldToChecklistKey[key]);
+    }
+
+    if (bioDraft !== undefined && bioDraft.length >= 10) {
+      await User.updateOne({ _id: req.user.id }, { $set: { bio: bioDraft } }).catch(() => {});
+      updatedFields.push('user.bio');
+    }
+
+    if (!updatedFields.length) {
+      return res.status(400).json({
+        error: 'يرجى إرفاق ملف واحد على الأقل أو تحديث النبذة قبل الإرسال',
+        code: 'NO_APPLICATION_UPDATES',
+      });
+    }
+
+    // Ensure distinct core videos (recitation / intro / method)
+    const presentCoreRefs = [
+      teacher.media?.introductionVideo,
+      teacher.media?.recitationVideo,
+      teacher.media?.teachingMethodVideo,
+    ]
+      .map((v) => String(v || '').trim())
+      .filter((v) => v && v !== 'not-provided' && v !== '/default-teacher.png' && !v.toLowerCase().includes('placeholder'));
+    if (presentCoreRefs.length > 1 && new Set(presentCoreRefs).size !== presentCoreRefs.length) {
+      return res.status(409).json({
+        error: 'يجب أن تكون فيديوهات التعريف والتلاوة وطريقة التدريس ملفات مختلفة غير مكررة',
+        code: 'TEACHER_CORE_MEDIA_MUST_BE_DISTINCT',
+      });
+    }
+
+    // Reset any touched 'changes-requested' checklist entries back to 'pending' (never auto-approve)
+    if (Array.isArray(teacher.reviewChecklist) && touchedChecklistKeys.size > 0) {
+      for (const entry of teacher.reviewChecklist) {
+        if (touchedChecklistKeys.has(entry.key) && entry.status === 'changes-requested') {
+          entry.status = 'pending';
+          entry.note = '';
+        }
+      }
+    }
+
+    if (teacher.status === 'rejected') {
+      teacher.status = 'under-review';
+    }
+
+    const existingOwners = String(teacher.storageOwner || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (!existingOwners.includes(String(req.user.id))) {
+      existingOwners.push(String(req.user.id));
+      teacher.storageOwner = existingOwners.join(',');
+    }
+
+    await teacher.save();
+
+    const gate = buildTeacherReviewGate(teacher);
+    const feedback = extractReviewFeedback(teacher);
+    const teacherName = teacher.personalInfo?.fullName || req.user?.name || 'معلم جديد';
+
+    notifyAdmins({
+      type: 'teacher-update',
+      title: {
+        ar: `استكمال مرفقات طلب المعلم — ${teacherName}`,
+        en: `Teacher application assets updated — ${teacherName}`,
+      },
+      message: {
+        ar: `قام ${teacherName} برفع/تحديث ${updatedFields.length} بندًا في ملف التقديم وهو جاهز لمراجعة الإدارة.`,
+        en: `${teacherName} uploaded/updated ${updatedFields.length} item(s) in their onboarding application.`,
+      },
+      data: {
+        actionUrl: '/admin?tab=teachers',
+        metadata: { teacherId: String(teacher._id), updatedFields },
+      },
+      priority: 'high',
+    }).catch(() => {});
+
+    return res.json({
+      success: true,
+      updatedFields,
+      status: teacher.status,
+      gate,
+      reviewNote: feedback.reviewNote || '',
+      requestedChanges: feedback.requestedChanges || [],
+      message: 'تم رفع البنود المطلوبة وإرسال ملفك لمراجعة الإدارة بنجاح.',
+    });
+  } catch (error) {
+    return res.status(500).json({ error: safeErrorMessage(error, 500) });
+  }
+});
+
 router.get('/admin/profile-changes/pending', protect, authorize('admin'), async (_req, res) => {
   if (isMockMode && !isDBConnected()) {
     return res.json({ requests: [] });

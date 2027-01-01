@@ -2,6 +2,7 @@ import { useState } from 'react';
 import {
   AlertTriangle,
   Award,
+  Briefcase,
   CheckCircle2,
   ClipboardPaste,
   FileImage,
@@ -71,6 +72,7 @@ export default function TeacherProfileTab({
   withdrawingProfileChange = false,
   onOpenAi,
   onOpenPortfolio,
+  onOpenCareer,
   toast,
   locale,
   t,
@@ -292,6 +294,16 @@ export default function TeacherProfileTab({
               >
                 <Video size={16} aria-hidden="true" />
                 <span>{isAr ? 'معرض أعمالي ومشاركة الرابط' : 'Portfolio & Share Link'}</span>
+              </button>
+            )}
+            {typeof onOpenCareer === 'function' && (
+              <button
+                type="button"
+                onClick={onOpenCareer}
+                className="wn-btn wn-btn--secondary min-h-[44px] text-xs"
+              >
+                <Briefcase size={16} aria-hidden="true" />
+                <span>{isAr ? 'السيرة المهنية والخبرات' : 'Career CV'}</span>
               </button>
             )}
             <button

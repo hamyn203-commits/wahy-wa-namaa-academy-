@@ -25,6 +25,7 @@ import {
   RefreshCw,
   Send,
   ShieldCheck,
+  Sparkles,
   Square,
   Trash2,
   Upload,
@@ -49,6 +50,7 @@ import {
 } from '../AdminDashboard/adminMediaPresets';
 import WahyVideoPlayer from '../../components/shared/WahyVideoPlayer';
 import TeacherShareModal from '../TeacherProfile/TeacherShareModal';
+import VoiceTeleprompterModal from './VoiceTeleprompterModal';
 
 const MAX_PARALLEL_MEDIA_FILES = 6;
 
@@ -94,6 +96,7 @@ export default function TeacherPortfolioStudio({
   const [statusFilter, setStatusFilter] = useState('all');
   const [collectionFilter, setCollectionFilter] = useState('');
   const [shareOpen, setShareOpen] = useState(false);
+  const [teleprompterOpen, setTeleprompterOpen] = useState(false);
   const [copied, setCopied] = useState(false);
 
   // Handle customization
@@ -833,6 +836,14 @@ export default function TeacherPortfolioStudio({
             >
               <QrCode size={15} aria-hidden="true" />
               <span>{isAr ? 'بطاقة الـ QR والمشاركة' : 'Share & QR Card'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setTeleprompterOpen(true)}
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[var(--wn-gold)]/60 bg-white/15 px-4 py-2 text-xs font-extrabold text-[var(--wn-white)] hover:bg-white/25"
+            >
+              <Sparkles size={15} className="text-[var(--wn-gold-soft)]" aria-hidden="true" />
+              <span>{isAr ? 'الملقّن الصوتي (موشن جرافيك)' : 'Voice Teleprompter'}</span>
             </button>
             <button
               type="button"
@@ -1832,6 +1843,17 @@ export default function TeacherPortfolioStudio({
         statsLine={`${counts.approved} ${isAr ? 'عملًا منشورًا' : 'published works'}`}
         locale={locale}
         isRTL={isRTL}
+      />
+
+      <VoiceTeleprompterModal
+        open={teleprompterOpen}
+        onClose={() => setTeleprompterOpen(false)}
+        onSubmitted={loadStudio}
+        teacherName={teacherName}
+        isFemale={isFemale}
+        locale={locale}
+        isRTL={isRTL}
+        toast={toast}
       />
     </div>
   );
