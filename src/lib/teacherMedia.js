@@ -158,7 +158,7 @@ export function teacherPublicVideo(value) {
       return original && original !== reference ? teacherPublicVideo(original) : '';
     }
 
-    if (pathname.startsWith('/api/teacher-portfolio/public/media/')) {
+    if (pathname.startsWith('/api/teacher-portfolio/public/media/') || pathname.startsWith('/api/teacher-portfolio/media/')) {
       return pathname;
     }
 
@@ -200,6 +200,184 @@ export function teacherPublicVideo(value) {
   return '';
 }
 
+function localizedLegacyClipLabel(slot, { isAr, female, copy }) {
+  if (slot === 'recitation') {
+    if (copy?.recitationVideoTitle) return copy.recitationVideoTitle;
+    return isAr ? (female ? 'تلاوة المعلّمة' : 'فيديو التلاوة') : 'Recitation';
+  }
+  if (slot === 'intro') {
+    if (copy?.introVideoTitle) return copy.introVideoTitle;
+    return isAr ? 'التعريف بالنفس' : 'Self Intro';
+  }
+  if (slot === 'method') {
+    if (copy?.methodVideoTitle) return copy.methodVideoTitle;
+    return isAr ? 'طريقة التدريس' : 'Teaching Style';
+  }
+  if (String(slot || '').startsWith('additional-')) {
+    const idx = Number(String(slot).split('-')[1] || 0) + 1;
+    if (copy?.additionalRecitationTitle) {
+      return String(copy.additionalRecitationTitle).replace('{index}', String(idx));
+    }
+    return isAr ? `فيديو إضافي ${idx}` : `Video ${idx}`;
+  }
+  if (String(slot || '').startsWith('audio-')) {
+    const idx = Number(String(slot).split('-')[1] || 0) + 1;
+    return isAr ? (idx === 1 ? 'تلاوة صوتية' : `تسجيل صوتي ${idx}`) : (idx === 1 ? 'Audio Recitation' : `Audio ${idx}`);
+  }
+  return isAr ? 'فيديو' : 'Video';
+}
+
+/**
+ * Builds a unified, deduplicated list of ALL playable teacher clips
+ * (approved Studio portfolio items + recitation + self-intro + teaching-method + additional + audio)
+ * for directory cards, quick previews, and student marketplace cards.
+ */
+export function buildTeacherPreviewClips(
+  teacher,
+  { portfolioItems = [], locale = 'ar', copy = null, limit = 8 } = {},
+) {
+  if (!teacher || typeof teacher !== 'object') return [];
+  const isAr = locale === 'ar';
+  const female = isFemaleTeacher(teacher);
+  const seen = new Set();
+  const list = [];
+
+  const pushUnique = (clip) => {
+    if (list.length >= limit) return;
+    if (!clip?.url || seen.has(clip.url)) return;
+    seen.add(clip.url);
+    list.push(clip);
+  };
+
+  // 1. Explicit full portfolioItems (from bundle on profile / quick preview)
+  if (Array.isArray(portfolioItems)) {
+    for (const item of portfolioItems) {
+      if (!item) continue;
+      if (item.mediaKind === 'audio' || item.type === 'audio_recitation') {
+        const audioUrl = teacherPublicAudio(item.mediaUrl);
+        if (audioUrl) {
+          pushUnique({
+            id: `pf-${item._id}`,
+            kind: 'audio',
+            url: audioUrl,
+            label: String(item.title || '').trim() || (isAr ? 'مقطع صوتي' : 'Audio clip'),
+            isPinned: Boolean(item.isPinned),
+            durationSeconds: Number(item.durationSeconds || 0),
+          });
+        }
+      } else if (item.mediaKind === 'video' || ['video_recitation', 'lesson_clip'].includes(item.type)) {
+        const videoUrl = teacherPublicVideo(item.mediaUrl);
+        if (videoUrl) {
+          pushUnique({
+            id: `pf-${item._id}`,
+            kind: 'video',
+            url: videoUrl,
+            label: String(item.title || '').trim() || (isAr ? 'فيديو' : 'Video'),
+            isPinned: Boolean(item.isPinned),
+            durationSeconds: Number(item.durationSeconds || 0),
+          });
+        }
+      }
+    }
+  }
+
+  // 2. Backend-hydrated previewClips (from GET /api/teachers & /api/teachers/featured)
+  if (Array.isArray(teacher.previewClips)) {
+    for (const clip of teacher.previewClips) {
+      if (!clip) continue;
+      const isAudio = clip.mediaKind === 'audio' || clip.kind === 'audio';
+      const resolvedUrl = isAudio
+        ? teacherPublicAudio(clip.mediaUrl || clip.url)
+        : teacherPublicVideo(clip.mediaUrl || clip.url);
+      if (!resolvedUrl) continue;
+      const rawTitle = String(clip.title || clip.label || '').trim();
+      const label = clip.source === 'legacy' && !isAr
+        ? localizedLegacyClipLabel(clip.slot, { isAr, female, copy })
+        : (rawTitle || localizedLegacyClipLabel(clip.slot, { isAr, female, copy }));
+      pushUnique({
+        id: String(clip.id || `clip-${list.length}`),
+        kind: isAudio ? 'audio' : 'video',
+        url: resolvedUrl,
+        label,
+        isPinned: Boolean(clip.isPinned),
+        durationSeconds: Number(clip.durationSeconds || 0),
+      });
+    }
+  }
+
+  // 3. Direct teacher.media fields fallback (ensures recitation + intro + method + additional + audio are always included)
+  const media = teacher.media || {};
+  const recitationUrl = teacherPublicVideo(media.recitationVideo);
+  if (recitationUrl) {
+    pushUnique({
+      id: 'legacy-recitation',
+      kind: 'video',
+      url: recitationUrl,
+      label: localizedLegacyClipLabel('recitation', { isAr, female, copy }),
+      isPinned: false,
+      durationSeconds: 0,
+    });
+  }
+
+  const introUrl = teacherPublicVideo(media.introductionVideo);
+  if (introUrl) {
+    pushUnique({
+      id: 'legacy-intro',
+      kind: 'video',
+      url: introUrl,
+      label: localizedLegacyClipLabel('intro', { isAr, female, copy }),
+      isPinned: false,
+      durationSeconds: 0,
+    });
+  }
+
+  const methodUrl = teacherPublicVideo(media.teachingMethodVideo);
+  if (methodUrl) {
+    pushUnique({
+      id: 'legacy-method',
+      kind: 'video',
+      url: methodUrl,
+      label: localizedLegacyClipLabel('method', { isAr, female, copy }),
+      isPinned: false,
+      durationSeconds: 0,
+    });
+  }
+
+  if (Array.isArray(media.additionalVideos)) {
+    media.additionalVideos.forEach((raw, idx) => {
+      const url = teacherPublicVideo(raw);
+      if (!url) return;
+      pushUnique({
+        id: `legacy-additional-${idx}`,
+        kind: 'video',
+        url,
+        label: localizedLegacyClipLabel(`additional-${idx}`, { isAr, female, copy }),
+        isPinned: false,
+        durationSeconds: 0,
+      });
+    });
+  }
+
+  const audios = [
+    media.recitationAudio,
+    ...(Array.isArray(media.audioRecordings) ? media.audioRecordings : []),
+  ];
+  audios.forEach((raw, idx) => {
+    const url = teacherPublicAudio(raw);
+    if (!url) return;
+    pushUnique({
+      id: `legacy-audio-${idx}`,
+      kind: 'audio',
+      url,
+      label: localizedLegacyClipLabel(`audio-${idx}`, { isAr, female, copy }),
+      isPinned: false,
+      durationSeconds: 0,
+    });
+  });
+
+  return list;
+}
+
 /** Audio recordings must also route through the same-origin /api/uploads/public proxy when stored in private object storage. */
 export function teacherPublicAudio(value) {
   const reference = String(value || '').trim();
@@ -216,7 +394,7 @@ export function teacherPublicAudio(value) {
       return original && original !== reference ? teacherPublicAudio(original) : '';
     }
 
-    if (pathname.startsWith('/api/teacher-portfolio/public/media/')) {
+    if (pathname.startsWith('/api/teacher-portfolio/public/media/') || pathname.startsWith('/api/teacher-portfolio/media/')) {
       return pathname;
     }
 

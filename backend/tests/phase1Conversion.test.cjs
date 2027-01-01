@@ -90,7 +90,7 @@ test('dialCodeForCountry maps IP country codes used by the trial form', () => {
   assert.equal(dialCodeForCountry(''), '+20');
 });
 
-test('public teacher sanitizer keeps female motion-graphic recitationVideo while stripping photos, avatars, and phones', () => {
+test('public teacher sanitizer keeps female motion-graphic videos while stripping photos, avatars, and phones', () => {
   const sanitized = teachersRouter.sanitizePublicTeacher({
     personalInfo: {
       fullName: 'Ustadha Maryam',
@@ -104,7 +104,7 @@ test('public teacher sanitizer keeps female motion-graphic recitationVideo while
       profilePhoto: '/uploads/maryam.jpg',
       recitationAudio: '/uploads/maryam.mp3',
       recitationVideo: '/uploads/maryam-motion-reel.mp4',
-      introductionVideo: '/uploads/maryam.mp4',
+      introductionVideo: '/uploads/maryam-intro-motion.mp4',
     },
     user: {
       _id: 'u1',
@@ -116,7 +116,7 @@ test('public teacher sanitizer keeps female motion-graphic recitationVideo while
   });
 
   assert.equal(sanitized.media.profilePhoto, '');
-  assert.equal(sanitized.media.introductionVideo, '');
+  assert.equal(sanitized.media.introductionVideo, '/uploads/maryam-intro-motion.mp4');
   assert.equal(sanitized.media.recitationVideo, '/uploads/maryam-motion-reel.mp4');
   assert.equal(sanitized.user.avatar, '');
   assert.equal(sanitized.personalInfo.phone, undefined);

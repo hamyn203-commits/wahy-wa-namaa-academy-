@@ -541,7 +541,9 @@ export default function TeachersScreen() {
                           <View style={styles.videoPill}>
                             <PlayCircle size={12} color={colors.white} />
                             <Text style={styles.videoPillText}>
-                              {locale === 'ar' ? 'تلاوة وفيديو' : 'Video'}
+                              {videos.length > 1
+                                ? (locale === 'ar' ? `${videos.length} فيديوهات` : `${videos.length} Videos`)
+                                : (locale === 'ar' ? 'تلاوة وفيديو' : 'Video')}
                             </Text>
                           </View>
                         ) : null}

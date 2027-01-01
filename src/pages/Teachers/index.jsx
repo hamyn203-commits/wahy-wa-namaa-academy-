@@ -1,9 +1,8 @@
 import {
+  buildTeacherPreviewClips,
   isFemaleTeacher,
   teacherProfileRoute,
-  teacherPublicAudio,
   teacherPublicImage,
-  teacherPublicVideo,
 } from '../../lib/teacherMedia';
 import { prefetchTeacherBundle } from '../../lib/teacherProfileCache';
 import TeacherAvatar from '../../components/shared/TeacherAvatar';
@@ -742,7 +741,7 @@ export default function Teachers() {
   });
   const [pagination, setPagination] = useState({ page: 1, total: 0, pages: 0 });
   const [showFilters, setShowFilters] = useState(false);
-  const [activePreviewId, setActivePreviewId] = useState('');
+  const [activePreview, setActivePreview] = useState(null);
 
   useEffect(() => {
     let ignore = false;
@@ -1151,13 +1150,13 @@ export default function Teachers() {
                     const female = isFemaleTeacher(teacher);
                     const profileUrl = lp(teacherProfileRoute(teacher));
                     const prefetchKey = teacher.slug || teacher._id;
-                    const recitationVideo = teacherPublicVideo(teacher.media?.recitationVideo);
-                    const recitationAudio = teacherPublicAudio(
-                      teacher.media?.recitationAudio || teacher.media?.audioRecordings?.[0]
-                    );
-                    const previewKind = recitationVideo ? 'video' : recitationAudio ? 'audio' : '';
-                    const previewSrc = recitationVideo || recitationAudio || '';
-                    const isPreviewOpen = activePreviewId === String(teacher._id) && Boolean(previewSrc);
+                    const teacherIdStr = String(teacher._id);
+                    const allClips = buildTeacherPreviewClips(teacher, { locale, limit: 8 });
+                    const visibleClips = allClips.slice(0, 4);
+                    const extraClipsCount = Math.max(0, allClips.length - visibleClips.length, portfolioCount - visibleClips.length);
+                    const activeClip = activePreview?.teacherId === teacherIdStr
+                      ? visibleClips.find((c) => c.id === activePreview.clipId) || null
+                      : null;
 
                     return (
                       <article
@@ -1238,18 +1237,31 @@ export default function Teachers() {
                             </div>
                           ) : null}
 
-                          {isPreviewOpen ? (
+                          {activeClip ? (
                             <div className="mt-2 overflow-hidden rounded-xl bg-[var(--wn-emerald-deep)]">
-                              {previewKind === 'audio' ? (
+                              <div className="flex items-center justify-between gap-2 px-3 py-1.5 text-[11px] font-bold text-[var(--wn-text-inverse)] bg-[var(--wn-mark-obsidian)]/40">
+                                <span className="truncate">{activeClip.label}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => setActivePreview(null)}
+                                  aria-label={locale === 'ar' ? 'إغلاق المشغل' : 'Close player'}
+                                  className="shrink-0 inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 hover:bg-[var(--wn-surface)]/15"
+                                >
+                                  <X size={13} aria-hidden="true" />
+                                </button>
+                              </div>
+                              {activeClip.kind === 'audio' ? (
                                 <div className="p-2.5">
-                                  <audio src={previewSrc} controls autoPlay preload="metadata" className="w-full" />
+                                  <audio key={activeClip.url} src={activeClip.url} controls autoPlay preload="metadata" className="w-full" />
                                 </div>
                               ) : (
                                 <video
-                                  src={previewSrc}
+                                  key={activeClip.url}
+                                  src={activeClip.url}
                                   controls
                                   autoPlay
                                   playsInline
+                                  controlsList="nodownload"
                                   preload="metadata"
                                   className="w-full max-h-56 object-contain"
                                 />
@@ -1257,22 +1269,43 @@ export default function Teachers() {
                             </div>
                           ) : null}
 
-                          <div className="mt-auto flex flex-wrap items-center gap-2 pt-2">
-                            {previewSrc ? (
-                              <button
-                                type="button"
-                                onClick={() => setActivePreviewId((cur) => (cur === String(teacher._id) ? '' : String(teacher._id)))}
-                                className={`min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl border px-3 text-xs font-bold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wn-focus)] ${
-                                  isPreviewOpen
-                                    ? 'border-[var(--wn-emerald-deep)] bg-[var(--wn-emerald-deep)] text-[var(--wn-text-inverse)]'
-                                    : 'border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)] text-[var(--wn-badge-emerald-text)] hover:border-[var(--wn-emerald)]'
-                                }`}
-                              >
-                                {previewKind === 'audio' ? <Volume2 size={14} aria-hidden="true" /> : <Play size={14} aria-hidden="true" />}
-                                <span>{isPreviewOpen ? (locale === 'ar' ? 'إغلاق التلاوة' : 'Close') : (locale === 'ar' ? 'سماع التلاوة' : 'Recitation')}</span>
-                              </button>
-                            ) : null}
+                          {visibleClips.length > 0 ? (
+                            <div className="mt-2 flex flex-wrap gap-1.5">
+                              {visibleClips.map((clip) => {
+                                const isActiveClip = activeClip?.id === clip.id;
+                                return (
+                                  <button
+                                    key={clip.id}
+                                    type="button"
+                                    onClick={() => setActivePreview((cur) => (
+                                      cur?.teacherId === teacherIdStr && cur?.clipId === clip.id
+                                        ? null
+                                        : { teacherId: teacherIdStr, clipId: clip.id }
+                                    ))}
+                                    className={`min-h-[38px] max-w-full inline-flex items-center justify-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-bold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wn-focus)] ${
+                                      isActiveClip
+                                        ? 'border-[var(--wn-emerald-deep)] bg-[var(--wn-emerald-deep)] text-[var(--wn-text-inverse)]'
+                                        : 'border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)] text-[var(--wn-badge-emerald-text)] hover:border-[var(--wn-emerald)]'
+                                    }`}
+                                  >
+                                    {clip.kind === 'audio' ? <Volume2 size={13} className="shrink-0" aria-hidden="true" /> : <Play size={13} className="shrink-0" aria-hidden="true" />}
+                                    <span className="truncate max-w-[160px]">{clip.label}</span>
+                                  </button>
+                                );
+                              })}
+                              {extraClipsCount > 0 ? (
+                                <Link
+                                  to={profileUrl}
+                                  state={{ prefetchedTeacher: teacher }}
+                                  className="min-h-[38px] inline-flex items-center justify-center rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] px-2.5 py-1.5 text-xs font-bold text-[var(--wn-heading)] hover:border-[var(--wn-emerald)]"
+                                >
+                                  {locale === 'ar' ? `+${extraClipsCount} المزيد` : `+${extraClipsCount} more`}
+                                </Link>
+                              ) : null}
+                            </div>
+                          ) : null}
 
+                          <div className="mt-auto flex flex-wrap items-center gap-2 pt-2">
                             <Link
                               to={profileUrl}
                               state={{ prefetchedTeacher: teacher }}

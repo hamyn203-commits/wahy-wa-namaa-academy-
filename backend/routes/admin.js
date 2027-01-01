@@ -2252,12 +2252,8 @@ router.post('/teachers', protect, authorize('admin'), async (req, res) => {
     const resolvedRecitationVideo = explicitRecitationVideo !== PLACEHOLDER
       ? explicitRecitationVideo
       : (primaryPortfolioMedia?.mediaUrl || PLACEHOLDER);
-    const resolvedIntroVideo = normalizedGender === 'female'
-      ? ''
-      : resolveAdminUpload('introductionVideo', 'teacher-public', '');
-    const resolvedMethodVideo = normalizedGender === 'female'
-      ? ''
-      : resolveAdminUpload('teachingMethodVideo', 'teacher-public', '');
+    const resolvedIntroVideo = resolveAdminUpload('introductionVideo', 'teacher-public', '');
+    const resolvedMethodVideo = resolveAdminUpload('teachingMethodVideo', 'teacher-public', '');
     const resolvedIdFront = resolveAdminUpload('idCardFront', 'teacher-private', 'not-provided');
     const resolvedIdBack = resolveAdminUpload('idCardBack', 'teacher-private', 'not-provided');
     const resolvedIjazatFiles = resolveAdminUploadArray('ijazat', 'teacher-private');

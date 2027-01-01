@@ -352,7 +352,7 @@ const PUBLIC_TEACHER_SELECT =
   'user slug personalInfo.fullName personalInfo.gender personalInfo.country personalInfo.city quranInfo careerProfile languages rating stats portfolioStats hourlyRate isVerified isFeatured media availabilityTimezone availabilityRules createdAt';
 
 const PUBLIC_TEACHER_LIST_SELECT =
-  'user slug personalInfo.fullName personalInfo.gender personalInfo.country personalInfo.city quranInfo languages rating stats portfolioStats hourlyRate isVerified isFeatured media.profilePhoto media.introductionVideo media.recitationVideo media.teachingMethodVideo media.recitationAudio media.audioRecordings availabilityTimezone availabilityRules createdAt';
+  'user slug personalInfo.fullName personalInfo.gender personalInfo.country personalInfo.city quranInfo languages rating stats portfolioStats hourlyRate isVerified isFeatured media.profilePhoto media.introductionVideo media.recitationVideo media.teachingMethodVideo media.additionalVideos media.recitationAudio media.audioRecordings availabilityTimezone availabilityRules createdAt';
 
 const SAFE_PUBLIC_IJAZAH_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const SAFE_PUBLIC_IJAZAH_EXT_MIME = {
@@ -461,9 +461,9 @@ function sanitizePublicTeacher(doc) {
       }
     }
     if (isFemaleTeacher) {
+      // Ladies privacy: strictly hide personal face photo/avatar behind Academy logo,
+      // while allowing admin-reviewed motion-graphic / audio-visual videos (recitation, intro, method).
       nextMedia.profilePhoto = '';
-      nextMedia.introductionVideo = '';
-      nextMedia.teachingMethodVideo = '';
     }
     if (Array.isArray(nextMedia.additionalVideos)) {
       nextMedia.additionalVideos = nextMedia.additionalVideos.map(normalizePublicMediaField).filter(Boolean);
@@ -1285,6 +1285,134 @@ router.post('/application-status', async (req, res) => {
   }
 });
 
+function buildPortfolioClipUrl(item) {
+  const raw = String(item?.mediaUrl || '').trim();
+  if (!raw || raw === 'not-provided') return '';
+  if (raw.startsWith('private/teacher-portfolio/')) {
+    return item?._id ? `/api/teacher-portfolio/media/${encodeURIComponent(String(item._id))}` : '';
+  }
+  return normalizePublicMediaField(raw);
+}
+
+function buildTeacherPreviewClips(sanitizedTeacher, portfolioRows = [], { limit = 8 } = {}) {
+  const clips = [];
+  const seen = new Set();
+  const isFemale = String(sanitizedTeacher?.personalInfo?.gender || '').toLowerCase() === 'female';
+  const pushUnique = (clip) => {
+    if (clips.length >= limit) return;
+    const url = String(clip?.mediaUrl || '').trim();
+    if (!url || url === 'not-provided' || url === '/default-teacher.png') return;
+    if (seen.has(url)) return;
+    seen.add(url);
+    clips.push({ ...clip, mediaUrl: url });
+  };
+
+  for (const row of portfolioRows || []) {
+    if (!row || row.status !== 'approved') continue;
+    const mediaKind = row.mediaKind || (row.type === 'audio_recitation' ? 'audio' : ['video_recitation', 'lesson_clip'].includes(row.type) ? 'video' : 'none');
+    if (!['video', 'audio'].includes(mediaKind)) continue;
+    const resolvedUrl = buildPortfolioClipUrl(row);
+    if (!resolvedUrl) continue;
+    pushUnique({
+      id: `pf-${String(row._id || clips.length)}`,
+      source: 'portfolio',
+      slot: row.type || (mediaKind === 'audio' ? 'audio_recitation' : 'video_recitation'),
+      mediaKind,
+      mediaUrl: resolvedUrl,
+      title: String(row.title || '').trim(),
+      collectionName: String(row.collectionName || '').trim(),
+      durationSeconds: Number(row.durationSeconds || 0),
+      isPinned: Boolean(row.isPinned),
+    });
+  }
+
+  const media = sanitizedTeacher?.media || {};
+  const recitationUrl = normalizePublicMediaField(media.recitationVideo);
+  if (recitationUrl) {
+    pushUnique({
+      id: 'legacy-recitation',
+      source: 'legacy',
+      slot: 'recitation',
+      mediaKind: 'video',
+      mediaUrl: recitationUrl,
+      title: isFemale ? 'تلاوة المعلّمة' : 'فيديو التلاوة',
+      collectionName: '',
+      durationSeconds: 0,
+      isPinned: false,
+    });
+  }
+
+  const introUrl = normalizePublicMediaField(media.introductionVideo);
+  if (introUrl) {
+    pushUnique({
+      id: 'legacy-intro',
+      source: 'legacy',
+      slot: 'intro',
+      mediaKind: 'video',
+      mediaUrl: introUrl,
+      title: 'فيديو التعريف بالنفس',
+      collectionName: '',
+      durationSeconds: 0,
+      isPinned: false,
+    });
+  }
+
+  const methodUrl = normalizePublicMediaField(media.teachingMethodVideo);
+  if (methodUrl) {
+    pushUnique({
+      id: 'legacy-method',
+      source: 'legacy',
+      slot: 'method',
+      mediaKind: 'video',
+      mediaUrl: methodUrl,
+      title: 'طريقة التدريس',
+      collectionName: '',
+      durationSeconds: 0,
+      isPinned: false,
+    });
+  }
+
+  if (Array.isArray(media.additionalVideos)) {
+    media.additionalVideos.forEach((rawUrl, idx) => {
+      const url = normalizePublicMediaField(rawUrl);
+      if (!url) return;
+      pushUnique({
+        id: `legacy-additional-${idx}`,
+        source: 'legacy',
+        slot: `additional-${idx}`,
+        mediaKind: 'video',
+        mediaUrl: url,
+        title: `فيديو إضافي ${idx + 1}`,
+        collectionName: '',
+        durationSeconds: 0,
+        isPinned: false,
+      });
+    });
+  }
+
+  const audioCandidates = [
+    media.recitationAudio,
+    ...(Array.isArray(media.audioRecordings) ? media.audioRecordings : []),
+  ];
+  audioCandidates.forEach((rawAudio, idx) => {
+    const url = normalizePublicMediaField(rawAudio);
+    if (!url) return;
+    pushUnique({
+      id: `legacy-audio-${idx}`,
+      source: 'legacy',
+      slot: `audio-${idx}`,
+      mediaKind: 'audio',
+      mediaUrl: url,
+      title: idx === 0 ? 'تلاوة صوتية' : `تسجيل صوتي ${idx + 1}`,
+      collectionName: '',
+      durationSeconds: 0,
+      isPinned: false,
+    });
+  });
+
+  return clips;
+}
+
 function hydrateMockPublicTeacher(raw) {
   if (!raw) return null;
   const userObj = typeof raw.user === 'object' && raw.user
@@ -1297,17 +1425,20 @@ function hydrateMockPublicTeacher(raw) {
       : raw.user,
   };
   const teacher = sanitizePublicTeacher(hydrated);
-  teacher.portfolioApprovedCount = (mockPortfolioItems || []).filter(
-    (item) => String(item.teacher) === String(teacher._id) && item.status === 'approved'
-  ).length;
+  const approvedPortfolio = (mockPortfolioItems || [])
+    .filter((item) => String(item.teacher) === String(teacher._id) && item.status === 'approved')
+    .sort((a, b) => Number(Boolean(b.isPinned)) - Number(Boolean(a.isPinned)) || new Date(b.publishedAt || b.createdAt || 0) - new Date(a.publishedAt || a.createdAt || 0));
+  teacher.portfolioApprovedCount = approvedPortfolio.length;
   teacher.media = {
     profilePhoto: teacher.media?.profilePhoto || '',
     introductionVideo: teacher.media?.introductionVideo || '',
     recitationVideo: teacher.media?.recitationVideo || '',
     teachingMethodVideo: teacher.media?.teachingMethodVideo || '',
+    additionalVideos: Array.isArray(teacher.media?.additionalVideos) ? teacher.media.additionalVideos : [],
     recitationAudio: teacher.media?.recitationAudio || '',
     audioRecordings: Array.isArray(teacher.media?.audioRecordings) ? teacher.media.audioRecordings : [],
   };
+  teacher.previewClips = buildTeacherPreviewClips(teacher, approvedPortfolio);
   return teacher;
 }
 
@@ -1479,13 +1610,37 @@ router.get('/', async (req, res) => {
 
     const teacherIds = teachers.map((item) => item._id).filter(Boolean);
     const portfolioCountMap = new Map();
-    if (teacherIds.length > 0 && isDBConnected() && TeacherPortfolioItem.aggregate) {
-      const counts = await TeacherPortfolioItem.aggregate([
-        { $match: { teacher: { $in: teacherIds }, status: 'approved' } },
-        { $group: { _id: '$teacher', count: { $sum: 1 } } },
-      ]).catch(() => []);
+    const portfolioClipsMap = new Map();
+    if (teacherIds.length > 0 && isDBConnected()) {
+      const [counts, mediaRows] = await Promise.all([
+        TeacherPortfolioItem.aggregate
+          ? TeacherPortfolioItem.aggregate([
+              { $match: { teacher: { $in: teacherIds }, status: 'approved' } },
+              { $group: { _id: '$teacher', count: { $sum: 1 } } },
+            ]).catch(() => [])
+          : Promise.resolve([]),
+        TeacherPortfolioItem.find
+          ? TeacherPortfolioItem.find({
+              teacher: { $in: teacherIds },
+              status: 'approved',
+              mediaKind: { $in: ['video', 'audio'] },
+            })
+              .select('_id teacher type title collectionName mediaKind mediaUrl durationSeconds isPinned status publishedAt createdAt')
+              .sort({ isPinned: -1, publishedAt: -1, createdAt: -1 })
+              .limit(teacherIds.length * 6)
+              .lean()
+              .catch(() => [])
+          : Promise.resolve([]),
+      ]);
       for (const row of counts || []) {
         if (row?._id) portfolioCountMap.set(String(row._id), Number(row.count || 0));
+      }
+      for (const row of mediaRows || []) {
+        const key = String(row?.teacher || '');
+        if (!key) continue;
+        if (!portfolioClipsMap.has(key)) portfolioClipsMap.set(key, []);
+        const bucket = portfolioClipsMap.get(key);
+        if (bucket.length < 8) bucket.push(row);
       }
     }
 
@@ -1493,15 +1648,18 @@ router.get('/', async (req, res) => {
     res.json({
       teachers: teachers.map(item => {
         const teacher = sanitizePublicTeacher(item);
-        teacher.portfolioApprovedCount = portfolioCountMap.get(String(item._id)) || 0;
+        const tid = String(item._id);
+        teacher.portfolioApprovedCount = portfolioCountMap.get(tid) || 0;
         teacher.media = {
           profilePhoto: teacher.media?.profilePhoto || '',
           introductionVideo: teacher.media?.introductionVideo || '',
           recitationVideo: teacher.media?.recitationVideo || '',
           teachingMethodVideo: teacher.media?.teachingMethodVideo || '',
+          additionalVideos: Array.isArray(teacher.media?.additionalVideos) ? teacher.media.additionalVideos : [],
           recitationAudio: teacher.media?.recitationAudio || '',
           audioRecordings: Array.isArray(teacher.media?.audioRecordings) ? teacher.media.audioRecordings : [],
         };
+        teacher.previewClips = buildTeacherPreviewClips(teacher, portfolioClipsMap.get(tid) || []);
         return teacher;
       }),
       pagination: {
@@ -1542,20 +1700,46 @@ router.get('/featured', async (req, res) => {
 
     const featuredIds = teachers.map((item) => item._id).filter(Boolean);
     const featuredPortfolioCounts = new Map();
-    if (featuredIds.length > 0 && isDBConnected() && TeacherPortfolioItem.aggregate) {
-      const counts = await TeacherPortfolioItem.aggregate([
-        { $match: { teacher: { $in: featuredIds }, status: 'approved' } },
-        { $group: { _id: '$teacher', count: { $sum: 1 } } },
-      ]).catch(() => []);
+    const featuredPortfolioClips = new Map();
+    if (featuredIds.length > 0 && isDBConnected()) {
+      const [counts, mediaRows] = await Promise.all([
+        TeacherPortfolioItem.aggregate
+          ? TeacherPortfolioItem.aggregate([
+              { $match: { teacher: { $in: featuredIds }, status: 'approved' } },
+              { $group: { _id: '$teacher', count: { $sum: 1 } } },
+            ]).catch(() => [])
+          : Promise.resolve([]),
+        TeacherPortfolioItem.find
+          ? TeacherPortfolioItem.find({
+              teacher: { $in: featuredIds },
+              status: 'approved',
+              mediaKind: { $in: ['video', 'audio'] },
+            })
+              .select('_id teacher type title collectionName mediaKind mediaUrl durationSeconds isPinned status publishedAt createdAt')
+              .sort({ isPinned: -1, publishedAt: -1, createdAt: -1 })
+              .limit(featuredIds.length * 6)
+              .lean()
+              .catch(() => [])
+          : Promise.resolve([]),
+      ]);
       for (const row of counts || []) {
         if (row?._id) featuredPortfolioCounts.set(String(row._id), Number(row.count || 0));
+      }
+      for (const row of mediaRows || []) {
+        const key = String(row?.teacher || '');
+        if (!key) continue;
+        if (!featuredPortfolioClips.has(key)) featuredPortfolioClips.set(key, []);
+        const bucket = featuredPortfolioClips.get(key);
+        if (bucket.length < 8) bucket.push(row);
       }
     }
 
     res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
     res.json(teachers.map((item) => {
       const sanitized = sanitizePublicTeacher(item);
-      sanitized.portfolioApprovedCount = featuredPortfolioCounts.get(String(item._id)) || 0;
+      const tid = String(item._id);
+      sanitized.portfolioApprovedCount = featuredPortfolioCounts.get(tid) || 0;
+      sanitized.previewClips = buildTeacherPreviewClips(sanitized, featuredPortfolioClips.get(tid) || []);
       return sanitized;
     }));
   } catch (error) {
@@ -3320,15 +3504,30 @@ router.get('/:id', async (req, res) => {
       teacher.slug = await ensureTeacherSlug(Teacher, teacher);
     }
 
-    const portfolioApprovedCount = isDBConnected()
-      ? await TeacherPortfolioItem.countDocuments({
-          teacher: teacher._id,
-          status: 'approved',
-        }).catch(() => 0)
-      : 0;
+    const [portfolioApprovedCount, portfolioMediaRows] = isDBConnected()
+      ? await Promise.all([
+          TeacherPortfolioItem.countDocuments({
+            teacher: teacher._id,
+            status: 'approved',
+          }).catch(() => 0),
+          TeacherPortfolioItem.find
+            ? TeacherPortfolioItem.find({
+                teacher: teacher._id,
+                status: 'approved',
+                mediaKind: { $in: ['video', 'audio'] },
+              })
+                .select('_id teacher type title collectionName mediaKind mediaUrl durationSeconds isPinned status publishedAt createdAt')
+                .sort({ isPinned: -1, publishedAt: -1, createdAt: -1 })
+                .limit(12)
+                .lean()
+                .catch(() => [])
+            : Promise.resolve([]),
+        ])
+      : [0, []];
 
     const payload = sanitizePublicTeacher(teacher);
     payload.portfolioApprovedCount = portfolioApprovedCount;
+    payload.previewClips = buildTeacherPreviewClips(payload, portfolioMediaRows || [], { limit: 12 });
 
     res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
     res.json(payload);
@@ -3338,4 +3537,5 @@ router.get('/:id', async (req, res) => {
 });
 
 router.sanitizePublicTeacher = sanitizePublicTeacher;
+router.buildTeacherPreviewClips = buildTeacherPreviewClips;
 module.exports = router;

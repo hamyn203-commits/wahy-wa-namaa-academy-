@@ -65,7 +65,15 @@ export function resolvePublicMediaUrl(raw?: string | null, kind: 'image' | 'vide
       return null;
     }
 
-    if (parsed.hostname === 'wahy.invalid' && (pathname.startsWith('/uploads/teachers/public/') || pathname.startsWith('/uploads/teacher-public/'))) {
+    if (
+      parsed.hostname === 'wahy.invalid'
+      && (
+        pathname.startsWith('/uploads/teachers/public/')
+        || pathname.startsWith('/uploads/teacher-public/')
+        || pathname.startsWith('/api/teacher-portfolio/media/')
+        || pathname.startsWith('/api/teacher-portfolio/public/media/')
+      )
+    ) {
       return `${API_BASE_URL}${pathname}`;
     }
 
@@ -104,7 +112,7 @@ export interface TeacherVideoItem {
 }
 
 export function resolveTeacherVideos(teacher?: PublicTeacher | null): TeacherVideoItem[] {
-  if (!teacher?.media) return [];
+  if (!teacher) return [];
   const items: TeacherVideoItem[] = [];
   const seen = new Set<string>();
 
@@ -115,14 +123,29 @@ export function resolveTeacherVideos(teacher?: PublicTeacher | null): TeacherVid
     items.push({ id, labelAr, labelEn, url });
   };
 
-  pushVideo('recitation', 'تلاوة المعلم', 'Recitation', teacher.media.recitationVideo);
-  pushVideo('intro', 'فيديو تعريفي', 'Introduction', teacher.media.introductionVideo);
-  pushVideo('teaching', 'أسلوب التدريس', 'Teaching Style', teacher.media.teachingMethodVideo);
+  if (Array.isArray(teacher.previewClips)) {
+    for (const clip of teacher.previewClips) {
+      if (!clip || clip.mediaKind === 'audio') continue;
+      const customTitle = String(clip.title || '').trim();
+      pushVideo(
+        clip.id || `clip-${items.length}`,
+        customTitle || 'فيديو المعلم',
+        customTitle || 'Teacher Video',
+        clip.mediaUrl
+      );
+    }
+  }
 
-  const extras = Array.isArray(teacher.media.additionalVideos) ? teacher.media.additionalVideos : [];
-  extras.forEach((raw, idx) => {
-    pushVideo(`extra-${idx}`, `فيديو إضافي ${idx + 1}`, `Video ${idx + 1}`, raw);
-  });
+  if (teacher.media) {
+    pushVideo('recitation', 'تلاوة المعلم', 'Recitation', teacher.media.recitationVideo);
+    pushVideo('intro', 'التعريف بالنفس', 'Introduction', teacher.media.introductionVideo);
+    pushVideo('teaching', 'أسلوب التدريس', 'Teaching Style', teacher.media.teachingMethodVideo);
+
+    const extras = Array.isArray(teacher.media.additionalVideos) ? teacher.media.additionalVideos : [];
+    extras.forEach((raw, idx) => {
+      pushVideo(`extra-${idx}`, `فيديو إضافي ${idx + 1}`, `Video ${idx + 1}`, raw);
+    });
+  }
 
   return items;
 }

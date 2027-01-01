@@ -308,12 +308,26 @@ export interface PublicTeacherCareerProfile {
   educationAwards?: PublicTeacherEducationAward[];
 }
 
+export interface PublicTeacherPreviewClip {
+  id: string;
+  source?: 'portfolio' | 'legacy';
+  slot?: string;
+  mediaKind?: 'video' | 'audio';
+  mediaUrl: string;
+  title?: string;
+  collectionName?: string;
+  durationSeconds?: number;
+  isPinned?: boolean;
+}
+
 export interface PublicTeacher {
   _id: string;
   isFeatured?: boolean;
   isVerified?: boolean;
   hourlyRate?: number;
   languages?: string[];
+  portfolioApprovedCount?: number;
+  previewClips?: PublicTeacherPreviewClip[];
   careerProfile?: PublicTeacherCareerProfile;
   publicIjazahImages?: string[];
   personalInfo?: {

@@ -7,7 +7,7 @@ import WahyNamaaEmblem from '../../../components/WahyNamaaEmblem';
 import { prefetchTeacherBundle } from '../../../lib/teacherProfileCache';
 import { prefetchRoute } from '../../../lib/routePrefetch';
 import { resolveIntlLocale } from '../../../lib/locale';
-import { teacherPublicAudio, teacherPublicVideo } from '../../../lib/teacherMedia';
+import { buildTeacherPreviewClips } from '../../../lib/teacherMedia';
 import { buildTrialUrlWithJourney, mergeTrialJourney } from '../../../lib/trialJourney';
 import { languageName, specName } from '../../TeacherProfile/teacherLabels';
 import { TEACHERS_COPY, handleRovingKeyDown, pickLocale } from '../landingI18nPart2';
@@ -40,25 +40,18 @@ function resolveTeacherGender(teacher) {
   return 'unknown';
 }
 
-function resolveRecitationSample(teacher) {
-  const recVideo = teacherPublicVideo(teacher?.media?.recitationVideo);
-  if (recVideo) return { kind: 'video', url: recVideo };
-  const recAudio = teacherPublicAudio(teacher?.media?.recitationAudio || teacher?.media?.audioRecordings?.[0]);
-  if (recAudio) return { kind: 'audio', url: recAudio };
-  return null;
-}
-
-const TeacherCard = memo(function TeacherCard({ teacher, copy, isPlaying, onTogglePlay }) {
+const TeacherCard = memo(function TeacherCard({ teacher, copy, activeClipId, onSelectClip }) {
   const { locale, isRTL, t } = useI18n();
   const ArrowIcon = isRTL ? ArrowLeft : ArrowRight;
-  const id = teacher._id || teacher.id;
+  const id = String(teacher._id || teacher.id || '');
   const profilePath = teacher.slug
     ? `/t/${encodeURIComponent(teacher.slug)}`
     : `/teachers/${encodeURIComponent(id)}`;
   const name = teacher.user?.name || teacher.personalInfo?.fullName || copy.approvedScholar;
   const isFemale = resolveTeacherGender(teacher) === 'female';
   const photo = isFemale ? '' : teacher.media?.profilePhoto;
-  const sample = resolveRecitationSample(teacher);
+  const clips = buildTeacherPreviewClips(teacher, { locale, limit: 3 });
+  const activeClip = activeClipId ? clips.find((c) => c.id === activeClipId) || null : null;
   const rating = Number(teacher.rating?.average);
   const reviewCount = Number(teacher.rating?.count);
   const experience = Number(teacher.quranInfo?.teachingExperience);
@@ -136,27 +129,33 @@ const TeacherCard = memo(function TeacherCard({ teacher, copy, isPlaying, onTogg
           )}
         </div>
       )}
-      {sample && (
+      {clips.length > 0 && (
         <div className="space-y-2">
-          <button
-            type="button"
-            className={`wn-tutor-card__sample ${isPlaying ? 'is-playing' : ''}`}
-            aria-expanded={isPlaying}
-            onClick={() => onTogglePlay(isPlaying ? '' : String(id))}
-          >
-            {isPlaying ? <X size={15} aria-hidden="true" /> : (sample.kind === 'video' ? <Play size={15} aria-hidden="true" /> : <Volume2 size={15} aria-hidden="true" />)}
-            <span>
-              {isPlaying
-                ? (locale === 'ar' ? 'إغلاق المشغّل' : 'Close player')
-                : (locale === 'ar' ? (isFemale ? 'استمع لتلاوة المعلّمة' : 'استمع للتلاوة') : 'Listen to recitation')}
-            </span>
-          </button>
-          {isPlaying && (
+          <div className="flex flex-wrap gap-1.5">
+            {clips.map((clip) => {
+              const isSelected = activeClip?.id === clip.id;
+              return (
+                <button
+                  key={clip.id}
+                  type="button"
+                  className={`wn-tutor-card__sample ${isSelected ? 'is-playing' : ''}`}
+                  aria-expanded={isSelected}
+                  onClick={() => onSelectClip(isSelected ? null : { teacherId: id, clipId: clip.id })}
+                >
+                  {isSelected ? <X size={14} aria-hidden="true" /> : (clip.kind === 'video' ? <Play size={14} aria-hidden="true" /> : <Volume2 size={14} aria-hidden="true" />)}
+                  <span className="truncate max-w-[165px]">
+                    {isSelected ? (locale === 'ar' ? 'إغلاق المشغّل' : 'Close') : clip.label}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+          {activeClip && (
             <div className="wn-tutor-card__inline-player">
-              {sample.kind === 'video' ? (
-                <video controls autoPlay playsInline controlsList="nodownload" preload="metadata" src={sample.url} className="wn-tutor-card__inline-video" />
+              {activeClip.kind === 'video' ? (
+                <video key={activeClip.url} controls autoPlay playsInline controlsList="nodownload" preload="metadata" src={activeClip.url} className="wn-tutor-card__inline-video" />
               ) : (
-                <audio controls autoPlay controlsList="nodownload" preload="metadata" src={sample.url} className="w-full p-2" />
+                <audio key={activeClip.url} controls autoPlay controlsList="nodownload" preload="metadata" src={activeClip.url} className="w-full p-2" />
               )}
             </div>
           )}
@@ -187,7 +186,7 @@ export default function TeachersSection({ trialPath = '/free-trial', audience = 
     audience === 'women' ? 'female' : audience === 'men' ? 'male' : 'all'
   ));
   const [retryCount, setRetryCount] = useState(0);
-  const [activeSampleId, setActiveSampleId] = useState('');
+  const [activeSample, setActiveSample] = useState(null);
   const [discoverClips, setDiscoverClips] = useState([]);
   const [activeDiscoverId, setActiveDiscoverId] = useState('');
 
@@ -217,7 +216,7 @@ export default function TeachersSection({ trialPath = '/free-trial', audience = 
     if (!clip) return;
     const nextId = activeDiscoverId === clip._id ? '' : clip._id;
     setActiveDiscoverId(nextId);
-    setActiveSampleId('');
+    setActiveSample(null);
     if (nextId && clip.source === 'portfolio') {
       fetch(`/api/teacher-portfolio/public/${encodeURIComponent(clip._id)}/engage`, {
         method: 'POST',
@@ -343,8 +342,8 @@ export default function TeachersSection({ trialPath = '/free-trial', audience = 
                     key={tid}
                     teacher={teacher}
                     copy={copy}
-                    isPlaying={activeSampleId === tid}
-                    onTogglePlay={setActiveSampleId}
+                    activeClipId={activeSample?.teacherId === tid ? activeSample.clipId : ''}
+                    onSelectClip={setActiveSample}
                   />
                 );
               })}
