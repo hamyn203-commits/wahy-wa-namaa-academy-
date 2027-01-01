@@ -18,6 +18,7 @@ import { useI18n } from '../../i18n';
 import Modal from '../../components/shared/Modal';
 import TeacherAvatar from '../../components/shared/TeacherAvatar';
 import Skeleton from '../../components/shared/Skeleton';
+import WahyVideoPlayer from '../../components/shared/WahyVideoPlayer';
 import {
   buildTeacherPreviewClips,
   isFemaleTeacher,
@@ -243,9 +244,9 @@ export default function TeacherQuickPreviewModal({
               })}
             </div>
             {activeClip && (
-              <div className="overflow-hidden rounded-2xl bg-[var(--wn-emerald-deep)]">
+              <div className="overflow-hidden rounded-2xl">
                 {activeClip.kind === 'audio' ? (
-                  <div className="p-4">
+                  <div className="rounded-2xl bg-[var(--wn-emerald-deep)] p-4">
                     <audio
                       key={`${activeClip.url}-${videoRetryNonce}`}
                       src={activeClip.url}
@@ -256,35 +257,33 @@ export default function TeacherQuickPreviewModal({
                       onError={() => setVideoError(true)}
                       className="w-full"
                     />
+                    {videoError && (
+                      <div role="alert" className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--wn-danger-soft)] px-3.5 py-2 text-xs text-[var(--wn-text-danger)]">
+                        <span>{t?.student?.errors?.loadFailed || (isAr ? 'تعذر تشغيل التسجيل حاليًا.' : 'Could not play this recording right now.')}</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setVideoError(false);
+                            setVideoRetryNonce((n) => n + 1);
+                          }}
+                          className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[var(--wn-border)] bg-[var(--wn-surface)] px-2.5 py-1 font-bold text-[var(--wn-text-primary)]"
+                        >
+                          <RefreshCw size={13} aria-hidden="true" />
+                          <span>{common.retry || (isAr ? 'إعادة المحاولة' : 'Try again')}</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
                 ) : (
-                  <video
-                    key={`${activeClip.url}-${videoRetryNonce}`}
+                  <WahyVideoPlayer
                     src={activeClip.url}
-                    controls
+                    title={activeClip.label}
+                    locale={activeLocale}
                     autoPlay
-                    playsInline
-                    preload="metadata"
-                    onLoadedData={() => setVideoError(false)}
-                    onError={() => setVideoError(true)}
-                    className="w-full max-h-72 object-contain bg-[var(--wn-emerald-deep)]"
+                    onClose={() => setActiveClipId('')}
+                    errorLabel={t?.student?.errors?.loadFailed}
+                    retryLabel={common.retry}
                   />
-                )}
-                {videoError && (
-                  <div role="alert" className="flex flex-wrap items-center justify-between gap-2 bg-[var(--wn-danger-soft)] px-3.5 py-2 text-xs text-[var(--wn-text-danger)]">
-                    <span>{t?.student?.errors?.loadFailed || (isAr ? 'تعذر تشغيل التسجيل حاليًا.' : 'Could not play this recording right now.')}</span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setVideoError(false);
-                        setVideoRetryNonce((n) => n + 1);
-                      }}
-                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[var(--wn-border)] bg-[var(--wn-surface)] px-2.5 py-1 font-bold text-[var(--wn-text-primary)]"
-                    >
-                      <RefreshCw size={13} aria-hidden="true" />
-                      <span>{common.retry || (isAr ? 'إعادة المحاولة' : 'Try again')}</span>
-                    </button>
-                  </div>
                 )}
               </div>
             )}

@@ -6,6 +6,7 @@ import {
 } from '../../lib/teacherMedia';
 import { prefetchTeacherBundle } from '../../lib/teacherProfileCache';
 import TeacherAvatar from '../../components/shared/TeacherAvatar';
+import WahyVideoPlayer from '../../components/shared/WahyVideoPlayer';
 import { useState, useEffect } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
@@ -1238,32 +1239,30 @@ export default function Teachers() {
                           ) : null}
 
                           {activeClip ? (
-                            <div className="mt-2 overflow-hidden rounded-xl bg-[var(--wn-emerald-deep)]">
-                              <div className="flex items-center justify-between gap-2 px-3 py-1.5 text-[11px] font-bold text-[var(--wn-text-inverse)] bg-[var(--wn-mark-obsidian)]/40">
-                                <span className="truncate">{activeClip.label}</span>
-                                <button
-                                  type="button"
-                                  onClick={() => setActivePreview(null)}
-                                  aria-label={locale === 'ar' ? 'إغلاق المشغل' : 'Close player'}
-                                  className="shrink-0 inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 hover:bg-[var(--wn-surface)]/15"
-                                >
-                                  <X size={13} aria-hidden="true" />
-                                </button>
-                              </div>
+                            <div className="mt-2.5 overflow-hidden rounded-xl">
                               {activeClip.kind === 'audio' ? (
-                                <div className="p-2.5">
+                                <div className="rounded-xl bg-[var(--wn-emerald-deep)] p-2.5 space-y-1.5">
+                                  <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-[var(--wn-text-inverse)]">
+                                    <span className="truncate">{activeClip.label}</span>
+                                    <button
+                                      type="button"
+                                      onClick={() => setActivePreview(null)}
+                                      aria-label={locale === 'ar' ? 'إغلاق المشغل' : 'Close player'}
+                                      className="shrink-0 inline-flex items-center rounded-md p-1 hover:bg-[var(--wn-surface)]/15"
+                                    >
+                                      <X size={13} aria-hidden="true" />
+                                    </button>
+                                  </div>
                                   <audio key={activeClip.url} src={activeClip.url} controls autoPlay preload="metadata" className="w-full" />
                                 </div>
                               ) : (
-                                <video
-                                  key={activeClip.url}
+                                <WahyVideoPlayer
                                   src={activeClip.url}
-                                  controls
+                                  title={activeClip.label}
+                                  locale={locale}
+                                  compact
                                   autoPlay
-                                  playsInline
-                                  controlsList="nodownload"
-                                  preload="metadata"
-                                  className="w-full max-h-56 object-contain"
+                                  onClose={() => setActivePreview(null)}
                                 />
                               )}
                             </div>

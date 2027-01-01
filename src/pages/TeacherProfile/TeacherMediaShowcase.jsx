@@ -1,6 +1,5 @@
 import { useMemo, useState } from 'react';
 import {
-  AlertCircle,
   Award,
   BookOpen,
   ChevronLeft,
@@ -15,7 +14,6 @@ import {
   Loader2,
   Pin,
   Play,
-  RefreshCw,
   Share2,
   Sparkles,
   Video,
@@ -23,6 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import api from '../../lib/api';
+import WahyVideoPlayer from '../../components/shared/WahyVideoPlayer';
 
 function formatDuration(seconds) {
   const s = Math.max(0, Math.round(Number(seconds || 0)));
@@ -101,8 +100,6 @@ export default function TeacherMediaShowcase({
   const [lightbox, setLightbox] = useState(null);
   // Unified inline active player ID — guarantees 100% in-page playback (no popups, no new tabs, one clip plays at a time)
   const [activeMediaId, setActiveMediaId] = useState('');
-  const [failedKey, setFailedKey] = useState('');
-  const [retryNonce, setRetryNonce] = useState(0);
   const [likedIds, setLikedIds] = useState(() => new Set());
   const [playedIds, setPlayedIds] = useState(() => new Set());
   const [statDelta, setStatDelta] = useState({});
@@ -223,7 +220,6 @@ export default function TeacherMediaShowcase({
   };
 
   const handlePlayInline = (item) => {
-    setFailedKey('');
     setActiveMediaId(item.id);
     recordPlay(item);
   };
@@ -288,53 +284,20 @@ export default function TeacherMediaShowcase({
     ].filter(Boolean).join(' · ');
     const isLesson = item.type === 'lesson_clip';
     const isPlaying = activeMediaId === item.id;
-    const hasFailed = failedKey === item.id;
 
-    // 100% INLINE IN-PAGE VIDEO PLAYBACK (never leaves the page or opens an overlay!)
+    // 100% INLINE ADAPTIVE VIDEO PLAYBACK (auto-adapts to 9:16 portrait Reels, 1:1 square, or 16:9 landscape!)
     if (isPlaying) {
       return (
         <div className={`wn-tp-inline-player ${isSpotlight ? 'wn-tp-inline-player--spotlight' : ''}`}>
-          <button
-            type="button"
-            onClick={() => setActiveMediaId('')}
-            aria-label={isAr ? 'إيقاف وإرجاع البطاقة' : 'Close player'}
-            className="wn-tp-inline-player__close"
-          >
-            <X size={15} aria-hidden="true" />
-          </button>
-          <video
-            key={`${item.mediaUrl}-${retryNonce}`}
+          <WahyVideoPlayer
             src={item.mediaUrl}
-            controls
+            title={item.title}
+            locale={locale}
             autoPlay
-            playsInline
-            controlsList="nodownload"
-            preload="metadata"
-            onLoadedData={() => {
-              if (failedKey === item.id) setFailedKey('');
-            }}
-            onError={() => setFailedKey(item.id)}
-            className="h-full w-full bg-[var(--wn-mark-obsidian)] object-contain"
+            onClose={() => setActiveMediaId('')}
+            errorLabel={copy?.mediaLoadError}
+            retryLabel={copy?.retryBtn}
           />
-          {hasFailed && (
-            <div role="alert" className="flex flex-wrap items-center justify-between gap-2 bg-[var(--wn-danger-soft)] px-3.5 py-2 text-xs text-[var(--wn-text-danger)]">
-              <span className="inline-flex items-center gap-1.5 font-semibold">
-                <AlertCircle size={14} aria-hidden="true" />
-                <span>{copy?.mediaLoadError || (isAr ? 'تعذر تشغيل هذا المقطع حاليًا.' : 'Could not play this clip right now.')}</span>
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  setFailedKey('');
-                  setRetryNonce((n) => n + 1);
-                }}
-                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[var(--wn-border)] bg-[var(--wn-surface)] px-2.5 py-1 font-bold text-[var(--wn-heading)]"
-              >
-                <RefreshCw size={13} aria-hidden="true" />
-                <span>{copy?.retryBtn || (isAr ? 'إعادة المحاولة' : 'Retry')}</span>
-              </button>
-            </div>
-          )}
         </div>
       );
     }
@@ -763,8 +726,12 @@ export default function TeacherMediaShowcase({
             );
           }
 
+          const isVideoPlaying = activeMediaId === item.id && item.mediaKind === 'video';
           return (
-            <article key={item.id} className={`wn-tp-post-card ${item.isPinned ? 'is-pinned' : ''}`}>
+            <article
+              key={item.id}
+              className={`wn-tp-post-card ${item.isPinned ? 'is-pinned' : ''} ${isVideoPlaying ? 'sm:col-span-2 wn-tp-post-card--playing' : ''}`}
+            >
               {item.mediaKind === 'video' && item.mediaUrl ? (
                 renderVideoSurface(item)
               ) : item.mediaKind === 'audio' && item.mediaUrl ? (

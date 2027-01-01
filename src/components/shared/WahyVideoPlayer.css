@@ -1,0 +1,428 @@
+/* Adaptive, RTL-safe luxury video player for Wahy Wa Namaa Academy
+   Supports portrait (9:16 Reels/Motion Graphics), square (1:1), and landscape (16:9) seamlessly. */
+
+.wn-vp-shell {
+  position: relative;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border-radius: var(--wn-radius-lg);
+  background:
+    radial-gradient(circle at 50% 28%, color-mix(in srgb, var(--wn-mark-gold) 18%, transparent), transparent 62%),
+    linear-gradient(155deg, var(--wn-mark-obsidian) 0%, var(--wn-emerald-deep) 55%, var(--wn-mark-obsidian) 100%);
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.wn-vp-shell--portrait {
+  padding: 0.75rem 0.75rem;
+}
+
+.wn-vp-shell--compact.wn-vp-shell--portrait {
+  padding: 0.5rem;
+}
+
+.wn-vp-shell--fullscreen {
+  border-radius: 0;
+  padding: 0;
+  width: 100vw;
+  height: 100vh;
+}
+
+/* Inner adaptive video stage matching the video's true aspect ratio */
+.wn-vp-stage {
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--wn-mark-obsidian);
+  transition: max-height var(--wn-dur-fast) var(--wn-ease), width var(--wn-dur-fast) var(--wn-ease);
+}
+
+.wn-vp-stage--landscape {
+  width: 100%;
+  aspect-ratio: var(--wn-vp-ratio, 16 / 9);
+  max-height: min(72vh, 34rem);
+}
+
+.wn-vp-shell--compact .wn-vp-stage--landscape {
+  max-height: min(56vh, 22rem);
+}
+
+.wn-vp-stage--portrait {
+  aspect-ratio: var(--wn-vp-ratio, 9 / 16);
+  height: min(72vh, 34rem);
+  width: auto;
+  max-width: 100%;
+  border-radius: var(--wn-radius-md);
+  border: 1px solid color-mix(in srgb, var(--wn-mark-gold) 34%, transparent);
+  box-shadow: 0 1.25rem 2.75rem color-mix(in srgb, var(--wn-mark-obsidian) 68%, transparent);
+}
+
+.wn-vp-shell--compact .wn-vp-stage--portrait {
+  height: min(64vh, 27rem);
+}
+
+.wn-vp-stage--square {
+  aspect-ratio: var(--wn-vp-ratio, 1 / 1);
+  height: min(66vh, 30rem);
+  width: auto;
+  max-width: 100%;
+  border-radius: var(--wn-radius-md);
+  border: 1px solid color-mix(in srgb, var(--wn-mark-gold) 28%, transparent);
+}
+
+.wn-vp-shell--fullscreen .wn-vp-stage {
+  width: 100%;
+  height: 100%;
+  max-height: 100vh;
+  max-width: 100vw;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.wn-vp-video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: var(--wn-mark-obsidian);
+  cursor: pointer;
+}
+
+/* Mobile Reels-like edge-to-edge fit for portrait videos */
+@media (max-width: 40rem) {
+  .wn-vp-shell--portrait {
+    padding: 0;
+  }
+
+  .wn-vp-stage--portrait,
+  .wn-vp-shell--compact .wn-vp-stage--portrait {
+    width: 100%;
+    height: auto;
+    max-height: 76vh;
+    border-radius: 0;
+    border: 0;
+    box-shadow: none;
+  }
+}
+
+/* Auto-hiding Top Glass Bar */
+.wn-vp-top {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline: 0;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.65rem 0.75rem 1.35rem;
+  background: linear-gradient(
+    to bottom,
+    color-mix(in srgb, var(--wn-mark-obsidian) 82%, transparent) 0%,
+    color-mix(in srgb, var(--wn-mark-obsidian) 32%, transparent) 60%,
+    transparent 100%
+  );
+  transition: opacity var(--wn-dur-fast) var(--wn-ease), transform var(--wn-dur-fast) var(--wn-ease);
+}
+
+.wn-vp-top.is-hidden {
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(-0.35rem);
+}
+
+.wn-vp-title-pill {
+  min-width: 0;
+  max-width: 78%;
+  padding: 0.25rem 0.65rem;
+  border-radius: var(--wn-radius-pill);
+  border: 1px solid color-mix(in srgb, var(--wn-mark-gold) 30%, transparent);
+  background: color-mix(in srgb, var(--wn-mark-obsidian) 68%, transparent);
+  backdrop-filter: blur(8px);
+  color: var(--wn-mark-ivory);
+  font-size: var(--wn-text-xs);
+  font-weight: 800;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wn-vp-icon-btn {
+  display: inline-grid;
+  place-items: center;
+  min-width: 2.25rem;
+  min-height: 2.25rem;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid color-mix(in srgb, var(--wn-mark-ivory) 24%, transparent);
+  background: color-mix(in srgb, var(--wn-mark-obsidian) 72%, transparent);
+  backdrop-filter: blur(8px);
+  color: var(--wn-mark-ivory);
+  cursor: pointer;
+  transition: background-color var(--wn-dur-fast) var(--wn-ease), border-color var(--wn-dur-fast) var(--wn-ease), transform var(--wn-dur-fast) var(--wn-ease);
+}
+
+.wn-vp-icon-btn:hover {
+  background: var(--wn-emerald-deep);
+  border-color: var(--wn-mark-gold-light);
+  transform: scale(1.05);
+}
+
+.wn-vp-icon-btn:focus-visible,
+.wn-vp-ctrl-btn:focus-visible,
+.wn-vp-speed-btn:focus-visible,
+.wn-vp-center-play:focus-visible {
+  outline: 2px solid var(--wn-mark-gold-light);
+  outline-offset: 2px;
+}
+
+/* Center Play Medallion & Buffering Spinner */
+.wn-vp-center-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+
+.wn-vp-center-play {
+  pointer-events: auto;
+  display: grid;
+  place-items: center;
+  width: 3.75rem;
+  height: 3.75rem;
+  border-radius: 50%;
+  border: 2px solid var(--wn-mark-gold-light);
+  background: color-mix(in srgb, var(--wn-emerald-deep) 82%, transparent);
+  backdrop-filter: blur(10px);
+  color: var(--wn-mark-gold-light);
+  box-shadow: 0 0.75rem 2rem color-mix(in srgb, var(--wn-mark-obsidian) 65%, transparent);
+  cursor: pointer;
+  transition: transform var(--wn-dur-fast) var(--wn-ease), background-color var(--wn-dur-fast) var(--wn-ease);
+}
+
+.wn-vp-center-play:hover {
+  transform: scale(1.08);
+  background: var(--wn-emerald);
+  color: var(--wn-white);
+}
+
+.wn-vp-spinner-wrap {
+  display: grid;
+  place-items: center;
+  width: 3.25rem;
+  height: 3.25rem;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--wn-mark-obsidian) 76%, transparent);
+  backdrop-filter: blur(8px);
+  color: var(--wn-mark-gold-light);
+}
+
+/* Auto-hiding Bottom Controls Dock (always LTR for clean scrubbing & time) */
+.wn-vp-dock {
+  position: absolute;
+  inset-block-end: 0;
+  inset-inline: 0;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 1.4rem 0.7rem 0.55rem;
+  background: linear-gradient(
+    to top,
+    color-mix(in srgb, var(--wn-mark-obsidian) 92%, transparent) 0%,
+    color-mix(in srgb, var(--wn-mark-obsidian) 58%, transparent) 55%,
+    transparent 100%
+  );
+  transition: opacity var(--wn-dur-fast) var(--wn-ease), transform var(--wn-dur-fast) var(--wn-ease);
+}
+
+.wn-vp-dock.is-hidden {
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(0.35rem);
+}
+
+/* Custom Scrubbing Bar */
+.wn-vp-scrub-wrap {
+  position: relative;
+  width: 100%;
+  height: 1.35rem;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  touch-action: none;
+}
+
+.wn-vp-scrub-track {
+  position: relative;
+  width: 100%;
+  height: 0.28rem;
+  border-radius: var(--wn-radius-pill);
+  background: color-mix(in srgb, var(--wn-mark-ivory) 26%, transparent);
+  overflow: hidden;
+  transition: height var(--wn-dur-fast) var(--wn-ease);
+}
+
+.wn-vp-scrub-wrap:hover .wn-vp-scrub-track {
+  height: 0.4rem;
+}
+
+.wn-vp-scrub-buffered {
+  position: absolute;
+  inset-block: 0;
+  left: 0;
+  background: color-mix(in srgb, var(--wn-mark-ivory) 38%, transparent);
+  border-radius: var(--wn-radius-pill);
+}
+
+.wn-vp-scrub-fill {
+  position: absolute;
+  inset-block: 0;
+  left: 0;
+  background: linear-gradient(90deg, var(--wn-emerald) 0%, var(--wn-mark-gold-light) 100%);
+  border-radius: var(--wn-radius-pill);
+}
+
+.wn-vp-scrub-thumb {
+  position: absolute;
+  top: 50%;
+  width: 0.8rem;
+  height: 0.8rem;
+  margin-left: -0.4rem;
+  transform: translateY(-50%) scale(0.85);
+  border-radius: 50%;
+  background: var(--wn-mark-gold-light);
+  border: 2px solid var(--wn-mark-obsidian);
+  box-shadow: 0 0 0.5rem color-mix(in srgb, var(--wn-mark-gold) 70%, transparent);
+  transition: transform var(--wn-dur-fast) var(--wn-ease);
+  pointer-events: none;
+}
+
+.wn-vp-scrub-wrap:hover .wn-vp-scrub-thumb {
+  transform: translateY(-50%) scale(1.1);
+}
+
+.wn-vp-scrub-range {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  margin: 0;
+  cursor: pointer;
+}
+
+/* Controls Row */
+.wn-vp-controls-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+}
+
+.wn-vp-controls-group {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  min-width: 0;
+}
+
+.wn-vp-ctrl-btn {
+  display: inline-grid;
+  place-items: center;
+  min-width: 2.15rem;
+  min-height: 2.15rem;
+  padding: 0;
+  border: 0;
+  border-radius: var(--wn-radius-sm);
+  background: transparent;
+  color: var(--wn-mark-ivory);
+  cursor: pointer;
+  transition: background-color var(--wn-dur-fast) var(--wn-ease), color var(--wn-dur-fast) var(--wn-ease);
+}
+
+.wn-vp-ctrl-btn:hover {
+  background: color-mix(in srgb, var(--wn-mark-ivory) 16%, transparent);
+  color: var(--wn-mark-gold-light);
+}
+
+.wn-vp-time {
+  font-size: var(--wn-text-xs);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--wn-mark-ivory);
+  white-space: nowrap;
+  padding-inline: 0.2rem;
+  letter-spacing: 0.01em;
+}
+
+.wn-vp-time-sep {
+  opacity: 0.55;
+  margin-inline: 0.15rem;
+}
+
+.wn-vp-speed-btn {
+  min-height: 1.85rem;
+  padding: 0.15rem 0.5rem;
+  border-radius: var(--wn-radius-pill);
+  border: 1px solid color-mix(in srgb, var(--wn-mark-ivory) 26%, transparent);
+  background: color-mix(in srgb, var(--wn-mark-obsidian) 55%, transparent);
+  color: var(--wn-mark-ivory);
+  font-size: var(--wn-text-xs);
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: border-color var(--wn-dur-fast) var(--wn-ease), color var(--wn-dur-fast) var(--wn-ease);
+}
+
+.wn-vp-speed-btn:hover {
+  border-color: var(--wn-mark-gold-light);
+  color: var(--wn-mark-gold-light);
+}
+
+/* Error Overlay */
+.wn-vp-error {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
+  padding: 1.25rem;
+  text-align: center;
+  background: color-mix(in srgb, var(--wn-mark-obsidian) 92%, transparent);
+  color: var(--wn-mark-ivory);
+}
+
+.wn-vp-error__text {
+  margin: 0;
+  font-size: var(--wn-text-xs);
+  font-weight: 700;
+  max-width: 18rem;
+  line-height: 1.6;
+}
+
+.wn-vp-error__retry {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-height: 2.4rem;
+  padding: 0.4rem 0.9rem;
+  border-radius: var(--wn-radius-md);
+  border: 1px solid var(--wn-mark-gold-light);
+  background: var(--wn-emerald-deep);
+  color: var(--wn-mark-ivory);
+  font-size: var(--wn-text-xs);
+  font-weight: 800;
+  cursor: pointer;
+}
