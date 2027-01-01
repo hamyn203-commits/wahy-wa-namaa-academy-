@@ -5,7 +5,77 @@ let lastInjectedMobileToken = null;
 let refreshPromise = null;
 
 const AUTH_SYNC_CHANNEL = 'wn_auth_sync';
+const IMPERSONATION_TOKEN_KEY = 'wn_support_session_token';
+const IMPERSONATION_META_KEY = 'wn_support_session_meta';
 let authSyncChannel = null;
+let impersonationTokenMem = null;
+
+function isValidJwtShape(value) {
+  return typeof value === 'string' && /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(value.trim());
+}
+
+export function getImpersonationToken() {
+  if (impersonationTokenMem) return impersonationTokenMem;
+  try {
+    if (typeof window === 'undefined' || !window.sessionStorage) return null;
+    const raw = window.sessionStorage.getItem(IMPERSONATION_TOKEN_KEY);
+    if (raw && isValidJwtShape(raw)) {
+      impersonationTokenMem = raw.trim();
+      return impersonationTokenMem;
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+  return null;
+}
+
+export function getImpersonationMeta() {
+  try {
+    if (typeof window === 'undefined' || !window.sessionStorage) return null;
+    const raw = window.sessionStorage.getItem(IMPERSONATION_META_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function isImpersonationActive() {
+  return Boolean(getImpersonationToken());
+}
+
+export function setImpersonationSession(token, meta = null) {
+  const clean = isValidJwtShape(token) ? token.trim() : null;
+  impersonationTokenMem = clean;
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      if (clean) window.sessionStorage.setItem(IMPERSONATION_TOKEN_KEY, clean);
+      else window.sessionStorage.removeItem(IMPERSONATION_TOKEN_KEY);
+      if (meta && typeof meta === 'object') {
+        window.sessionStorage.setItem(IMPERSONATION_META_KEY, JSON.stringify(meta));
+      } else {
+        window.sessionStorage.removeItem(IMPERSONATION_META_KEY);
+      }
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+  return clean;
+}
+
+export function clearImpersonationSession() {
+  impersonationTokenMem = null;
+  accessToken = null;
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      window.sessionStorage.removeItem(IMPERSONATION_TOKEN_KEY);
+      window.sessionStorage.removeItem(IMPERSONATION_META_KEY);
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+}
 
 function broadcastTokenRefreshed(token) {
   try {
@@ -25,8 +95,11 @@ if (typeof window !== 'undefined' && typeof BroadcastChannel === 'function') {
     authSyncChannel.onmessage = (event) => {
       const payload = event?.data;
       if (payload?.type === 'TOKEN_REFRESHED' && typeof payload.token === 'string' && payload.token.trim()) {
-        accessToken = payload.token.trim();
+        if (!isImpersonationActive()) {
+          accessToken = payload.token.trim();
+        }
       } else if (payload?.type === 'LOGOUT') {
+        clearImpersonationSession();
         accessToken = null;
       }
     };
@@ -59,6 +132,8 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
 }
 
 export function getAccessToken() {
+  const impToken = getImpersonationToken();
+  if (impToken) return impToken;
   const mobileToken = getMobileWebViewToken();
   if (mobileToken && mobileToken !== lastInjectedMobileToken) {
     lastInjectedMobileToken = mobileToken;
@@ -79,11 +154,14 @@ export function setAccessToken(token) {
 }
 
 export function clearAccessToken() {
+  impersonationTokenMem = null;
   accessToken = null;
   lastInjectedMobileToken = null;
   try {
     if (typeof window !== 'undefined' && window.sessionStorage) {
       window.sessionStorage.removeItem('wwn_mobile_token');
+      window.sessionStorage.removeItem(IMPERSONATION_TOKEN_KEY);
+      window.sessionStorage.removeItem(IMPERSONATION_META_KEY);
     }
   } catch {
     // Storage can be unavailable in private or embedded contexts.
@@ -129,6 +207,9 @@ async function performSingleRefresh(tokenBeforeLock) {
 }
 
 export async function refreshAccessToken() {
+  if (isImpersonationActive()) {
+    throw new Error('Support preview session expired');
+  }
   if (refreshPromise) return refreshPromise;
 
   const tokenBeforeLock = accessToken;

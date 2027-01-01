@@ -12,6 +12,7 @@ import ErrorBoundary from './components/shared/ErrorBoundary';
 import ProtectedRoute from './components/auth/ProtectedRoute';
 import { StudentPublicRedirect, StudentShell } from './components/StudentArea';
 import PageVisitTracker from './components/PageVisitTracker';
+import SupportSessionBanner from './components/shared/SupportSessionBanner';
 
 const lazyPage = (importer) => lazy(withChunkRetry(importer));
 
@@ -222,6 +223,7 @@ export default function App() {
             <ToastProvider>
               <Router>
                 <PageVisitTracker />
+                <SupportSessionBanner />
                 <AppContent />
                 <GlobalFloatingWidgets />
               </Router>

@@ -1,20 +1,22 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
-  AlertTriangle, CheckCircle2, Circle, ClipboardPaste, FileText, GraduationCap, Headphones,
-  IdCard, KeyRound, Loader2, Send, ShieldCheck, UserRound, Video, X, XCircle, Clock3, History, Eye, Trash2, Save,
+  AlertTriangle, Check, CheckCircle2, Circle, ClipboardPaste, Copy, EyeOff, FileText, GraduationCap, Headphones,
+  IdCard, KeyRound, Loader2, Lock, LogIn, Send, ShieldCheck, Unlock, UserRound, Video, X, XCircle, Clock3, History, Eye, Trash2, Save,
   Upload, Users, Wallet, Edit3, CheckCheck, PauseCircle,
 } from 'lucide-react';
 import Modal from '../../components/shared/Modal';
 import Skeleton from '../../components/shared/Skeleton';
 import { useToast } from '../../context/ToastProvider';
 import { useI18n } from '../../i18n';
+import { useAuth } from '../../hooks/useAuth.jsx';
 import api from '../../lib/api';
 import { uploadFileDirect } from '../../lib/fileUpload';
 import {
   extractImagesFromClipboardEvent,
   readImagesFromNavigatorClipboard,
 } from '../../lib/clipboardImage';
-import { resolveIntlLocale } from '../../lib/locale';
+import { localizedPath, resolveIntlLocale } from '../../lib/locale';
 import AdminTeacherPortfolioStudio from './AdminTeacherPortfolioStudio';
 import { formatMsg, useFocusTrapDialog } from './adminFormat';
 import TeacherAssetViewer from './TeacherAssetViewer';
@@ -172,6 +174,8 @@ export default function TeacherReviewDossier({
   onOpenStudent,
 }) {
   const { locale, dir, isRTL, t } = useI18n();
+  const { startTeacherSupportSession } = useAuth();
+  const navigate = useNavigate();
   const toast = useToast();
   const t360 = t.adminPortal.dossiers.teacher360;
   const ef = t360.editForm;
@@ -201,6 +205,12 @@ export default function TeacherReviewDossier({
   const [savingSettings, setSavingSettings] = useState(false);
   const [dispatchingCreds, setDispatchingCreds] = useState(false);
   const [usernameDraft, setUsernameDraft] = useState('');
+  const [customPasswordDraft, setCustomPasswordDraft] = useState('');
+  const [showCustomPassword, setShowCustomPassword] = useState(false);
+  const [sendAfterAccountSave, setSendAfterAccountSave] = useState(true);
+  const [togglingPasswordLock, setTogglingPasswordLock] = useState(false);
+  const [startingSupportLogin, setStartingSupportLogin] = useState(false);
+  const [copiedUsername, setCopiedUsername] = useState(false);
   const [credsHandoff, setCredsHandoff] = useState(null);
   const [editForm, setEditForm] = useState({
     fullName: '',
@@ -249,6 +259,9 @@ export default function TeacherReviewDossier({
     setCredsHandoff(null);
     if (!teacher) return;
     setUsernameDraft(teacher.user?.username || '');
+    setCustomPasswordDraft('');
+    setShowCustomPassword(false);
+    setCopiedUsername(false);
     setEditForm({
       fullName: teacher.personalInfo?.fullName || teacher.user?.name || '',
       username: teacher.user?.username || '',
@@ -587,37 +600,106 @@ export default function TeacherReviewDossier({
     }
   };
 
-  const handleDispatchCredentials = async ({ resetPassword }) => {
+  const handleSaveAccountAccess = async ({ passwordAction = 'keep', sendCredentials = false } = {}) => {
     if (!teacher?._id || dispatchingCreds) return;
+    const rawCustom = customPasswordDraft.trim();
+    if (passwordAction === 'custom' && rawCustom.length < 8) {
+      toast.error(isRTL ? 'كلمة المرور المخصصة يجب أن تكون 8 أحرف على الأقل' : 'Custom password must be at least 8 characters');
+      return;
+    }
     setDispatchingCreds(true);
     try {
-      const res = await api.post(
-        `/api/admin/teachers/${teacher._id}/dispatch-credentials`,
+      const res = await api.put(
+        `/api/admin/teachers/${teacher._id}/account-access`,
         {
-          resetPassword: Boolean(resetPassword),
           username: usernameDraft.trim() || undefined,
-          sendNow: true,
+          passwordAction,
+          ...(passwordAction === 'custom' ? { newPassword: rawCustom } : {}),
+          sendCredentials: Boolean(sendCredentials),
           deliveryChannels: { whatsapp: true, email: true },
-          mustChangePassword: Boolean(resetPassword),
+          mustChangePassword: false,
         },
         { auth: true }
       );
-      setCredsHandoff({
-        teacherId: teacher._id,
-        credentialsCard: res?.credentialsCard || null,
-        delivery: res?.delivery || null,
-        gate,
-      });
+      setCustomPasswordDraft('');
+      if (res?.credentialsCard) {
+        setCredsHandoff({
+          teacherId: teacher._id,
+          credentialsCard: res.credentialsCard,
+          delivery: res.delivery || null,
+          gate,
+        });
+      }
       toast.success(
-        res?.delivery?.anyAutoSent
-          ? (isRTL ? 'تم إرسال بيانات الدخول للمعلم تلقائياً!' : 'Login credentials dispatched automatically!')
-          : (isRTL ? 'تم تجهيز بطاقة بيانات الدخول للإرسال الفوري!' : 'Credentials handoff card ready!')
+        passwordAction !== 'keep'
+          ? (isRTL ? 'تم تحديث بيانات الدخول وكلمة المرور بنجاح!' : 'Login credentials & password updated!')
+          : sendCredentials
+            ? (isRTL ? 'تم تحديث وإرسال تذكير باسم المستخدم بنجاح!' : 'Username updated & reminder ready!')
+            : (isRTL ? 'تم حفظ اسم المستخدم بنجاح دون تغيير كلمة المرور' : 'Username saved without changing password')
       );
       await onRefreshDossier?.(teacher._id);
     } catch (err) {
-      toast.error(err?.message || (isRTL ? 'تعذّر إرسال بيانات الدخول' : 'Failed to dispatch credentials'));
+      toast.error(err?.message || (isRTL ? 'تعذّر تحديث بيانات الحساب' : 'Failed to update account access'));
     } finally {
       setDispatchingCreds(false);
+    }
+  };
+
+  const handleTogglePasswordLock = async () => {
+    if (!teacher?._id || togglingPasswordLock) return;
+    const nextLocked = !teacher.user?.passwordChangeLockedByAdmin;
+    setTogglingPasswordLock(true);
+    try {
+      await api.put(
+        `/api/admin/teachers/${teacher._id}/account-access`,
+        {
+          passwordAction: 'keep',
+          passwordChangeLockedByAdmin: nextLocked,
+        },
+        { auth: true }
+      );
+      toast.success(
+        nextLocked
+          ? (isRTL ? 'تم قفل تغيير كلمة السر — لن يتمكن المعلم من تغييرها إلا عبر الإدارة' : 'Password change locked — admin-managed only')
+          : (isRTL ? 'تم إلغاء القفل — يمكن للمعلم تغيير كلمة سره من الإعدادات' : 'Password change unlocked for teacher')
+      );
+      await onRefreshDossier?.(teacher._id);
+    } catch (err) {
+      toast.error(err?.message || (isRTL ? 'تعذّر تغيير حالة القفل' : 'Failed to toggle password lock'));
+    } finally {
+      setTogglingPasswordLock(false);
+    }
+  };
+
+  const handleEnterSupportSession = async () => {
+    if (!teacher?._id || startingSupportLogin) return;
+    setStartingSupportLogin(true);
+    try {
+      await startTeacherSupportSession(teacher._id);
+      toast.success(
+        isRTL
+          ? `تم الدخول بوضع الدعم إلى حساب: ${teacher.personalInfo?.fullName || teacher.user?.name || ''}`
+          : `Entered support preview for ${teacher.personalInfo?.fullName || teacher.user?.name || ''}`
+      );
+      onClose?.();
+      navigate(localizedPath('/teacher/dashboard', locale));
+    } catch (err) {
+      toast.error(err?.message || (isRTL ? 'تعذّر الدخول بوضع الدعم لحساب المعلم' : 'Failed to start support login'));
+    } finally {
+      setStartingSupportLogin(false);
+    }
+  };
+
+  const handleCopyCurrentUsername = async () => {
+    const val = teacher?.user?.username;
+    if (!val) return;
+    try {
+      await navigator.clipboard.writeText(val);
+      setCopiedUsername(true);
+      toast.success(isRTL ? 'تم نسخ اسم المستخدم' : 'Username copied');
+      setTimeout(() => setCopiedUsername(false), 1800);
+    } catch {
+      toast.error(isRTL ? 'تعذّر النسخ' : 'Copy failed');
     }
   };
 
@@ -1451,31 +1533,101 @@ export default function TeacherReviewDossier({
                     <Value label={t360.fields.telegram} value={teacher.personalInfo?.telegram} dash={dash} />
                   </div>
 
-                  {/* Quick Credentials & Auto-Dispatch Panel */}
-                  <div className="mt-4 rounded-xl border border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)]/35 p-4 space-y-3">
+                  {/* Full Admin Account Access Control, Lock & 1-Click Support Login Panel */}
+                  <div className="mt-4 rounded-xl border border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)]/35 p-4 space-y-3.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
                         <KeyRound size={16} className="text-[var(--wn-emerald)]" aria-hidden="true" />
                         <strong className="text-xs font-extrabold text-[var(--wn-heading)]">
-                          {isRTL ? 'إرسال اسم المستخدم وكلمة المرور تلقائياً للمعلم' : 'Auto-Send Username & Password to Teacher'}
+                          {isRTL ? 'التحكم الكامل بحساب ودخول المعلّم' : 'Full Teacher Account & Login Control'}
                         </strong>
                       </div>
-                      {teacher.credentialsDispatch?.lastSentAt ? (
-                        <span className="text-[11px] font-semibold text-[var(--wn-text-secondary)]">
-                          {isRTL
-                            ? `آخر إرسال: ${new Date(teacher.credentialsDispatch.lastSentAt).toLocaleString(intlLocale)} (${teacher.credentialsDispatch.sendCount || 1} مرة)`
-                            : `Last sent: ${new Date(teacher.credentialsDispatch.lastSentAt).toLocaleString(intlLocale)} (${teacher.credentialsDispatch.sendCount || 1}x)`}
-                        </span>
-                      ) : (
-                        <span className="text-[11px] font-semibold text-[var(--wn-text-secondary)]">
-                          {isRTL ? 'لم تُرسل بيانات الدخول بعد' : 'Not dispatched yet'}
-                        </span>
-                      )}
+                      <button
+                        type="button"
+                        disabled={startingSupportLogin || teacher.user?.isActive === false}
+                        onClick={handleEnterSupportSession}
+                        className="min-h-[36px] px-3 py-1.5 rounded-lg bg-[var(--wn-gold)] hover:bg-[var(--wn-gold-light)] text-[var(--wn-mark-obsidian)] text-xs font-black inline-flex items-center gap-1.5 disabled:opacity-50"
+                      >
+                        {startingSupportLogin ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : <LogIn size={14} aria-hidden="true" />}
+                        <span>{isRTL ? 'الدخول كمعلم (معاينة ودعم)' : 'Login as Teacher (Support)'}</span>
+                      </button>
                     </div>
 
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 items-end">
+                    {/* Account telemetry pills */}
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
+                      <div className="rounded-lg border border-[var(--wn-border)] bg-[var(--wn-surface)] px-3 py-2 flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <span className="block text-[var(--wn-text-secondary)] font-semibold">
+                            {isRTL ? 'اسم المستخدم الحالي' : 'Current Username'}
+                          </span>
+                          <code dir="ltr" className="text-xs font-extrabold text-[var(--wn-heading)] truncate block">
+                            {teacher.user?.username || (isRTL ? 'غير محدد' : 'Not set')}
+                          </code>
+                        </div>
+                        {teacher.user?.username ? (
+                          <button
+                            type="button"
+                            onClick={handleCopyCurrentUsername}
+                            className="shrink-0 min-h-[28px] px-2 rounded-md border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] text-[var(--wn-heading)] font-bold inline-flex items-center gap-1"
+                          >
+                            {copiedUsername ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
+                            <span>{isRTL ? 'نسخ' : 'Copy'}</span>
+                          </button>
+                        ) : null}
+                      </div>
+
+                      <div className="rounded-lg border border-[var(--wn-border)] bg-[var(--wn-surface)] px-3 py-2">
+                        <span className="block text-[var(--wn-text-secondary)] font-semibold">
+                          {isRTL ? 'آخر تغيير لكلمة المرور' : 'Last Password Change'}
+                        </span>
+                        <strong className="text-xs text-[var(--wn-heading)] block truncate">
+                          {teacher.user?.passwordChangedAt
+                            ? `${new Date(teacher.user.passwordChangedAt).toLocaleString(intlLocale)} (${
+                                teacher.user.passwordChangedBy === 'self'
+                                  ? (isRTL ? 'المعلّم نفسه' : 'Teacher')
+                                  : teacher.user.passwordChangedBy === 'reset'
+                                    ? (isRTL ? 'استعادة بريدية' : 'Email Reset')
+                                    : (isRTL ? 'الإدارة' : 'Admin')
+                              })`
+                            : (isRTL ? 'لم تتغير منذ الإنشاء' : 'Unchanged since creation')}
+                        </strong>
+                      </div>
+
+                      <div className="rounded-lg border border-[var(--wn-border)] bg-[var(--wn-surface)] px-3 py-2 flex items-center justify-between gap-2">
+                        <div>
+                          <span className="block text-[var(--wn-text-secondary)] font-semibold">
+                            {isRTL ? 'صلاحية تغيير كلمة السر' : 'Password Change Lock'}
+                          </span>
+                          <strong className={`text-xs ${teacher.user?.passwordChangeLockedByAdmin ? 'text-[var(--wn-badge-emerald-text)]' : 'text-[var(--wn-heading)]'}`}>
+                            {teacher.user?.passwordChangeLockedByAdmin
+                              ? (isRTL ? 'مقفولة (بيد الإدارة فقط)' : 'Locked (Admin only)')
+                              : (isRTL ? 'مفتوحة للمعلّم' : 'Allowed for teacher')}
+                          </strong>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={togglingPasswordLock}
+                          onClick={handleTogglePasswordLock}
+                          className={`shrink-0 min-h-[30px] px-2.5 rounded-lg border text-[11px] font-extrabold inline-flex items-center gap-1 disabled:opacity-60 ${
+                            teacher.user?.passwordChangeLockedByAdmin
+                              ? 'border-[var(--wn-border-strong)] bg-[var(--wn-surface-soft)] text-[var(--wn-heading)]'
+                              : 'border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)] text-[var(--wn-badge-emerald-text)]'
+                          }`}
+                        >
+                          {togglingPasswordLock
+                            ? <Loader2 size={12} className="animate-spin" aria-hidden="true" />
+                            : teacher.user?.passwordChangeLockedByAdmin
+                              ? <Unlock size={12} aria-hidden="true" />
+                              : <Lock size={12} aria-hidden="true" />}
+                          <span>{teacher.user?.passwordChangeLockedByAdmin ? (isRTL ? 'فتح' : 'Unlock') : (isRTL ? 'قفل' : 'Lock')}</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Username + Optional Custom Password inputs */}
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
                       <label className="text-xs font-bold text-[var(--wn-heading)] space-y-1">
-                        <span>{isRTL ? 'اسم المستخدم (تلقائي إذا تُرك فارغاً)' : 'Username (auto if blank)'}</span>
+                        <span>{isRTL ? 'تعديل اسم المستخدم (يمكن تغييره وحده دون كلمة السر)' : 'Edit Username (optional, keeps password)'}</span>
                         <input
                           type="text"
                           dir="ltr"
@@ -1485,22 +1637,78 @@ export default function TeacherReviewDossier({
                           className="w-full min-h-[40px] border border-[var(--wn-border)] rounded-lg px-3 py-1.5 text-xs font-mono bg-[var(--wn-surface)] text-[var(--wn-text-primary)]"
                         />
                       </label>
+
+                      <label className="text-xs font-bold text-[var(--wn-heading)] space-y-1">
+                        <span>{isRTL ? 'تعيين كلمة سر جديدة (اختياري — اتركها فارغة لعدم التغيير)' : 'Set Custom Password (optional — leave blank to keep)'}</span>
+                        <div className="relative">
+                          <input
+                            type={showCustomPassword ? 'text' : 'password'}
+                            dir="ltr"
+                            value={customPasswordDraft}
+                            onChange={(e) => setCustomPasswordDraft(e.target.value)}
+                            placeholder={isRTL ? '8 أحرف على الأقل أو اتركها فارغة' : 'At least 8 chars or leave blank'}
+                            className="w-full min-h-[40px] border border-[var(--wn-border)] rounded-lg ps-3 pe-10 py-1.5 text-xs font-mono bg-[var(--wn-surface)] text-[var(--wn-text-primary)]"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowCustomPassword((v) => !v)}
+                            aria-label={showCustomPassword ? (isRTL ? 'إخفاء كلمة السر' : 'Hide password') : (isRTL ? 'إظهار كلمة السر' : 'Show password')}
+                            className="absolute inset-y-0 end-0 px-2.5 inline-flex items-center text-[var(--wn-text-secondary)] hover:text-[var(--wn-heading)]"
+                          >
+                            {showCustomPassword ? <EyeOff size={14} aria-hidden="true" /> : <Eye size={14} aria-hidden="true" />}
+                          </button>
+                        </div>
+                      </label>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      <label className="inline-flex items-center gap-1.5 font-bold text-[var(--wn-heading)] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={sendAfterAccountSave}
+                          onChange={(e) => setSendAfterAccountSave(e.target.checked)}
+                          className="w-4 h-4 accent-[var(--wn-emerald)]"
+                        />
+                        <span>{isRTL ? 'إرسال البيانات المحدّثة للمعلّم تلقائياً على واتساب والبريد' : 'Auto-send updated credentials via WhatsApp & Email'}</span>
+                      </label>
+                      {teacher.credentialsDispatch?.lastSentAt ? (
+                        <span className="font-semibold text-[var(--wn-text-secondary)]">
+                          {isRTL
+                            ? `آخر إرسال: ${new Date(teacher.credentialsDispatch.lastSentAt).toLocaleString(intlLocale)} (${teacher.credentialsDispatch.sendCount || 1} مرة)`
+                            : `Last sent: ${new Date(teacher.credentialsDispatch.lastSentAt).toLocaleString(intlLocale)} (${teacher.credentialsDispatch.sendCount || 1}x)`}
+                        </span>
+                      ) : null}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
                         disabled={dispatchingCreds}
-                        onClick={() => handleDispatchCredentials({ resetPassword: true })}
+                        onClick={() => handleSaveAccountAccess({
+                          passwordAction: customPasswordDraft.trim() ? 'custom' : 'keep',
+                          sendCredentials: sendAfterAccountSave,
+                        })}
                         className="min-h-[40px] px-3.5 py-2 rounded-lg bg-[var(--wn-emerald)] hover:bg-[var(--wn-emerald-hover)] text-[var(--wn-text-inverse)] text-xs font-extrabold inline-flex items-center justify-center gap-1.5 disabled:opacity-60"
                       >
-                        {dispatchingCreds ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : <Send size={14} aria-hidden="true" />}
-                        <span>{isRTL ? 'توليد كلمة سر جديدة وإرسالها الآن' : 'Generate New Password & Send'}</span>
+                        {dispatchingCreds ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : <Save size={14} aria-hidden="true" />}
+                        <span>
+                          {customPasswordDraft.trim()
+                            ? (isRTL ? 'حفظ اسم المستخدم وكلمة السر الجديدة' : 'Save Username & Custom Password')
+                            : (isRTL ? 'حفظ اسم المستخدم فقط (دون تغيير كلمة السر)' : 'Save Username Only')}
+                        </span>
                       </button>
+
                       <button
                         type="button"
                         disabled={dispatchingCreds}
-                        onClick={() => handleDispatchCredentials({ resetPassword: false })}
-                        className="min-h-[40px] px-3.5 py-2 rounded-lg border border-[var(--wn-border-strong)] bg-[var(--wn-surface)] hover:bg-[var(--wn-surface-soft)] text-[var(--wn-heading)] text-xs font-bold inline-flex items-center justify-center gap-1.5 disabled:opacity-60"
+                        onClick={() => handleSaveAccountAccess({
+                          passwordAction: 'generate',
+                          sendCredentials: true,
+                        })}
+                        className="min-h-[40px] px-3.5 py-2 rounded-lg border border-[var(--wn-border-mint)] bg-[var(--wn-surface)] hover:bg-[var(--wn-emerald-soft)] text-[var(--wn-badge-emerald-text)] text-xs font-extrabold inline-flex items-center justify-center gap-1.5 disabled:opacity-60"
                       >
-                        <span>{isRTL ? 'إرسال تذكير باسم المستخدم فقط' : 'Send Username Reminder Only'}</span>
+                        <Send size={14} aria-hidden="true" />
+                        <span>{isRTL ? 'توليد كلمة سر تلقائية وإرسالها الآن' : 'Auto-Generate Password & Send'}</span>
                       </button>
                     </div>
                   </div>

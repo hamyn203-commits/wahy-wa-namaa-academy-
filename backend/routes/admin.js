@@ -25,7 +25,8 @@ const LiveSession = require('../models/LiveSession');
 const Review = require('../models/Review');
 const SupportMessage = require('../models/SupportMessage');
 const AdminAuditLog = require('../models/AdminAuditLog');
-const { protect, authorize } = require('../middleware/auth');
+const { protect, authorize, generateAccessToken } = require('../middleware/auth');
+const { getTeacherAccessDecision } = require('../utils/teacherAccess');
 const objectStorage = require('../services/objectStorage');
 const { logAdminAction } = require('../services/adminAudit');
 const { sessionParticipantWindow } = require('../services/sessionAccess');
@@ -2485,7 +2486,9 @@ router.post('/teachers/:id/dispatch-credentials', protect, authorize('admin'), a
       }
       plainPasswordForDelivery = rawNew || generateReadablePassword();
       userDoc.password = plainPasswordForDelivery;
-      userDoc.mustChangePassword = Boolean(mustChangePassword);
+      userDoc.mustChangePassword = userDoc.passwordChangeLockedByAdmin ? false : Boolean(mustChangePassword);
+      userDoc.passwordChangedAt = new Date();
+      userDoc.passwordChangedBy = 'admin';
       userDoc.refreshTokenVersion = Number(userDoc.refreshTokenVersion || 0) + 1;
       userDoc.sessionsRevokedAt = new Date();
     }
@@ -2540,6 +2543,9 @@ router.post('/teachers/:id/dispatch-credentials', protect, authorize('admin'), a
         email: userDoc.email,
         phone: userDoc.phone,
         mustChangePassword: Boolean(userDoc.mustChangePassword),
+        passwordChangeLockedByAdmin: Boolean(userDoc.passwordChangeLockedByAdmin),
+        passwordChangedAt: userDoc.passwordChangedAt || null,
+        passwordChangedBy: userDoc.passwordChangedBy || '',
       },
       credentialsCard: dispatch.credentialsCard,
       delivery: dispatch.delivery,
@@ -2548,6 +2554,258 @@ router.post('/teachers/:id/dispatch-credentials', protect, authorize('admin'), a
   } catch (error) {
     const status = error?.status || (error?.code === 11000 ? 409 : 400);
     return res.status(status).json({ error: safeErrorMessage(error, status) });
+  }
+});
+
+// Unified Admin Teacher Account Access Control:
+// - Independently update username (without touching password)
+// - Optionally set custom password OR auto-generate a strong password
+// - Toggle admin-managed password-change lock (prevents teacher self-change/reset)
+// - Optionally dispatch updated credentials card via WhatsApp/Email
+router.put('/teachers/:id/account-access', protect, authorize('admin'), async (req, res) => {
+  try {
+    const {
+      username,
+      passwordAction = 'keep', // 'keep' | 'custom' | 'generate'
+      newPassword = '',
+      passwordChangeLockedByAdmin,
+      mustChangePassword,
+      sendCredentials = false,
+      deliveryChannels = { whatsapp: true, email: true },
+    } = req.body || {};
+
+    if (!['keep', 'custom', 'generate'].includes(passwordAction)) {
+      return res.status(400).json({ error: 'إجراء كلمة المرور غير صالح' });
+    }
+
+    const teacher = await Teacher.findById(req.params.id);
+    if (!teacher) return res.status(404).json({ error: 'المعلم غير موجود' });
+
+    const userDoc = await User.findById(teacher.user).select('+password +refreshTokenVersion +sessionsRevokedAt');
+    if (!userDoc) return res.status(404).json({ error: 'حساب المستخدم الخاص بالمعلم غير موجود' });
+
+    const changedParts = [];
+
+    if (username !== undefined && String(username).trim()) {
+      const cleanedUsername = normalizeUsername(username);
+      if (!cleanedUsername) {
+        return res.status(400).json({
+          error: 'اسم المستخدم يجب أن يكون من 3 إلى 36 حرفاً إنجليزياً أو أرقاماً أو (._-) بدون مسافات',
+        });
+      }
+      if (cleanedUsername !== userDoc.username) {
+        userDoc.username = await resolveUniqueUsername(User, {
+          desiredUsername: cleanedUsername,
+          excludeUserId: userDoc._id,
+        });
+        changedParts.push('username');
+      }
+    }
+
+    if (typeof passwordChangeLockedByAdmin === 'boolean' && passwordChangeLockedByAdmin !== Boolean(userDoc.passwordChangeLockedByAdmin)) {
+      userDoc.passwordChangeLockedByAdmin = passwordChangeLockedByAdmin;
+      if (passwordChangeLockedByAdmin) {
+        // Locked accounts must never be trapped behind a forced self-change screen
+        userDoc.mustChangePassword = false;
+      }
+      changedParts.push(passwordChangeLockedByAdmin ? 'password_lock_enabled' : 'password_lock_disabled');
+    }
+
+    let plainPasswordForCard = '';
+    if (passwordAction === 'custom' || passwordAction === 'generate') {
+      const rawCustom = String(newPassword || '').trim();
+      if (passwordAction === 'custom') {
+        if (rawCustom.length < 8) {
+          return res.status(400).json({ error: 'كلمة المرور المخصصة يجب أن تكون 8 أحرف على الأقل' });
+        }
+        plainPasswordForCard = rawCustom;
+      } else {
+        plainPasswordForCard = generateReadablePassword();
+      }
+      userDoc.password = plainPasswordForCard;
+      userDoc.passwordChangedAt = new Date();
+      userDoc.passwordChangedBy = 'admin';
+      userDoc.mustChangePassword = userDoc.passwordChangeLockedByAdmin
+        ? false
+        : Boolean(mustChangePassword);
+      userDoc.refreshTokenVersion = Number(userDoc.refreshTokenVersion || 0) + 1;
+      userDoc.sessionsRevokedAt = new Date();
+      changedParts.push(passwordAction === 'custom' ? 'password_custom' : 'password_generated');
+    } else if (typeof mustChangePassword === 'boolean' && !userDoc.passwordChangeLockedByAdmin) {
+      userDoc.mustChangePassword = mustChangePassword;
+    }
+
+    await userDoc.save();
+
+    let credentialsCard = null;
+    let delivery = null;
+    const isApproved = teacher.status === 'approved' && teacher.isVerified === true;
+
+    if (sendCredentials || Boolean(plainPasswordForCard)) {
+      const dispatch = await dispatchTeacherCredentials({
+        teacher,
+        user: userDoc,
+        password: plainPasswordForCard,
+        channels: deliveryChannels,
+        isApproved,
+        isReset: Boolean(plainPasswordForCard),
+        mustChangePassword: Boolean(userDoc.mustChangePassword),
+        sendNow: Boolean(sendCredentials),
+      });
+      credentialsCard = dispatch.credentialsCard;
+      delivery = dispatch.delivery;
+      if (sendCredentials) {
+        const prevCount = Number(teacher.credentialsDispatch?.sendCount || 0);
+        teacher.credentialsDispatch = {
+          lastSentAt: new Date(),
+          lastSentBy: req.user.id,
+          lastChannels: dispatch.delivery.channelsSent,
+          lastDeliveryStatus: dispatch.delivery.statusLabel,
+          sendCount: prevCount + 1,
+        };
+        await teacher.save();
+      }
+    }
+
+    await logAdminAction({
+      req,
+      action: 'teacher.account-access.updated',
+      entityType: 'teacher',
+      entityId: teacher._id,
+      reason: 'تحديث إعدادات حساب ودخول المعلم من لوحة الإدارة.',
+      metadata: {
+        changedParts,
+        username: userDoc.username || '',
+        passwordChanged: Boolean(plainPasswordForCard),
+        passwordChangeLockedByAdmin: Boolean(userDoc.passwordChangeLockedByAdmin),
+        sentCredentials: Boolean(sendCredentials),
+      },
+    }).catch(() => {});
+
+    return res.json({
+      success: true,
+      changedParts,
+      user: {
+        id: userDoc._id,
+        name: userDoc.name,
+        username: userDoc.username || '',
+        email: userDoc.email,
+        phone: userDoc.phone,
+        mustChangePassword: Boolean(userDoc.mustChangePassword),
+        passwordChangeLockedByAdmin: Boolean(userDoc.passwordChangeLockedByAdmin),
+        passwordChangedAt: userDoc.passwordChangedAt || null,
+        passwordChangedBy: userDoc.passwordChangedBy || '',
+      },
+      credentialsCard,
+      delivery,
+      credentialsDispatch: teacher.credentialsDispatch || null,
+    });
+  } catch (error) {
+    const status = error?.status || (error?.code === 11000 ? 409 : 400);
+    return res.status(status).json({ error: safeErrorMessage(error, status) });
+  }
+});
+
+// Audited 1-Click Teacher Support Login (Admin Impersonation)
+// Strictly limited to active teacher accounts; never modifies the teacher's password or
+// touches the admin's HttpOnly refresh cookie; expires automatically in 45 minutes.
+router.post('/teachers/:id/impersonate', protect, authorize('admin'), async (req, res) => {
+  try {
+    if (req.user?.imp) {
+      return res.status(403).json({
+        code: 'NESTED_IMPERSONATION_FORBIDDEN',
+        error: 'لا يمكن بدء جلسة دعم جديدة من داخل جلسة معاينة نشطة.',
+      });
+    }
+
+    const teacher = await Teacher.findById(req.params.id);
+    if (!teacher) return res.status(404).json({ error: 'المعلم غير موجود' });
+
+    const userDoc = await User.findById(teacher.user).select('+refreshTokenVersion');
+    if (!userDoc) return res.status(404).json({ error: 'حساب المستخدم الخاص بالمعلم غير موجود' });
+
+    if (userDoc.role !== 'teacher') {
+      return res.status(403).json({
+        code: 'IMPERSONATION_ROLE_FORBIDDEN',
+        error: 'وضع الدعم والمعاينة متاح لحسابات المعلمين فقط.',
+      });
+    }
+
+    if (userDoc.isActive === false) {
+      return res.status(409).json({
+        code: 'TEACHER_ACCOUNT_DEACTIVATED',
+        error: 'حساب هذا المعلم موقوف حالياً — قم بتفعيله أولاً قبل الدخول بوضع الدعم.',
+      });
+    }
+
+    const adminUser = await User.findById(req.user.id).select('name email').lean().catch(() => null);
+    const adminName = String(adminUser?.name || req.user.email || 'الإدارة').trim();
+    const teacherName = String(teacher.personalInfo?.fullName || userDoc.name || '').trim();
+    const startedAt = new Date().toISOString();
+
+    const impersonationMeta = {
+      adminId: String(req.user.id),
+      adminName,
+      teacherId: String(teacher._id),
+      teacherName,
+      startedAt,
+    };
+
+    const accessToken = generateAccessToken(userDoc, {
+      expiresIn: '45m',
+      impersonatedBy: impersonationMeta,
+    });
+
+    const decision = await getTeacherAccessDecision(userDoc._id).catch(() => ({
+      allowed: teacher.status === 'approved' && teacher.isVerified === true,
+      status: teacher.status || 'pending',
+      reviewNote: '',
+      requestedChanges: [],
+    }));
+
+    await logAdminAction({
+      req,
+      action: 'teacher.support-session.started',
+      entityType: 'teacher',
+      entityId: teacher._id,
+      reason: 'بدء جلسة معاينة ودعم مؤقتة لحساب المعلم من لوحة الإدارة.',
+      metadata: {
+        teacherId: String(teacher._id),
+        teacherUserId: String(userDoc._id),
+        teacherName,
+        expiresInMinutes: 45,
+      },
+    }).catch(() => {});
+
+    return res.json({
+      success: true,
+      accessToken,
+      expiresInSeconds: 2700,
+      impersonation: impersonationMeta,
+      user: {
+        _id: userDoc._id,
+        id: userDoc._id,
+        name: userDoc.name,
+        username: userDoc.username || '',
+        email: userDoc.email,
+        phone: userDoc.phone || '',
+        role: userDoc.role,
+        avatar: userDoc.avatar || '',
+        bio: userDoc.bio || '',
+        gender: userDoc.gender,
+        isActive: userDoc.isActive !== false,
+        mustChangePassword: Boolean(userDoc.mustChangePassword),
+        passwordChangeLockedByAdmin: Boolean(userDoc.passwordChangeLockedByAdmin),
+        passwordChangedAt: userDoc.passwordChangedAt || null,
+        passwordChangedBy: userDoc.passwordChangedBy || '',
+        teacherApproved: decision.allowed,
+        teacherApprovalStatus: decision.status,
+        teacherReviewNote: decision.reviewNote || '',
+        teacherRequestedChanges: decision.requestedChanges || [],
+      },
+    });
+  } catch (error) {
+    return res.status(500).json({ error: safeErrorMessage(error, 500) });
   }
 });
 
@@ -2718,6 +2976,8 @@ router.put('/teachers/:id', protect, authorize('admin'), async (req, res) => {
           return res.status(400).json({ error: 'كلمة المرور الجديدة يجب أن تكون 8 أحرف على الأقل' });
         }
         userDoc.password = String(newPassword).trim();
+        userDoc.passwordChangedAt = new Date();
+        userDoc.passwordChangedBy = 'admin';
         shouldRevokeSessions = true;
       }
       if (shouldRevokeSessions) {

@@ -19,6 +19,7 @@ const {
 } = require('../middleware/auth');
 const { addMockUser, findMockUserByEmail, findMockUserByPhone, findMockUserById, updateMockUser, getMockUsers } = require('../mockStore');
 const { sendEmail } = require('../services/notificationDispatcher');
+const { notifyAdmins } = require('../utils/notify');
 const { getEmailProviderStatus } = require('../config/emailProvider');
 const { getTeacherAccessDecision } = require('../utils/teacherAccess');
 const { normalizePhone, syntheticPhoneEmail, allSyntheticPhoneEmails, isManagedChildEmail } = require('../utils/phone');
@@ -1369,7 +1370,10 @@ router.get('/me', verifyAccessToken, async (req, res) => {
       });
     }
 
-    res.json({ user: await presentUser(user) });
+    res.json({
+      user: await presentUser(user),
+      ...(req.user?.imp ? { impersonation: req.user.imp } : { impersonation: null }),
+    });
   } catch (error) {
     console.error('Get profile error:', error);
     res.status(500).json({ 
@@ -1711,6 +1715,13 @@ router.post('/change-password', verifyAccessToken, async (req, res) => {
       });
     }
 
+    if (user.passwordChangeLockedByAdmin === true) {
+      return res.status(403).json({
+        code: 'PASSWORD_CHANGE_LOCKED_BY_ADMIN',
+        error: 'تغيير كلمة المرور مقفول من قِبل إدارة الأكاديمية. يرجى التواصل مع الإدارة لتعديل كلمة المرور.',
+      });
+    }
+
     const isPasswordValid = await user.comparePassword(currentPassword);
     if (!isPasswordValid) {
       if (!isMockMode || isDBConnected()) {
@@ -1723,11 +1734,34 @@ router.post('/change-password', verifyAccessToken, async (req, res) => {
 
     user.password = newPassword;
     user.mustChangePassword = false;
+    user.passwordChangedAt = new Date();
+    user.passwordChangedBy = 'self';
     user.failedLoginAttempts = 0;
     user.lockUntil = null;
     user.sessionsRevokedAt = new Date();
     user.refreshTokenVersion = Number(user.refreshTokenVersion || 0) + 1;
     await user.save();
+
+    if (user.role === 'teacher' && (!isMockMode || isDBConnected())) {
+      const displayLabel = user.username ? `${user.name} (@${user.username})` : (user.name || user.email || 'Teacher');
+      notifyAdmins({
+        type: 'teacher-update',
+        title: {
+          ar: 'تنبيه: معلّم غيّر كلمة المرور الخاصة به',
+          en: 'Alert: Teacher changed their password',
+        },
+        message: {
+          ar: `قام المعلّم ${displayLabel} بتغيير كلمة مرور حسابه بنفسه الآن. يمكنك مراجعة حسابه أو إعادة تعيينها من لوحة الإدارة في أي وقت.`,
+          en: `Teacher ${displayLabel} changed their own account password just now. You can review or manage their access anytime in Admin.`,
+        },
+        data: {
+          userId: user._id,
+          username: user.username || '',
+          actionUrl: '/admin?section=teachers',
+        },
+        priority: 'medium',
+      }).catch(() => {});
+    }
 
     clearRefreshCookie(res);
     res.json({ 
@@ -1901,8 +1935,17 @@ router.post('/reset-password', async (req, res) => {
       });
     }
 
+    if (user.passwordChangeLockedByAdmin === true) {
+      return res.status(403).json({
+        code: 'PASSWORD_CHANGE_LOCKED_BY_ADMIN',
+        error: 'تغيير كلمة المرور مقفول من قِبل إدارة الأكاديمية. يرجى التواصل مع الإدارة لتعديل كلمة المرور.',
+      });
+    }
+
     user.password = newPassword;
     user.mustChangePassword = false;
+    user.passwordChangedAt = new Date();
+    user.passwordChangedBy = 'reset';
     user.passwordResetToken = undefined;
     user.passwordResetExpires = undefined;
     user.failedLoginAttempts = 0;
@@ -1910,6 +1953,27 @@ router.post('/reset-password', async (req, res) => {
     user.sessionsRevokedAt = new Date();
     user.refreshTokenVersion = Number(user.refreshTokenVersion || 0) + 1;
     await user.save();
+
+    if (user.role === 'teacher' && (!isMockMode || isDBConnected())) {
+      const displayLabel = user.username ? `${user.name} (@${user.username})` : (user.name || user.email || 'Teacher');
+      notifyAdmins({
+        type: 'teacher-update',
+        title: {
+          ar: 'تنبيه: معلّم أعاد تعيين كلمة المرور',
+          en: 'Alert: Teacher reset their password',
+        },
+        message: {
+          ar: `قام المعلّم ${displayLabel} بإعادة تعيين كلمة مرور حسابه عبر رابط الاستعادة.`,
+          en: `Teacher ${displayLabel} reset their account password via recovery link.`,
+        },
+        data: {
+          userId: user._id,
+          username: user.username || '',
+          actionUrl: '/admin?section=teachers',
+        },
+        priority: 'medium',
+      }).catch(() => {});
+    }
 
     clearRefreshCookie(res);
     res.json({ 
