@@ -16,6 +16,7 @@ const Teacher = require('../models/Teacher');
 const TeacherProfileChangeRequest = require('../models/TeacherProfileChangeRequest');
 const AdminAuditLog = require('../models/AdminAuditLog');
 const Notification = require('../models/Notification');
+const objectStorage = require('../services/objectStorage');
 const teachersRouter = require('../routes/teachers');
 
 function oid() {
@@ -72,6 +73,7 @@ describe('Admin Full Approval Authority in Review Queue & Profile Changes', () =
     originals.auditCreate = AdminAuditLog.create;
     originals.notifCreate = Notification.create;
     originals.notifProtoSave = Notification.prototype.save;
+    originals.isOwnedObjectReference = objectStorage.isOwnedObjectReference;
 
     const app = express();
     app.use(express.json());
@@ -91,6 +93,7 @@ describe('Admin Full Approval Authority in Review Queue & Profile Changes', () =
     AdminAuditLog.create = originals.auditCreate;
     Notification.create = originals.notifCreate;
     Notification.prototype.save = originals.notifProtoSave;
+    objectStorage.isOwnedObjectReference = originals.isOwnedObjectReference;
     if (server) {
       server.closeAllConnections?.();
       await new Promise((resolve) => server.close(resolve));
@@ -191,6 +194,9 @@ describe('Admin Full Approval Authority in Review Queue & Profile Changes', () =
     };
     Notification.create = async (n) => n;
     Notification.prototype.save = async function save() { return this; };
+    objectStorage.isOwnedObjectReference = (_ref, purpose, owner) => (
+      (purpose === 'teacher-public' || purpose === 'teacher-private') && String(owner) === adminId
+    );
   });
 
   async function req(method, urlPath, token, body) {
@@ -266,6 +272,29 @@ describe('Admin Full Approval Authority in Review Queue & Profile Changes', () =
     assert.equal(activeChangeRequest.status, 'approved');
     assert.equal(activeTeacherUserDoc.bio, 'نبذة محدثة جديدة للمعلمة سارة بدون تعديل فيديو');
     assert.equal(activeTeacherDoc.personalInfo.city, 'الجيزة');
+  });
+
+  it('Allows admin to upload ID, Tajweed & Ijazah files directly from Review Gate even with 0 videos and auto-approves checklist', async () => {
+    const res = await req('PUT', `/api/teachers/admin/${teacherId}/assets`, adminToken, {
+      uploadedFiles: {
+        idCardFront: { url: `https://blob.example/uploads/teacher-private/${adminId}/id-front.png` },
+        ijazat: [{ url: `https://blob.example/uploads/teacher-private/${adminId}/ijazah-1.png` }],
+        tajweedCertificates: [{ url: `https://blob.example/uploads/teacher-private/${adminId}/tajweed-1.png` }],
+        profilePhoto: '/assets/logo.png',
+      },
+      autoApproveChecklist: true,
+      reason: 'رفع وثائق المعلمة مباشرة من بوابة الاعتماد',
+    });
+    assert.equal(res.status, 200, JSON.stringify(res.data));
+    assert.ok(res.data.updatedFields.includes('documents.idCardFront'));
+    assert.ok(res.data.updatedFields.includes('documents.ijazat'));
+    assert.ok(res.data.updatedFields.includes('documents.tajweedCertificates'));
+    assert.equal(activeTeacherDoc.media.profilePhoto, '/assets/logo.png');
+    assert.equal(activeTeacherDoc.documents.ijazat.length, 1);
+    assert.equal(activeTeacherDoc.documents.ijazatAvailable, true);
+    assert.equal(activeTeacherDoc.reviewChecklist.find((i) => i.key === 'id-card-front')?.status, 'approved');
+    assert.equal(activeTeacherDoc.reviewChecklist.find((i) => i.key === 'ijazat')?.status, 'approved');
+    assert.equal(activeTeacherDoc.reviewChecklist.find((i) => i.key === 'profile-photo')?.status, 'approved');
   });
 
   it('Blocks non-admin users with 403 even if they pass adminDirectOverride: true', async () => {
