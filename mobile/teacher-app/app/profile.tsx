@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Alert,
+  Dimensions,
   Image,
   KeyboardAvoidingView,
   Modal,
@@ -18,7 +19,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import * as ImagePicker from 'expo-image-picker';
 import { ResizeMode, Video } from 'expo-av';
-import { AlertTriangle, Award, Camera, CheckCircle2, ChevronDown, Clock, Film, Play, Send, Share2, ShieldCheck, Sparkles, Star, Trash2, X } from 'lucide-react-native';
+import { AlertTriangle, Award, Camera, CheckCircle2, ChevronDown, Clock, Film, Maximize2, Play, Send, Share2, ShieldCheck, Sparkles, Star, Trash2, X } from 'lucide-react-native';
 import { useAuth } from '../src/context/AuthContext';
 import { useI18n } from '../src/i18n/I18nProvider';
 import { useTheme } from '../src/context/ThemeContext';
@@ -76,6 +77,7 @@ export default function TeacherProfileScreen() {
   const [pickedPhoto, setPickedPhoto] = useState<ImagePicker.ImagePickerAsset | null>(null);
   const [pickedVideos, setPickedVideos] = useState<Partial<Record<VideoKind, ImagePicker.ImagePickerAsset>>>({});
   const [previewVideo, setPreviewVideo] = useState<{ title: string; uri: string } | null>(null);
+  const [previewRatio, setPreviewRatio] = useState(16 / 9);
   const previewVideoRef = useRef<Video | null>(null);
 
   const loadProfile = useCallback(async (isRefresh = false) => {
@@ -277,6 +279,8 @@ export default function TeacherProfileScreen() {
   const videoLabels: Array<{ kind: VideoKind; ar: string; en: string }> = isFemaleTeacher
     ? [
         { kind: 'recitationVideo', ar: 'فيديو موشن جرافيك / تلاوة مصحف', en: 'Motion-Graphic / Mushaf Recitation' },
+        { kind: 'introductionVideo', ar: 'فيديو تعريفي (موشن جرافيك)', en: 'Intro Video (Motion-Graphic)' },
+        { kind: 'teachingMethodVideo', ar: 'فيديو أسلوب التدريس (موشن جرافيك)', en: 'Teaching Method (Motion-Graphic)' },
       ]
     : [
         { kind: 'introductionVideo', ar: 'فيديو تعريفي', en: 'Intro Video' },
@@ -310,6 +314,7 @@ export default function TeacherProfileScreen() {
       : clean.startsWith('/')
         ? `${API_BASE_URL}${clean}`
         : `${API_BASE_URL}/${clean}`;
+    setPreviewRatio(16 / 9);
     setPreviewVideo({ title: titleLabel, uri: absUri });
   };
 
@@ -367,8 +372,8 @@ export default function TeacherProfileScreen() {
                   </View>
                   <Text style={[styles.metaLine, { textAlign: align, color: palette.textSecondary }]}>
                     {locale === 'ar'
-                      ? `ارفع حتى 50 تلاوة صوتية أو فيديو (بموافقة الإدارة) وشارك رابطك الخاص · منشور: ${teacher.portfolioCounts?.approved ?? 0} · قيد المراجعة: ${teacher.portfolioCounts?.pending ?? 0}`
-                      : `Upload up to 50 recitations or lesson clips (admin-reviewed) & share your short link · Live: ${teacher.portfolioCounts?.approved ?? 0} · Pending: ${teacher.portfolioCounts?.pending ?? 0}`}
+                      ? `ارفع حتى 150 تلاوة صوتية أو فيديو أو منشورًا (بموافقة الإدارة) وشارك رابطك الخاص · منشور: ${teacher.portfolioCounts?.approved ?? 0} · قيد المراجعة: ${teacher.portfolioCounts?.pending ?? 0}`
+                      : `Upload up to 150 recitations, clips or posts (admin-reviewed) & share your short link · Live: ${teacher.portfolioCounts?.approved ?? 0} · Pending: ${teacher.portfolioCounts?.pending ?? 0}`}
                   </Text>
                   <View style={[styles.twoCol, { flexDirection: rowDir, marginTop: 4 }]}>
                     <View style={styles.flex}>
@@ -737,8 +742,8 @@ export default function TeacherProfileScreen() {
                     <ShieldCheck size={17} color={palette.emerald} />
                     <Text style={[styles.metaLine, styles.flex, { textAlign: align, color: isDark ? palette.text : colors.emeraldDark }]}>
                       {locale === 'ar'
-                        ? 'حفاظًا على خصوصية المعلمات، لا تُعرض صور شخصية للعامة — يمكنك رفع تلاواتك الصوتية في «معرض أعمالي» لتعريف الطالبات بأدائك.'
-                        : 'To protect female tutor privacy, personal photos are never shown publicly — share voice recitations in your Living Portfolio instead.'}
+                        ? 'حفاظًا على خصوصية المعلمات، تُخفى الصورة الشخصية خلف شعار الأكاديمية تلقائيًا — يمكنك رفع فيديوهات الموشن جرافيك (تلاوة · تعريفي · أسلوب التدريس) أدناه أو عبر «معرض أعمالي» لمراجعة الإدارة.'
+                        : 'To protect female tutor privacy, personal photos remain hidden behind the Academy logo — upload motion-graphic videos below or via My Portfolio for Admin approval.'}
                     </Text>
                   </View>
                 ) : (
@@ -879,7 +884,7 @@ export default function TeacherProfileScreen() {
         </View>
       </Modal>
 
-      {/* Inline Native Video Preview Modal */}
+      {/* Inline Native Adaptive Video Preview Modal */}
       <Modal
         visible={Boolean(previewVideo)}
         transparent
@@ -889,34 +894,64 @@ export default function TeacherProfileScreen() {
           setPreviewVideo(null);
         }}
       >
-        <View style={styles.videoBackdrop}>
-          <View style={[styles.videoSheet, { backgroundColor: palette.surface, borderColor: palette.border }]}>
-            <View style={[styles.rowBetween, { flexDirection: rowDir }]}>
-              <Text style={[styles.sectionTitle, styles.flex, { textAlign: align, color: palette.text }]} numberOfLines={1}>
-                {previewVideo?.title || ''}
-              </Text>
-              <Pressable
-                onPress={() => {
-                  void previewVideoRef.current?.stopAsync().catch(() => {});
-                  setPreviewVideo(null);
-                }}
-                style={{ width: 36, height: 36, alignItems: 'center', justifyContent: 'center' }}
-              >
-                <X size={20} color={palette.textSecondary} />
-              </Pressable>
+        {(() => {
+          const { width: screenW, height: screenH } = Dimensions.get('window');
+          const safeRatio = Math.max(0.48, Math.min(2.2, previewRatio || 16 / 9));
+          const maxSheetW = Math.max(260, screenW - spacing.lg * 2 - spacing.md * 2);
+          const maxVideoH = Math.min(540, Math.round(screenH * 0.68));
+          const computedH = Math.min(maxVideoH, Math.round(maxSheetW / safeRatio));
+          const computedW = Math.min(maxSheetW, Math.round(computedH * safeRatio));
+
+          return (
+            <View style={styles.videoBackdrop}>
+              <View style={[styles.videoSheet, { backgroundColor: palette.surface, borderColor: palette.border }]}>
+                <View style={[styles.rowBetween, { flexDirection: rowDir }]}>
+                  <Text style={[styles.sectionTitle, styles.flex, { textAlign: align, color: palette.text }]} numberOfLines={1}>
+                    {previewVideo?.title || ''}
+                  </Text>
+                  <View style={{ flexDirection: rowDir, alignItems: 'center', gap: 4 }}>
+                    <Pressable
+                      onPress={() => {
+                        void previewVideoRef.current?.presentFullscreenPlayer().catch(() => {});
+                      }}
+                      style={{ width: 36, height: 36, alignItems: 'center', justifyContent: 'center' }}
+                      accessibilityLabel={locale === 'ar' ? 'ملء الشاشة' : 'Fullscreen'}
+                    >
+                      <Maximize2 size={18} color={palette.emerald} />
+                    </Pressable>
+                    <Pressable
+                      onPress={() => {
+                        void previewVideoRef.current?.stopAsync().catch(() => {});
+                        setPreviewVideo(null);
+                      }}
+                      style={{ width: 36, height: 36, alignItems: 'center', justifyContent: 'center' }}
+                      accessibilityLabel={locale === 'ar' ? 'إغلاق' : 'Close'}
+                    >
+                      <X size={20} color={palette.textSecondary} />
+                    </Pressable>
+                  </View>
+                </View>
+                {previewVideo ? (
+                  <View style={styles.videoStage}>
+                    <Video
+                      ref={previewVideoRef}
+                      source={{ uri: previewVideo.uri }}
+                      style={[styles.videoPlayer, { width: computedW, height: computedH }]}
+                      useNativeControls
+                      resizeMode={ResizeMode.CONTAIN}
+                      shouldPlay
+                      onReadyForDisplay={(evt) => {
+                        const nw = evt.naturalSize?.width || 0;
+                        const nh = evt.naturalSize?.height || 0;
+                        if (nw > 0 && nh > 0) setPreviewRatio(nw / nh);
+                      }}
+                    />
+                  </View>
+                ) : null}
+              </View>
             </View>
-            {previewVideo ? (
-              <Video
-                ref={previewVideoRef}
-                source={{ uri: previewVideo.uri }}
-                style={styles.videoPlayer}
-                useNativeControls
-                resizeMode={ResizeMode.CONTAIN}
-                shouldPlay
-              />
-            ) : null}
-          </View>
-        </View>
+          );
+        })()}
       </Modal>
     </SafeAreaView>
   );
@@ -985,11 +1020,17 @@ const styles = StyleSheet.create({
     padding: spacing.md,
     gap: spacing.sm,
   },
-  videoPlayer: {
+  videoStage: {
     width: '100%',
-    height: 240,
+    alignItems: 'center',
+    justifyContent: 'center',
     borderRadius: radius.md,
-    backgroundColor: '#000',
+    overflow: 'hidden',
+    backgroundColor: '#04120d',
+  },
+  videoPlayer: {
+    borderRadius: radius.md,
+    backgroundColor: '#04120d',
   },
   avatarRing: {
     width: 52,

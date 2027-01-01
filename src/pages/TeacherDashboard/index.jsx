@@ -245,7 +245,11 @@ export default function TeacherDashboard() {
   const [profileFiles, setProfileFiles] = useState({
     profilePhoto: null, introductionVideo: null, recitationVideo: null, teachingMethodVideo: null,
   });
+  const [ijazahUploadItems, setIjazahUploadItems] = useState([]);
+  const ijazahUploadItemsRef = useRef([]);
   const [savingProfileChange, setSavingProfileChange] = useState(false);
+  const [withdrawingProfileChange, setWithdrawingProfileChange] = useState(false);
+  const [profileUploadProgress, setProfileUploadProgress] = useState(0);
   const [attendanceUpdating, setAttendanceUpdating] = useState('');
   const [enteringRoomId, setEnteringRoomId] = useState('');
   const enteringRoomLock = useRef(false);
@@ -432,6 +436,37 @@ export default function TeacherDashboard() {
     });
   }, [profile?.teacher, user?.name]);
 
+  useEffect(() => {
+    ijazahUploadItemsRef.current = ijazahUploadItems;
+  }, [ijazahUploadItems]);
+
+  useEffect(() => () => {
+    for (const item of ijazahUploadItemsRef.current) {
+      if (item?.previewUrl) URL.revokeObjectURL(item.previewUrl);
+    }
+  }, []);
+
+  const withdrawPendingProfileChange = async () => {
+    if (withdrawingProfileChange) return;
+    if (profileChange?.status !== 'pending') return;
+    setWithdrawingProfileChange(true);
+    try {
+      await api.delete('/api/teachers/dashboard/profile-change/pending', { auth: true });
+      setProfileChange(null);
+      toast.success(
+        toastsDict.profileChangeWithdrawn
+          || (locale === 'ar'
+            ? 'تم سحب طلب التعديل المعلّق — يمكنك الآن التعديل وإرسال طلب جديد.'
+            : 'Pending request withdrawn — you can now edit and resubmit.')
+      );
+      await load();
+    } catch (error) {
+      toast.error(error?.message || toastsDict.genericError || 'تعذر سحب طلب التعديل');
+    } finally {
+      setWithdrawingProfileChange(false);
+    }
+  };
+
   const submitProfileChange = async (event) => {
     event.preventDefault();
     if (savingProfileChange) return;
@@ -442,13 +477,51 @@ export default function TeacherDashboard() {
     const teacher = profile?.teacher;
     if (!teacher) return;
     setSavingProfileChange(true);
+    setProfileUploadProgress(0);
 
     try {
       const mediaEntries = Object.entries(profileFiles).filter(([, file]) => Boolean(file));
-      const uploadedPairs = await Promise.all(mediaEntries.map(async ([kind, file]) => (
-        [kind, await uploadFileDirect(file, 'teacher-public')]
-      )));
-      const media = Object.fromEntries(uploadedPairs);
+      const validIjazahUploads = ijazahUploadItems.filter((item) => Boolean(item?.file));
+      const totalUploads = mediaEntries.length + validIjazahUploads.length;
+      const progressBuckets = new Array(Math.max(1, totalUploads)).fill(0);
+      const reportBucket = (idx, pct) => {
+        if (!totalUploads) return;
+        progressBuckets[idx] = Math.min(100, Math.max(0, Number(pct || 0)));
+        const avg = Math.round(progressBuckets.reduce((sum, val) => sum + val, 0) / totalUploads);
+        setProfileUploadProgress(Math.min(94, avg));
+      };
+
+      if (totalUploads > 0) setProfileUploadProgress(6);
+
+      const [uploadedMediaPairs, uploadedIjazat] = await Promise.all([
+        Promise.all(mediaEntries.map(async ([kind, file], idx) => {
+          const uploaded = await uploadFileDirect(file, 'teacher-public', {
+            onUploadProgress: (evt) => reportBucket(idx, evt?.percentage ?? 50),
+          });
+          reportBucket(idx, 100);
+          return [kind, uploaded];
+        })),
+        Promise.all(validIjazahUploads.map(async (item, idx) => {
+          const bucketIndex = mediaEntries.length + idx;
+          const uploaded = await uploadFileDirect(item.file, 'teacher-public', {
+            onUploadProgress: (evt) => reportBucket(bucketIndex, evt?.percentage ?? 50),
+          });
+          reportBucket(bucketIndex, 100);
+          return {
+            riwayah: String(item.riwayah || '').trim()
+              || String(profileEdit.ijazaType || '').split('،')[0]?.trim()
+              || 'حفص عن عاصم',
+            sheikhName: String(item.sheikhName || '').trim()
+              || String(teacher.quranInfo?.sheikhName || '').trim()
+              || 'إجازة موثّقة بالسند المتصل',
+            year: item.year ? Number(item.year) : null,
+            sanadSummary: String(item.sanadSummary || '').trim(),
+            certificateUrl: uploaded.url || uploaded.pathname || '',
+          };
+        })),
+      ]);
+
+      const media = Object.fromEntries(uploadedMediaPairs);
       const changes = { personalInfo: {}, academicInfo: {}, quranInfo: {}, user: {} };
 
       if (profileEdit.fullName.trim() !== String(teacher.personalInfo?.fullName || '').trim()) changes.personalInfo.fullName = profileEdit.fullName.trim();
@@ -462,14 +535,40 @@ export default function TeacherDashboard() {
       if (String(profileEdit.ijazaType || '').trim() !== String(teacher.quranInfo?.ijazaType || '').trim()) changes.quranInfo.ijazaType = String(profileEdit.ijazaType || '').trim();
       if (profileEdit.bio.trim() !== String(teacher.user?.bio || '').trim()) changes.user.bio = profileEdit.bio.trim();
 
+      if (uploadedIjazat.length > 0) {
+        const existingVault = Array.isArray(teacher.careerProfile?.ijazahVault)
+          ? teacher.careerProfile.ijazahVault
+            .filter((entry) => entry?.riwayah && entry?.sheikhName)
+            .map((entry) => ({
+              riwayah: entry.riwayah,
+              sheikhName: entry.sheikhName,
+              year: entry.year ?? null,
+              sanadSummary: entry.sanadSummary || '',
+              certificateUrl: entry.certificateUrl || '',
+            }))
+          : [];
+        changes.careerProfile = {
+          ijazahVault: [...existingVault, ...uploadedIjazat].slice(0, 12),
+        };
+      }
+
+      if (totalUploads > 0) setProfileUploadProgress(96);
       const result = await api.post('/api/teachers/dashboard/profile-change', { changes, media }, { auth: true });
+      setProfileUploadProgress(100);
       setProfileChange(result.request || null);
       setProfileFiles({ profilePhoto: null, introductionVideo: null, recitationVideo: null, teachingMethodVideo: null });
+      setIjazahUploadItems((prev) => {
+        prev.forEach((item) => {
+          if (item?.previewUrl) URL.revokeObjectURL(item.previewUrl);
+        });
+        return [];
+      });
       toast.success(toastsDict.profileChangeSuccess || 'تم إرسال التعديلات للإدارة. ملفك العام سيبقى كما هو حتى الموافقة.');
     } catch (error) {
       toast.error(error.message || toastsDict.profileChangeFailed || 'تعذر إرسال طلب التعديل');
     } finally {
       setSavingProfileChange(false);
+      setProfileUploadProgress(0);
     }
   };
 
@@ -1929,10 +2028,16 @@ export default function TeacherDashboard() {
                 setProfileEdit={setProfileEdit}
                 profileFiles={profileFiles}
                 setProfileFiles={setProfileFiles}
+                ijazahUploadItems={ijazahUploadItems}
+                setIjazahUploadItems={setIjazahUploadItems}
                 savingProfileChange={savingProfileChange}
+                profileUploadProgress={profileUploadProgress}
                 submitProfileChange={submitProfileChange}
+                withdrawPendingProfileChange={withdrawPendingProfileChange}
+                withdrawingProfileChange={withdrawingProfileChange}
                 onOpenAi={() => setAiModal(true)}
                 onOpenPortfolio={() => setTab('portfolio')}
+                toast={toast}
                 locale={locale}
                 t={t}
               />
