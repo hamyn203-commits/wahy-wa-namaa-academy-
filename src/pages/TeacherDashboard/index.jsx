@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
-  Calendar, Users, Star, Wallet, ClipboardList,
+  Calendar, Users, Star, Wallet, ClipboardList, Briefcase,
   BookOpen, BookOpenCheck, X, Plus, Clock, BarChart3, MessageSquare, Sparkles,
   Video, MoreHorizontal, UserRound, UserX, CheckCircle2, AlertTriangle,
   Headphones, ChevronLeft, ChevronRight, TrendingUp, CalendarDays,
@@ -37,6 +37,7 @@ import TeacherSchedulePanel from './TeacherSchedulePanel';
 import TeacherAnalyticsPanel from './TeacherAnalyticsPanel';
 import TeacherProfileTab from './TeacherProfileTab';
 import TeacherPortfolioStudio from './TeacherPortfolioStudio';
+import TeacherCareerCvPanel from './TeacherCareerCvPanel';
 import TeacherHomeworkPanel from './TeacherHomeworkPanel';
 import TeacherPreClassBriefModal from './TeacherPreClassBriefModal';
 import TeacherRetentionRadarCard from './TeacherRetentionRadarCard';
@@ -719,7 +720,7 @@ export default function TeacherDashboard() {
 
   useEffect(() => {
     const requestedTab = searchParams.get('tab');
-    const allowedTabs = ['overview', 'requests', 'sessions', 'messages', 'students', 'homework', 'portfolio', 'updates', 'schedule', 'wallet', 'analytics', 'reviews', 'account'];
+    const allowedTabs = ['overview', 'requests', 'sessions', 'messages', 'students', 'homework', 'portfolio', 'career', 'updates', 'schedule', 'wallet', 'analytics', 'reviews', 'account'];
     if (requestedTab && allowedTabs.includes(requestedTab)) {
       setTab(requestedTab);
     }
@@ -1556,6 +1557,7 @@ export default function TeacherDashboard() {
 
   const secondaryNavItems = [
     { id: 'portfolio', label: tabsDict.portfolio || (locale === 'ar' ? 'معرض أعمالي ومشاركته' : 'My Portfolio & Share'), icon: Video, description: tabDescs.portfolio || (locale === 'ar' ? 'تلاواتك وفيديوهاتك ورابطك المختصر والـ QR' : 'Your recitations, lessons, short link & QR') },
+    { id: 'career', label: tabsDict.career || (locale === 'ar' ? 'السيرة المهنية والإجازات' : 'Career CV & Ijazah Vault'), icon: Briefcase, description: tabDescs.career || (locale === 'ar' ? 'خبراتك وفلسفتك وخزينة إجازاتك الموثّقة بالسند' : 'Experiences, teaching philosophy & verified Ijazah vault') },
     { id: 'updates', label: tabsDict.updates || 'رسائل لطلابي', icon: Megaphone, description: tabDescs.updates || 'فيديوهات ورسائل تعليمية لطلابك' },
     { id: 'schedule', label: tabsDict.schedule || 'الجدول', icon: CalendarDays, description: tabDescs.schedule || 'أوقات التوفر الأسبوعية' },
     { id: 'wallet', label: tabsDict.wallet || 'المحفظة', icon: Wallet, description: tabDescs.wallet || 'الرصيد والسحب والمعاملات' },
@@ -2018,6 +2020,19 @@ export default function TeacherDashboard() {
               />
             )}
 
+            {tab === 'career' && teacher && (
+              <TeacherCareerCvPanel
+                teacher={teacher}
+                profileChange={profileChange}
+                onProfileChangeUpdated={(reqObj) => setProfileChange(reqObj)}
+                withdrawPendingProfileChange={withdrawPendingProfileChange}
+                withdrawingProfileChange={withdrawingProfileChange}
+                locale={locale}
+                isRTL={isRTL}
+                toast={toast}
+              />
+            )}
+
             {tab === 'account' && teacher && (
               <TeacherProfileTab
                 teacher={teacher}
@@ -2037,6 +2052,7 @@ export default function TeacherDashboard() {
                 withdrawingProfileChange={withdrawingProfileChange}
                 onOpenAi={() => setAiModal(true)}
                 onOpenPortfolio={() => setTab('portfolio')}
+                onOpenCareer={() => setTab('career')}
                 toast={toast}
                 locale={locale}
                 t={t}

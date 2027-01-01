@@ -328,11 +328,18 @@ const verifyAccessToken = async (req, res, next) => {
     });
   }
 
-  const isProfileRoute = /^\/api\/auth\/(?:me|onboarding)(?:\/|\?|$)/.test(String(req.originalUrl || '')) && ['GET', 'PATCH'].includes(req.method);
+  const urlStr = String(req.originalUrl || '');
+  const isProfileRoute = /^\/api\/auth\/(?:me|onboarding)(?:\/|\?|$)/.test(urlStr) && ['GET', 'PATCH'].includes(req.method);
+  const isTeacherSelfOnboardingRoute = (
+    (/^\/api\/teachers\/my-application(?:\/assets)?(?:\?|$)/.test(urlStr) && ['GET', 'PATCH'].includes(req.method))
+    || (/^\/api\/teacher-portfolio\/mine(?:\?|$)/.test(urlStr) && req.method === 'POST')
+  );
   if (req.user.role === 'teacher' && !isProfileRoute) {
     try {
       const decision = await getTeacherAccessDecision(req.user.id);
-      if (!decision.allowed) {
+      const allowedForOnboarding = isTeacherSelfOnboardingRoute
+        && ['pending', 'under-review', 'rejected'].includes(String(decision.status || ''));
+      if (!decision.allowed && !allowedForOnboarding) {
         return res.status(403).json({
           error: decision.error,
           code: decision.code,

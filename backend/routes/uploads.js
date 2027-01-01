@@ -113,7 +113,10 @@ async function verifyClientIdentity(payload = {}, req = null) {
       }
       if (account.role === 'teacher') {
         const decision = await getTeacherAccessDecision(account._id);
-        if (!decision.allowed) {
+        const isOnboardingPurpose = ['teacher-public', 'teacher-private'].includes(String(payload.purpose || ''));
+        const allowedForOnboarding = isOnboardingPurpose
+          && ['pending', 'under-review', 'rejected'].includes(String(decision.status || ''));
+        if (!decision.allowed && !allowedForOnboarding) {
           throw new Error('Teacher account is not approved for uploads');
         }
       }
