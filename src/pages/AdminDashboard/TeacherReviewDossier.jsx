@@ -188,7 +188,8 @@ export default function TeacherReviewDossier({
   const [activeTab, setActiveTab] = useState('all');
   const [showSettingsEditor, setShowSettingsEditor] = useState(false);
   const [inlineEditGateKey, setInlineEditGateKey] = useState('');
-  const [uploadingAssetKey, setUploadingAssetKey] = useState('');
+  const [uploadingAssets, setUploadingAssets] = useState({});
+  const assetCommitQueueRef = useRef(Promise.resolve());
   const [purgingAssets, setPurgingAssets] = useState(false);
   const [bulkApproving, setBulkApproving] = useState(false);
 
@@ -372,68 +373,118 @@ export default function TeacherReviewDossier({
     return true;
   };
 
+  const activeUploadEntries = Object.entries(uploadingAssets);
+
   const handleAdminUploadAsset = async (fieldKey, purpose, fileOrFiles, { autoApproveChecklist = false } = {}) => {
     const fileList = (Array.isArray(fileOrFiles) ? fileOrFiles : [fileOrFiles]).filter(Boolean);
-    if (!fileList.length || !teacher?._id || uploadingAssetKey) return;
-    setUploadingAssetKey(fieldKey);
+    if (!fileList.length || !teacher?._id) return;
+    if (uploadingAssets[fieldKey]) return;
+
+    const targetTeacherId = teacher._id;
+    const isArrayField = fieldKey === 'tajweedCertificates' || fieldKey === 'ijazat';
+    const filesToUpload = isArrayField ? fileList.slice(0, 6) : [fileList[0]];
+    const displayName = filesToUpload.length > 1
+      ? `${filesToUpload[0].name} (+${filesToUpload.length - 1})`
+      : filesToUpload[0].name;
+
+    setUploadingAssets((prev) => ({
+      ...prev,
+      [fieldKey]: { fileName: displayName, percent: 0 },
+    }));
+
     try {
-      const isArrayField = fieldKey === 'tajweedCertificates' || fieldKey === 'ijazat';
-      let uploadedPayload;
-      if (isArrayField) {
-        const uploadedList = [];
-        for (const f of fileList.slice(0, 6)) {
-          uploadedList.push(await uploadFileDirect(f, purpose));
-        }
-        uploadedPayload = uploadedList;
-      } else {
-        uploadedPayload = await uploadFileDirect(fileList[0], purpose);
-      }
-      await api.put(
-        `/api/teachers/admin/${teacher._id}/assets`,
-        {
-          uploadedFiles: { [fieldKey]: uploadedPayload },
-          autoApproveChecklist,
-          reason: `رفع وتحديث ملف (${fieldKey}) مباشرة بواسطة الإدارة`,
-        },
-        { auth: true }
+      const perFilePct = new Array(filesToUpload.length).fill(0);
+      const reportCombinedProgress = () => {
+        const avg = Math.round(perFilePct.reduce((sum, p) => sum + p, 0) / perFilePct.length);
+        setUploadingAssets((prev) => (
+          prev[fieldKey]
+            ? { ...prev, [fieldKey]: { ...prev[fieldKey], percent: Math.min(99, Math.max(0, avg)) } }
+            : prev
+        ));
+      };
+
+      const uploadedList = await Promise.all(
+        filesToUpload.map((file, idx) => uploadFileDirect(file, purpose, {
+          onUploadProgress: (evt) => {
+            const pct = Number(evt?.percentage);
+            if (Number.isFinite(pct)) {
+              perFilePct[idx] = pct;
+              reportCombinedProgress();
+            }
+          },
+        }))
       );
+
+      const uploadedPayload = isArrayField ? uploadedList : uploadedList[0];
+
+      // Serialize only the tiny DB metadata commit so concurrent uploads never race on Teacher.save()
+      const commitTask = assetCommitQueueRef.current.then(async () => {
+        await api.put(
+          `/api/teachers/admin/${targetTeacherId}/assets`,
+          {
+            uploadedFiles: { [fieldKey]: uploadedPayload },
+            autoApproveChecklist,
+            reason: `رفع وتحديث ملف (${fieldKey}) مباشرة بواسطة الإدارة`,
+          },
+          { auth: true }
+        );
+        await onRefreshDossier?.(targetTeacherId);
+      });
+      assetCommitQueueRef.current = commitTask.catch(() => {});
+      await commitTask;
+
       toast.success(
         autoApproveChecklist
           ? (isRTL ? 'تم رفع الملف واعتماد البند بنجاح!' : 'File uploaded and checklist item approved!')
           : (isRTL ? 'تم رفع الملف وتحديث ملف المعلم بنجاح' : 'Asset uploaded and attached to teacher dossier')
       );
-      await onRefreshDossier?.(teacher._id);
     } catch (err) {
       toast.error(err.message || (isRTL ? 'تعذر رفع الملف' : 'Failed to upload asset'));
     } finally {
-      setUploadingAssetKey('');
+      setUploadingAssets((prev) => {
+        const next = { ...prev };
+        delete next[fieldKey];
+        return next;
+      });
     }
   };
 
   const handleSetAcademyLogoPhoto = async () => {
-    if (!teacher?._id || uploadingAssetKey) return;
-    setUploadingAssetKey('profilePhoto');
+    if (!teacher?._id || uploadingAssets.profilePhoto) return;
+    const targetTeacherId = teacher._id;
+    setUploadingAssets((prev) => ({
+      ...prev,
+      profilePhoto: { fileName: 'logo.png', percent: 50 },
+    }));
     try {
-      await api.put(
-        `/api/teachers/admin/${teacher._id}/assets`,
-        {
-          uploadedFiles: { profilePhoto: '/assets/logo.png' },
-          autoApproveChecklist: true,
-          reason: 'تثبيت شعار الأكاديمية الرسمي لملف المعلمة',
-        },
-        { auth: true }
-      );
+      const commitTask = assetCommitQueueRef.current.then(async () => {
+        await api.put(
+          `/api/teachers/admin/${targetTeacherId}/assets`,
+          {
+            uploadedFiles: { profilePhoto: '/assets/logo.png' },
+            autoApproveChecklist: true,
+            reason: 'تثبيت شعار الأكاديمية الرسمي لملف المعلمة',
+          },
+          { auth: true }
+        );
+        await onRefreshDossier?.(targetTeacherId);
+      });
+      assetCommitQueueRef.current = commitTask.catch(() => {});
+      await commitTask;
       toast.success(isRTL ? 'تم تثبيت شعار الأكاديمية الرسمي واعتماد البند' : 'Official Academy logo set & approved');
-      await onRefreshDossier?.(teacher._id);
     } catch (err) {
       toast.error(err.message || (isRTL ? 'تعذر تحديث الصورة' : 'Failed to set Academy logo'));
     } finally {
-      setUploadingAssetKey('');
+      setUploadingAssets((prev) => {
+        const next = { ...prev };
+        delete next.profilePhoto;
+        return next;
+      });
     }
   };
 
   const handlePasteAssetButton = async (fieldKey, purpose, options = {}) => {
-    if (!teacher?._id || uploadingAssetKey) return;
+    if (!teacher?._id || uploadingAssets[fieldKey]) return;
     const allowWebp = purpose === 'teacher-public';
     const { files: pasted, errorCode } = await readImagesFromNavigatorClipboard({
       allowWebp,
@@ -451,7 +502,7 @@ export default function TeacherReviewDossier({
   };
 
   const handleCardPasteAsset = async (e, fieldKey, purpose, options = {}) => {
-    if (!teacher?._id || uploadingAssetKey) return;
+    if (!teacher?._id || uploadingAssets[fieldKey]) return;
     const allowWebp = purpose === 'teacher-public';
     const pasted = await extractImagesFromClipboardEvent(e, { allowWebp, prefix: fieldKey });
     if (pasted.length > 0) {
@@ -785,6 +836,40 @@ export default function TeacherReviewDossier({
               ))}
             </nav>
 
+            {activeUploadEntries.length > 0 ? (
+              <div
+                role="status"
+                className="mb-4 rounded-xl border border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)]/70 p-3 space-y-2"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-extrabold text-[var(--wn-badge-emerald-text)]">
+                  <span className="inline-flex items-center gap-1.5">
+                    <Loader2 size={14} className="animate-spin" aria-hidden="true" />
+                    <span>
+                      {isRTL
+                        ? `جارٍ رفع ${activeUploadEntries.length} ${activeUploadEntries.length > 1 ? 'ملفات بالتوازي في نفس الوقت' : 'ملف'} — يمكنك اختيار ورفع ملفات أخرى الآن بحرية`
+                        : `Uploading ${activeUploadEntries.length} file(s) in parallel — you can queue more files right now`}
+                    </span>
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                  {activeUploadEntries.map(([key, info]) => (
+                    <div key={key} className="rounded-lg border border-[var(--wn-border-mint)] bg-[var(--wn-surface)] px-2.5 py-1.5 text-[11px] space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-[var(--wn-heading)] truncate">{info.fileName || key}</span>
+                        <span className="font-extrabold text-[var(--wn-emerald)] shrink-0">{info.percent}%</span>
+                      </div>
+                      <div className="h-1.5 rounded-full bg-[var(--wn-surface-soft)] overflow-hidden">
+                        <div
+                          className="h-full bg-[var(--wn-emerald)] transition-all duration-200"
+                          style={{ width: `${Math.max(6, info.percent)}%` }}
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+
             <div hidden={!showSection('review')}>
             {!approved ? <section className="wn-admin-review-gate">
               <div className="wn-admin-review-gate__summary">
@@ -854,7 +939,8 @@ export default function TeacherReviewDossier({
                         const uploadCfg = REVIEW_ITEM_UPLOAD_CONFIG[item.key] || null;
                         const isDataEditable = DATA_EDITABLE_GATE_KEYS.has(item.key);
                         const isInlineEditing = inlineEditGateKey === item.key;
-                        const isUploadingThis = Boolean(uploadCfg && uploadingAssetKey === uploadCfg.fieldKey);
+                        const uploadState = uploadCfg ? uploadingAssets[uploadCfg.fieldKey] : null;
+                        const isUploadingThis = Boolean(uploadState);
                         const isFemaleLogoSlot = Boolean(item.key === 'profile-photo' && isTeacherFemale);
                         const canPasteHere = Boolean(uploadCfg?.isImage && !isFemaleLogoSlot);
 
@@ -895,7 +981,7 @@ export default function TeacherReviewDossier({
                               {isFemaleLogoSlot ? (
                                 <button
                                   type="button"
-                                  disabled={Boolean(uploadingAssetKey) || submittingAction}
+                                  disabled={isUploadingThis || submittingAction}
                                   onClick={() => void handleSetAcademyLogoPhoto()}
                                   className="inline-flex items-center gap-1 border border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)] text-[var(--wn-badge-emerald-text)] font-bold"
                                 >
@@ -907,19 +993,19 @@ export default function TeacherReviewDossier({
                                   {canPasteHere ? (
                                     <button
                                       type="button"
-                                      disabled={Boolean(uploadingAssetKey) || submittingAction}
+                                      disabled={isUploadingThis || submittingAction}
                                       onClick={() => void handlePasteAssetButton(uploadCfg.fieldKey, uploadCfg.purpose, { autoApproveChecklist: true })}
                                       className="inline-flex items-center gap-1 border border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)] text-[var(--wn-badge-emerald-text)] font-bold"
                                     >
                                       {isUploadingThis ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : <ClipboardPaste size={14} aria-hidden="true" />}
-                                      <span>{isRTL ? 'لصق صورة' : 'Paste'}</span>
+                                      <span>{isUploadingThis ? `${uploadState?.percent || 0}%` : (isRTL ? 'لصق صورة' : 'Paste')}</span>
                                     </button>
                                   ) : null}
-                                  <label className="inline-flex items-center justify-center gap-1 min-h-[44px] px-3 py-2 rounded-lg border border-[var(--wn-border-strong)] bg-[var(--wn-surface)] hover:border-[var(--wn-emerald)] text-[var(--wn-heading)] text-xs font-bold cursor-pointer">
+                                  <label className={`inline-flex items-center justify-center gap-1 min-h-[44px] px-3 py-2 rounded-lg border border-[var(--wn-border-strong)] bg-[var(--wn-surface)] hover:border-[var(--wn-emerald)] text-[var(--wn-heading)] text-xs font-bold ${isUploadingThis ? 'opacity-70 cursor-wait' : 'cursor-pointer'}`}>
                                     {isUploadingThis ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : <Upload size={14} aria-hidden="true" />}
                                     <span>
                                       {isUploadingThis
-                                        ? (isRTL ? 'جارٍ الرفع...' : 'Uploading...')
+                                        ? (isRTL ? `جارٍ الرفع ${uploadState?.percent || 0}%` : `Uploading ${uploadState?.percent || 0}%`)
                                         : item.available
                                           ? (uploadCfg.multiple ? (isRTL ? 'إضافة ملف جديد' : 'Add File') : (isRTL ? 'رفع ملف جديد' : 'Replace File'))
                                           : (isRTL ? 'رفع ملف جديد' : 'Upload File')}
@@ -928,7 +1014,7 @@ export default function TeacherReviewDossier({
                                       type="file"
                                       multiple={uploadCfg.multiple}
                                       accept={uploadCfg.accept}
-                                      disabled={Boolean(uploadingAssetKey) || submittingAction}
+                                      disabled={isUploadingThis || submittingAction}
                                       onChange={(e) => {
                                         const picked = Array.from(e.target.files || []);
                                         e.target.value = '';
@@ -1523,7 +1609,8 @@ export default function TeacherReviewDossier({
                   </div>
                   <div className="wn-admin-dossier__asset-grid">
                     {mediaItems.map(({ key, label, icon: Icon, accept }) => {
-                      const isUploadingThis = uploadingAssetKey === key;
+                      const uploadState = uploadingAssets[key];
+                      const isUploadingThis = Boolean(uploadState);
                       const isImageField = key === 'profilePhoto';
                       return (
                         <div
@@ -1550,19 +1637,19 @@ export default function TeacherReviewDossier({
                             {isImageField ? (
                               <button
                                 type="button"
-                                disabled={Boolean(uploadingAssetKey)}
+                                disabled={isUploadingThis}
                                 onClick={() => void handlePasteAssetButton(key, 'teacher-public')}
                                 className="min-h-[44px] flex-1 px-2.5 py-1.5 rounded-lg bg-[var(--wn-emerald)] text-[var(--wn-text-inverse)] text-xs font-extrabold inline-flex items-center justify-center gap-1.5 hover:bg-[var(--wn-emerald-hover)] disabled:opacity-55"
                               >
                                 {isUploadingThis ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : <ClipboardPaste size={14} aria-hidden="true" />}
-                                <span>{isRTL ? 'لصق صورة' : 'Paste'}</span>
+                                <span>{isUploadingThis ? `${uploadState?.percent || 0}%` : (isRTL ? 'لصق صورة' : 'Paste')}</span>
                               </button>
                             ) : null}
                             <label className="min-h-[44px] flex-1 px-3 py-1.5 rounded-lg border border-[var(--wn-border-strong)] bg-[var(--wn-surface)] text-xs font-bold text-[var(--wn-heading)] inline-flex items-center justify-center gap-1.5 cursor-pointer hover:border-[var(--wn-emerald)]">
                               {isUploadingThis ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : <Upload size={14} aria-hidden="true" />}
                               <span>
                                 {isUploadingThis
-                                  ? (isRTL ? 'جارٍ الرفع...' : 'Uploading...')
+                                  ? (isRTL ? `جارٍ الرفع ${uploadState?.percent || 0}%` : `Uploading ${uploadState?.percent || 0}%`)
                                   : teacher.media?.[key]
                                     ? (isRTL ? 'استبدال الملف' : 'Replace File')
                                     : (isRTL ? 'رفع الملف الآن' : 'Upload Now')}
@@ -1570,7 +1657,7 @@ export default function TeacherReviewDossier({
                               <input
                                 type="file"
                                 accept={accept}
-                                disabled={Boolean(uploadingAssetKey)}
+                                disabled={isUploadingThis}
                                 onChange={(e) => {
                                   const file = e.target.files?.[0];
                                   e.target.value = '';
@@ -1614,7 +1701,8 @@ export default function TeacherReviewDossier({
                     {DOC_UPLOAD_KEYS.map(({ key, tKey }) => {
                       const hasDoc = Boolean(teacher.documents?.[key]);
                       const label = t360.docItems[tKey];
-                      const isUploadingThis = uploadingAssetKey === key;
+                      const uploadState = uploadingAssets[key];
+                      const isUploadingThis = Boolean(uploadState);
                       const DocIcon = key === 'graduationCertificate' ? FileText : IdCard;
                       return (
                         <div
@@ -1640,18 +1728,18 @@ export default function TeacherReviewDossier({
                           <div className="flex flex-wrap items-center gap-1.5">
                             <button
                               type="button"
-                              disabled={Boolean(uploadingAssetKey)}
+                              disabled={isUploadingThis}
                               onClick={() => void handlePasteAssetButton(key, 'teacher-private')}
                               className="min-h-[44px] flex-1 px-2.5 py-1.5 rounded-lg bg-[var(--wn-emerald)] text-[var(--wn-text-inverse)] text-xs font-extrabold inline-flex items-center justify-center gap-1.5 hover:bg-[var(--wn-emerald-hover)] disabled:opacity-55"
                             >
                               {isUploadingThis ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : <ClipboardPaste size={14} aria-hidden="true" />}
-                              <span>{isRTL ? 'لصق صورة' : 'Paste'}</span>
+                              <span>{isUploadingThis ? `${uploadState?.percent || 0}%` : (isRTL ? 'لصق صورة' : 'Paste')}</span>
                             </button>
                             <label className="min-h-[44px] flex-1 px-3 py-1.5 rounded-lg border border-[var(--wn-border-strong)] bg-[var(--wn-surface)] text-xs font-bold text-[var(--wn-heading)] inline-flex items-center justify-center gap-1.5 cursor-pointer hover:border-[var(--wn-emerald)]">
                               {isUploadingThis ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : <Upload size={14} aria-hidden="true" />}
                               <span>
                                 {isUploadingThis
-                                  ? (isRTL ? 'جارٍ الرفع...' : 'Uploading...')
+                                  ? (isRTL ? `جارٍ الرفع ${uploadState?.percent || 0}%` : `Uploading ${uploadState?.percent || 0}%`)
                                   : hasDoc
                                     ? (isRTL ? 'استبدال' : 'Replace')
                                     : (isRTL ? 'رفع ملف' : 'Upload')}
@@ -1659,7 +1747,7 @@ export default function TeacherReviewDossier({
                               <input
                                 type="file"
                                 accept="image/jpeg,image/png,application/pdf"
-                                disabled={Boolean(uploadingAssetKey)}
+                                disabled={isUploadingThis}
                                 onChange={(e) => {
                                   const file = e.target.files?.[0];
                                   e.target.value = '';
@@ -1684,7 +1772,8 @@ export default function TeacherReviewDossier({
                         count: teacher.documents?.ijazatCount || 0,
                       },
                     ].map(({ key, label, count }) => {
-                      const isUploadingThis = uploadingAssetKey === key;
+                      const uploadState = uploadingAssets[key];
+                      const isUploadingThis = Boolean(uploadState);
                       return (
                         <div
                           key={`upload-${key}`}
@@ -1704,21 +1793,21 @@ export default function TeacherReviewDossier({
                           <div className="flex flex-wrap items-center gap-1.5">
                             <button
                               type="button"
-                              disabled={Boolean(uploadingAssetKey)}
+                              disabled={isUploadingThis}
                               onClick={() => void handlePasteAssetButton(key, 'teacher-private', { autoApproveChecklist: true })}
                               className="min-h-[44px] flex-1 px-2.5 py-1.5 rounded-lg bg-[var(--wn-emerald)] text-[var(--wn-text-inverse)] text-xs font-extrabold inline-flex items-center justify-center gap-1.5 hover:bg-[var(--wn-emerald-hover)] disabled:opacity-55"
                             >
                               {isUploadingThis ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : <ClipboardPaste size={14} aria-hidden="true" />}
-                              <span>{isRTL ? 'لصق صورة' : 'Paste'}</span>
+                              <span>{isUploadingThis ? `${uploadState?.percent || 0}%` : (isRTL ? 'لصق صورة' : 'Paste')}</span>
                             </button>
                             <label className="min-h-[44px] flex-1 px-3 py-1.5 rounded-lg border border-[var(--wn-border-strong)] bg-[var(--wn-surface)] text-xs font-bold text-[var(--wn-heading)] inline-flex items-center justify-center gap-1.5 cursor-pointer hover:border-[var(--wn-emerald)]">
                               {isUploadingThis ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : <Upload size={14} aria-hidden="true" />}
-                              <span>{isUploadingThis ? (isRTL ? 'جارٍ الرفع...' : 'Uploading...') : (isRTL ? 'رفع ملف' : 'Upload')}</span>
+                              <span>{isUploadingThis ? (isRTL ? `جارٍ الرفع ${uploadState?.percent || 0}%` : `Uploading ${uploadState?.percent || 0}%`) : (isRTL ? 'رفع ملف' : 'Upload')}</span>
                               <input
                                 type="file"
                                 multiple
                                 accept="image/jpeg,image/png,application/pdf"
-                                disabled={Boolean(uploadingAssetKey)}
+                                disabled={isUploadingThis}
                                 onChange={(e) => {
                                   const picked = Array.from(e.target.files || []);
                                   e.target.value = '';

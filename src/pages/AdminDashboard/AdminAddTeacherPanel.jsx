@@ -201,6 +201,52 @@ export default function AdminAddTeacherPanel({ onCreated }) {
     setMediaDrafts((prev) => [...prev, createEmptyMediaDraft(prev.length)]);
   };
 
+  const handleBatchPickMediaFiles = async (fileList) => {
+    const incoming = Array.from(fileList || []).filter(Boolean);
+    if (incoming.length === 0) return;
+
+    const existingFilled = mediaDrafts.filter((d) => Boolean(d.file));
+    const remainingSlots = Math.max(0, 6 - existingFilled.length);
+    const accepted = incoming.slice(0, remainingSlots);
+    if (accepted.length === 0) {
+      toast.info(isRTL ? 'الحد الأقصى 6 ملفات في المرة الواحدة' : 'Maximum 6 files allowed');
+      return;
+    }
+
+    const newDrafts = accepted.map((file, i) => {
+      const idx = existingFilled.length + i;
+      const isAudio = String(file.type || '').toLowerCase().startsWith('audio/');
+      return {
+        ...createEmptyMediaDraft(idx),
+        file,
+        previewUrl: URL.createObjectURL(file),
+        mediaKind: isAudio ? 'audio' : 'video',
+        type: isAudio ? 'audio_recitation' : 'video_recitation',
+        title: suggestCleanTitleFromFilename(file.name),
+        isPinned: idx === 0 && existingFilled.length === 0,
+        isPrimaryRecitation: idx === 0 && existingFilled.length === 0,
+      };
+    });
+
+    setMediaDrafts((prev) => {
+      const kept = prev.filter((d) => Boolean(d.file));
+      return [...kept, ...newDrafts].slice(0, 6);
+    });
+
+    toast.success(
+      isRTL
+        ? `تمت إضافة ${newDrafts.length} ${newDrafts.length > 1 ? 'ملفات معاً' : 'ملف'} — ستُرفع جميعاً بالتوازي عند الحفظ`
+        : `Added ${newDrafts.length} file(s) — all will upload in parallel`
+    );
+
+    await Promise.all(
+      newDrafts.map(async (draft) => {
+        const dur = await detectMediaDuration(draft.file);
+        if (dur > 0) updateMediaDraft(draft.localId, { durationSeconds: dur });
+      })
+    );
+  };
+
   const handleRemoveMediaDraft = (localId) => {
     setMediaDrafts((prev) => {
       const target = prev.find((i) => i.localId === localId);
@@ -296,22 +342,74 @@ export default function AdminAddTeacherPanel({ onCreated }) {
     setSubmitting(true);
     try {
       const uploadedFiles = {};
-      if (!isFemale && files.profilePhoto) {
-        setUploadStage(isRTL ? 'جاري رفع الصورة الشخصية...' : 'Uploading profile photo...');
-        uploadedFiles.profilePhoto = await uploadFileDirect(files.profilePhoto, 'teacher-public');
-      }
-
       const filledDrafts = mediaDrafts.filter((d) => Boolean(d.file));
-      const portfolioItems = [];
-      for (let i = 0; i < filledDrafts.length; i += 1) {
-        const draft = filledDrafts[i];
-        setUploadStage(
-          isRTL
-            ? `جاري رفع الفيديو / المقطع (${i + 1} من ${filledDrafts.length})...`
-            : `Uploading media (${i + 1} of ${filledDrafts.length})...`
-        );
-        const mediaRef = await uploadFileDirect(draft.file, 'teacher-public');
-        portfolioItems.push({
+      const ijazatToUpload = form.hasIjazah ? files.ijazatFiles.slice(0, 6) : [];
+
+      const totalUploads =
+        (!isFemale && files.profilePhoto ? 1 : 0)
+        + filledDrafts.length
+        + ijazatToUpload.length
+        + (files.idCardFront ? 1 : 0)
+        + (files.idCardBack ? 1 : 0);
+
+      let portfolioItems = [];
+      if (totalUploads > 0) {
+        const pctByKey = {};
+        const updateOverallUploadStage = () => {
+          const vals = Object.values(pctByKey);
+          const avg = vals.length ? Math.round(vals.reduce((a, b) => a + b, 0) / totalUploads) : 0;
+          setUploadStage(
+            isRTL
+              ? `جاري رفع ${totalUploads} ${totalUploads > 1 ? 'ملفات بالتوازي' : 'ملف'} (${Math.min(99, avg)}%)...`
+              : `Uploading ${totalUploads} file(s) in parallel (${Math.min(99, avg)}%)...`
+          );
+        };
+        updateOverallUploadStage();
+
+        const uploadTracked = (key, file, purpose) => uploadFileDirect(file, purpose, {
+          onUploadProgress: (evt) => {
+            const pct = Number(evt?.percentage);
+            if (Number.isFinite(pct)) {
+              pctByKey[key] = pct;
+              updateOverallUploadStage();
+            }
+          },
+        }).then((res) => {
+          pctByKey[key] = 100;
+          updateOverallUploadStage();
+          return res;
+        });
+
+        const [
+          profilePhotoRes,
+          portfolioMediaRefs,
+          ijazatRes,
+          idFrontRes,
+          idBackRes,
+        ] = await Promise.all([
+          !isFemale && files.profilePhoto
+            ? uploadTracked('profilePhoto', files.profilePhoto, 'teacher-public')
+            : Promise.resolve(null),
+          Promise.all(
+            filledDrafts.map((draft, idx) => uploadTracked(`media-${idx}`, draft.file, 'teacher-public'))
+          ),
+          Promise.all(
+            ijazatToUpload.map((f, idx) => uploadTracked(`ijazah-${idx}`, f, 'teacher-private'))
+          ),
+          files.idCardFront
+            ? uploadTracked('idFront', files.idCardFront, 'teacher-private')
+            : Promise.resolve(null),
+          files.idCardBack
+            ? uploadTracked('idBack', files.idCardBack, 'teacher-private')
+            : Promise.resolve(null),
+        ]);
+
+        if (profilePhotoRes) uploadedFiles.profilePhoto = profilePhotoRes;
+        if (ijazatRes.length > 0) uploadedFiles.ijazat = ijazatRes;
+        if (idFrontRes) uploadedFiles.idCardFront = idFrontRes;
+        if (idBackRes) uploadedFiles.idCardBack = idBackRes;
+
+        portfolioItems = filledDrafts.map((draft, idx) => ({
           title: draft.title.trim(),
           description: draft.description.trim(),
           type: draft.type,
@@ -322,25 +420,8 @@ export default function AdminAddTeacherPanel({ onCreated }) {
           isPinned: Boolean(draft.isPinned),
           isPrimaryRecitation: Boolean(draft.isPrimaryRecitation),
           isMotionGraphicOrScreen: isFemale ? true : Boolean(draft.isMotionGraphicOrScreen),
-          mediaRef,
-        });
-      }
-
-      if (form.hasIjazah && files.ijazatFiles.length > 0) {
-        setUploadStage(isRTL ? `جاري رفع صور الإجازات (${files.ijazatFiles.length})...` : 'Uploading Ijazah files...');
-        const uploadedIjazat = [];
-        for (const f of files.ijazatFiles.slice(0, 6)) {
-          uploadedIjazat.push(await uploadFileDirect(f, 'teacher-private'));
-        }
-        uploadedFiles.ijazat = uploadedIjazat;
-      }
-      if (files.idCardFront) {
-        setUploadStage(isRTL ? 'جاري رفع وجه الهوية...' : 'Uploading ID front...');
-        uploadedFiles.idCardFront = await uploadFileDirect(files.idCardFront, 'teacher-private');
-      }
-      if (files.idCardBack) {
-        setUploadStage(isRTL ? 'جاري رفع ظهر الهوية...' : 'Uploading ID back...');
-        uploadedFiles.idCardBack = await uploadFileDirect(files.idCardBack, 'teacher-private');
+          mediaRef: portfolioMediaRefs[idx],
+        }));
       }
 
       setUploadStage(isRTL ? 'جاري إنشاء الحساب وإرسال بيانات الدخول...' : 'Creating account & dispatching credentials...');
@@ -1158,15 +1239,33 @@ export default function AdminAddTeacherPanel({ onCreated }) {
               </p>
             </div>
             {mediaDrafts.length < 6 ? (
-              <button
-                type="button"
-                onClick={handleAddMediaDraft}
-                disabled={submitting}
-                className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)] text-xs font-extrabold text-[var(--wn-badge-emerald-text)] inline-flex items-center gap-1.5 hover:bg-[var(--wn-surface-mint)] transition"
-              >
-                <Plus size={14} aria-hidden="true" />
-                <span>{isRTL ? 'إضافة فيديو / مقطع آخر' : 'Add Another Video / Clip'}</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[var(--wn-emerald)] hover:bg-[var(--wn-emerald-hover)] text-[var(--wn-text-inverse)] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition">
+                  <Upload size={14} aria-hidden="true" />
+                  <span>{isRTL ? 'اختيار عدة فيديوهات معاً' : 'Pick Multiple Videos'}</span>
+                  <input
+                    type="file"
+                    multiple
+                    disabled={submitting}
+                    accept="video/mp4,video/webm,video/quicktime,audio/mpeg,audio/mp4,audio/wav,audio/ogg,audio/x-m4a,audio/aac"
+                    onChange={(e) => {
+                      const picked = Array.from(e.target.files || []);
+                      e.target.value = '';
+                      if (picked.length > 0) void handleBatchPickMediaFiles(picked);
+                    }}
+                    className="sr-only"
+                  />
+                </label>
+                <button
+                  type="button"
+                  onClick={handleAddMediaDraft}
+                  disabled={submitting}
+                  className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)] text-xs font-extrabold text-[var(--wn-badge-emerald-text)] inline-flex items-center gap-1.5 hover:bg-[var(--wn-surface-mint)] transition"
+                >
+                  <Plus size={14} aria-hidden="true" />
+                  <span>{isRTL ? 'إضافة خانة أخرى' : 'Add Slot'}</span>
+                </button>
+              </div>
             ) : null}
           </div>
 
