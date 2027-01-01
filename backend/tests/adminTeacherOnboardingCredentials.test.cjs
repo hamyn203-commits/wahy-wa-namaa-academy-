@@ -203,7 +203,7 @@ describe('Admin Teacher Onboarding & Automated Credentials Dispatch', () => {
     assert.equal(auditEntry.metadata.password, undefined);
   });
 
-  it('enforces female privacy (Academy logo + no face video) and stores optional Ijazah selections cleanly', async () => {
+  it('enforces female photo privacy (Academy logo) while keeping admin-uploaded videos and optional Ijazah selections cleanly', async () => {
     let createdTeacherDoc = null;
     User.findOne = () => chainable(null);
     User.create = async (data) => ({ _id: oid(), ...data });
@@ -227,7 +227,7 @@ describe('Admin Teacher Onboarding & Automated Credentials Dispatch', () => {
         sheikhName: 'الشيخ محمد عبد الله',
         uploadedFiles: {
           profilePhoto: '/uploads/teachers/public/ignored-female.jpg',
-          introductionVideo: '/uploads/teachers/public/ignored-face.mp4',
+          introductionVideo: '/uploads/teachers/public/motion-intro.mp4',
           recitationVideo: '/uploads/teachers/public/motion-recitation.mp4',
           ijazat: ['/uploads/private/teachers/ijazah-1.pdf'],
         },
@@ -236,7 +236,7 @@ describe('Admin Teacher Onboarding & Automated Credentials Dispatch', () => {
 
     assert.equal(res.status, 201);
     assert.equal(createdTeacherDoc.media.profilePhoto, '/assets/logo.png');
-    assert.equal(createdTeacherDoc.media.introductionVideo, '');
+    assert.equal(createdTeacherDoc.media.introductionVideo, '/uploads/teachers/public/motion-intro.mp4');
     assert.equal(createdTeacherDoc.media.recitationVideo, '/uploads/teachers/public/motion-recitation.mp4');
     assert.equal(createdTeacherDoc.quranInfo.numberOfIjazat, 2);
     assert.equal(createdTeacherDoc.quranInfo.ijazaType, 'رواية حفص عن عاصم، متن تحفة الأطفال');

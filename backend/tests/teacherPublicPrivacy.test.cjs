@@ -93,7 +93,7 @@ test('sanitizePublicTeacher strips age, memorizedParts, academicInfo, documents,
   ]);
 });
 
-test('sanitizePublicTeacher preserves female privacy (no face photo/intro video) while keeping verified Ijazah certificate images and bio', () => {
+test('sanitizePublicTeacher preserves female photo privacy while keeping all approved videos, verified Ijazah certificate images, and bio', () => {
   const sanitized = teachersRouter.sanitizePublicTeacher({
     _id: '507f1f77bcf86cd799439099',
     status: 'approved',
@@ -119,8 +119,9 @@ test('sanitizePublicTeacher preserves female privacy (no face photo/intro video)
     },
     media: {
       profilePhoto: '/uploads/teachers/public/female-face.jpg',
-      introductionVideo: '/uploads/teachers/public/female-face-intro.mp4',
+      introductionVideo: '/uploads/teachers/public/female-intro-motion.mp4',
       recitationVideo: '/uploads/teachers/public/female-motion-graphic.mp4',
+      teachingMethodVideo: '/uploads/teachers/public/female-method-motion.mp4',
     },
   });
 
@@ -128,13 +129,37 @@ test('sanitizePublicTeacher preserves female privacy (no face photo/intro video)
   assert.equal(sanitized.academicInfo, undefined);
   assert.equal(sanitized.quranInfo.memorizedParts, undefined);
   assert.equal(sanitized.media.profilePhoto, '');
-  assert.equal(sanitized.media.introductionVideo, '');
   assert.equal(sanitized.user.avatar, '');
   assert.equal(sanitized.media.recitationVideo, '/uploads/teachers/public/female-motion-graphic.mp4');
+  assert.equal(sanitized.media.introductionVideo, '/uploads/teachers/public/female-intro-motion.mp4');
+  assert.equal(sanitized.media.teachingMethodVideo, '/uploads/teachers/public/female-method-motion.mp4');
   assert.equal(sanitized.user.bio, 'معلّمة قرآن وتجويد للسيدات والأطفال.');
   assert.deepEqual(sanitized.publicIjazahImages, [
     '/api/teachers/507f1f77bcf86cd799439099/ijazah-image/0',
   ]);
+
+  const previewClips = teachersRouter.buildTeacherPreviewClips(sanitized, [
+    {
+      _id: '507f1f77bcf86cd7994390aa',
+      status: 'approved',
+      type: 'video_recitation',
+      title: 'كلمة ترحيبية وموشن جرافيك',
+      mediaKind: 'video',
+      mediaUrl: '/uploads/teachers/public/female-studio-clip.mp4',
+      isPinned: true,
+    },
+  ]);
+  assert.equal(previewClips.length, 4);
+  assert.equal(previewClips[0].title, 'كلمة ترحيبية وموشن جرافيك');
+  assert.deepEqual(
+    previewClips.map((c) => c.mediaUrl),
+    [
+      '/uploads/teachers/public/female-studio-clip.mp4',
+      '/uploads/teachers/public/female-motion-graphic.mp4',
+      '/uploads/teachers/public/female-intro-motion.mp4',
+      '/uploads/teachers/public/female-method-motion.mp4',
+    ]
+  );
 });
 
 test('sanitizePublicTeacher does not expose registration ijazah image proxy URLs for unapproved or unverified teachers', () => {

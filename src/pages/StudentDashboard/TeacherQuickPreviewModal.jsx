@@ -19,11 +19,10 @@ import Modal from '../../components/shared/Modal';
 import TeacherAvatar from '../../components/shared/TeacherAvatar';
 import Skeleton from '../../components/shared/Skeleton';
 import {
+  buildTeacherPreviewClips,
   isFemaleTeacher,
   safeTeacherAvatarSrc,
   teacherProfileRoute,
-  teacherPublicAudio,
-  teacherPublicVideo,
 } from '../../lib/teacherMedia';
 import { fetchTeacherBundle } from '../../lib/teacherProfileCache';
 import { getBookingPolicySummary } from '../../lib/bookingPolicy';
@@ -100,77 +99,15 @@ export default function TeacherQuickPreviewModal({
   const activeTeacher = bundle.teacher || teacher;
   const female = isFemaleTeacher(activeTeacher);
 
-  const playableClips = useMemo(() => {
-    if (!activeTeacher) return [];
-    const seen = new Set();
-    const list = [];
-    const pushUnique = (clip) => {
-      if (!clip.url || seen.has(clip.url)) return;
-      seen.add(clip.url);
-      list.push(clip);
-    };
-
-    const portfolioItems = Array.isArray(bundle.portfolio?.items) ? bundle.portfolio.items : [];
-    for (const item of portfolioItems) {
-      if (item.mediaKind === 'audio' || item.type === 'audio_recitation') {
-        const audioUrl = teacherPublicAudio(item.mediaUrl);
-        if (audioUrl) {
-          pushUnique({
-            id: `pf-${item._id}`,
-            kind: 'audio',
-            url: audioUrl,
-            label: item.title || (isAr ? 'مقطع صوتي' : 'Audio clip'),
-          });
-        }
-      } else if (item.mediaKind === 'video') {
-        if (female && !item.isMotionGraphicOrScreen) continue;
-        const videoUrl = teacherPublicVideo(item.mediaUrl);
-        if (videoUrl) {
-          pushUnique({
-            id: `pf-${item._id}`,
-            kind: 'video',
-            url: videoUrl,
-            label: item.title || (isAr ? 'فيديو' : 'Video'),
-          });
-        }
-      }
-      if (list.length >= 4) break;
-    }
-
-    if (!female) {
-      const introUrl = teacherPublicVideo(activeTeacher.media?.introductionVideo);
-      if (introUrl) {
-        pushUnique({
-          id: 'legacy-intro',
-          kind: 'video',
-          url: introUrl,
-          label: mp.watchIntro || (isAr ? 'فيديو تعريفي' : 'Watch intro'),
-        });
-      }
-    }
-    const recitationUrl = teacherPublicVideo(activeTeacher.media?.recitationVideo);
-    if (recitationUrl) {
-      pushUnique({
-        id: 'legacy-recitation',
-        kind: 'video',
-        url: recitationUrl,
-        label: mp.hearRecitation || (isAr ? 'سماع التلاوة' : 'Hear recitation'),
-      });
-    }
-    const audioRecitation = teacherPublicAudio(
-      activeTeacher.media?.recitationAudio || activeTeacher.media?.audioRecordings?.[0]
-    );
-    if (audioRecitation) {
-      pushUnique({
-        id: 'legacy-audio',
-        kind: 'audio',
-        url: audioRecitation,
-        label: isAr ? 'تلاوة صوتية' : 'Audio recitation',
-      });
-    }
-
-    return list;
-  }, [activeTeacher, bundle.portfolio, female, isAr, mp.hearRecitation, mp.watchIntro]);
+  const playableClips = useMemo(() => buildTeacherPreviewClips(activeTeacher, {
+    portfolioItems: Array.isArray(bundle.portfolio?.items) ? bundle.portfolio.items : [],
+    locale: activeLocale,
+    copy: {
+      introVideoTitle: mp.watchIntro || (isAr ? 'فيديو التعريف بالنفس' : 'Watch intro'),
+      recitationVideoTitle: mp.hearRecitation || (isAr ? 'سماع التلاوة' : 'Hear recitation'),
+    },
+    limit: 8,
+  }), [activeTeacher, bundle.portfolio, activeLocale, isAr, mp.hearRecitation, mp.watchIntro]);
 
   if (!teacher) return null;
 

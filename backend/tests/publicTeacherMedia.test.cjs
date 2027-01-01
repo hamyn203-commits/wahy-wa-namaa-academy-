@@ -192,6 +192,8 @@ test('public GET /api/teachers and GET /api/teachers/:id strip sensitive fields,
     assert.ok(listed.media.profilePhoto);
     assert.ok(listed.media.introductionVideo);
     assert.ok(listed.media.recitationVideo);
+    assert.ok(Array.isArray(listed.previewClips));
+    assert.equal(listed.previewClips.length, 2);
 
     const detailRes = await requestRaw(server, '/api/teachers/507f1f77bcf86cd799439088');
     assert.equal(detailRes.status, 200);
@@ -245,7 +247,50 @@ test('frontend teacherPublicImage and teacherPublicVideo preserve /api/uploads/p
   assert.equal(teacherPublicVideo(paidCourseVideo), '');
   assert.equal(teacherPublicImage(paidCourseVideo), '/default-teacher.png');
 
-  // 5. Local relative E2E / legacy paths continue working
+  // 5. Local relative E2E / legacy paths & portfolio media routes continue working
   assert.equal(teacherPublicVideo('/e2e-recitation.mp4'), '/e2e-recitation.mp4');
   assert.equal(teacherPublicVideo('/uploads/teachers/public/legacy.mp4'), '/uploads/teachers/public/legacy.mp4');
+  assert.equal(teacherPublicVideo('/api/teacher-portfolio/media/507f1f77bcf86cd7994390aa'), '/api/teacher-portfolio/media/507f1f77bcf86cd7994390aa');
+});
+
+test('frontend buildTeacherPreviewClips exposes all videos (studio + recitation + intro + method) for both male and female teachers without duplicates', async () => {
+  const path = require('node:path');
+  const { pathToFileURL } = require('node:url');
+  const mediaModuleUrl = pathToFileURL(path.resolve(__dirname, '..', '..', 'src', 'lib', 'teacherMedia.js')).href;
+  const { buildTeacherPreviewClips } = await import(mediaModuleUrl);
+
+  const femaleTeacher = {
+    _id: 't-female-1',
+    personalInfo: { gender: 'female' },
+    media: {
+      recitationVideo: '/uploads/teachers/public/recitation.mp4',
+      introductionVideo: '/uploads/teachers/public/intro.mp4',
+      teachingMethodVideo: '/uploads/teachers/public/method.mp4',
+    },
+    previewClips: [
+      {
+        id: 'pf-1',
+        source: 'portfolio',
+        mediaKind: 'video',
+        mediaUrl: '/api/teacher-portfolio/media/507f1f77bcf86cd7994390ab',
+        title: 'موشن جرافيك تعريفي بالأستاذة',
+      },
+      {
+        id: 'legacy-recitation',
+        source: 'legacy',
+        slot: 'recitation',
+        mediaKind: 'video',
+        mediaUrl: '/uploads/teachers/public/recitation.mp4',
+        title: 'تلاوة المعلّمة',
+      },
+    ],
+  };
+
+  const clips = buildTeacherPreviewClips(femaleTeacher, { locale: 'ar', limit: 8 });
+  assert.equal(clips.length, 4);
+  assert.deepEqual(
+    clips.map((c) => c.label),
+    ['موشن جرافيك تعريفي بالأستاذة', 'تلاوة المعلّمة', 'التعريف بالنفس', 'طريقة التدريس']
+  );
+  assert.equal(new Set(clips.map((c) => c.url)).size, 4);
 });

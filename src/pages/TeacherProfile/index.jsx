@@ -364,13 +364,13 @@ export default function TeacherProfile() {
 
   const media = teacher.media || {};
   const legacyMediaItems = Array.from(new Map([
-    ...(!isFemale ? [{ key: 'intro', title: copy.introVideoTitle, url: media.introductionVideo }] : []),
     {
       key: 'recitation',
       title: isFemale && isRTL ? 'تلاوة المعلّمة (موشن جرافيك صوتي)' : copy.recitationVideoTitle,
       url: media.recitationVideo,
     },
-    ...(!isFemale ? [{ key: 'method', title: copy.methodVideoTitle, url: media.teachingMethodVideo }] : []),
+    { key: 'intro', title: copy.introVideoTitle, url: media.introductionVideo },
+    { key: 'method', title: copy.methodVideoTitle, url: media.teachingMethodVideo },
     ...(Array.isArray(media.additionalVideos) ? media.additionalVideos : []).filter(Boolean).map((url, index) => ({
       key: `additional-${index}`,
       title: String(copy.additionalRecitationTitle || 'Additional recitation {index}').replace('{index}', String(index + 1)),

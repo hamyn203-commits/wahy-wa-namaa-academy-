@@ -22,11 +22,10 @@ import {
 import { useI18n } from '../../i18n';
 import { localizedPath } from '../../lib/locale';
 import {
+  buildTeacherPreviewClips,
   isFemaleTeacher,
   safeTeacherAvatarSrc,
   teacherProfileRoute,
-  teacherPublicAudio,
-  teacherPublicVideo,
 } from '../../lib/teacherMedia';
 import { prefetchTeacherBundle } from '../../lib/teacherProfileCache';
 import EmptyState from '../../components/shared/EmptyState';
@@ -113,12 +112,12 @@ export default function StudentTeacherMarketplace({ teachers = [], locale: propL
     [compare, teachers]
   );
 
-  const togglePreview = (teacherId, mode) => {
+  const togglePreview = (teacherId, clipId) => {
     setPreviewError(false);
     setPreview((current) => (
-      current?.teacherId === teacherId && current?.mode === mode
+      current?.teacherId === teacherId && current?.clipId === clipId
         ? null
-        : { teacherId, mode }
+        : { teacherId, clipId }
     ));
   };
 
@@ -395,19 +394,10 @@ export default function StudentTeacherMarketplace({ teachers = [], locale: propL
             const specializations = Array.isArray(teacher.quranInfo?.specializations)
               ? teacher.quranInfo.specializations.slice(0, 4)
               : [];
-            const intro = female ? '' : teacherPublicVideo(teacher.media?.introductionVideo);
-            const recitation = teacherPublicVideo(teacher.media?.recitationVideo);
-            const recitationAudio = teacherPublicAudio(
-              teacher.media?.recitationAudio || teacher.media?.audioRecordings?.[0]
-            );
-            const activePreview = preview?.teacherId === teacher._id ? preview.mode : null;
-            const previewUrl = activePreview === 'intro'
-              ? intro
-              : activePreview === 'recitation'
-                ? recitation
-                : activePreview === 'audio'
-                  ? recitationAudio
-                  : null;
+            const clips = buildTeacherPreviewClips(teacher, { locale: activeLocale, limit: 4 });
+            const activeClip = preview?.teacherId === teacher._id
+              ? clips.find((clip) => clip.id === preview.clipId) || null
+              : null;
             const match = matchMap.get(id);
             const isFavorite = favorites.has(id);
             const isCompared = compare.includes(id);
@@ -508,46 +498,37 @@ export default function StudentTeacherMarketplace({ teachers = [], locale: propL
                   </div>
                 </div>
 
-                <div className="mt-4 grid sm:grid-cols-2 gap-2">
-                  {intro && (
-                    <button
-                      type="button"
-                      onClick={() => togglePreview(teacher._id, 'intro')}
-                      className="min-h-[44px] inline-flex items-center justify-center gap-2 rounded-lg border border-[var(--wn-border)] px-3 py-2 text-sm font-semibold text-[var(--wn-text-primary)] hover:border-[var(--wn-emerald)] hover:bg-[var(--wn-emerald-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wn-focus)]"
-                    >
-                      <Play size={15} aria-hidden="true" />
-                      {mp.watchIntro || 'Watch intro'}
-                    </button>
-                  )}
-                  {recitation && (
-                    <button
-                      type="button"
-                      onClick={() => togglePreview(teacher._id, 'recitation')}
-                      className="min-h-[44px] inline-flex items-center justify-center gap-2 rounded-lg border border-[var(--wn-border)] px-3 py-2 text-sm font-semibold text-[var(--wn-text-primary)] hover:border-[var(--wn-emerald)] hover:bg-[var(--wn-emerald-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wn-focus)]"
-                    >
-                      <Volume2 size={15} aria-hidden="true" />
-                      {mp.hearRecitation || 'Hear recitation'}
-                    </button>
-                  )}
-                  {!recitation && recitationAudio && (
-                    <button
-                      type="button"
-                      onClick={() => togglePreview(teacher._id, 'audio')}
-                      className="min-h-[44px] inline-flex items-center justify-center gap-2 rounded-lg border border-[var(--wn-border)] px-3 py-2 text-sm font-semibold text-[var(--wn-text-primary)] hover:border-[var(--wn-emerald)] hover:bg-[var(--wn-emerald-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wn-focus)]"
-                    >
-                      <Volume2 size={15} aria-hidden="true" />
-                      {mp.hearRecitation || 'Hear recitation'}
-                    </button>
-                  )}
-                </div>
+                {clips.length > 0 && (
+                  <div className="mt-4 grid sm:grid-cols-2 gap-2">
+                    {clips.map((clip) => {
+                      const isSelected = activeClip?.id === clip.id;
+                      const ClipIcon = clip.kind === 'audio' ? Volume2 : Play;
+                      return (
+                        <button
+                          key={clip.id}
+                          type="button"
+                          onClick={() => togglePreview(teacher._id, clip.id)}
+                          className={`min-h-[44px] inline-flex items-center justify-center gap-2 rounded-lg border px-3 py-2 text-sm font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--wn-focus)] ${
+                            isSelected
+                              ? 'border-[var(--wn-emerald-deep)] bg-[var(--wn-emerald-deep)] text-[var(--wn-text-inverse)]'
+                              : 'border-[var(--wn-border)] text-[var(--wn-text-primary)] hover:border-[var(--wn-emerald)] hover:bg-[var(--wn-emerald-soft)]'
+                          }`}
+                        >
+                          <ClipIcon size={15} className="shrink-0" aria-hidden="true" />
+                          <span className="truncate">{clip.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
 
-                {previewUrl && (
+                {activeClip && (
                   <div className="mt-3 rounded-xl overflow-hidden bg-[var(--wn-surface-dark)]">
-                    {activePreview === 'audio' ? (
+                    {activeClip.kind === 'audio' ? (
                       <div className="p-3">
                         <audio
-                          key={`${previewUrl}-${previewRetryNonce}`}
-                          src={previewUrl}
+                          key={`${activeClip.url}-${previewRetryNonce}`}
+                          src={activeClip.url}
                           controls
                           autoPlay
                           preload="metadata"
@@ -558,8 +539,8 @@ export default function StudentTeacherMarketplace({ teachers = [], locale: propL
                       </div>
                     ) : (
                       <video
-                        key={`${previewUrl}-${previewRetryNonce}`}
-                        src={previewUrl}
+                        key={`${activeClip.url}-${previewRetryNonce}`}
+                        src={activeClip.url}
                         controls
                         autoPlay
                         playsInline
