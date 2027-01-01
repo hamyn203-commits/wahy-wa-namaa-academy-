@@ -8,11 +8,15 @@ export interface TeacherUser {
   _id?: string;
   id?: string;
   name: string;
+  username?: string;
   email: string;
   phone?: string;
   role: 'teacher' | 'student' | 'guardian' | 'admin';
   avatar?: string;
   bio?: string;
+  passwordChangeLockedByAdmin?: boolean;
+  passwordChangedAt?: string;
+  passwordChangedBy?: string;
   teacherApproved?: boolean;
   teacherApprovalStatus?: 'pending' | 'under-review' | 'approved' | 'rejected' | 'suspended';
   teacherReviewNote?: string;
@@ -83,10 +87,14 @@ export interface TeacherProfileData {
   user?: {
     _id?: string;
     name?: string;
+    username?: string;
     email?: string;
     phone?: string;
     avatar?: string;
     bio?: string;
+    passwordChangeLockedByAdmin?: boolean;
+    passwordChangedAt?: string;
+    passwordChangedBy?: string;
   };
   personalInfo?: {
     fullName?: string;

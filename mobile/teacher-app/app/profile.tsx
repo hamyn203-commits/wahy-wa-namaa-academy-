@@ -19,7 +19,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import * as ImagePicker from 'expo-image-picker';
 import { ResizeMode, Video } from 'expo-av';
-import { AlertTriangle, Award, Camera, CheckCircle2, ChevronDown, Clock, Film, Maximize2, Play, Send, Share2, ShieldCheck, Sparkles, Star, Trash2, X } from 'lucide-react-native';
+import { AlertTriangle, Award, Camera, CheckCircle2, ChevronDown, Clock, Film, KeyRound, Lock, Maximize2, Play, Send, Share2, ShieldCheck, Sparkles, Star, Trash2, X } from 'lucide-react-native';
 import { useAuth } from '../src/context/AuthContext';
 import { useI18n } from '../src/i18n/I18nProvider';
 import { useTheme } from '../src/context/ThemeContext';
@@ -50,7 +50,7 @@ type PickerKind = 'country' | 'city' | null;
 
 export default function TeacherProfileScreen() {
   const router = useRouter();
-  const { user } = useAuth();
+  const { user, logout } = useAuth();
   const { locale, isRTL, t } = useI18n();
   const { isDark, palette } = useTheme();
   const align = isRTL ? 'right' : 'left';
@@ -79,6 +79,12 @@ export default function TeacherProfileScreen() {
   const [previewVideo, setPreviewVideo] = useState<{ title: string; uri: string } | null>(null);
   const [previewRatio, setPreviewRatio] = useState(16 / 9);
   const previewVideoRef = useRef<Video | null>(null);
+
+  // Account Security & Password Change state
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [changingPassword, setChangingPassword] = useState(false);
 
   const loadProfile = useCallback(async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true);
@@ -220,6 +226,45 @@ export default function TeacherProfileScreen() {
   };
 
   const [withdrawingReq, setWithdrawingReq] = useState(false);
+
+  const loginUsername = String(teacher?.user?.username || user?.username || '').trim();
+  const passwordLockedByAdmin = Boolean(
+    teacher?.user?.passwordChangeLockedByAdmin ?? user?.passwordChangeLockedByAdmin
+  );
+
+  const handleChangePassword = async () => {
+    if (changingPassword || passwordLockedByAdmin) return;
+    if (!currentPassword) {
+      Alert.alert(t.common.errorTitle, locale === 'ar' ? 'يرجى إدخال كلمة المرور الحالية.' : 'Enter your current password.');
+      return;
+    }
+    if (newPassword.length < 8) {
+      Alert.alert(t.common.errorTitle, locale === 'ar' ? 'كلمة المرور الجديدة يجب أن لا تقل عن 8 أحرف.' : 'New password must be at least 8 characters.');
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      Alert.alert(t.common.errorTitle, locale === 'ar' ? 'تأكيد كلمة المرور غير متطابق.' : 'Password confirmation does not match.');
+      return;
+    }
+    setChangingPassword(true);
+    try {
+      await api.post('/api/auth/change-password', { currentPassword, newPassword }, { auth: true });
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+      Alert.alert(
+        locale === 'ar' ? 'تم التحديث ✓' : 'Updated ✓',
+        locale === 'ar'
+          ? 'تم تغيير كلمة المرور بنجاح. يرجى تسجيل الدخول مجددًا بكلمة المرور الجديدة.'
+          : 'Password changed successfully. Please sign in again.',
+        [{ text: locale === 'ar' ? 'حسنًا' : 'OK', onPress: () => void logout() }]
+      );
+    } catch (err) {
+      Alert.alert(t.common.errorTitle, err instanceof Error ? err.message : t.common.errorGeneric);
+    } finally {
+      setChangingPassword(false);
+    }
+  };
 
   const handleWithdrawPending = () => {
     Alert.alert(
@@ -781,6 +826,86 @@ export default function TeacherProfileScreen() {
                   onPress={() => void handleSubmit()}
                   icon={<Send size={16} color={colors.textInverse} />}
                 />
+              </View>
+
+              {/* Account Security & Password Management */}
+              <View style={[styles.card, { backgroundColor: palette.surface, borderColor: palette.border }]}>
+                <View style={[styles.rowBetween, { flexDirection: rowDir }]}>
+                  <View style={{ flexDirection: rowDir, alignItems: 'center', gap: 6, flex: 1 }}>
+                    <KeyRound size={17} color={palette.emerald} />
+                    <Text style={[styles.sectionTitle, { color: palette.text, marginBottom: 0 }]}>
+                      {locale === 'ar' ? 'أمان الحساب وبيانات الدخول' : 'Account Security & Login'}
+                    </Text>
+                  </View>
+                  {passwordLockedByAdmin ? (
+                    <View style={[styles.ratingPill, { backgroundColor: palette.goldSoft, flexDirection: rowDir }]}>
+                      <Lock size={12} color={isDark ? palette.gold : colors.goldDark} />
+                      <Text style={{ fontSize: 10, fontFamily: fonts.bold, color: isDark ? palette.gold : colors.goldDark }}>
+                        {locale === 'ar' ? 'بإدارة الأكاديمية' : 'Admin Managed'}
+                      </Text>
+                    </View>
+                  ) : null}
+                </View>
+
+                {loginUsername ? (
+                  <Text style={[styles.metaLine, { textAlign: align, color: palette.emerald }]}>
+                    {locale === 'ar' ? `اسم المستخدم للدخول: @${loginUsername}` : `Username: @${loginUsername}`}
+                  </Text>
+                ) : null}
+
+                {passwordLockedByAdmin ? (
+                  <View style={[styles.statusBanner, { flexDirection: rowDir, backgroundColor: palette.emeraldSoft }]}>
+                    <Lock size={16} color={palette.emerald} />
+                    <Text style={[styles.metaLine, styles.flex, { textAlign: align, color: isDark ? palette.text : colors.emeraldDark }]}>
+                      {locale === 'ar'
+                        ? 'لأغراض الأمان وتنظيم الحسابات، يتم تعديل كلمة المرور لهذا الحساب حصريًا عبر إدارة الأكاديمية.'
+                        : 'Password changes for this account are managed exclusively by Academy Administration.'}
+                    </Text>
+                  </View>
+                ) : (
+                  <>
+                    <Text style={[styles.label, { textAlign: align, color: palette.text }]}>
+                      {locale === 'ar' ? 'كلمة المرور الحالية' : 'Current Password'}
+                    </Text>
+                    <TextInput
+                      style={inputStyle}
+                      value={currentPassword}
+                      onChangeText={setCurrentPassword}
+                      secureTextEntry
+                      autoCapitalize="none"
+                      editable={!changingPassword}
+                    />
+                    <Text style={[styles.label, { textAlign: align, color: palette.text }]}>
+                      {locale === 'ar' ? 'كلمة المرور الجديدة (8 أحرف فأكثر)' : 'New Password (8+ chars)'}
+                    </Text>
+                    <TextInput
+                      style={inputStyle}
+                      value={newPassword}
+                      onChangeText={setNewPassword}
+                      secureTextEntry
+                      autoCapitalize="none"
+                      editable={!changingPassword}
+                    />
+                    <Text style={[styles.label, { textAlign: align, color: palette.text }]}>
+                      {locale === 'ar' ? 'تأكيد كلمة المرور الجديدة' : 'Confirm New Password'}
+                    </Text>
+                    <TextInput
+                      style={inputStyle}
+                      value={confirmPassword}
+                      onChangeText={setConfirmPassword}
+                      secureTextEntry
+                      autoCapitalize="none"
+                      editable={!changingPassword}
+                    />
+                    <PrimaryButton
+                      label={locale === 'ar' ? 'تحديث كلمة المرور' : 'Update Password'}
+                      variant="secondary"
+                      loading={changingPassword}
+                      onPress={() => void handleChangePassword()}
+                      icon={<KeyRound size={15} color={isDark ? palette.emerald : colors.emeraldDark} />}
+                    />
+                  </>
+                )}
               </View>
             </>
           )}

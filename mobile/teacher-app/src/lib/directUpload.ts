@@ -78,6 +78,7 @@ export class UploadValidationError extends Error {
 type UploadPurpose =
   | 'teacher-feedback-audio'
   | 'teacher-public'
+  | 'teacher-private'
   | 'teacher-update-video'
   | 'session-chat-audio'
   | 'chat-audio'
@@ -512,4 +513,43 @@ export async function uploadChatMediaDirect(params: {
     sizeErrorAr: 'حجم الصورة يجب ألا يتجاوز 25 ميجابايت.',
   });
   return { ...uploaded, kind: 'image' };
+}
+
+/**
+ * Uploads private onboarding documents (ID card, graduation cert, Ijazah scans) for teacher-private.
+ */
+export async function uploadTeacherPrivateDocDirect(params: {
+  uri: string;
+  ownerId: string;
+  fileName?: string | null;
+  mimeType?: string | null;
+  fileSize?: number | null;
+}): Promise<DirectUploadResult> {
+  const lowerMime = String(params.mimeType || '').toLowerCase();
+  const lowerUri = params.uri.toLowerCase();
+  if (lowerMime === 'application/pdf' || lowerUri.endsWith('.pdf')) {
+    return uploadBlobDirect({
+      purpose: 'teacher-private',
+      uri: params.uri,
+      ownerId: params.ownerId,
+      filename: params.fileName || `document-${Date.now()}.pdf`,
+      mime: 'application/pdf',
+      ext: '.pdf',
+      fileSize: params.fileSize,
+      maxBytes: 25 * 1024 * 1024,
+      sizeErrorAr: 'حجم ملف PDF يجب ألا يتجاوز 25 ميجابايت.',
+    });
+  }
+  const { mime, ext } = normalizeImageMime(params.uri, params.mimeType, false);
+  return uploadBlobDirect({
+    purpose: 'teacher-private',
+    uri: params.uri,
+    ownerId: params.ownerId,
+    filename: params.fileName || `document-${Date.now()}${ext}`,
+    mime,
+    ext,
+    fileSize: params.fileSize,
+    maxBytes: 25 * 1024 * 1024,
+    sizeErrorAr: 'حجم المستند يجب ألا يتجاوز 25 ميجابايت.',
+  });
 }

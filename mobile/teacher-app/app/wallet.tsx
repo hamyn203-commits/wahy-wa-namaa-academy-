@@ -56,6 +56,8 @@ export default function TeacherWalletScreen() {
   const rowDir = isRTL ? 'row-reverse' : 'row';
 
   const [currencyTab, setCurrencyTab] = useState<'EGP' | 'USD'>('EGP');
+  const [monthFilter, setMonthFilter] = useState<string>('all');
+  const [txTypeFilter, setTxTypeFilter] = useState<'all' | 'earnings' | 'payouts'>('all');
   const [monthlyGoalByCur, setMonthlyGoalByCur] = useState<{ EGP: number; USD: number }>({ EGP: 5000, USD: 200 });
   const [goalInput, setGoalInput] = useState('5000');
   const [editingGoal, setEditingGoal] = useState(false);
@@ -141,7 +143,7 @@ export default function TeacherWalletScreen() {
     try {
       const [balRes, txRes, analyticsRes, statsRes, radarRes] = await Promise.all([
         api.get<TeacherFinanceState>('/api/finance/teacher/balance', { auth: true }),
-        api.get<{ transactions?: FinanceTransaction[] }>('/api/finance/teacher/transactions?limit=60', { auth: true }),
+        api.get<{ transactions?: FinanceTransaction[] }>('/api/finance/teacher/transactions?limit=100', { auth: true }),
         api.get<TeacherAnalytics>('/api/teachers/dashboard/analytics', { auth: true }).catch(() => null),
         api.get<TeacherStats>('/api/teachers/dashboard/stats', { auth: true }).catch(() => null),
         api.get<RetentionRadarResponse>('/api/teachers/dashboard/retention-radar', { auth: true }).catch(() => null),
@@ -180,10 +182,58 @@ export default function TeacherWalletScreen() {
   const minPayout = currencyTab === 'USD' ? finance.limits.minPayoutUSD : finance.limits.minPayoutEGP;
   const canRequestPayout = activeBalance.available >= minPayout;
 
-  const visibleTransactions = useMemo(
-    () => transactions.filter((tx) => (tx.currency || 'EGP') === currencyTab),
-    [currencyTab, transactions]
+  const availableMonths = useMemo(() => {
+    const set = new Set<string>();
+    for (const tx of transactions) {
+      if ((tx.currency || 'EGP') !== currencyTab) continue;
+      const d = new Date(tx.createdAt);
+      if (!Number.isNaN(d.getTime())) {
+        set.add(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`);
+      }
+    }
+    return [...set].sort((a, b) => b.localeCompare(a));
+  }, [currencyTab, transactions]);
+
+  const formatMonthPill = useCallback(
+    (ym: string) => {
+      const [yr, mo] = ym.split('-').map(Number);
+      if (!yr || !mo) return ym;
+      return new Date(yr, mo - 1, 1).toLocaleDateString(locale === 'ar' ? 'ar-EG' : 'en-US', {
+        year: 'numeric',
+        month: 'short',
+      });
+    },
+    [locale]
   );
+
+  const visibleTransactions = useMemo(
+    () =>
+      transactions.filter((tx) => {
+        if ((tx.currency || 'EGP') !== currencyTab) return false;
+        if (monthFilter !== 'all') {
+          const d = new Date(tx.createdAt);
+          const ym = !Number.isNaN(d.getTime())
+            ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
+            : '';
+          if (ym !== monthFilter) return false;
+        }
+        if (txTypeFilter === 'earnings' && tx.type === 'payout') return false;
+        if (txTypeFilter === 'payouts' && tx.type !== 'payout') return false;
+        return true;
+      }),
+    [currencyTab, monthFilter, transactions, txTypeFilter]
+  );
+
+  const filteredPeriodSummary = useMemo(() => {
+    let earned = 0;
+    let payouts = 0;
+    for (const tx of visibleTransactions) {
+      const amt = Math.abs(Number(tx.amount || 0));
+      if (tx.type === 'payout') payouts += amt;
+      else earned += amt;
+    }
+    return { earned, payouts };
+  }, [visibleTransactions]);
 
   const submitPayout = async () => {
     if (submitting) return;
@@ -348,8 +398,15 @@ export default function TeacherWalletScreen() {
     : null);
 
   const shareStatement = () => {
+    const periodLabel = monthFilter === 'all'
+      ? (locale === 'ar' ? 'كامل السجل' : 'Full History')
+      : formatMonthPill(monthFilter);
     const lines = [
-      locale === 'ar' ? `📊 كشف حساب محفظة المعلم (${currencyTab})` : `📊 Teacher Wallet Statement (${currencyTab})`,
+      locale === 'ar'
+        ? `📊 كشف حساب محفظة المعلم (${currencyTab} — ${periodLabel})`
+        : `📊 Teacher Wallet Statement (${currencyTab} — ${periodLabel})`,
+      `${locale === 'ar' ? 'مستحقات الفترة' : 'Period Earned'}: +${formatCurrency(filteredPeriodSummary.earned, currencyTab, locale)}`,
+      `${locale === 'ar' ? 'مسحوبات الفترة' : 'Period Payouts'}: ${formatCurrency(filteredPeriodSummary.payouts, currencyTab, locale)}`,
       `${locale === 'ar' ? 'المتاح للسحب' : 'Available'}: ${formatCurrency(activeBalance.available, currencyTab, locale)}`,
       `${locale === 'ar' ? 'قيد المعالجة' : 'Pending'}: ${formatCurrency(activeBalance.pending, currencyTab, locale)}`,
       `${locale === 'ar' ? 'إجمالي الأرباح' : 'Total Earned'}: ${formatCurrency(activeBalance.totalEarned, currencyTab, locale)}`,
@@ -574,6 +631,69 @@ export default function TeacherWalletScreen() {
                   </Text>
                 </Pressable>
               </View>
+
+              {/* Month & Type Filters */}
+              {availableMonths.length > 0 ? (
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6, paddingVertical: 2 }}>
+                  <Pressable
+                    onPress={() => setMonthFilter('all')}
+                    style={[
+                      styles.chip,
+                      { backgroundColor: monthFilter === 'all' ? colors.emerald : palette.surface, borderColor: monthFilter === 'all' ? colors.emerald : palette.border },
+                    ]}
+                  >
+                    <Text style={[styles.chipText, { color: monthFilter === 'all' ? colors.textInverse : palette.textSecondary }]}>
+                      {isRTL ? 'كل الشهور' : 'All Months'}
+                    </Text>
+                  </Pressable>
+                  {availableMonths.map((ym) => (
+                    <Pressable
+                      key={ym}
+                      onPress={() => setMonthFilter(ym)}
+                      style={[
+                        styles.chip,
+                        { backgroundColor: monthFilter === ym ? colors.emerald : palette.surface, borderColor: monthFilter === ym ? colors.emerald : palette.border },
+                      ]}
+                    >
+                      <Text style={[styles.chipText, { color: monthFilter === ym ? colors.textInverse : palette.textSecondary }]}>
+                        {formatMonthPill(ym)}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </ScrollView>
+              ) : null}
+
+              <View style={[styles.chipRow, { flexDirection: rowDir }]}>
+                {(
+                  [
+                    { key: 'all', label: isRTL ? 'الكل' : 'All' },
+                    { key: 'earnings', label: isRTL ? 'الأرباح فقط' : 'Earnings' },
+                    { key: 'payouts', label: isRTL ? 'السحوبات فقط' : 'Payouts' },
+                  ] as const
+                ).map((opt) => (
+                  <Pressable
+                    key={opt.key}
+                    onPress={() => setTxTypeFilter(opt.key)}
+                    style={[
+                      styles.chip,
+                      { backgroundColor: txTypeFilter === opt.key ? palette.goldSoft : palette.surface, borderColor: txTypeFilter === opt.key ? colors.gold : palette.border },
+                    ]}
+                  >
+                    <Text style={[styles.chipText, { color: palette.text }]}>{opt.label}</Text>
+                  </Pressable>
+                ))}
+              </View>
+
+              {visibleTransactions.length > 0 ? (
+                <View style={[styles.modalHead, { flexDirection: rowDir, paddingHorizontal: 2 }]}>
+                  <Text style={{ fontSize: 12, fontFamily: fonts.bold, color: palette.emerald }}>
+                    {isRTL ? 'أرباح الفترة:' : 'Earned:'} +{formatCurrency(filteredPeriodSummary.earned, currencyTab, locale)}
+                  </Text>
+                  <Text style={{ fontSize: 12, fontFamily: fonts.bold, color: palette.textSecondary }}>
+                    {isRTL ? 'مسحوبات:' : 'Payouts:'} {formatCurrency(filteredPeriodSummary.payouts, currencyTab, locale)}
+                  </Text>
+                </View>
+              ) : null}
             </View>
           }
           ListEmptyComponent={<StateView mode="empty" title={t.wallet.emptyTx} />}
