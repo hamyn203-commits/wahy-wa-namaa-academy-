@@ -27,6 +27,7 @@ import {
   Headphones,
   Heart,
   Image as ImageIcon,
+  Maximize2,
   Pin,
   Play,
   Share2,
@@ -145,6 +146,7 @@ export default function StudentTeacherPortfolioScreen() {
 
   // Inline Playback & Lightbox state
   const [activeVideoId, setActiveVideoId] = useState('');
+  const [videoAspectRatios, setVideoAspectRatios] = useState<Record<string, number>>({});
   const [playingAudioId, setPlayingAudioId] = useState('');
   const [loadingAudioId, setLoadingAudioId] = useState('');
   const soundRef = useRef<Audio.Sound | null>(null);
@@ -458,23 +460,56 @@ export default function StudentTeacherPortfolioScreen() {
             </Pressable>
           </View>
         ) : (
-          /* Inline Native Video Player */
+          /* Inline Native Video Player (auto-adapts to 9:16 portrait Reels or 16:9 landscape!) */
           <View style={styles.videoWrap}>
-            {isThisVideoPlaying && item.mediaUrl ? (
-              <View style={styles.videoActiveBox}>
-                <Video
-                  ref={videoRef}
-                  source={{ uri: item.mediaUrl }}
-                  style={styles.videoPlayer}
-                  useNativeControls
-                  resizeMode={ResizeMode.CONTAIN}
-                  shouldPlay
-                />
-                <Pressable onPress={() => setActiveVideoId('')} style={styles.closeVideoPill}>
-                  <X size={15} color={colors.white} />
-                </Pressable>
-              </View>
-            ) : (
+            {isThisVideoPlaying && item.mediaUrl ? (() => {
+              const detectedRatio = videoAspectRatios[item._id] || 16 / 9;
+              const isPortraitClip = detectedRatio < 0.92;
+              return (
+                <View
+                  style={[
+                    styles.videoActiveBox,
+                    {
+                      aspectRatio: detectedRatio,
+                      maxHeight: isPortraitClip ? 540 : 320,
+                    },
+                  ]}
+                >
+                  <Video
+                    ref={videoRef}
+                    source={{ uri: item.mediaUrl }}
+                    style={styles.videoPlayer}
+                    useNativeControls
+                    resizeMode={ResizeMode.CONTAIN}
+                    shouldPlay
+                    onReadyForDisplay={(event) => {
+                      const w = Number(event?.naturalSize?.width || 0);
+                      const h = Number(event?.naturalSize?.height || 0);
+                      if (w > 0 && h > 0) {
+                        const clamped = Math.max(0.54, Math.min(1.85, w / h));
+                        setVideoAspectRatios((prev) => (prev[item._id] === clamped ? prev : { ...prev, [item._id]: clamped }));
+                      }
+                    }}
+                  />
+                  <View style={styles.videoTopActions}>
+                    <Pressable
+                      onPress={() => void videoRef.current?.presentFullscreenPlayer().catch(() => {})}
+                      style={styles.closeVideoPill}
+                      accessibilityLabel={ar ? 'ملء الشاشة' : 'Fullscreen'}
+                    >
+                      <Maximize2 size={14} color={colors.white} />
+                    </Pressable>
+                    <Pressable
+                      onPress={() => setActiveVideoId('')}
+                      style={styles.closeVideoPill}
+                      accessibilityLabel={ar ? 'إغلاق المشغل' : 'Close player'}
+                    >
+                      <X size={15} color={colors.white} />
+                    </Pressable>
+                  </View>
+                </View>
+              );
+            })() : (
               <Pressable onPress={() => handlePlayVideo(item)} style={styles.videoPoster} accessibilityRole="button">
                 <View style={[styles.videoPosterTop, { flexDirection: rowDir }]}>
                   <View style={[styles.audioTypeChip, { flexDirection: rowDir }]}>
@@ -1124,17 +1159,24 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.md,
   },
   audioPlayText: { fontSize: 13, fontFamily: fonts.extraBold, color: colors.emeraldNight },
-  videoWrap: { width: '100%', backgroundColor: colors.emeraldDeep },
-  videoActiveBox: { position: 'relative', width: '100%', height: 220, backgroundColor: '#000' },
+  videoWrap: { width: '100%', backgroundColor: colors.emeraldNight, alignItems: 'center' },
+  videoActiveBox: { position: 'relative', width: '100%', minHeight: 220, backgroundColor: colors.emeraldNight },
   videoPlayer: { width: '100%', height: '100%' },
-  closeVideoPill: {
+  videoTopActions: {
     position: 'absolute',
     top: 10,
     right: 10,
-    width: 32,
-    height: 32,
-    borderRadius: 16,
-    backgroundColor: 'rgba(0,0,0,0.65)',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  closeVideoPill: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: 'rgba(4,30,22,0.78)',
+    borderWidth: 1,
+    borderColor: 'rgba(212,175,107,0.45)',
     alignItems: 'center',
     justifyContent: 'center',
   },

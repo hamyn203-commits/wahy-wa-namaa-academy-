@@ -3,6 +3,7 @@ import { ArrowLeft, ArrowRight, Award, BookOpenCheck, GraduationCap, Headphones,
 import { useI18n } from '../../../i18n';
 import LocalizedLink from '../../../components/LocalizedLink';
 import TeacherAvatar from '../../../components/shared/TeacherAvatar';
+import WahyVideoPlayer from '../../../components/shared/WahyVideoPlayer';
 import WahyNamaaEmblem from '../../../components/WahyNamaaEmblem';
 import { prefetchTeacherBundle } from '../../../lib/teacherProfileCache';
 import { prefetchRoute } from '../../../lib/routePrefetch';
@@ -153,7 +154,14 @@ const TeacherCard = memo(function TeacherCard({ teacher, copy, activeClipId, onS
           {activeClip && (
             <div className="wn-tutor-card__inline-player">
               {activeClip.kind === 'video' ? (
-                <video key={activeClip.url} controls autoPlay playsInline controlsList="nodownload" preload="metadata" src={activeClip.url} className="wn-tutor-card__inline-video" />
+                <WahyVideoPlayer
+                  src={activeClip.url}
+                  title={activeClip.label}
+                  locale={locale}
+                  compact
+                  autoPlay
+                  onClose={() => onSelectClip(null)}
+                />
               ) : (
                 <audio key={activeClip.url} controls autoPlay controlsList="nodownload" preload="metadata" src={activeClip.url} className="w-full p-2" />
               )}
@@ -456,14 +464,13 @@ export default function TeachersSection({ trialPath = '/free-trial', audience = 
                             className="w-full"
                           />
                         ) : (
-                          <video
-                            controls
-                            autoPlay
-                            playsInline
-                            controlsList="nodownload"
-                            preload="metadata"
+                          <WahyVideoPlayer
                             src={clip.mediaUrl}
-                            className="wn-listen-card__video"
+                            title={clip.surah || clip.title}
+                            locale={locale}
+                            compact
+                            autoPlay
+                            onClose={() => setActiveDiscoverId('')}
                           />
                         )}
                       </div>

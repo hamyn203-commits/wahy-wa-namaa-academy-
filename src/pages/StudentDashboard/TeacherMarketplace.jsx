@@ -30,6 +30,7 @@ import {
 import { prefetchTeacherBundle } from '../../lib/teacherProfileCache';
 import EmptyState from '../../components/shared/EmptyState';
 import TeacherAvatar from '../../components/shared/TeacherAvatar';
+import WahyVideoPlayer from '../../components/shared/WahyVideoPlayer';
 import TeacherQuickPreviewModal from './TeacherQuickPreviewModal';
 import api from '../../lib/api';
 
@@ -523,9 +524,9 @@ export default function StudentTeacherMarketplace({ teachers = [], locale: propL
                 )}
 
                 {activeClip && (
-                  <div className="mt-3 rounded-xl overflow-hidden bg-[var(--wn-surface-dark)]">
+                  <div className="mt-3 rounded-xl overflow-hidden">
                     {activeClip.kind === 'audio' ? (
-                      <div className="p-3">
+                      <div className="rounded-xl bg-[var(--wn-surface-dark)] p-3">
                         <audio
                           key={`${activeClip.url}-${previewRetryNonce}`}
                           src={activeClip.url}
@@ -536,35 +537,34 @@ export default function StudentTeacherMarketplace({ teachers = [], locale: propL
                           onError={() => setPreviewError(true)}
                           className="w-full"
                         />
+                        {previewError && (
+                          <div role="alert" className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--wn-danger-soft)] px-3 py-2 text-xs text-[var(--wn-text-danger)]">
+                            <span>{t?.student?.errors?.loadFailed || (activeLocale === 'ar' ? 'تعذر تشغيل التسجيل حاليًا.' : 'Could not play this recording right now.')}</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPreviewError(false);
+                                setPreviewRetryNonce((n) => n + 1);
+                              }}
+                              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[var(--wn-border)] bg-[var(--wn-surface)] px-2.5 py-1 font-bold text-[var(--wn-text-primary)]"
+                            >
+                              <RefreshCw size={13} aria-hidden="true" />
+                              <span>{common.retry || (activeLocale === 'ar' ? 'إعادة المحاولة' : 'Try again')}</span>
+                            </button>
+                          </div>
+                        )}
                       </div>
                     ) : (
-                      <video
-                        key={`${activeClip.url}-${previewRetryNonce}`}
+                      <WahyVideoPlayer
                         src={activeClip.url}
-                        controls
+                        title={activeClip.label}
+                        locale={activeLocale}
+                        compact
                         autoPlay
-                        playsInline
-                        preload="metadata"
-                        onLoadedData={() => setPreviewError(false)}
-                        onError={() => setPreviewError(true)}
-                        className="w-full max-h-64 object-contain"
+                        onClose={() => setPreview(null)}
+                        errorLabel={t?.student?.errors?.loadFailed}
+                        retryLabel={common.retry}
                       />
-                    )}
-                    {previewError && (
-                      <div role="alert" className="flex flex-wrap items-center justify-between gap-2 bg-[var(--wn-danger-soft)] px-3 py-2 text-xs text-[var(--wn-text-danger)]">
-                        <span>{t?.student?.errors?.loadFailed || (activeLocale === 'ar' ? 'تعذر تشغيل التسجيل حاليًا.' : 'Could not play this recording right now.')}</span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setPreviewError(false);
-                            setPreviewRetryNonce((n) => n + 1);
-                          }}
-                          className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[var(--wn-border)] bg-[var(--wn-surface)] px-2.5 py-1 font-bold text-[var(--wn-text-primary)]"
-                        >
-                          <RefreshCw size={13} aria-hidden="true" />
-                          <span>{common.retry || (activeLocale === 'ar' ? 'إعادة المحاولة' : 'Try again')}</span>
-                        </button>
-                      </div>
                     )}
                   </div>
                 )}
