@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
-  Calendar, Users, Star, Wallet, ClipboardList, Briefcase,
+  Award, Calendar, Users, Star, Wallet, ClipboardList, Briefcase,
   BookOpen, BookOpenCheck, X, Plus, Clock, BarChart3, MessageSquare, Sparkles,
   Video, MoreHorizontal, UserRound, UserX, CheckCircle2, AlertTriangle,
   Headphones, ChevronLeft, ChevronRight, TrendingUp, CalendarDays,
@@ -44,6 +44,7 @@ import TeacherRetentionRadarCard from './TeacherRetentionRadarCard';
 import LiveTrainingInviteBanner from './LiveTrainingInviteBanner';
 import TeacherMushafBoardPanel from './TeacherMushafBoardPanel';
 import TeacherRecurringSeriesModal from './TeacherRecurringSeriesModal';
+import StudentAchievementCardModal from './StudentAchievementCardModal';
 import { extractClassroomHarvestSummary } from '../../lib/classroomHarvest';
 import {
   createPayoutIntentTracker,
@@ -132,6 +133,7 @@ export default function TeacherDashboard() {
   const [altSlotsTimezone, setAltSlotsTimezone] = useState('');
   const [briefModalSession, setBriefModalSession] = useState(null);
   const [recurringStudent, setRecurringStudent] = useState(null);
+  const [achievementModal, setAchievementModal] = useState({ open: false, student: null });
   const [markingNoShowId, setMarkingNoShowId] = useState('');
   const [rejectModal, setRejectModal] = useState(null);
   const [rejectSubmitting, setRejectSubmitting] = useState(false);
@@ -289,7 +291,7 @@ export default function TeacherDashboard() {
         api.get('/api/teachers/dashboard/active-students', { auth: true }),
         api.get('/api/teachers/dashboard/tasks', { auth: true }),
         api.get('/api/finance/teacher/balance', { auth: true }),
-        api.get('/api/finance/teacher/transactions?limit=20', { auth: true }),
+        api.get('/api/finance/teacher/transactions?limit=100', { auth: true }),
         api.get('/api/teachers/dashboard/analytics', { auth: true }),
         api.get('/api/teacher-updates/teacher', { auth: true }),
         api.get('/api/teachers/dashboard/profile-change', { auth: true }),
@@ -2053,6 +2055,7 @@ export default function TeacherDashboard() {
                 onOpenAi={() => setAiModal(true)}
                 onOpenPortfolio={() => setTab('portfolio')}
                 onOpenCareer={() => setTab('career')}
+                onPasswordChanged={() => { window.setTimeout(() => logout(), 1400); }}
                 toast={toast}
                 locale={locale}
                 t={t}
@@ -2072,6 +2075,7 @@ export default function TeacherDashboard() {
                 withdrawing={withdrawing}
                 transactions={transactions}
                 financeStatusLabel={financeStatusLabel}
+                teacherName={teacher?.personalInfo?.fullName || user?.name || ''}
                 locale={locale}
                 t={t}
               />
@@ -2941,7 +2945,17 @@ export default function TeacherDashboard() {
                     <h3>{st.title || 'طلابي'}</h3>
                     <p>{st.subtitle || 'متابعة الطالب لا تتوقف عند الحجز: الحصص، الواجبات، آخر تقدم، والموعد القادم في مكان واحد.'}</p>
                   </div>
-                  <strong>{activeStudents.length}</strong>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setAchievementModal({ open: true, student: activeStudents[0] || null })}
+                      className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-[var(--wn-gold)] px-3.5 text-xs font-extrabold text-[var(--wn-emerald-deep)] hover:opacity-95"
+                    >
+                      <Award size={15} aria-hidden="true" />
+                      <span>{locale === 'ar' ? 'إصدار بطاقة إنجاز' : 'Issue Achievement Card'}</span>
+                    </button>
+                    <strong>{activeStudents.length}</strong>
+                  </div>
                 </div>
 
                 {activeStudents.length === 0 ? (
@@ -3032,6 +3046,14 @@ export default function TeacherDashboard() {
                           >
                             <CalendarDays size={14} aria-hidden="true" />
                             <span>{locale === 'ar' ? 'جدول ثابت' : 'Weekly Plan'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setAchievementModal({ open: true, student })}
+                            className="min-h-[44px] px-3 rounded-xl border border-[var(--wn-gold)]/60 bg-[var(--wn-gold-soft)] text-[var(--wn-badge-gold-text)] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer hover:opacity-95"
+                          >
+                            <Award size={14} aria-hidden="true" />
+                            <span>{locale === 'ar' ? 'بطاقة إنجاز' : 'Award Card'}</span>
                           </button>
                         </div>
                       </article>
@@ -3445,6 +3467,17 @@ export default function TeacherDashboard() {
         onClose={() => setRecurringStudent(null)}
         onCreated={load}
         isRTL={isRTL}
+      />
+
+      <StudentAchievementCardModal
+        open={achievementModal.open}
+        initialStudent={achievementModal.student}
+        onClose={() => setAchievementModal({ open: false, student: null })}
+        activeStudents={activeStudents}
+        teacher={teacher}
+        locale={locale}
+        isRTL={isRTL}
+        toast={toast}
       />
 
       <Modal
