@@ -1108,9 +1108,9 @@ router.post('/mine', authorize('teacher'), handleOptionalMultipart, async (req, 
       || req.body?.isEducationalVisualOnly === 'true'
       || req.body?.isEducationalVisualOnly === '1';
 
-    if (!title || title.length < 3) {
+    if (!title || title.length < 2) {
       cleanupLocalFile();
-      return res.status(400).json({ error: 'يرجى كتابة عنوان واضح للعمل (3 أحرف على الأقل)' });
+      return res.status(400).json({ error: 'يرجى كتابة عنوان واضح للعمل (حرفان على الأقل)' });
     }
     if (title.length > 140) {
       cleanupLocalFile();
@@ -1295,7 +1295,7 @@ router.post('/mine', authorize('teacher'), handleOptionalMultipart, async (req, 
 
     const teacherName = teacher.personalInfo?.fullName || 'معلم';
     notifyAdmins({
-      type: 'teacher-portfolio-review',
+      type: 'teacher-update',
       title: {
         ar: `عمل جديد للمراجعة من ${teacherName}`,
         en: `New portfolio item for review from ${teacherName}`,
@@ -1320,17 +1320,33 @@ router.post('/mine', authorize('teacher'), handleOptionalMultipart, async (req, 
   }
 });
 
-router.patch('/mine/:itemId', authorize('teacher'), async (req, res) => {
+router.patch('/mine/:itemId', authorize('teacher'), handleOptionalMultipart, async (req, res) => {
+  const cleanupLocalFile = () => {
+    if (req.file?.path && fs.existsSync(req.file.path)) {
+      try { fs.unlinkSync(req.file.path); } catch { /* ignore */ }
+    }
+  };
+
   try {
     const itemId = String(req.params.itemId || '').trim();
     if (!mongoose.Types.ObjectId.isValid(itemId)) {
+      cleanupLocalFile();
       return res.status(400).json({ error: 'Invalid item ID' });
     }
 
     const item = await TeacherPortfolioItem.findOne({ _id: itemId, teacherUser: req.user.id });
-    if (!item) return res.status(404).json({ error: 'Portfolio item not found' });
+    if (!item) {
+      cleanupLocalFile();
+      return res.status(404).json({ error: 'Portfolio item not found' });
+    }
 
-    // Pin/Unpin toggle (max 2 pinned; allowed on approved works without re-review)
+    const teacher = await Teacher.findById(item.teacher)
+      .select('_id personalInfo.fullName personalInfo.gender')
+      .lean()
+      .catch(() => null);
+    const isFemale = String(teacher?.personalInfo?.gender || '').toLowerCase() === 'female';
+
+    // Pin/Unpin toggle (max 3 pinned; allowed on approved works without re-review)
     if (typeof req.body?.isPinned === 'boolean') {
       if (req.body.isPinned) {
         const pinnedCount = await TeacherPortfolioItem.countDocuments({
@@ -1339,19 +1355,25 @@ router.patch('/mine/:itemId', authorize('teacher'), async (req, res) => {
           _id: { $ne: item._id },
         });
         if (pinnedCount >= MAX_PINNED_ITEMS) {
-          return res.status(400).json({ error: `يمكنك تثبيت عملين (${MAX_PINNED_ITEMS}) كحد أقصى في أعلى معرضك` });
+          cleanupLocalFile();
+          return res.status(400).json({ error: `يمكنك تثبيت ${MAX_PINNED_ITEMS} أعمال كحد أقصى في أعلى معرضك` });
         }
       }
       item.isPinned = req.body.isPinned;
     }
 
     let contentModified = false;
+    const prevMediaUrl = item.mediaUrl || '';
+    const prevGalleryUrls = Array.isArray(item.galleryImages) ? item.galleryImages.map((g) => g?.url).filter(Boolean) : [];
+
     if (req.body?.title !== undefined) {
       const nextTitle = String(req.body.title || '').trim();
-      if (nextTitle.length < 3 || nextTitle.length > 140) {
-        return res.status(400).json({ error: 'العنوان يجب أن يكون بين 3 و 140 حرفًا' });
+      if (nextTitle.length < 2 || nextTitle.length > 140) {
+        cleanupLocalFile();
+        return res.status(400).json({ error: 'العنوان يجب أن يكون بين حرفين و 140 حرفًا' });
       }
       if (containsDisallowedContactLeak(nextTitle)) {
+        cleanupLocalFile();
         return res.status(400).json({ error: 'لا يُسمح بأرقام الهواتف أو الروابط الخارجية في العنوان' });
       }
       if (nextTitle !== item.title) {
@@ -1360,8 +1382,14 @@ router.patch('/mine/:itemId', authorize('teacher'), async (req, res) => {
       }
     }
     if (req.body?.description !== undefined) {
-      const nextDesc = String(req.body.description || '').trim().slice(0, 1000);
+      const maxDescLen = item.type === 'article_post' ? 4000 : 1500;
+      const nextDesc = String(req.body.description || '').trim().slice(0, maxDescLen);
+      if (item.type === 'article_post' && nextDesc.length < 20) {
+        cleanupLocalFile();
+        return res.status(400).json({ error: 'يرجى كتابة محتوى المنشور (20 حرفًا على الأقل)' });
+      }
       if (containsDisallowedContactLeak(nextDesc)) {
+        cleanupLocalFile();
         return res.status(400).json({ error: 'لا يُسمح بأرقام الهواتف أو الروابط الخارجية في الوصف' });
       }
       if (nextDesc !== item.description) {
@@ -1369,15 +1397,171 @@ router.patch('/mine/:itemId', authorize('teacher'), async (req, res) => {
         contentModified = true;
       }
     }
+    if (req.body?.collectionName !== undefined) {
+      const nextCol = String(req.body.collectionName || '').trim().slice(0, 80);
+      if (containsDisallowedContactLeak(nextCol)) {
+        cleanupLocalFile();
+        return res.status(400).json({ error: 'لا يُسمح بأرقام الهواتف أو الروابط الخارجية في التصنيف' });
+      }
+      if (nextCol !== (item.collectionName || '')) {
+        item.collectionName = nextCol;
+        contentModified = true;
+      }
+    }
     if (req.body?.surah !== undefined) {
-      item.surah = String(req.body.surah || '').trim().slice(0, 80);
+      const nextSurah = String(req.body.surah || '').trim().slice(0, 80);
+      if (nextSurah !== (item.surah || '')) {
+        item.surah = nextSurah;
+        contentModified = true;
+      }
     }
     if (req.body?.riwayah !== undefined) {
-      item.riwayah = String(req.body.riwayah || '').trim().slice(0, 80);
+      const nextRiwayah = String(req.body.riwayah || '').trim().slice(0, 80);
+      if (nextRiwayah !== (item.riwayah || '')) {
+        item.riwayah = nextRiwayah;
+        contentModified = true;
+      }
+    }
+    if (req.body?.durationSeconds !== undefined) {
+      const dur = Math.max(0, Math.min(3600, Math.round(Number(req.body.durationSeconds || 0))));
+      if (dur > 0) item.durationSeconds = dur;
     }
 
-    // Any textual edit returns item to 'pending' so Admin re-verifies compliance.
-    if (contentModified) {
+    const isMotionConfirm =
+      req.body?.isMotionGraphicOrScreen === true
+      || req.body?.isMotionGraphicOrScreen === 'true'
+      || req.body?.isMotionGraphicOrScreen === '1';
+    const isEducationalConfirm =
+      req.body?.isEducationalVisualOnly === true
+      || req.body?.isEducationalVisualOnly === 'true'
+      || req.body?.isEducationalVisualOnly === '1';
+
+    // Optional file replacement (direct Blob/S3 mediaRef OR local multipart req.file)
+    let replacedPrimaryMedia = false;
+    if (req.file) {
+      const rawMime = String(req.file.mimetype || '').split(';', 1)[0].trim().toLowerCase();
+      const ext = path.extname(req.file.originalname || '').toLowerCase();
+      const resolvedMime = ALLOWED_PORTFOLIO_MIMES.has(rawMime) ? rawMime : (EXT_TO_MIME[ext] || '');
+      if (!resolvedMime) {
+        cleanupLocalFile();
+        return res.status(400).json({ error: 'نوع الملف المرفوع غير مدعوم' });
+      }
+      if (req.file.path && fs.existsSync(req.file.path)) {
+        const fd = fs.openSync(req.file.path, 'r');
+        try {
+          const buf = Buffer.alloc(64);
+          const readLen = fs.readSync(fd, buf, 0, 64, 0);
+          const magicCheck = validateMagicBytes(buf.subarray(0, readLen), resolvedMime);
+          if (!magicCheck.valid) {
+            cleanupLocalFile();
+            return res.status(400).json({ error: 'توقيع الملف غير صالح أو لا يطابق نوعه' });
+          }
+        } finally {
+          fs.closeSync(fd);
+        }
+        const nextKind = inferMediaKind(resolvedMime, item.type);
+        if (isFemale && nextKind === 'video' && !isMotionConfirm) {
+          cleanupLocalFile();
+          return res.status(400).json({
+            error: 'حفاظًا على خصوصية المعلمات، يرجى تأكيد أن الفيديو موشن جرافيك أو شرح مصحف رقمي دون ظهور شخصي.',
+            code: 'FEMALE_PRIVACY_CONFIRM_REQUIRED',
+          });
+        }
+        if (isFemale && nextKind === 'image' && !['credential_post', 'photo_post', 'article_post'].includes(item.type)) {
+          cleanupLocalFile();
+          return res.status(400).json({ error: 'لا يُسمح برفع صور شخصية في معرض المعلمات' });
+        }
+        item.mediaUrl = `private/teacher-portfolio/${path.basename(req.file.path)}`;
+        item.mediaMime = resolvedMime;
+        item.mediaSize = Number(req.file.size || 0);
+        item.mediaKind = nextKind;
+        item.isMotionGraphicOrScreen = isMotionConfirm;
+        replacedPrimaryMedia = true;
+        contentModified = true;
+      }
+    } else if (req.body?.mediaRef) {
+      const refObj = typeof req.body.mediaRef === 'string'
+        ? { url: req.body.mediaRef }
+        : req.body.mediaRef;
+      const reference = String(refObj?.url || refObj?.pathname || '').trim();
+      if (!reference) {
+        return res.status(400).json({ error: 'مرجع الملف غير صالح' });
+      }
+      if (!objectStorage.isOwnedObjectReference(reference, 'teacher-public', req.user.id)) {
+        return res.status(400).json({ error: 'مرجع الملف لا يخص حساب المعلم الحالي' });
+      }
+      const expectedMime = String(refObj?.contentType || 'application/octet-stream').split(';', 1)[0].trim().toLowerCase();
+      const magicVerify = await objectStorage.verifyUploadedObjectMagicBytes(reference, expectedMime, 100 * 1024 * 1024);
+      if (!magicVerify.ok) {
+        return res.status(400).json({ error: magicVerify.error || 'ملف غير صالح', code: magicVerify.code });
+      }
+      const nextKind = inferMediaKind(expectedMime, item.type);
+      if (isFemale && nextKind === 'video' && !isMotionConfirm) {
+        return res.status(400).json({
+          error: 'حفاظًا على خصوصية المعلمات، يرجى تأكيد أن الفيديو موشن جرافيك أو شرح مصحف رقمي دون ظهور شخصي.',
+          code: 'FEMALE_PRIVACY_CONFIRM_REQUIRED',
+        });
+      }
+      if (isFemale && nextKind === 'image' && !['credential_post', 'photo_post', 'article_post'].includes(item.type)) {
+        return res.status(400).json({ error: 'لا يُسمح برفع صور شخصية في معرض المعلمات' });
+      }
+      item.mediaUrl = reference;
+      item.mediaMime = expectedMime;
+      item.mediaSize = Math.max(0, Number(refObj?.size || 0));
+      item.mediaKind = nextKind;
+      item.isMotionGraphicOrScreen = isMotionConfirm;
+      replacedPrimaryMedia = true;
+      contentModified = true;
+    }
+
+    // Optional album replacement (up to 4 images)
+    let replacedGallery = false;
+    if (Array.isArray(req.body?.galleryRefs) && req.body.galleryRefs.length > 0) {
+      if (isFemale && !isEducationalConfirm) {
+        return res.status(400).json({
+          error: 'حفاظًا على خصوصية المعلمات، يرجى تأكيد أن الصور شهادات أو لوحات تعليمية بدون ظهور شخصي.',
+          code: 'FEMALE_PHOTO_EDUCATIONAL_CONFIRM_REQUIRED',
+        });
+      }
+      const nextGallery = [];
+      for (const rawItem of req.body.galleryRefs.slice(0, MAX_GALLERY_IMAGES)) {
+        const refObj = typeof rawItem === 'string' ? { url: rawItem } : rawItem;
+        const reference = String(refObj?.url || refObj?.pathname || '').trim();
+        if (!reference) continue;
+        if (!objectStorage.isOwnedObjectReference(reference, 'teacher-public', req.user.id)) {
+          return res.status(400).json({ error: 'مرجع إحدى الصور لا يخص حساب المعلم الحالي' });
+        }
+        const expectedMime = String(refObj?.contentType || 'image/jpeg').split(';', 1)[0].trim().toLowerCase();
+        if (!ALLOWED_GALLERY_MIMES.has(expectedMime)) {
+          return res.status(400).json({ error: 'الصور المسموحة في الألبوم هي JPG وPNG وWebP فقط' });
+        }
+        const magicVerify = await objectStorage.verifyUploadedObjectMagicBytes(reference, expectedMime, 8 * 1024 * 1024);
+        if (!magicVerify.ok) {
+          return res.status(400).json({ error: magicVerify.error || 'إحدى الصور غير صالحة', code: magicVerify.code });
+        }
+        nextGallery.push({
+          url: reference,
+          mime: expectedMime,
+          size: Math.max(0, Number(refObj?.size || 0)),
+          caption: String(refObj?.caption || '').trim().slice(0, 180),
+        });
+      }
+      if (nextGallery.length > 0) {
+        item.galleryImages = nextGallery;
+        item.isEducationalVisualOnly = isEducationalConfirm;
+        if (!replacedPrimaryMedia && ['photo_post', 'credential_post'].includes(item.type)) {
+          item.mediaUrl = nextGallery[0].url;
+          item.mediaMime = nextGallery[0].mime;
+          item.mediaSize = nextGallery[0].size;
+          item.mediaKind = 'image';
+        }
+        replacedGallery = true;
+        contentModified = true;
+      }
+    }
+
+    // Any content/file edit (or resubmitting a rejected item) returns item to 'pending' for Admin review
+    if (contentModified || item.status === 'rejected') {
       item.status = 'pending';
       item.moderationNote = '';
       item.reviewedBy = null;
@@ -1385,10 +1569,62 @@ router.patch('/mine/:itemId', authorize('teacher'), async (req, res) => {
     }
 
     await item.save();
+
+    // Clean up replaced storage files safely after DB save succeeds
+    if (replacedPrimaryMedia && prevMediaUrl && prevMediaUrl !== item.mediaUrl) {
+      if (String(prevMediaUrl).startsWith('private/teacher-portfolio/')) {
+        const abs = path.join(portfolioPrivateDir, path.basename(prevMediaUrl));
+        if (fs.existsSync(abs)) {
+          try { fs.unlinkSync(abs); } catch { /* ignore */ }
+        }
+      } else {
+        deleteStoredReference({
+          reference: prevMediaUrl,
+          purpose: 'teacher-public',
+          owner: req.user.id,
+        }).catch(() => {});
+      }
+    }
+    if (replacedGallery && prevGalleryUrls.length > 0) {
+      const nextUrlSet = new Set((item.galleryImages || []).map((g) => g?.url).filter(Boolean));
+      for (const oldUrl of prevGalleryUrls) {
+        if (oldUrl && !nextUrlSet.has(oldUrl) && oldUrl !== item.mediaUrl && !String(oldUrl).startsWith('private/teacher-portfolio/')) {
+          deleteStoredReference({
+            reference: oldUrl,
+            purpose: 'teacher-public',
+            owner: req.user.id,
+          }).catch(() => {});
+        }
+      }
+    }
+
+    if (contentModified) {
+      const teacherName = teacher?.personalInfo?.fullName || 'معلم';
+      notifyAdmins({
+        type: 'teacher-update',
+        title: {
+          ar: `تعديل وإعادة إرسال عمل للمراجعة من ${teacherName}`,
+          en: `Updated portfolio item for review from ${teacherName}`,
+        },
+        message: {
+          ar: `${item.title} — تم تعديله وبانتظار اعتماد الإدارة`,
+          en: `${item.title} — updated and pending admin approval`,
+        },
+        data: {
+          actionUrl: '/admin?tab=teachers',
+          metadata: { portfolioItemId: String(item._id), teacherId: String(item.teacher), editedByTeacher: true },
+        },
+      }).catch(() => {});
+    }
+
     return res.json({
       item: serializePortfolioItem(item, { viewer: req.user, includeModeration: true }),
+      message: contentModified
+        ? 'تم حفظ التعديلات وإعادة إرسال العمل لمراجعة الإدارة.'
+        : 'تم تحديث إعدادات العمل بنجاح.',
     });
   } catch (error) {
+    cleanupLocalFile();
     return res.status(500).json({ error: safeErrorMessage(error, 500) });
   }
 });
@@ -1410,13 +1646,21 @@ router.delete('/mine/:itemId', authorize('teacher'), async (req, res) => {
           try { fs.unlinkSync(abs); } catch { /* ignore */ }
         }
       } else {
-        deleteStoredReference(item.mediaUrl).catch(() => {});
+        deleteStoredReference({
+          reference: item.mediaUrl,
+          purpose: 'teacher-public',
+          owner: req.user.id,
+        }).catch(() => {});
       }
     }
     if (Array.isArray(item.galleryImages)) {
       for (const img of item.galleryImages) {
         if (img?.url && img.url !== item.mediaUrl && !String(img.url).startsWith('private/teacher-portfolio/')) {
-          deleteStoredReference(img.url).catch(() => {});
+          deleteStoredReference({
+            reference: img.url,
+            purpose: 'teacher-public',
+            owner: req.user.id,
+          }).catch(() => {});
         }
       }
     }
@@ -1540,7 +1784,7 @@ router.patch('/admin/:itemId/review', authorize('admin'), async (req, res) => {
     }).catch(() => {});
 
     notifyUser(item.teacherUser, {
-      type: 'teacher-portfolio-reviewed',
+      type: 'teacher-update',
       title: {
         ar: decision === 'approved' ? 'تم اعتماد ونشر عملك في معرضك' : 'ملاحظة إدارة على عمل في معرضك',
         en: decision === 'approved' ? 'Your portfolio item is now published' : 'Admin note on your portfolio submission',
@@ -1730,7 +1974,7 @@ router.post(
       }).catch(() => {});
 
       notifyUser(item.teacherUser, {
-        type: 'teacher-portfolio-reviewed',
+        type: 'teacher-update',
         title: {
           ar: 'تم تجهيز ونشر فيديو الموشن جرافيك الخاص بك!',
           en: 'Your motion-graphic intro video is now live!',
@@ -2034,7 +2278,7 @@ router.post(
 
       if (autoApprove && teacher.user) {
         notifyUser(teacher.user, {
-          type: 'teacher-portfolio-reviewed',
+          type: 'teacher-update',
           title: {
             ar: 'تم إضافة ونشر عمل جديد في معرضك!',
             en: 'New portfolio media published to your profile!',
@@ -2209,7 +2453,12 @@ router.delete('/admin/item/:itemId', authorize('admin'), async (req, res) => {
     await TeacherPortfolioItem.deleteOne({ _id: item._id });
 
     if (item.mediaUrl && !isUsedAsPrimary) {
-      await deleteStoredReference(item.mediaUrl).catch(() => {});
+      await deleteStoredReference({
+        reference: item.mediaUrl,
+        purpose: 'teacher-public',
+        owner: String(item.teacherUser || req.user.id),
+        alternateOwners: [String(req.user.id)],
+      }).catch(() => {});
     }
 
     logAdminAction({

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
   Alert,
+  Dimensions,
   Image,
   KeyboardAvoidingView,
   Modal,
@@ -29,6 +30,7 @@ import {
   CheckCircle2,
   Clock,
   Copy,
+  Edit3,
   Eye,
   FileText,
   Film,
@@ -36,6 +38,7 @@ import {
   Heart,
   Image as ImageIcon,
   Link2,
+  Maximize2,
   Mic,
   Pin,
   Play,
@@ -200,7 +203,26 @@ export default function TeacherPortfolioScreen() {
   const [loadingAudioId, setLoadingAudioId] = useState('');
   const soundRef = useRef<Audio.Sound | null>(null);
   const [videoPreviewItem, setVideoPreviewItem] = useState<PortfolioItem | null>(null);
+  const [videoRatio, setVideoRatio] = useState(16 / 9);
   const videoRef = useRef<Video | null>(null);
+
+  // Edit & Resubmit Existing Work Modal
+  const [editingItem, setEditingItem] = useState<PortfolioItem | null>(null);
+  const [editTitle, setEditTitle] = useState('');
+  const [editCollectionName, setEditCollectionName] = useState('');
+  const [editSurah, setEditSurah] = useState('');
+  const [editRiwayah, setEditRiwayah] = useState('');
+  const [editDescription, setEditDescription] = useState('');
+  const [editIsMotion, setEditIsMotion] = useState(false);
+  const [editIsVisualOnly, setEditIsVisualOnly] = useState(false);
+  const [editReplacementFile, setEditReplacementFile] = useState<{
+    uri: string;
+    name: string;
+    mimeType?: string;
+    size?: number;
+    kind: 'audio' | 'video' | 'image';
+  } | null>(null);
+  const [savingEdit, setSavingEdit] = useState(false);
 
   const [actionBusyId, setActionBusyId] = useState('');
 
@@ -571,6 +593,176 @@ export default function TeacherPortfolioScreen() {
       Alert.alert(t.common.errorTitle, ar ? 'تعذّر تشغيل التسجيل الصوتي الآن.' : 'Could not play audio right now.');
     } finally {
       setLoadingAudioId('');
+    }
+  };
+
+  const openEditModal = (item: PortfolioItem) => {
+    setEditingItem(item);
+    setEditTitle(item.title || '');
+    setEditCollectionName(item.collectionName || '');
+    setEditSurah(item.surah || '');
+    setEditRiwayah(item.riwayah || '');
+    setEditDescription(item.description || '');
+    setEditIsMotion(Boolean(isFemale && ['video_recitation', 'lesson_clip'].includes(item.type)));
+    setEditIsVisualOnly(Boolean(isFemale && ['photo_post', 'credential_post', 'article_post'].includes(item.type)));
+    setEditReplacementFile(null);
+  };
+
+  const handlePickReplacementFile = async () => {
+    if (!editingItem) return;
+    if (editingItem.type === 'audio_recitation') {
+      try {
+        const res = await DocumentPicker.getDocumentAsync({
+          type: ['audio/*'],
+          copyToCacheDirectory: true,
+        });
+        if (!res.canceled && res.assets?.[0]) {
+          const asset = res.assets[0];
+          setEditReplacementFile({
+            uri: asset.uri,
+            name: asset.name || `recitation-${Date.now()}.mp3`,
+            mimeType: asset.mimeType || 'audio/mpeg',
+            size: asset.size || undefined,
+            kind: 'audio',
+          });
+        }
+      } catch {
+        // cancelled
+      }
+      return;
+    }
+
+    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!perm.granted) {
+      Alert.alert(
+        t.common.errorTitle,
+        ar ? 'يرجى السماح بصلاحية معرض الوسائط.' : 'Please grant media library permission.'
+      );
+      return;
+    }
+
+    const isVideo = ['video_recitation', 'lesson_clip'].includes(editingItem.type);
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: isVideo ? ['videos'] : ['images'],
+      quality: 0.85,
+    });
+    if (!result.canceled && result.assets?.[0]) {
+      const asset = result.assets[0];
+      setEditReplacementFile({
+        uri: asset.uri,
+        name: asset.fileName || (isVideo ? `video-${Date.now()}.mp4` : `photo-${Date.now()}.jpg`),
+        mimeType: asset.mimeType || (isVideo ? 'video/mp4' : 'image/jpeg'),
+        size: asset.fileSize || undefined,
+        kind: isVideo ? 'video' : 'image',
+      });
+    }
+  };
+
+  const handleSaveEdit = async () => {
+    if (!editingItem || savingEdit) return;
+    const cleanTitle = editTitle.trim();
+    if (cleanTitle.length < 2) {
+      Alert.alert(
+        t.common.errorTitle,
+        ar ? 'يرجى كتابة عنوان واضح للعمل (حرفين على الأقل).' : 'Please enter a clear title (at least 2 characters).'
+      );
+      return;
+    }
+
+    const isVideoItem = ['video_recitation', 'lesson_clip'].includes(editingItem.type);
+    const isImageItem = ['photo_post', 'credential_post', 'article_post'].includes(editingItem.type);
+
+    if (editReplacementFile && isFemale && isVideoItem && !editIsMotion) {
+      Alert.alert(
+        ar ? 'تأكيد الخصوصية مطلوب' : 'Privacy Confirmation Required',
+        ar
+          ? 'يرجى تأكيد أن الفيديو البديل موشن جرافيك أو شرح مصحف رقمي دون ظهور شخصي.'
+          : 'Please confirm the replacement video contains no personal appearance.'
+      );
+      return;
+    }
+
+    if (editReplacementFile && isFemale && isImageItem && !editIsVisualOnly) {
+      Alert.alert(
+        ar ? 'تأكيد الخصوصية مطلوب' : 'Privacy Confirmation Required',
+        ar
+          ? 'يرجى تأكيد أن الصورة البديلة هي شهادة أو لوحة تعليمية فقط بدون ظهور شخصي.'
+          : 'Please confirm the replacement image is educational or certificate only.'
+      );
+      return;
+    }
+
+    setSavingEdit(true);
+    try {
+      const ownerId = String(user?._id || user?.id || '');
+      let mediaRef: { url: string; pathname: string; contentType: string; size: number } | undefined;
+      let galleryRefs: Array<{ url: string; pathname: string; contentType: string; size: number }> | undefined;
+
+      if (editReplacementFile?.uri) {
+        if (editReplacementFile.kind === 'video') {
+          const up = await uploadTeacherPublicVideoDirect({
+            uri: editReplacementFile.uri,
+            ownerId,
+            fileName: editReplacementFile.name,
+            mimeType: editReplacementFile.mimeType,
+            fileSize: editReplacementFile.size,
+          });
+          mediaRef = { url: up.url, pathname: up.pathname, contentType: up.contentType, size: up.size };
+        } else if (editReplacementFile.kind === 'audio') {
+          const up = await uploadTeacherPublicAudioDirect({
+            uri: editReplacementFile.uri,
+            ownerId,
+            fileName: editReplacementFile.name,
+            mimeType: editReplacementFile.mimeType,
+            fileSize: editReplacementFile.size,
+          });
+          mediaRef = { url: up.url, pathname: up.pathname, contentType: up.contentType, size: up.size };
+        } else if (editReplacementFile.kind === 'image') {
+          const up = await uploadTeacherPortfolioImageDirect({
+            uri: editReplacementFile.uri,
+            ownerId,
+            fileName: editReplacementFile.name,
+            mimeType: editReplacementFile.mimeType,
+            fileSize: editReplacementFile.size,
+          });
+          const uploadedObj = { url: up.url, pathname: up.pathname, contentType: up.contentType, size: up.size };
+          if (editingItem.type === 'photo_post') {
+            galleryRefs = [uploadedObj];
+          } else {
+            mediaRef = uploadedObj;
+          }
+        }
+      }
+
+      await api.patch(
+        `/api/teacher-portfolio/mine/${encodeURIComponent(editingItem._id)}`,
+        {
+          title: cleanTitle,
+          collectionName: editCollectionName.trim(),
+          surah: editSurah.trim(),
+          riwayah: editRiwayah.trim(),
+          description: editDescription.trim(),
+          ...(editReplacementFile && isVideoItem ? { isMotionGraphicOrScreen: editIsMotion } : {}),
+          ...(editReplacementFile && isImageItem ? { isEducationalVisualOnly: editIsVisualOnly } : {}),
+          ...(mediaRef ? { mediaRef } : {}),
+          ...(galleryRefs ? { galleryRefs } : {}),
+        },
+        { auth: true, timeoutMs: 60000 }
+      );
+
+      setEditingItem(null);
+      setEditReplacementFile(null);
+      await loadPortfolio(true);
+      Alert.alert(
+        ar ? 'تم حفظ التعديلات وإرسالها للمراجعة' : 'Saved & Resubmitted',
+        ar
+          ? 'تم تحديث عملك وإرساله تلقائيًا لمراجعة الإدارة قبل نشره.'
+          : 'Your work was updated and resubmitted for Admin review.'
+      );
+    } catch (err) {
+      Alert.alert(t.common.errorTitle, err instanceof Error ? err.message : t.common.errorGeneric);
+    } finally {
+      setSavingEdit(false);
     }
   };
 
@@ -1014,6 +1206,7 @@ export default function TeacherPortfolioScreen() {
                           <Pressable
                             onPress={() => {
                               void stopAudioPlayback();
+                              setVideoRatio(16 / 9);
                               setVideoPreviewItem(item);
                             }}
                             style={[styles.playPill, { flexDirection: rowDir, backgroundColor: palette.emeraldSoft }]}
@@ -1045,6 +1238,31 @@ export default function TeacherPortfolioScreen() {
                       </View>
 
                       <View style={[styles.rowInline, { flexDirection: rowDir }]}>
+                        <Pressable
+                          onPress={() => openEditModal(item)}
+                          disabled={actionBusyId === item._id}
+                          style={[
+                            styles.editActionPill,
+                            {
+                              flexDirection: rowDir,
+                              backgroundColor: item.status === 'rejected' ? colors.emerald : palette.surfaceAlt,
+                            },
+                          ]}
+                          accessibilityLabel={ar ? 'تعديل العمل' : 'Edit work'}
+                        >
+                          <Edit3 size={13} color={item.status === 'rejected' ? colors.textInverse : palette.emerald} />
+                          <Text
+                            style={{
+                              fontSize: 11,
+                              fontFamily: fonts.bold,
+                              color: item.status === 'rejected' ? colors.textInverse : palette.text,
+                            }}
+                          >
+                            {item.status === 'rejected'
+                              ? (ar ? 'تعديل وإعادة إرسال' : 'Edit & Resubmit')
+                              : (ar ? 'تعديل' : 'Edit')}
+                          </Text>
+                        </Pressable>
                         {item.status === 'approved' ? (
                           <Pressable
                             onPress={() => void handleTogglePin(item)}
@@ -1355,7 +1573,168 @@ export default function TeacherPortfolioScreen() {
         </SafeAreaView>
       </Modal>
 
-      {/* Native In-App Video Preview Modal */}
+      {/* Edit & Resubmit Portfolio Work Modal */}
+      <Modal
+        visible={Boolean(editingItem)}
+        animationType="slide"
+        onRequestClose={() => !savingEdit && setEditingItem(null)}
+      >
+        <SafeAreaView style={[styles.safe, { backgroundColor: palette.bg }]} edges={['top', 'bottom']}>
+          <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+            <View style={[styles.modalHeader, { flexDirection: rowDir, borderBottomColor: palette.border, backgroundColor: palette.surface }]}>
+              <Text style={[styles.sectionTitle, { color: palette.text }]}>
+                {ar ? 'تعديل العمل / استبدال الملف' : 'Edit Work / Replace File'}
+              </Text>
+              <Pressable onPress={() => !savingEdit && setEditingItem(null)} style={styles.closeBtn} accessibilityRole="button">
+                <X size={20} color={palette.textSecondary} />
+              </Pressable>
+            </View>
+
+            <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
+              <View style={[styles.govBanner, { flexDirection: rowDir, backgroundColor: palette.goldSoft }]}>
+                <ShieldCheck size={17} color={colors.goldDark} />
+                <Text style={[styles.hint, styles.flex, { textAlign: align, color: isDark ? palette.text : colors.emeraldDark }]}>
+                  {ar
+                    ? 'أي تعديل على البيانات أو استبدال للملف سيُعيد العمل تلقائيًا لمراجعة الإدارة أولًا قبل نشره للطلاب.'
+                    : 'Saving changes or replacing the file automatically resubmits this item for Admin review.'}
+                </Text>
+              </View>
+
+              <Text style={[styles.label, { textAlign: align, color: palette.text }]}>
+                {ar ? 'عنوان العمل *' : 'Title *'}
+              </Text>
+              <TextInput
+                style={inputStyle}
+                value={editTitle}
+                onChangeText={setEditTitle}
+                placeholderTextColor={palette.textTertiary}
+                editable={!savingEdit}
+              />
+
+              <Text style={[styles.label, { textAlign: align, color: palette.text }]}>
+                {ar ? 'السلسلة / التصنيف (اختياري)' : 'Series / Collection (Optional)'}
+              </Text>
+              <TextInput
+                style={inputStyle}
+                value={editCollectionName}
+                onChangeText={setEditCollectionName}
+                placeholder={ar ? 'مثال: فيديو تعريفي · تلاوات خاشعة' : 'e.g. Self Intro · Recitations'}
+                placeholderTextColor={palette.textTertiary}
+                editable={!savingEdit}
+              />
+
+              {editingItem && ['audio_recitation', 'video_recitation', 'lesson_clip'].includes(editingItem.type) ? (
+                <View style={[styles.twoCol, { flexDirection: rowDir }]}>
+                  <View style={styles.flex}>
+                    <Text style={[styles.label, { textAlign: align, color: palette.text }]}>
+                      {ar ? 'السورة (اختياري)' : 'Surah (Optional)'}
+                    </Text>
+                    <TextInput
+                      style={inputStyle}
+                      value={editSurah}
+                      onChangeText={setEditSurah}
+                      placeholderTextColor={palette.textTertiary}
+                      editable={!savingEdit}
+                    />
+                  </View>
+                  <View style={styles.flex}>
+                    <Text style={[styles.label, { textAlign: align, color: palette.text }]}>
+                      {ar ? 'الرواية (اختياري)' : 'Riwayah (Optional)'}
+                    </Text>
+                    <TextInput
+                      style={inputStyle}
+                      value={editRiwayah}
+                      onChangeText={setEditRiwayah}
+                      placeholderTextColor={palette.textTertiary}
+                      editable={!savingEdit}
+                    />
+                  </View>
+                </View>
+              ) : null}
+
+              <Text style={[styles.label, { textAlign: align, color: palette.text }]}>
+                {ar ? 'الوصف / المحتوى' : 'Description / Content'}
+              </Text>
+              <TextInput
+                style={[
+                  styles.textArea,
+                  editingItem?.type === 'article_post' && { minHeight: 150 },
+                  { textAlign: align, backgroundColor: palette.surfaceAlt, borderColor: palette.border, color: palette.text },
+                ]}
+                value={editDescription}
+                onChangeText={setEditDescription}
+                multiline
+                editable={!savingEdit}
+              />
+
+              {/* Optional Replacement File */}
+              <View style={[styles.card, { backgroundColor: palette.surface, borderColor: palette.border }]}>
+                <PrimaryButton
+                  label={
+                    editReplacementFile
+                      ? `✓ ${editReplacementFile.name}`
+                      : (ar ? 'استبدال الملف الحالي بملف جديد (اختياري)' : 'Replace Current File (Optional)')
+                  }
+                  variant="secondary"
+                  disabled={savingEdit}
+                  onPress={() => void handlePickReplacementFile()}
+                  icon={<Upload size={15} color={isDark ? palette.emerald : colors.emeraldDark} />}
+                />
+                {editReplacementFile ? (
+                  <Pressable onPress={() => setEditReplacementFile(null)} style={{ alignSelf: isRTL ? 'flex-start' : 'flex-end' }}>
+                    <Text style={{ fontSize: 12, fontFamily: fonts.bold, color: colors.danger }}>
+                      {ar ? 'إلغاء استبدال الملف' : 'Keep original file'}
+                    </Text>
+                  </Pressable>
+                ) : null}
+
+                {editReplacementFile && isFemale && editingItem && ['video_recitation', 'lesson_clip'].includes(editingItem.type) ? (
+                  <View style={[styles.privacySwitchRow, { flexDirection: rowDir, backgroundColor: palette.goldSoft }]}>
+                    <Switch
+                      value={editIsMotion}
+                      onValueChange={setEditIsMotion}
+                      trackColor={{ false: palette.border, true: colors.emerald }}
+                    />
+                    <Text style={[styles.hint, styles.flex, { textAlign: align, color: isDark ? palette.text : colors.emeraldDark }]}>
+                      {ar
+                        ? 'أؤكد أن الفيديو البديل موشن جرافيك أو شرح مصحف رقمي دون ظهور شخصي.'
+                        : 'I confirm the replacement video contains no personal appearance.'}
+                    </Text>
+                  </View>
+                ) : null}
+
+                {editReplacementFile && isFemale && editingItem && ['photo_post', 'credential_post', 'article_post'].includes(editingItem.type) ? (
+                  <View style={[styles.privacySwitchRow, { flexDirection: rowDir, backgroundColor: palette.goldSoft }]}>
+                    <Switch
+                      value={editIsVisualOnly}
+                      onValueChange={setEditIsVisualOnly}
+                      trackColor={{ false: palette.border, true: colors.emerald }}
+                    />
+                    <Text style={[styles.hint, styles.flex, { textAlign: align, color: isDark ? palette.text : colors.emeraldDark }]}>
+                      {ar
+                        ? 'أؤكد أن الصورة البديلة شهادة أو لوحة تعليمية فقط بدون ظهور شخصي.'
+                        : 'I confirm the replacement image is educational or certificate only.'}
+                    </Text>
+                  </View>
+                ) : null}
+              </View>
+
+              <PrimaryButton
+                label={
+                  savingEdit
+                    ? (ar ? 'جاري حفظ التعديلات...' : 'Saving changes...')
+                    : (ar ? 'حفظ وإرسال لمراجعة الإدارة' : 'Save & Resubmit for Review')
+                }
+                loading={savingEdit}
+                onPress={() => void handleSaveEdit()}
+                icon={<Check size={16} color={colors.textInverse} />}
+              />
+            </ScrollView>
+          </KeyboardAvoidingView>
+        </SafeAreaView>
+      </Modal>
+
+      {/* Native In-App Adaptive Video Preview Modal (Portrait 9:16 Reels + Landscape 16:9 + Fullscreen) */}
       <Modal
         visible={Boolean(videoPreviewItem)}
         transparent
@@ -1365,34 +1744,64 @@ export default function TeacherPortfolioScreen() {
           setVideoPreviewItem(null);
         }}
       >
-        <View style={styles.videoBackdrop}>
-          <View style={[styles.videoSheet, { backgroundColor: palette.surface, borderColor: palette.border }]}>
-            <View style={[styles.rowBetween, { flexDirection: rowDir }]}>
-              <Text style={[styles.sectionTitle, styles.flex, { textAlign: align, color: palette.text }]} numberOfLines={1}>
-                {videoPreviewItem?.title || ''}
-              </Text>
-              <Pressable
-                onPress={() => {
-                  void videoRef.current?.stopAsync().catch(() => {});
-                  setVideoPreviewItem(null);
-                }}
-                style={styles.closeBtn}
-              >
-                <X size={20} color={palette.textSecondary} />
-              </Pressable>
+        {(() => {
+          const { width: screenW, height: screenH } = Dimensions.get('window');
+          const safeRatio = Math.max(0.48, Math.min(2.2, videoRatio || 16 / 9));
+          const maxSheetW = Math.max(260, screenW - spacing.lg * 2 - spacing.md * 2);
+          const maxVideoH = Math.min(540, Math.round(screenH * 0.68));
+          const computedH = Math.min(maxVideoH, Math.round(maxSheetW / safeRatio));
+          const computedW = Math.min(maxSheetW, Math.round(computedH * safeRatio));
+
+          return (
+            <View style={styles.videoBackdrop}>
+              <View style={[styles.videoSheet, { backgroundColor: palette.surface, borderColor: palette.border }]}>
+                <View style={[styles.rowBetween, { flexDirection: rowDir }]}>
+                  <Text style={[styles.sectionTitle, styles.flex, { textAlign: align, color: palette.text }]} numberOfLines={1}>
+                    {videoPreviewItem?.title || ''}
+                  </Text>
+                  <View style={[styles.rowInline, { flexDirection: rowDir }]}>
+                    <Pressable
+                      onPress={() => {
+                        void videoRef.current?.presentFullscreenPlayer().catch(() => {});
+                      }}
+                      style={styles.closeBtn}
+                      accessibilityLabel={ar ? 'ملء الشاشة' : 'Fullscreen'}
+                    >
+                      <Maximize2 size={18} color={palette.emerald} />
+                    </Pressable>
+                    <Pressable
+                      onPress={() => {
+                        void videoRef.current?.stopAsync().catch(() => {});
+                        setVideoPreviewItem(null);
+                      }}
+                      style={styles.closeBtn}
+                      accessibilityLabel={ar ? 'إغلاق' : 'Close'}
+                    >
+                      <X size={20} color={palette.textSecondary} />
+                    </Pressable>
+                  </View>
+                </View>
+                {videoPreviewItem ? (
+                  <View style={styles.videoStage}>
+                    <Video
+                      ref={videoRef}
+                      source={{ uri: resolveAbsoluteMediaUrl(videoPreviewItem.mediaPlayUrl || videoPreviewItem.mediaUrl) }}
+                      style={[styles.videoPlayer, { width: computedW, height: computedH }]}
+                      useNativeControls
+                      resizeMode={ResizeMode.CONTAIN}
+                      shouldPlay
+                      onReadyForDisplay={(evt) => {
+                        const nw = evt.naturalSize?.width || 0;
+                        const nh = evt.naturalSize?.height || 0;
+                        if (nw > 0 && nh > 0) setVideoRatio(nw / nh);
+                      }}
+                    />
+                  </View>
+                ) : null}
+              </View>
             </View>
-            {videoPreviewItem ? (
-              <Video
-                ref={videoRef}
-                source={{ uri: resolveAbsoluteMediaUrl(videoPreviewItem.mediaPlayUrl || videoPreviewItem.mediaUrl) }}
-                style={styles.videoPlayer}
-                useNativeControls
-                resizeMode={ResizeMode.CONTAIN}
-                shouldPlay
-              />
-            ) : null}
-          </View>
-        </View>
+          );
+        })()}
       </Modal>
 
       <VoiceTeleprompterModal
@@ -1557,6 +1966,14 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  editActionPill: {
+    height: 36,
+    borderRadius: radius.md,
+    paddingHorizontal: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+  },
   modalHeader: {
     alignItems: 'center',
     justifyContent: 'space-between',
@@ -1621,10 +2038,16 @@ const styles = StyleSheet.create({
     padding: spacing.md,
     gap: spacing.sm,
   },
-  videoPlayer: {
+  videoStage: {
     width: '100%',
-    height: 240,
+    alignItems: 'center',
+    justifyContent: 'center',
     borderRadius: radius.md,
-    backgroundColor: '#000',
+    overflow: 'hidden',
+    backgroundColor: '#04120d',
+  },
+  videoPlayer: {
+    borderRadius: radius.md,
+    backgroundColor: '#04120d',
   },
 });

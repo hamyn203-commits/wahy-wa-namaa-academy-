@@ -1,6 +1,33 @@
-import { AlertTriangle, Award, CheckCircle2, Loader2, Send, ShieldCheck, Sparkles, Video } from 'lucide-react';
+import { useState } from 'react';
+import {
+  AlertTriangle,
+  Award,
+  CheckCircle2,
+  ClipboardPaste,
+  FileImage,
+  Loader2,
+  Play,
+  RotateCcw,
+  Send,
+  ShieldCheck,
+  Sparkles,
+  Upload,
+  Video,
+  X,
+} from 'lucide-react';
 import TeacherAvatar from '../../components/shared/TeacherAvatar';
-import { isFemaleTeacher, safeTeacherAvatarSrc } from '../../lib/teacherMedia';
+import WahyVideoPlayer from '../../components/shared/WahyVideoPlayer';
+import {
+  isFemaleTeacher,
+  safeTeacherAvatarSrc,
+  teacherPublicImage,
+  teacherPublicVideo,
+} from '../../lib/teacherMedia';
+import {
+  extractImagesFromClipboardEvent,
+  formatShortBytes,
+  readImagesFromNavigatorClipboard,
+} from '../../lib/clipboardImage';
 import { resolveIntlLocale } from '../../lib/locale';
 import {
   COUNTRY_OPTIONS,
@@ -35,10 +62,16 @@ export default function TeacherProfileTab({
   setProfileEdit,
   profileFiles,
   setProfileFiles,
+  ijazahUploadItems = [],
+  setIjazahUploadItems,
   savingProfileChange,
+  profileUploadProgress = 0,
   submitProfileChange,
+  withdrawPendingProfileChange,
+  withdrawingProfileChange = false,
   onOpenAi,
   onOpenPortfolio,
+  toast,
   locale,
   t,
 }) {
@@ -59,6 +92,116 @@ export default function TeacherProfileTab({
   const selectedIjazatIds = parseSelectedIjazat(profileEdit.ijazaType);
   const hasCustomExp = !EXPERIENCE_OPTIONS.some((opt) => Number(opt.value) === Number(profileEdit.teachingExperience));
 
+  const [playingSlot, setPlayingSlot] = useState('');
+  const [pastingIjazah, setPastingIjazah] = useState(false);
+
+  const currentPublishedVideos = [
+    {
+      key: 'recitationVideo',
+      label: female
+        ? (isAr ? 'فيديو التلاوة / موشن جرافيك' : 'Recitation / Motion Video')
+        : (acc.fileRecitationVideo || (isAr ? 'فيديو التلاوة' : 'Recitation Video')),
+      url: teacherPublicVideo(teacher?.media?.recitationVideo),
+    },
+    {
+      key: 'introductionVideo',
+      label: female
+        ? (isAr ? 'فيديو تعريفي (موشن جرافيك)' : 'Intro Video (Motion-Graphic)')
+        : (acc.fileIntroVideo || (isAr ? 'الفيديو التعريفي' : 'Intro Video')),
+      url: teacherPublicVideo(teacher?.media?.introductionVideo),
+    },
+    {
+      key: 'teachingMethodVideo',
+      label: female
+        ? (isAr ? 'فيديو أسلوب التدريس (موشن جرافيك)' : 'Teaching Method (Motion-Graphic)')
+        : (acc.fileMethodVideo || (isAr ? 'فيديو أسلوب التدريس' : 'Teaching Method Video')),
+      url: teacherPublicVideo(teacher?.media?.teachingMethodVideo),
+    },
+  ].filter((item) => Boolean(item.url));
+
+  const publishedIjazahVault = Array.isArray(teacher?.careerProfile?.ijazahVault)
+    ? teacher.careerProfile.ijazahVault
+    : [];
+
+  const defaultRiwayah = String(profileEdit.ijazaType || '').split('،')[0]?.trim() || 'حفص عن عاصم';
+  const defaultSheikh = String(teacher?.quranInfo?.sheikhName || '').trim() || (isAr ? 'إجازة موثّقة بالسند المتصل' : 'Connected Sanad Ijazah');
+
+  const appendIjazahFiles = (filesList) => {
+    if (pendingReview || typeof setIjazahUploadItems !== 'function') return;
+    const incoming = Array.from(filesList || []).filter((f) => f && String(f.type || '').startsWith('image/'));
+    if (!incoming.length) return;
+    const remaining = Math.max(0, 12 - publishedIjazahVault.length - ijazahUploadItems.length);
+    if (remaining <= 0) {
+      toast?.error?.(isAr ? 'الحد الأقصى لخزينة الإجازات هو 12 شهادة' : 'Maximum 12 Ijazah certificates allowed');
+      return;
+    }
+    const entries = incoming.slice(0, remaining).map((file, idx) => ({
+      id: `ijz-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+      file,
+      previewUrl: URL.createObjectURL(file),
+      riwayah: defaultRiwayah,
+      sheikhName: defaultSheikh,
+    }));
+    setIjazahUploadItems((prev) => [...prev, ...entries]);
+    toast?.success?.(
+      isAr
+        ? `تم إرفاق ${entries.length} ${entries.length === 1 ? 'صورة إجازة' : 'صور إجازات'} (ستُرفع عند الإرسال للمراجعة)`
+        : `Attached ${entries.length} certificate image(s)`
+    );
+  };
+
+  const removeIjazahItem = (id) => {
+    if (typeof setIjazahUploadItems !== 'function') return;
+    setIjazahUploadItems((prev) => {
+      const target = prev.find((item) => item.id === id);
+      if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
+      return prev.filter((item) => item.id !== id);
+    });
+  };
+
+  const updateIjazahItemField = (id, field, value) => {
+    if (typeof setIjazahUploadItems !== 'function') return;
+    setIjazahUploadItems((prev) => prev.map((item) => (
+      item.id === id ? { ...item, [field]: value } : item
+    )));
+  };
+
+  const handlePasteIjazahEvent = async (event) => {
+    if (pendingReview) return;
+    const images = await extractImagesFromClipboardEvent(event, { allowWebp: true, prefix: 'ijazah' });
+    if (images.length > 0) {
+      event.preventDefault();
+      appendIjazahFiles(images);
+    }
+  };
+
+  const handlePasteIjazahButton = async () => {
+    if (pendingReview || pastingIjazah) return;
+    setPastingIjazah(true);
+    try {
+      const { files, errorCode } = await readImagesFromNavigatorClipboard({ allowWebp: true, prefix: 'ijazah' });
+      if (files.length > 0) {
+        appendIjazahFiles(files);
+      } else if (errorCode === 'denied') {
+        toast?.error?.(isAr ? 'يرجى السماح بصلاحية الحافظة أو استخدم Ctrl+V مباشرة' : 'Allow clipboard access or press Ctrl+V');
+      } else {
+        toast?.error?.(isAr ? 'لا توجد صورة منسوخة في الحافظة حاليًا — انسخ صورة ثم اضغط Ctrl+V' : 'No image found in clipboard');
+      }
+    } finally {
+      setPastingIjazah(false);
+    }
+  };
+
+  const handlePasteAvatarEvent = async (event) => {
+    if (pendingReview || female) return;
+    const images = await extractImagesFromClipboardEvent(event, { allowWebp: false, prefix: 'profile-photo' });
+    if (images[0]) {
+      event.preventDefault();
+      setProfileFiles((current) => ({ ...current, profilePhoto: images[0] }));
+      toast?.success?.(isAr ? 'تم لصق الصورة الشخصية بنجاح' : 'Profile photo pasted');
+    }
+  };
+
   const toggleIjazahOption = (id) => {
     if (pendingReview) return;
     setProfileEdit((current) => {
@@ -77,6 +220,45 @@ export default function TeacherProfileTab({
       };
     });
   };
+
+  const handleWithdrawClick = () => {
+    if (!withdrawPendingProfileChange || withdrawingProfileChange) return;
+    const confirmed = window.confirm(
+      isAr
+        ? 'هل تريد سحب طلب التعديل المعلّق؟ سيُفتح لك النموذج فورًا للتعديل وإرسال طلب جديد.'
+        : 'Withdraw your pending profile change request so you can edit and resubmit?'
+    );
+    if (confirmed) withdrawPendingProfileChange();
+  };
+
+  const mediaSlots = [
+    ...(!female
+      ? [['profilePhoto', acc.filePhoto || (isAr ? 'صورة شخصية جديدة (أو لصق Ctrl+V)' : 'New profile photo'), 'image/jpeg,image/png']]
+      : []),
+    [
+      'recitationVideo',
+      female
+        ? (isAr ? 'فيديو موشن جرافيك / تلاوة مصحف جديد' : 'New motion-graphic / Mushaf recitation')
+        : (acc.fileRecitationVideo || (isAr ? 'فيديو تلاوة جديد' : 'New recitation video')),
+      'video/mp4,video/webm,video/quicktime',
+    ],
+    [
+      'introductionVideo',
+      female
+        ? (isAr ? 'فيديو تعريفي (موشن جرافيك / صوتي فقط)' : 'New intro video (motion-graphic only)')
+        : (acc.fileIntroVideo || (isAr ? 'فيديو تعريفي جديد' : 'New intro video')),
+      'video/mp4,video/webm,video/quicktime',
+    ],
+    [
+      'teachingMethodVideo',
+      female
+        ? (isAr ? 'فيديو أسلوب التدريس (موشن جرافيك / شاشة مصحف)' : 'New teaching method (motion-graphic / screen)')
+        : (acc.fileMethodVideo || (isAr ? 'فيديو طريقة تدريس جديد' : 'New teaching method video')),
+      'video/mp4,video/webm,video/quicktime',
+    ],
+  ];
+
+  const selectedMediaCount = Object.values(profileFiles).filter(Boolean).length + ijazahUploadItems.length;
 
   return (
     <div className="wn-teacher-profile-view">
@@ -109,7 +291,7 @@ export default function TeacherProfileTab({
                 className="wn-btn wn-btn--primary min-h-[44px] text-xs"
               >
                 <Video size={16} aria-hidden="true" />
-                <span>{locale === 'ar' ? 'معرض أعمالي ومشاركة الرابط' : 'Portfolio & Share Link'}</span>
+                <span>{isAr ? 'معرض أعمالي ومشاركة الرابط' : 'Portfolio & Share Link'}</span>
               </button>
             )}
             <button
@@ -133,6 +315,93 @@ export default function TeacherProfileTab({
           <InfoRow label={acc.ijazatLabel || 'الإجازات'} value={teacher?.quranInfo?.numberOfIjazat} />
         </div>
 
+        {/* Currently Published Media & Certificates Overview */}
+        {(currentPublishedVideos.length > 0 || publishedIjazahVault.length > 0) && (
+          <div className="mt-5 rounded-2xl border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] p-4 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h4 className="text-sm font-extrabold text-[var(--wn-heading)] flex items-center gap-2">
+                <Video size={16} className="text-[var(--wn-emerald)]" aria-hidden="true" />
+                <span>{isAr ? 'ملفاتك وفيديوهاتك المنشورة حالياً على ملفك العام' : 'Your Currently Published Media & Certificates'}</span>
+              </h4>
+              <span className="text-xs font-bold text-[var(--wn-text-secondary)]">
+                {isAr
+                  ? `${currentPublishedVideos.length} فيديو · ${publishedIjazahVault.length} شهادة موثّقة`
+                  : `${currentPublishedVideos.length} video(s) · ${publishedIjazahVault.length} certificate(s)`}
+              </span>
+            </div>
+
+            {currentPublishedVideos.length > 0 && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                {currentPublishedVideos.map((vid) => {
+                  const isOpen = playingSlot === vid.key;
+                  return (
+                    <div
+                      key={vid.key}
+                      className={`rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface)] p-3 space-y-2 ${
+                        isOpen ? 'sm:col-span-2' : ''
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <strong className="text-xs font-extrabold text-[var(--wn-heading)] truncate">{vid.label}</strong>
+                        <button
+                          type="button"
+                          onClick={() => setPlayingSlot(isOpen ? '' : vid.key)}
+                          className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-[var(--wn-emerald-soft)] px-2.5 text-xs font-bold text-[var(--wn-badge-emerald-text)] hover:opacity-90"
+                        >
+                          {isOpen ? <X size={13} aria-hidden="true" /> : <Play size={13} aria-hidden="true" />}
+                          <span>{isOpen ? (isAr ? 'إغلاق' : 'Close') : (isAr ? 'معاينة الفيديو' : 'Preview')}</span>
+                        </button>
+                      </div>
+                      {isOpen && (
+                        <WahyVideoPlayer
+                          src={vid.url}
+                          title={vid.label}
+                          locale={locale}
+                          autoPlay
+                          compact
+                        />
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {publishedIjazahVault.length > 0 && (
+              <div className="space-y-2 pt-2 border-t border-[var(--wn-border)]">
+                <p className="text-xs font-bold text-[var(--wn-text-secondary)]">
+                  {isAr ? 'شهادات الإجازة الموثّقة في ملفك:' : 'Verified Ijazah Certificates:'}
+                </p>
+                <div className="flex flex-wrap gap-2.5">
+                  {publishedIjazahVault.map((entry, idx) => {
+                    const imgSrc = entry.certificateUrl ? teacherPublicImage(entry.certificateUrl) : '';
+                    return (
+                      <div
+                        key={`pub-ijz-${idx}`}
+                        className="flex items-center gap-2 rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface)] p-2 pr-3"
+                      >
+                        {imgSrc && !imgSrc.endsWith('/default-teacher.png') ? (
+                          <img
+                            src={imgSrc}
+                            alt={entry.riwayah || 'Ijazah'}
+                            className="h-10 w-10 rounded-lg object-cover border border-[var(--wn-border)]"
+                          />
+                        ) : (
+                          <Award size={18} className="text-[var(--wn-gold)] shrink-0" aria-hidden="true" />
+                        )}
+                        <div className="text-xs">
+                          <strong className="block text-[var(--wn-heading)]">{entry.riwayah}</strong>
+                          <span className="text-[var(--wn-text-secondary)]">{entry.sheikhName}</span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
         <div className="wn-teacher-profile-note">
           <AlertTriangle size={17} aria-hidden="true" />
           <div>
@@ -151,23 +420,43 @@ export default function TeacherProfileTab({
                   : 'border-[var(--wn-danger)]/30 bg-[var(--wn-danger-soft)] text-[var(--wn-text-danger)]'
             }`}
           >
-            <strong className="block">
-              {profileChange.status === 'pending'
-                ? (acc.changePending || 'طلب التعديل قيد مراجعة الإدارة')
-                : profileChange.status === 'approved'
-                  ? (acc.changeApproved || 'آخر تعديل تم اعتماده')
-                  : (acc.changeRejected || 'آخر تعديل لم يتم اعتماده')}
-            </strong>
-            {profileChange.adminNote ? (
-              <p className="mt-1">
-                {formatMsg(acc.adminNote || 'ملاحظة الإدارة: {note}', { note: profileChange.adminNote })}
-              </p>
-            ) : null}
-            {profileChange.createdAt ? (
-              <small className="block mt-1 opacity-80">
-                {new Date(profileChange.createdAt).toLocaleString(intlLocale)}
-              </small>
-            ) : null}
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <strong className="block">
+                  {profileChange.status === 'pending'
+                    ? (acc.changePending || 'طلب التعديل قيد مراجعة الإدارة')
+                    : profileChange.status === 'approved'
+                      ? (acc.changeApproved || 'آخر تعديل تم اعتماده')
+                      : (acc.changeRejected || 'آخر تعديل لم يتم اعتماده')}
+                </strong>
+                {profileChange.adminNote ? (
+                  <p className="mt-1">
+                    {formatMsg(acc.adminNote || 'ملاحظة الإدارة: {note}', { note: profileChange.adminNote })}
+                  </p>
+                ) : null}
+                {profileChange.createdAt ? (
+                  <small className="block mt-1 opacity-80">
+                    {new Date(profileChange.createdAt).toLocaleString(intlLocale)}
+                  </small>
+                ) : null}
+              </div>
+
+              {profileChange.status === 'pending' && typeof withdrawPendingProfileChange === 'function' && (
+                <button
+                  type="button"
+                  disabled={withdrawingProfileChange}
+                  onClick={handleWithdrawClick}
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[var(--wn-border-strong)] bg-[var(--wn-surface)] px-3 py-1.5 text-xs font-extrabold text-[var(--wn-heading)] hover:border-[var(--wn-danger)] hover:text-[var(--wn-text-danger)] disabled:opacity-50"
+                >
+                  {withdrawingProfileChange ? (
+                    <Loader2 size={14} className="animate-spin" aria-hidden="true" />
+                  ) : (
+                    <RotateCcw size={14} aria-hidden="true" />
+                  )}
+                  <span>{isAr ? 'سحب الطلب وإعادة التعديل' : 'Withdraw & Edit Again'}</span>
+                </button>
+              )}
+            </div>
           </div>
         )}
 
@@ -178,7 +467,7 @@ export default function TeacherProfileTab({
           <div className="mb-4">
             <h4 className="font-bold text-[var(--wn-heading)]">{acc.editTitle || 'تعديل الملف العام'}</h4>
             <p className="text-xs text-[var(--wn-text-secondary)] mt-1">
-              {acc.editSubtitle || 'حدّث بياناتك أو وسائطك، ثم أرسلها للمراجعة. البيانات الحالية تظل منشورة حتى اعتماد التغيير.'}
+              {acc.editSubtitle || 'حدّث بياناتك أو ارفع عدة فيديوهات وشهادات معًا بالتوازي، ثم أرسلها للمراجعة. البيانات الحالية تظل منشورة حتى اعتماد التغيير.'}
             </p>
           </div>
 
@@ -364,32 +653,43 @@ export default function TeacherProfileTab({
               <ShieldCheck size={17} className="shrink-0 mt-0.5" aria-hidden="true" />
               <div>
                 <strong className="block font-bold">
-                  {locale === 'ar' ? 'خصوصية قسم السيدات مفعّلة تلقائيًا' : 'Ladies Section Privacy Active'}
+                  {isAr ? 'خصوصية قسم السيدات مفعّلة تلقائيًا' : 'Ladies Section Privacy Active'}
                 </strong>
                 <p className="mt-0.5 opacity-90">
-                  {locale === 'ar'
-                    ? 'حفاظًا على خصوصيتك، لا تُعرض الصور الشخصية أو فيديوهات الظهور في قسم السيدات. يمكنك رفع تلاواتك الصوتية ومقاطع الموشن جرافيك من تبويب «معرض أعمالي» بعد مراجعة الإدارة.'
-                    : 'To protect your privacy, personal photos and face videos are disabled for the Ladies Section. Upload voice recitations or motion-graphic clips via My Portfolio for Admin approval.'}
+                  {isAr
+                    ? 'حفاظًا على خصوصيتك، تُخفى الصورة الشخصية تلقائيًا خلف شعار الأكاديمية. يمكنك رفع فيديوهات الموشن جرافيك (تلاوة · تعريفي · أسلوب التدريس) وصور الإجازات والشهادات أدناه أو عبر «معرض أعمالي» لمراجعة الإدارة واعتمادها.'
+                    : 'To protect your privacy, personal photos remain hidden behind the Academy emblem. You can upload motion-graphic videos (recitation, intro, teaching style) and Ijazah certificates below for Admin approval.'}
                 </p>
               </div>
             </div>
           )}
 
+          {/* Parallel Media Upload Slots */}
           <div className="mt-5 grid grid-cols-1 sm:grid-cols-2 gap-3">
-            {[
-              ...(!female ? [['profilePhoto', acc.filePhoto || 'صورة شخصية جديدة', 'image/jpeg,image/png']] : []),
-              ...(!female ? [['introductionVideo', acc.fileIntroVideo || 'فيديو تعريفي جديد', 'video/mp4,video/webm,video/quicktime']] : []),
-              ['recitationVideo', female ? (locale === 'ar' ? 'فيديو موشن جرافيك / تلاوة مصحف جديد' : 'New motion-graphic / Mushaf recitation') : (acc.fileRecitationVideo || 'فيديو تلاوة جديد'), 'video/mp4,video/webm,video/quicktime'],
-              ...(!female ? [['teachingMethodVideo', acc.fileMethodVideo || 'فيديو طريقة تدريس جديد', 'video/mp4,video/webm,video/quicktime']] : []),
-            ].map(([key, label, accept]) => {
+            {mediaSlots.map(([key, label, accept]) => {
               const fileId = `profile-file-${key}`;
+              const chosen = profileFiles[key];
               return (
-                <label
+                <div
                   key={key}
-                  htmlFor={fileId}
-                  className="rounded-xl border border-dashed border-[var(--wn-border)] bg-[var(--wn-surface-soft)] p-3 text-sm text-[var(--wn-text-primary)] cursor-pointer focus-within:ring-2 focus-within:ring-[var(--wn-focus)]"
+                  onPaste={key === 'profilePhoto' ? handlePasteAvatarEvent : undefined}
+                  className="rounded-xl border border-dashed border-[var(--wn-border)] bg-[var(--wn-surface-soft)] p-3 text-sm text-[var(--wn-text-primary)] focus-within:ring-2 focus-within:ring-[var(--wn-focus)]"
                 >
-                  <strong className="block mb-2 text-[var(--wn-heading)]">{label}</strong>
+                  <div className="flex items-center justify-between gap-2 mb-2">
+                    <label htmlFor={fileId} className="font-bold text-xs text-[var(--wn-heading)] cursor-pointer">
+                      {label}
+                    </label>
+                    {chosen && !pendingReview && (
+                      <button
+                        type="button"
+                        onClick={() => setProfileFiles((current) => ({ ...current, [key]: null }))}
+                        className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-[var(--wn-surface)] text-[var(--wn-text-secondary)] hover:text-[var(--wn-text-danger)]"
+                        aria-label={isAr ? 'إزالة الملف' : 'Remove file'}
+                      >
+                        <X size={13} aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
                   <input
                     id={fileId}
                     type="file"
@@ -398,13 +698,133 @@ export default function TeacherProfileTab({
                     className="block w-full text-xs text-[var(--wn-text-secondary)]"
                     onChange={(event) => setProfileFiles((current) => ({ ...current, [key]: event.target.files?.[0] || null }))}
                   />
-                  {profileFiles[key] ? (
-                    <small className="block mt-1 text-[var(--wn-badge-emerald-text)]">{profileFiles[key].name}</small>
+                  {chosen ? (
+                    <small className="block mt-1.5 font-bold text-[var(--wn-badge-emerald-text)] truncate">
+                      ✓ {chosen.name} {chosen.size ? `(${formatShortBytes(chosen.size)})` : ''}
+                    </small>
                   ) : null}
-                </label>
+                </div>
               );
             })}
           </div>
+
+          {/* Ijazah Certificate Images Multi-Upload & Ctrl+V Paste Zone */}
+          {typeof setIjazahUploadItems === 'function' && (
+            <div
+              onPaste={handlePasteIjazahEvent}
+              className="mt-4 rounded-xl border border-dashed border-[var(--wn-border-strong)] bg-[var(--wn-surface-soft)] p-4 space-y-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <FileImage size={16} className="text-[var(--wn-emerald)]" aria-hidden="true" />
+                  <div>
+                    <strong className="block text-xs font-extrabold text-[var(--wn-heading)]">
+                      {isAr ? 'إرفاق صور إجازات أو شهادات جديدة (اختياري — متعدد أو لصق Ctrl+V)' : 'Attach New Ijazah / Certificate Images (Optional — Multi or Ctrl+V)'}
+                    </strong>
+                    <span className="text-xs text-[var(--wn-text-secondary)]">
+                      {isAr
+                        ? 'يمكنك اختيار عدة صور دفعة واحدة أو لصقها مباشرة من الحافظة لتوثيقها في خزينة إجازاتك.'
+                        : 'Select multiple images at once or paste directly from your clipboard.'}
+                    </span>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={pendingReview || pastingIjazah}
+                    onClick={handlePasteIjazahButton}
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[var(--wn-border)] bg-[var(--wn-surface)] px-3 text-xs font-bold text-[var(--wn-heading)] hover:border-[var(--wn-emerald)] disabled:opacity-50"
+                  >
+                    {pastingIjazah ? <Loader2 size={13} className="animate-spin" aria-hidden="true" /> : <ClipboardPaste size={13} aria-hidden="true" />}
+                    <span>{isAr ? 'لصق صورة' : 'Paste Image'}</span>
+                  </button>
+                  <label
+                    htmlFor="profile-ijazah-multi"
+                    className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-[var(--wn-emerald-soft)] px-3 text-xs font-bold text-[var(--wn-badge-emerald-text)] cursor-pointer ${pendingReview ? 'opacity-50 pointer-events-none' : ''}`}
+                  >
+                    <Upload size={13} aria-hidden="true" />
+                    <span>{isAr ? 'اختيار صور الإجازات' : 'Pick Certificate Images'}</span>
+                    <input
+                      id="profile-ijazah-multi"
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      multiple
+                      disabled={pendingReview}
+                      className="sr-only"
+                      onChange={(event) => {
+                        appendIjazahFiles(event.target.files);
+                        event.target.value = '';
+                      }}
+                    />
+                  </label>
+                </div>
+              </div>
+
+              {ijazahUploadItems.length > 0 && (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+                  {ijazahUploadItems.map((item) => (
+                    <div
+                      key={item.id}
+                      className="flex items-start gap-3 rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface)] p-2.5"
+                    >
+                      <img
+                        src={item.previewUrl}
+                        alt={item.file?.name || 'Ijazah'}
+                        className="h-16 w-16 shrink-0 rounded-lg object-cover border border-[var(--wn-border)]"
+                      />
+                      <div className="min-w-0 flex-1 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="truncate text-xs font-bold text-[var(--wn-badge-emerald-text)]">
+                            {item.file?.name}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => removeIjazahItem(item.id)}
+                            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--wn-surface-soft)] text-[var(--wn-text-secondary)] hover:text-[var(--wn-text-danger)]"
+                            aria-label={isAr ? 'إزالة الصورة' : 'Remove image'}
+                          >
+                            <X size={13} aria-hidden="true" />
+                          </button>
+                        </div>
+                        <input
+                          type="text"
+                          value={item.riwayah}
+                          disabled={pendingReview}
+                          onChange={(e) => updateIjazahItemField(item.id, 'riwayah', e.target.value)}
+                          placeholder={isAr ? 'الرواية (مثال: حفص عن عاصم)' : 'Riwayah (e.g. Hafs)'}
+                          className="input-field w-full text-xs py-1"
+                        />
+                        <input
+                          type="text"
+                          value={item.sheikhName}
+                          disabled={pendingReview}
+                          onChange={(e) => updateIjazahItemField(item.id, 'sheikhName', e.target.value)}
+                          placeholder={isAr ? 'اسم الشيخ المُجيز أو الجهة' : 'Certifying Sheikh / Issuer'}
+                          className="input-field w-full text-xs py-1"
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {savingProfileChange && profileUploadProgress > 0 && (
+            <div className="mt-4 space-y-1">
+              <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--wn-surface-sunken)]">
+                <div
+                  className="h-full bg-[var(--wn-emerald)] transition-all"
+                  style={{ width: `${profileUploadProgress}%` }}
+                />
+              </div>
+              <p className="text-xs font-bold text-[var(--wn-text-secondary)]">
+                {isAr
+                  ? `جاري رفع الملفات بالتوازي وإرسالها للمراجعة (${profileUploadProgress}%)…`
+                  : `Uploading files in parallel (${profileUploadProgress}%)…`}
+              </p>
+            </div>
+          )}
 
           <button
             type="submit"
@@ -421,7 +841,9 @@ export default function TeacherProfileTab({
                 ? (acc.submittingBtn || 'جاري الإرسال…')
                 : pendingReview
                   ? (acc.underReviewBtn || 'قيد المراجعة')
-                  : (acc.submitChangesBtn || 'إرسال التعديلات للمراجعة')}
+                  : selectedMediaCount > 0
+                    ? (isAr ? `رفع ${selectedMediaCount} ملف وإرسال التعديلات للمراجعة` : `Upload ${selectedMediaCount} file(s) & Submit`)
+                    : (acc.submitChangesBtn || 'إرسال التعديلات للمراجعة')}
             </span>
           </button>
         </form>
