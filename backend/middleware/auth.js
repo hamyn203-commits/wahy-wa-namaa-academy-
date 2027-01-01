@@ -102,6 +102,11 @@ function isValidAccessPayload(decoded) {
   const rawId = String(decoded.id || '').trim();
   if (!rawId) return false;
   if (!VALID_SESSION_ROLES.has(String(decoded.role || ''))) return false;
+  if (decoded.imp !== undefined) {
+    if (!decoded.imp || typeof decoded.imp !== 'object' || Array.isArray(decoded.imp)) return false;
+    if (!String(decoded.imp.adminId || '').trim()) return false;
+    if (decoded.role !== 'teacher') return false;
+  }
   return true;
 }
 
@@ -115,18 +120,32 @@ function isValidRefreshPayload(decoded) {
 }
 
 const generateAccessToken = (user, options = {}) => {
-  const expiresIn = options && options.mobile
-    ? (process.env.JWT_MOBILE_ACCESS_EXPIRES_IN || '2h')
-    : (process.env.JWT_EXPIRES_IN || '15m');
+  const hasImpersonator = Boolean(options?.impersonatedBy && options.impersonatedBy.adminId);
+  const expiresIn = options?.expiresIn
+    || (hasImpersonator
+      ? '45m'
+      : options && options.mobile
+        ? (process.env.JWT_MOBILE_ACCESS_EXPIRES_IN || '2h')
+        : (process.env.JWT_EXPIRES_IN || '15m'));
+  const payload = {
+    typ: 'access',
+    id: user._id || user.id,
+    email: user.email,
+    role: user.role,
+    v: Number(user.refreshTokenVersion || 0),
+    jti: crypto.randomUUID(),
+  };
+  if (hasImpersonator && user.role === 'teacher') {
+    payload.imp = {
+      adminId: String(options.impersonatedBy.adminId),
+      adminName: String(options.impersonatedBy.adminName || 'Admin').slice(0, 80),
+      teacherId: String(options.impersonatedBy.teacherId || ''),
+      teacherName: String(options.impersonatedBy.teacherName || user.name || '').slice(0, 100),
+      startedAt: options.impersonatedBy.startedAt || new Date().toISOString(),
+    };
+  }
   return jwt.sign(
-    {
-      typ: 'access',
-      id: user._id || user.id,
-      email: user.email,
-      role: user.role,
-      v: Number(user.refreshTokenVersion || 0),
-      jti: crypto.randomUUID(),
-    },
+    payload,
     accessSecret(),
     { expiresIn, algorithm: 'HS256' }
   );
@@ -285,6 +304,21 @@ const verifyAccessToken = async (req, res, next) => {
     const rejection = evaluateRevocation(req.user, liveUser, mode);
     if (rejection) {
       return res.status(rejection.status).json(rejection.body);
+    }
+    // Audited admin support-session guard: ensure the impersonating admin is still an active admin
+    if (req.user?.imp?.adminId) {
+      const adminState = await loadLiveSessionState(req.user.imp.adminId);
+      if (adminState.mode === 'db' || adminState.mode === 'mock') {
+        const adminLive = adminState.user;
+        if (!adminLive || adminLive.role !== 'admin' || adminLive.isActive === false) {
+          return res.status(401).json({ error: 'Support session revoked', code: 'SESSION_REVOKED' });
+        }
+      } else if (adminState.mode === 'unavailable') {
+        return res.status(503).json({
+          error: 'Authentication verification is temporarily unavailable',
+          code: 'AUTH_CHECK_UNAVAILABLE',
+        });
+      }
     }
   } catch (error) {
     logger.error('Access session state check failed', { error: error?.message });

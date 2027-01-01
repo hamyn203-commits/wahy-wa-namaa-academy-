@@ -2045,7 +2045,7 @@ router.get('/admin/:id/review-dossier', protect, authorize('admin'), async (req,
   }
   try {
     const teacher = await Teacher.findById(req.params.id)
-      .populate('user', 'name username mustChangePassword email phone whatsappPhone avatar bio isActive createdAt lastLogin')
+      .populate('user', 'name username mustChangePassword passwordChangedAt passwordChangedBy passwordChangeLockedByAdmin email phone whatsappPhone avatar bio isActive createdAt lastLogin')
       .populate('reviewChecklist.reviewedBy', 'name email')
       .populate('reviewNotes.admin', 'name email');
 

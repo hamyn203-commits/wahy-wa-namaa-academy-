@@ -10,6 +10,10 @@ import {
   clearAccessToken,
   refreshAccessToken,
   clearLegacyAuthStorage,
+  setImpersonationSession,
+  clearImpersonationSession,
+  getImpersonationMeta,
+  isImpersonationActive,
 } from '../lib/authSession';
 
 const AUTH_CHANNEL_NAME = 'wn_auth_sync';
@@ -32,6 +36,7 @@ export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [impersonation, setImpersonation] = useState(() => getImpersonationMeta());
   const [manualLogoutTarget, setManualLogoutTarget] = useState(null);
   const manualLogoutTimerRef = useRef(null);
 
@@ -53,6 +58,7 @@ export function AuthProvider({ children }) {
   const clearSessionState = useCallback(() => {
     setUser(null);
     setIsAuthenticated(false);
+    setImpersonation(null);
     clearAccessToken();
     clearLegacyAuthStorage();
     clearTranslateCache();
@@ -66,7 +72,48 @@ export function AuthProvider({ children }) {
     }
   }, []);
 
+  const exitTeacherSupportSession = useCallback(async () => {
+    const previousTeacherId = impersonation?.teacherId || getImpersonationMeta()?.teacherId || '';
+    clearImpersonationSession();
+    setImpersonation(null);
+    clearStudentTeacherLockCache();
+    try {
+      await refreshAccessToken();
+      const data = await api.get('/api/auth/me?fresh=' + Date.now(), { auth: true });
+      setUser(data.user || null);
+      setIsAuthenticated(Boolean(data.user));
+      return { restored: Boolean(data.user), teacherId: previousTeacherId };
+    } catch {
+      clearSessionState();
+      return { restored: false, teacherId: previousTeacherId };
+    }
+  }, [clearSessionState, impersonation?.teacherId]);
+
+  const startTeacherSupportSession = useCallback(async (teacherId) => {
+    if (!teacherId) throw new Error('Teacher ID is required');
+    const res = await api.post(
+      `/api/admin/teachers/${encodeURIComponent(teacherId)}/impersonate`,
+      {},
+      { auth: true }
+    );
+    if (!res?.accessToken || !res?.user) {
+      throw new Error('Failed to start support session');
+    }
+    clearManualLogoutTarget();
+    setImpersonationSession(res.accessToken, res.impersonation || null);
+    setUser(res.user);
+    setIsAuthenticated(true);
+    setImpersonation(res.impersonation || null);
+    return res;
+  }, [clearManualLogoutTarget]);
+
   const logout = useCallback(async (options = {}) => {
+    // Inside an audited teacher support session, exiting should restore the admin session
+    // cleanly without clearing the admin's HttpOnly refresh cookie.
+    if (isImpersonationActive()) {
+      await exitTeacherSupportSession();
+      return;
+    }
     const isPreserveRedirect = Boolean(options && typeof options === 'object' && options.preserveRedirect);
     const redirectTo = typeof options === 'string'
       ? options
@@ -97,7 +144,7 @@ export function AuthProvider({ children }) {
         }, 1500);
       }
     }
-  }, [clearSessionState]);
+  }, [clearSessionState, exitTeacherSupportSession]);
 
   useEffect(() => {
     if (typeof BroadcastChannel !== 'function') return undefined;
@@ -130,6 +177,23 @@ export function AuthProvider({ children }) {
       clearLegacyAuthStorage();
 
       try {
+        if (isImpersonationActive()) {
+          try {
+            const impData = await api.get('/api/auth/me?fresh=' + Date.now(), { auth: true });
+            if (!cancelled && impData?.user) {
+              clearManualLogoutTarget();
+              setUser(impData.user);
+              setIsAuthenticated(true);
+              setImpersonation(impData.impersonation || getImpersonationMeta());
+              return;
+            }
+          } catch {
+            // Support session expired or revoked — seamlessly restore real admin session via refresh cookie
+            clearImpersonationSession();
+            if (!cancelled) setImpersonation(null);
+          }
+        }
+
         const preloadedToken = getAccessToken();
         if (!preloadedToken) {
           await refreshAccessToken();
@@ -150,11 +214,13 @@ export function AuthProvider({ children }) {
           if (data.user) clearManualLogoutTarget();
           setUser(data.user || null);
           setIsAuthenticated(Boolean(data.user));
+          setImpersonation(data.impersonation || null);
         }
       } catch {
         if (!cancelled) {
           setUser(null);
           setIsAuthenticated(false);
+          setImpersonation(null);
           clearAccessToken();
         }
       } finally {
@@ -434,6 +500,9 @@ export function AuthProvider({ children }) {
     user,
     isAuthenticated,
     isLoading,
+    impersonation,
+    startTeacherSupportSession,
+    exitTeacherSupportSession,
     manualLogoutTarget,
     clearManualLogoutTarget,
     accessToken: getAccessToken(),

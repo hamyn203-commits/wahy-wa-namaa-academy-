@@ -25,6 +25,19 @@ const UserSchema = new mongoose.Schema({
     type: Boolean,
     default: false,
   },
+  passwordChangeLockedByAdmin: {
+    type: Boolean,
+    default: false,
+  },
+  passwordChangedAt: {
+    type: Date,
+    default: null,
+  },
+  passwordChangedBy: {
+    type: String,
+    enum: ['', 'self', 'admin', 'reset'],
+    default: '',
+  },
   email: { 
     type: String, 
     required: [true, 'Email is required'],
