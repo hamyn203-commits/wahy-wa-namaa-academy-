@@ -157,7 +157,7 @@ router.use((req, res, next) => {
 router.get('/profile', protect, authorize('teacher'), async (req, res) => {
   try {
     const teacher = await Teacher.findOne({ user: req.user.id })
-      .populate('user', 'name email phone avatar bio');
+      .populate('user', 'name username email phone avatar bio passwordChangeLockedByAdmin passwordChangedAt passwordChangedBy');
     if (!teacher) return res.status(404).json({ error: 'Teacher profile not found' });
 
     const teacherValue = teacher.toObject();

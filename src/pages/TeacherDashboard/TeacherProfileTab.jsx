@@ -6,7 +6,9 @@ import {
   CheckCircle2,
   ClipboardPaste,
   FileImage,
+  KeyRound,
   Loader2,
+  Lock,
   Play,
   RotateCcw,
   Send,
@@ -18,6 +20,7 @@ import {
 } from 'lucide-react';
 import TeacherAvatar from '../../components/shared/TeacherAvatar';
 import WahyVideoPlayer from '../../components/shared/WahyVideoPlayer';
+import api from '../../lib/api';
 import {
   isFemaleTeacher,
   safeTeacherAvatarSrc,
@@ -73,6 +76,7 @@ export default function TeacherProfileTab({
   onOpenAi,
   onOpenPortfolio,
   onOpenCareer,
+  onPasswordChanged,
   toast,
   locale,
   t,
@@ -96,6 +100,59 @@ export default function TeacherProfileTab({
 
   const [playingSlot, setPlayingSlot] = useState('');
   const [pastingIjazah, setPastingIjazah] = useState(false);
+
+  // Account Security & Password Change state
+  const [pwForm, setPwForm] = useState({ currentPassword: '', newPassword: '', confirmPassword: '' });
+  const [savingPw, setSavingPw] = useState(false);
+  const [pwError, setPwError] = useState('');
+
+  const loginUsername = String(teacher?.user?.username || user?.username || '').trim();
+  const passwordLockedByAdmin = Boolean(
+    teacher?.user?.passwordChangeLockedByAdmin ?? user?.passwordChangeLockedByAdmin
+  );
+  const lastPasswordChangeAt = teacher?.user?.passwordChangedAt || user?.passwordChangedAt || null;
+
+  const handlePasswordSubmit = async (event) => {
+    event.preventDefault();
+    if (savingPw || passwordLockedByAdmin) return;
+    setPwError('');
+
+    if (!pwForm.currentPassword) {
+      setPwError(isAr ? 'يرجى إدخال كلمة المرور الحالية' : 'Please enter your current password');
+      return;
+    }
+    if (pwForm.newPassword.length < 8) {
+      setPwError(isAr ? 'كلمة المرور الجديدة يجب أن لا تقل عن 8 أحرف' : 'New password must be at least 8 characters');
+      return;
+    }
+    if (pwForm.newPassword !== pwForm.confirmPassword) {
+      setPwError(isAr ? 'تأكيد كلمة المرور الجديدة غير متطابق' : 'New password confirmation does not match');
+      return;
+    }
+
+    setSavingPw(true);
+    try {
+      await api.post(
+        '/api/auth/change-password',
+        {
+          currentPassword: pwForm.currentPassword,
+          newPassword: pwForm.newPassword,
+        },
+        { auth: true }
+      );
+      setPwForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
+      toast?.success?.(
+        isAr
+          ? 'تم تغيير كلمة المرور بنجاح — سيتم تحويلك لتسجيل الدخول بكلمة المرور الجديدة.'
+          : 'Password changed successfully — please sign in again with your new password.'
+      );
+      onPasswordChanged?.();
+    } catch (err) {
+      setPwError(err?.message || (isAr ? 'تعذر تغيير كلمة المرور' : 'Could not change password'));
+    } finally {
+      setSavingPw(false);
+    }
+  };
 
   const currentPublishedVideos = [
     {
@@ -859,6 +916,109 @@ export default function TeacherProfileTab({
             </span>
           </button>
         </form>
+
+        {/* Account Security & Password Management */}
+        <section className="mt-6 rounded-2xl border border-[var(--wn-border)] bg-[var(--wn-surface)] p-5 space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <KeyRound size={18} className="text-[var(--wn-emerald)] shrink-0" aria-hidden="true" />
+              <div>
+                <h4 className="font-bold text-[var(--wn-heading)]">
+                  {isAr ? 'أمان الحساب وبيانات الدخول' : 'Account Security & Login Access'}
+                </h4>
+                <p className="text-xs text-[var(--wn-text-secondary)] mt-0.5">
+                  {loginUsername
+                    ? (isAr ? `اسم المستخدم للدخول: @${loginUsername}` : `Login username: @${loginUsername}`)
+                    : (isAr ? `الدخول عبر البريد أو رقم الهاتف المسجّل` : 'Sign in via your registered email or phone')}
+                  {lastPasswordChangeAt
+                    ? ` · ${isAr ? 'آخر تحديث لكلمة المرور:' : 'Last updated:'} ${new Date(lastPasswordChangeAt).toLocaleDateString(intlLocale)}`
+                    : ''}
+                </p>
+              </div>
+            </div>
+            {passwordLockedByAdmin && (
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--wn-gold)]/50 bg-[var(--wn-gold-soft)] px-3 py-1 text-xs font-extrabold text-[var(--wn-badge-gold-text)]">
+                <Lock size={12} aria-hidden="true" />
+                <span>{isAr ? 'تغيير كلمة المرور مُدار بواسطة الإدارة' : 'Managed by Admin'}</span>
+              </span>
+            )}
+          </div>
+
+          {passwordLockedByAdmin ? (
+            <div className="flex items-start gap-2.5 rounded-xl border border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)] p-3.5 text-xs text-[var(--wn-badge-emerald-text)]">
+              <Lock size={16} className="shrink-0 mt-0.5" aria-hidden="true" />
+              <p className="leading-relaxed">
+                {isAr
+                  ? 'لأغراض الأمان وتنظيم الحسابات، يتم تعديل كلمة مرور هذا الحساب حصريًا عبر إدارة أكاديمية وَحْيٌ وَنَمَاء. تواصل مع الإدارة في حال رغبتك بتحديث كلمة المرور.'
+                  : 'For account security, password updates for this account are managed exclusively by Academy Administration. Contact Admin if you need a reset.'}
+              </p>
+            </div>
+          ) : (
+            <form onSubmit={handlePasswordSubmit} className="space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label htmlFor="pw-current" className="block text-xs font-bold text-[var(--wn-heading)]">
+                    {isAr ? 'كلمة المرور الحالية *' : 'Current Password *'}
+                  </label>
+                  <input
+                    id="pw-current"
+                    type="password"
+                    autoComplete="current-password"
+                    required
+                    value={pwForm.currentPassword}
+                    onChange={(e) => setPwForm((p) => ({ ...p, currentPassword: e.target.value }))}
+                    className="input-field mt-1 w-full text-xs"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="pw-new" className="block text-xs font-bold text-[var(--wn-heading)]">
+                    {isAr ? 'كلمة المرور الجديدة (8+ أحرف) *' : 'New Password (8+ chars) *'}
+                  </label>
+                  <input
+                    id="pw-new"
+                    type="password"
+                    autoComplete="new-password"
+                    required
+                    minLength={8}
+                    value={pwForm.newPassword}
+                    onChange={(e) => setPwForm((p) => ({ ...p, newPassword: e.target.value }))}
+                    className="input-field mt-1 w-full text-xs"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="pw-confirm" className="block text-xs font-bold text-[var(--wn-heading)]">
+                    {isAr ? 'تأكيد كلمة المرور الجديدة *' : 'Confirm New Password *'}
+                  </label>
+                  <input
+                    id="pw-confirm"
+                    type="password"
+                    autoComplete="new-password"
+                    required
+                    minLength={8}
+                    value={pwForm.confirmPassword}
+                    onChange={(e) => setPwForm((p) => ({ ...p, confirmPassword: e.target.value }))}
+                    className="input-field mt-1 w-full text-xs"
+                  />
+                </div>
+              </div>
+
+              {pwError && (
+                <p role="alert" className="rounded-lg bg-[var(--wn-status-danger-bg)] p-2.5 text-xs font-bold text-[var(--wn-status-danger-text)]">
+                  {pwError}
+                </p>
+              )}
+
+              <button
+                type="submit"
+                disabled={savingPw}
+                className="wn-btn wn-btn--secondary min-h-[40px] text-xs font-extrabold inline-flex items-center gap-2 disabled:opacity-50"
+              >
+                {savingPw ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : <KeyRound size={14} aria-hidden="true" />}
+                <span>{savingPw ? (isAr ? 'جاري التحديث…' : 'Updating…') : (isAr ? 'تحديث كلمة المرور' : 'Update Password')}</span>
+              </button>
+            </form>
+          )}
+        </section>
       </section>
     </div>
   );
