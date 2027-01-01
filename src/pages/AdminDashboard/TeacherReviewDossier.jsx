@@ -77,6 +77,74 @@ const REVIEW_GUIDES = {
   ijazat: { guideKey: 'ijazat', category: 'document', kind: 'ijazat', index: 0 },
 };
 
+const REVIEW_ITEM_UPLOAD_CONFIG = {
+  'profile-photo': {
+    fieldKey: 'profilePhoto',
+    purpose: 'teacher-public',
+    accept: 'image/jpeg,image/png,image/webp',
+    isImage: true,
+    multiple: false,
+  },
+  'introduction-video': {
+    fieldKey: 'introductionVideo',
+    purpose: 'teacher-public',
+    accept: 'video/mp4,video/webm,video/quicktime',
+    isImage: false,
+    multiple: false,
+  },
+  'recitation-video': {
+    fieldKey: 'recitationVideo',
+    purpose: 'teacher-public',
+    accept: 'video/mp4,video/webm,video/quicktime',
+    isImage: false,
+    multiple: false,
+  },
+  'teaching-method-video': {
+    fieldKey: 'teachingMethodVideo',
+    purpose: 'teacher-public',
+    accept: 'video/mp4,video/webm,video/quicktime',
+    isImage: false,
+    multiple: false,
+  },
+  'id-card-front': {
+    fieldKey: 'idCardFront',
+    purpose: 'teacher-private',
+    accept: 'image/jpeg,image/png,application/pdf',
+    isImage: true,
+    multiple: false,
+  },
+  'id-card-back': {
+    fieldKey: 'idCardBack',
+    purpose: 'teacher-private',
+    accept: 'image/jpeg,image/png,application/pdf',
+    isImage: true,
+    multiple: false,
+  },
+  'graduation-certificate': {
+    fieldKey: 'graduationCertificate',
+    purpose: 'teacher-private',
+    accept: 'image/jpeg,image/png,application/pdf',
+    isImage: true,
+    multiple: false,
+  },
+  'tajweed-certificates': {
+    fieldKey: 'tajweedCertificates',
+    purpose: 'teacher-private',
+    accept: 'image/jpeg,image/png,application/pdf',
+    isImage: true,
+    multiple: true,
+  },
+  ijazat: {
+    fieldKey: 'ijazat',
+    purpose: 'teacher-private',
+    accept: 'image/jpeg,image/png,application/pdf',
+    isImage: true,
+    multiple: true,
+  },
+};
+
+const DATA_EDITABLE_GATE_KEYS = new Set(['personal-info', 'academic-info', 'quran-profile']);
+
 function Value({ label, value, dash = '—' }) {
   return (
     <div className="wn-admin-dossier__value">
@@ -119,6 +187,7 @@ export default function TeacherReviewDossier({
 
   const [activeTab, setActiveTab] = useState('all');
   const [showSettingsEditor, setShowSettingsEditor] = useState(false);
+  const [inlineEditGateKey, setInlineEditGateKey] = useState('');
   const [uploadingAssetKey, setUploadingAssetKey] = useState('');
   const [purgingAssets, setPurgingAssets] = useState(false);
   const [bulkApproving, setBulkApproving] = useState(false);
@@ -303,20 +372,36 @@ export default function TeacherReviewDossier({
     return true;
   };
 
-  const handleAdminUploadAsset = async (fieldKey, purpose, file) => {
-    if (!file || !teacher?._id || uploadingAssetKey) return;
+  const handleAdminUploadAsset = async (fieldKey, purpose, fileOrFiles, { autoApproveChecklist = false } = {}) => {
+    const fileList = (Array.isArray(fileOrFiles) ? fileOrFiles : [fileOrFiles]).filter(Boolean);
+    if (!fileList.length || !teacher?._id || uploadingAssetKey) return;
     setUploadingAssetKey(fieldKey);
     try {
-      const uploaded = await uploadFileDirect(file, purpose);
+      const isArrayField = fieldKey === 'tajweedCertificates' || fieldKey === 'ijazat';
+      let uploadedPayload;
+      if (isArrayField) {
+        const uploadedList = [];
+        for (const f of fileList.slice(0, 6)) {
+          uploadedList.push(await uploadFileDirect(f, purpose));
+        }
+        uploadedPayload = uploadedList;
+      } else {
+        uploadedPayload = await uploadFileDirect(fileList[0], purpose);
+      }
       await api.put(
         `/api/teachers/admin/${teacher._id}/assets`,
         {
-          uploadedFiles: { [fieldKey]: uploaded },
+          uploadedFiles: { [fieldKey]: uploadedPayload },
+          autoApproveChecklist,
           reason: `رفع وتحديث ملف (${fieldKey}) مباشرة بواسطة الإدارة`,
         },
         { auth: true }
       );
-      toast.success(isRTL ? 'تم رفع الملف وتحديث ملف المعلم بنجاح' : 'Asset uploaded and attached to teacher dossier');
+      toast.success(
+        autoApproveChecklist
+          ? (isRTL ? 'تم رفع الملف واعتماد البند بنجاح!' : 'File uploaded and checklist item approved!')
+          : (isRTL ? 'تم رفع الملف وتحديث ملف المعلم بنجاح' : 'Asset uploaded and attached to teacher dossier')
+      );
       await onRefreshDossier?.(teacher._id);
     } catch (err) {
       toast.error(err.message || (isRTL ? 'تعذر رفع الملف' : 'Failed to upload asset'));
@@ -325,7 +410,29 @@ export default function TeacherReviewDossier({
     }
   };
 
-  const handlePasteAssetButton = async (fieldKey, purpose) => {
+  const handleSetAcademyLogoPhoto = async () => {
+    if (!teacher?._id || uploadingAssetKey) return;
+    setUploadingAssetKey('profilePhoto');
+    try {
+      await api.put(
+        `/api/teachers/admin/${teacher._id}/assets`,
+        {
+          uploadedFiles: { profilePhoto: '/assets/logo.png' },
+          autoApproveChecklist: true,
+          reason: 'تثبيت شعار الأكاديمية الرسمي لملف المعلمة',
+        },
+        { auth: true }
+      );
+      toast.success(isRTL ? 'تم تثبيت شعار الأكاديمية الرسمي واعتماد البند' : 'Official Academy logo set & approved');
+      await onRefreshDossier?.(teacher._id);
+    } catch (err) {
+      toast.error(err.message || (isRTL ? 'تعذر تحديث الصورة' : 'Failed to set Academy logo'));
+    } finally {
+      setUploadingAssetKey('');
+    }
+  };
+
+  const handlePasteAssetButton = async (fieldKey, purpose, options = {}) => {
     if (!teacher?._id || uploadingAssetKey) return;
     const allowWebp = purpose === 'teacher-public';
     const { files: pasted, errorCode } = await readImagesFromNavigatorClipboard({
@@ -333,24 +440,24 @@ export default function TeacherReviewDossier({
       prefix: fieldKey,
     });
     if (pasted.length > 0) {
-      await handleAdminUploadAsset(fieldKey, purpose, pasted[0]);
+      await handleAdminUploadAsset(fieldKey, purpose, pasted, options);
       return;
     }
     toast.info(
       errorCode === 'unsupported' || errorCode === 'denied'
-        ? (isRTL ? 'اضغط داخل بطاقة الملف ثم اضغط Ctrl+V للصق الصورة مباشرة' : 'Click the card and press Ctrl+V to paste directly')
+        ? (isRTL ? 'اضغط داخل بطاقة البند ثم اضغط Ctrl+V للصق الصورة مباشرة' : 'Click the card and press Ctrl+V to paste directly')
         : (isRTL ? 'لا توجد صورة في الحافظة حالياً — انسخ الصورة أولاً (Ctrl+C)' : 'No image in clipboard — copy an image first')
     );
   };
 
-  const handleCardPasteAsset = async (e, fieldKey, purpose) => {
+  const handleCardPasteAsset = async (e, fieldKey, purpose, options = {}) => {
     if (!teacher?._id || uploadingAssetKey) return;
     const allowWebp = purpose === 'teacher-public';
     const pasted = await extractImagesFromClipboardEvent(e, { allowWebp, prefix: fieldKey });
     if (pasted.length > 0) {
       e.preventDefault();
       e.stopPropagation();
-      await handleAdminUploadAsset(fieldKey, purpose, pasted[0]);
+      await handleAdminUploadAsset(fieldKey, purpose, pasted, options);
     }
   };
 
@@ -403,7 +510,7 @@ export default function TeacherReviewDossier({
     });
   };
 
-  const saveAdminSettings = async () => {
+  const saveAdminSettings = async ({ approveChecklistKey = '' } = {}) => {
     if (!onUpdateAdminSettings || !teacher?._id || savingSettings) return;
     setSavingSettings(true);
     try {
@@ -418,7 +525,11 @@ export default function TeacherReviewDossier({
         hourlyRate: Number(editForm.hourlyRate) || 50,
         adminDirectOverride: true,
       });
+      if (approveChecklistKey && onChecklist) {
+        await onChecklist(teacher._id, approveChecklistKey, 'approved', '');
+      }
       setEditForm((prev) => ({ ...prev, newPassword: '' }));
+      setInlineEditGateKey('');
       setShowSettingsEditor(false);
     } finally {
       setSavingSettings(false);
@@ -692,27 +803,45 @@ export default function TeacherReviewDossier({
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-3 my-3">
-                <p className="wn-admin-review-gate__intro flex-1 m-0">{t360.intro}</p>
-                {bulkApprovableKeys.length > 0 ? (
+                <p className="wn-admin-review-gate__intro flex-1 m-0">
+                  {isRTL
+                    ? 'للإدارة الصلاحية الكاملة هنا: يمكنك تعديل أي بيانات بنفسك أو رفع/لصق أي ملف جديد مباشرةً، أو طلب التعديل من المعلم.'
+                    : t360.intro}
+                </p>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
                   <button
                     type="button"
-                    disabled={bulkApproving || submittingAction}
-                    onClick={handleBulkApproveChecklist}
-                    className="min-h-[44px] px-4 py-2 rounded-xl bg-[var(--wn-emerald)] text-[var(--wn-text-inverse)] text-xs font-bold inline-flex items-center gap-2 shrink-0 disabled:opacity-50"
+                    onClick={() => {
+                      setActiveTab('settings');
+                      setShowSettingsEditor(true);
+                    }}
+                    className="min-h-[44px] px-3.5 py-2 rounded-xl border border-[var(--wn-border-strong)] bg-[var(--wn-surface)] hover:border-[var(--wn-emerald)] text-[var(--wn-heading)] text-xs font-extrabold inline-flex items-center gap-1.5"
                   >
-                    {bulkApproving ? <Loader2 size={15} className="animate-spin" aria-hidden="true" /> : <CheckCheck size={15} aria-hidden="true" />}
-                    <span>
-                      {isRTL
-                        ? `اعتماد كل البنود دفعة واحدة (${bulkApprovableKeys.length})`
-                        : `Approve All Items (${bulkApprovableKeys.length})`}
-                    </span>
+                    <Edit3 size={14} aria-hidden="true" />
+                    <span>{isRTL ? 'تعديل كامل بيانات الملف بنفسي' : 'Edit Full Profile Myself'}</span>
                   </button>
-                ) : null}
+                  {bulkApprovableKeys.length > 0 ? (
+                    <button
+                      type="button"
+                      disabled={bulkApproving || submittingAction}
+                      onClick={handleBulkApproveChecklist}
+                      className="min-h-[44px] px-4 py-2 rounded-xl bg-[var(--wn-emerald)] text-[var(--wn-text-inverse)] text-xs font-bold inline-flex items-center gap-2 disabled:opacity-50"
+                    >
+                      {bulkApproving ? <Loader2 size={15} className="animate-spin" aria-hidden="true" /> : <CheckCheck size={15} aria-hidden="true" />}
+                      <span>
+                        {isRTL
+                          ? `اعتماد كل البنود دفعة واحدة (${bulkApprovableKeys.length})`
+                          : `Approve All Items (${bulkApprovableKeys.length})`}
+                      </span>
+                    </button>
+                  ) : null}
+                </div>
               </div>
 
               {REVIEW_GROUPS.map((group) => {
                 const items = (gate?.items || []).filter((item) => group.keys.includes(item.key));
                 if (!items.length) return null;
+                const isTeacherFemale = String(teacher?.personalInfo?.gender || '').toLowerCase() === 'female';
                 return (
                   <div className="wn-admin-review-group" key={group.id}>
                     <div className="wn-admin-review-group__heading">
@@ -722,8 +851,20 @@ export default function TeacherReviewDossier({
                     <div className="wn-admin-review-checklist">
                       {items.map((item) => {
                         const guideKey = REVIEW_GUIDES[item.key]?.guideKey;
+                        const uploadCfg = REVIEW_ITEM_UPLOAD_CONFIG[item.key] || null;
+                        const isDataEditable = DATA_EDITABLE_GATE_KEYS.has(item.key);
+                        const isInlineEditing = inlineEditGateKey === item.key;
+                        const isUploadingThis = Boolean(uploadCfg && uploadingAssetKey === uploadCfg.fieldKey);
+                        const isFemaleLogoSlot = Boolean(item.key === 'profile-photo' && isTeacherFemale);
+                        const canPasteHere = Boolean(uploadCfg?.isImage && !isFemaleLogoSlot);
+
                         return (
-                          <article key={item.key} className={`is-${item.status} ${!item.available ? 'is-missing' : ''}`}>
+                          <article
+                            key={item.key}
+                            tabIndex={canPasteHere ? 0 : undefined}
+                            onPaste={canPasteHere ? (e) => void handleCardPasteAsset(e, uploadCfg.fieldKey, uploadCfg.purpose, { autoApproveChecklist: true }) : undefined}
+                            className={`is-${item.status} ${!item.available ? 'is-missing' : ''} ${isInlineEditing ? 'col-span-full' : ''} ${canPasteHere ? 'focus:outline-none focus:ring-2 focus:ring-[var(--wn-emerald)]/35' : ''}`}
+                          >
                             <div className="wn-admin-review-checklist__label">
                               {item.satisfied ? <CheckCircle2 size={20} aria-hidden="true" /> : item.status === 'changes-requested' ? <XCircle size={20} aria-hidden="true" /> : <Circle size={20} aria-hidden="true" />}
                               <div>
@@ -738,6 +879,69 @@ export default function TeacherReviewDossier({
                               <button type="button" className="is-inspect" disabled={!canInspect(item)} onClick={() => inspectItem(item)}>
                                 <Eye size={16} aria-hidden="true" /> {t360.actions.inspect}
                               </button>
+
+                              {isDataEditable ? (
+                                <button
+                                  type="button"
+                                  disabled={submittingAction || savingSettings}
+                                  onClick={() => setInlineEditGateKey(isInlineEditing ? '' : item.key)}
+                                  className="inline-flex items-center gap-1 border border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)] text-[var(--wn-badge-emerald-text)] font-bold"
+                                >
+                                  <Edit3 size={14} aria-hidden="true" />
+                                  <span>{isInlineEditing ? (isRTL ? 'إغلاق التعديل' : 'Close Edit') : (isRTL ? 'تعديل بنفسي' : 'Edit Myself')}</span>
+                                </button>
+                              ) : null}
+
+                              {isFemaleLogoSlot ? (
+                                <button
+                                  type="button"
+                                  disabled={Boolean(uploadingAssetKey) || submittingAction}
+                                  onClick={() => void handleSetAcademyLogoPhoto()}
+                                  className="inline-flex items-center gap-1 border border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)] text-[var(--wn-badge-emerald-text)] font-bold"
+                                >
+                                  {isUploadingThis ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : <ShieldCheck size={14} aria-hidden="true" />}
+                                  <span>{isRTL ? 'تثبيت شعار الأكاديمية' : 'Set Academy Logo'}</span>
+                                </button>
+                              ) : uploadCfg ? (
+                                <>
+                                  {canPasteHere ? (
+                                    <button
+                                      type="button"
+                                      disabled={Boolean(uploadingAssetKey) || submittingAction}
+                                      onClick={() => void handlePasteAssetButton(uploadCfg.fieldKey, uploadCfg.purpose, { autoApproveChecklist: true })}
+                                      className="inline-flex items-center gap-1 border border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)] text-[var(--wn-badge-emerald-text)] font-bold"
+                                    >
+                                      {isUploadingThis ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : <ClipboardPaste size={14} aria-hidden="true" />}
+                                      <span>{isRTL ? 'لصق صورة' : 'Paste'}</span>
+                                    </button>
+                                  ) : null}
+                                  <label className="inline-flex items-center justify-center gap-1 min-h-[44px] px-3 py-2 rounded-lg border border-[var(--wn-border-strong)] bg-[var(--wn-surface)] hover:border-[var(--wn-emerald)] text-[var(--wn-heading)] text-xs font-bold cursor-pointer">
+                                    {isUploadingThis ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : <Upload size={14} aria-hidden="true" />}
+                                    <span>
+                                      {isUploadingThis
+                                        ? (isRTL ? 'جارٍ الرفع...' : 'Uploading...')
+                                        : item.available
+                                          ? (uploadCfg.multiple ? (isRTL ? 'إضافة ملف جديد' : 'Add File') : (isRTL ? 'رفع ملف جديد' : 'Replace File'))
+                                          : (isRTL ? 'رفع ملف جديد' : 'Upload File')}
+                                    </span>
+                                    <input
+                                      type="file"
+                                      multiple={uploadCfg.multiple}
+                                      accept={uploadCfg.accept}
+                                      disabled={Boolean(uploadingAssetKey) || submittingAction}
+                                      onChange={(e) => {
+                                        const picked = Array.from(e.target.files || []);
+                                        e.target.value = '';
+                                        if (picked.length > 0) {
+                                          void handleAdminUploadAsset(uploadCfg.fieldKey, uploadCfg.purpose, picked, { autoApproveChecklist: true });
+                                        }
+                                      }}
+                                      className="sr-only"
+                                    />
+                                  </label>
+                                </>
+                              ) : null}
+
                               <button
                                 type="button"
                                 className="is-approve"
@@ -752,7 +956,7 @@ export default function TeacherReviewDossier({
                                 {item.status === 'approved' ? t360.actions.approvedItem : t360.actions.approveItem}
                               </button>
                               <button type="button" className="is-change" disabled={submittingAction} onClick={() => requestChanges(item)}>
-                                {t360.actions.requestChange}
+                                {isRTL ? 'طلب تعديل من المعلم' : t360.actions.requestChange}
                               </button>
                               <button
                                 type="button"
@@ -767,6 +971,152 @@ export default function TeacherReviewDossier({
                                 {t360.actions.notApplicable}
                               </button>
                             </div>
+
+                            {/* Inline Admin Quick-Edit Drawer right inside Review Gate */}
+                            {isInlineEditing ? (
+                              <div className="col-span-full w-full mt-3 pt-3 border-t border-[var(--wn-border-mint)] bg-[var(--wn-surface)] rounded-xl p-3.5 space-y-3">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <strong className="text-xs font-extrabold text-[var(--wn-heading)] inline-flex items-center gap-1.5">
+                                    <Edit3 size={14} className="text-[var(--wn-emerald)]" aria-hidden="true" />
+                                    <span>
+                                      {isRTL
+                                        ? `تعديل مباشر لبند «${item.label}» بصلاحية الإدارة`
+                                        : `Direct Admin Edit: ${item.label}`}
+                                    </span>
+                                  </strong>
+                                  <button
+                                    type="button"
+                                    onClick={() => setInlineEditGateKey('')}
+                                    className="text-xs font-bold text-[var(--wn-text-secondary)] hover:text-[var(--wn-heading)]"
+                                  >
+                                    {isRTL ? 'إغلاق' : 'Close'}
+                                  </button>
+                                </div>
+
+                                {item.key === 'personal-info' ? (
+                                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-xs">
+                                    <label className="font-bold text-[var(--wn-heading)] space-y-1">
+                                      <span>{ef.fullName}</span>
+                                      <input type="text" value={editForm.fullName} onChange={(e) => setEditForm((p) => ({ ...p, fullName: e.target.value }))} className="w-full min-h-[40px] border border-[var(--wn-border)] rounded-lg px-2.5 py-1.5 bg-[var(--wn-surface-soft)] text-[var(--wn-text-primary)]" />
+                                    </label>
+                                    <label className="font-bold text-[var(--wn-heading)] space-y-1">
+                                      <span>{ef.phone}</span>
+                                      <input type="text" value={editForm.phone} onChange={(e) => setEditForm((p) => ({ ...p, phone: e.target.value }))} className="w-full min-h-[40px] border border-[var(--wn-border)] rounded-lg px-2.5 py-1.5 bg-[var(--wn-surface-soft)] text-[var(--wn-text-primary)]" />
+                                    </label>
+                                    <label className="font-bold text-[var(--wn-heading)] space-y-1">
+                                      <span>{ef.whatsapp}</span>
+                                      <input type="text" value={editForm.whatsapp} onChange={(e) => setEditForm((p) => ({ ...p, whatsapp: e.target.value }))} className="w-full min-h-[40px] border border-[var(--wn-border)] rounded-lg px-2.5 py-1.5 bg-[var(--wn-surface-soft)] text-[var(--wn-text-primary)]" />
+                                    </label>
+                                    <label className="font-bold text-[var(--wn-heading)] space-y-1">
+                                      <span>{ef.country}</span>
+                                      <input type="text" value={editForm.country} onChange={(e) => setEditForm((p) => ({ ...p, country: e.target.value }))} className="w-full min-h-[40px] border border-[var(--wn-border)] rounded-lg px-2.5 py-1.5 bg-[var(--wn-surface-soft)] text-[var(--wn-text-primary)]" />
+                                    </label>
+                                    <label className="font-bold text-[var(--wn-heading)] space-y-1">
+                                      <span>{ef.city}</span>
+                                      <input type="text" value={editForm.city} onChange={(e) => setEditForm((p) => ({ ...p, city: e.target.value }))} className="w-full min-h-[40px] border border-[var(--wn-border)] rounded-lg px-2.5 py-1.5 bg-[var(--wn-surface-soft)] text-[var(--wn-text-primary)]" />
+                                    </label>
+                                    <label className="font-bold text-[var(--wn-heading)] space-y-1">
+                                      <span>{ef.gender}</span>
+                                      <select value={editForm.gender} onChange={(e) => setEditForm((p) => ({ ...p, gender: e.target.value }))} className="w-full min-h-[40px] border border-[var(--wn-border)] rounded-lg px-2.5 py-1.5 bg-[var(--wn-surface-soft)] text-[var(--wn-text-primary)]">
+                                        <option value="male">{ef.genderMale}</option>
+                                        <option value="female">{ef.genderFemale}</option>
+                                      </select>
+                                    </label>
+                                    <label className="font-bold text-[var(--wn-heading)] space-y-1">
+                                      <span>{ef.age}</span>
+                                      <input type="number" min="18" max="80" value={editForm.age} onChange={(e) => setEditForm((p) => ({ ...p, age: e.target.value }))} className="w-full min-h-[40px] border border-[var(--wn-border)] rounded-lg px-2.5 py-1.5 bg-[var(--wn-surface-soft)] text-[var(--wn-text-primary)]" />
+                                    </label>
+                                    <label className="font-bold text-[var(--wn-heading)] space-y-1">
+                                      <span>{ef.email}</span>
+                                      <input type="email" value={editForm.email} onChange={(e) => setEditForm((p) => ({ ...p, email: e.target.value }))} className="w-full min-h-[40px] border border-[var(--wn-border)] rounded-lg px-2.5 py-1.5 bg-[var(--wn-surface-soft)] text-[var(--wn-text-primary)]" />
+                                    </label>
+                                    <label className="font-bold text-[var(--wn-heading)] space-y-1">
+                                      <span>{ef.address}</span>
+                                      <input type="text" value={editForm.address} onChange={(e) => setEditForm((p) => ({ ...p, address: e.target.value }))} className="w-full min-h-[40px] border border-[var(--wn-border)] rounded-lg px-2.5 py-1.5 bg-[var(--wn-surface-soft)] text-[var(--wn-text-primary)]" />
+                                    </label>
+                                  </div>
+                                ) : null}
+
+                                {item.key === 'academic-info' ? (
+                                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-xs">
+                                    <label className="font-bold text-[var(--wn-heading)] space-y-1">
+                                      <span>{ef.university}</span>
+                                      <input type="text" value={editForm.university} onChange={(e) => setEditForm((p) => ({ ...p, university: e.target.value }))} className="w-full min-h-[40px] border border-[var(--wn-border)] rounded-lg px-2.5 py-1.5 bg-[var(--wn-surface-soft)] text-[var(--wn-text-primary)]" />
+                                    </label>
+                                    <label className="font-bold text-[var(--wn-heading)] space-y-1">
+                                      <span>{ef.faculty}</span>
+                                      <input type="text" value={editForm.faculty} onChange={(e) => setEditForm((p) => ({ ...p, faculty: e.target.value }))} className="w-full min-h-[40px] border border-[var(--wn-border)] rounded-lg px-2.5 py-1.5 bg-[var(--wn-surface-soft)] text-[var(--wn-text-primary)]" />
+                                    </label>
+                                    <label className="font-bold text-[var(--wn-heading)] space-y-1">
+                                      <span>{ef.graduationYear}</span>
+                                      <input type="number" min="1970" max="2030" value={editForm.graduationYear} onChange={(e) => setEditForm((p) => ({ ...p, graduationYear: e.target.value }))} className="w-full min-h-[40px] border border-[var(--wn-border)] rounded-lg px-2.5 py-1.5 bg-[var(--wn-surface-soft)] text-[var(--wn-text-primary)]" />
+                                    </label>
+                                    <label className="font-bold text-[var(--wn-heading)] space-y-1">
+                                      <span>{ef.academicSpec}</span>
+                                      <input type="text" value={editForm.specialization} onChange={(e) => setEditForm((p) => ({ ...p, specialization: e.target.value }))} className="w-full min-h-[40px] border border-[var(--wn-border)] rounded-lg px-2.5 py-1.5 bg-[var(--wn-surface-soft)] text-[var(--wn-text-primary)]" />
+                                    </label>
+                                    <label className="font-bold text-[var(--wn-heading)] space-y-1">
+                                      <span>{ef.qualification}</span>
+                                      <input type="text" value={editForm.qualification} onChange={(e) => setEditForm((p) => ({ ...p, qualification: e.target.value }))} className="w-full min-h-[40px] border border-[var(--wn-border)] rounded-lg px-2.5 py-1.5 bg-[var(--wn-surface-soft)] text-[var(--wn-text-primary)]" />
+                                    </label>
+                                  </div>
+                                ) : null}
+
+                                {item.key === 'quran-profile' ? (
+                                  <div className="space-y-2.5 text-xs">
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                                      <label className="font-bold text-[var(--wn-heading)] space-y-1">
+                                        <span>{ef.teachingExperience}</span>
+                                        <input type="number" min="0" max="60" value={editForm.teachingExperience} onChange={(e) => setEditForm((p) => ({ ...p, teachingExperience: e.target.value }))} className="w-full min-h-[40px] border border-[var(--wn-border)] rounded-lg px-2.5 py-1.5 bg-[var(--wn-surface-soft)] text-[var(--wn-text-primary)]" />
+                                      </label>
+                                      <label className="font-bold text-[var(--wn-heading)] space-y-1">
+                                        <span>{ef.numberOfIjazat}</span>
+                                        <input type="number" min="0" max="30" value={editForm.numberOfIjazat} onChange={(e) => setEditForm((p) => ({ ...p, numberOfIjazat: e.target.value }))} className="w-full min-h-[40px] border border-[var(--wn-border)] rounded-lg px-2.5 py-1.5 bg-[var(--wn-surface-soft)] text-[var(--wn-text-primary)]" />
+                                      </label>
+                                      <label className="font-bold text-[var(--wn-heading)] space-y-1">
+                                        <span>{ef.ijazaType}</span>
+                                        <input type="text" value={editForm.ijazaType} onChange={(e) => setEditForm((p) => ({ ...p, ijazaType: e.target.value }))} className="w-full min-h-[40px] border border-[var(--wn-border)] rounded-lg px-2.5 py-1.5 bg-[var(--wn-surface-soft)] text-[var(--wn-text-primary)]" />
+                                      </label>
+                                      <label className="font-bold text-[var(--wn-heading)] space-y-1">
+                                        <span>{ef.sheikhName}</span>
+                                        <input type="text" value={editForm.sheikhName} onChange={(e) => setEditForm((p) => ({ ...p, sheikhName: e.target.value }))} className="w-full min-h-[40px] border border-[var(--wn-border)] rounded-lg px-2.5 py-1.5 bg-[var(--wn-surface-soft)] text-[var(--wn-text-primary)]" />
+                                      </label>
+                                    </div>
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                      <label className="font-bold text-[var(--wn-heading)] space-y-1">
+                                        <span>{ef.sanad}</span>
+                                        <textarea rows={2} value={editForm.sanad} onChange={(e) => setEditForm((p) => ({ ...p, sanad: e.target.value }))} className="w-full border border-[var(--wn-border)] rounded-lg px-2.5 py-1.5 bg-[var(--wn-surface-soft)] text-[var(--wn-text-primary)]" />
+                                      </label>
+                                      <label className="font-bold text-[var(--wn-heading)] space-y-1">
+                                        <span>{ef.bio}</span>
+                                        <textarea rows={2} value={editForm.bio} onChange={(e) => setEditForm((p) => ({ ...p, bio: e.target.value }))} className="w-full border border-[var(--wn-border)] rounded-lg px-2.5 py-1.5 bg-[var(--wn-surface-soft)] text-[var(--wn-text-primary)]" />
+                                      </label>
+                                    </div>
+                                  </div>
+                                ) : null}
+
+                                <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-[var(--wn-border)]">
+                                  <button
+                                    type="button"
+                                    disabled={savingSettings}
+                                    onClick={() => void saveAdminSettings()}
+                                    className="min-h-[40px] px-3.5 py-1.5 rounded-lg border border-[var(--wn-border-strong)] bg-[var(--wn-surface-soft)] text-[var(--wn-heading)] text-xs font-bold inline-flex items-center gap-1.5"
+                                  >
+                                    <Save size={14} aria-hidden="true" />
+                                    <span>{isRTL ? 'حفظ التعديل فقط' : 'Save Only'}</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={savingSettings}
+                                    onClick={() => void saveAdminSettings({ approveChecklistKey: item.key })}
+                                    className="min-h-[40px] px-4 py-1.5 rounded-lg bg-[var(--wn-emerald)] hover:bg-[var(--wn-emerald-hover)] text-[var(--wn-text-inverse)] text-xs font-extrabold inline-flex items-center gap-1.5 disabled:opacity-60"
+                                  >
+                                    {savingSettings ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : <CheckCircle2 size={14} aria-hidden="true" />}
+                                    <span>{isRTL ? 'حفظ التعديل واعتماد البند' : 'Save & Approve Item'}</span>
+                                  </button>
+                                </div>
+                              </div>
+                            ) : null}
                           </article>
                         );
                       })}
@@ -960,6 +1310,17 @@ export default function TeacherReviewDossier({
                       }}
                     >
                       <CheckCircle2 size={16} aria-hidden="true" /> {t360.profileChange.approveBtn}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={submittingAction}
+                      className="wn-btn wn-btn--secondary min-h-[44px]"
+                      onClick={() => {
+                        setActiveTab('settings');
+                        setShowSettingsEditor(true);
+                      }}
+                    >
+                      <Edit3 size={16} aria-hidden="true" /> {isRTL ? 'تعديل البيانات بنفسي' : 'Edit Profile Myself'}
                     </button>
                     <button
                       type="button"
@@ -1303,6 +1664,65 @@ export default function TeacherReviewDossier({
                                   const file = e.target.files?.[0];
                                   e.target.value = '';
                                   if (file) handleAdminUploadAsset(key, 'teacher-private', file);
+                                }}
+                                className="sr-only"
+                              />
+                            </label>
+                          </div>
+                        </div>
+                      );
+                    })}
+                    {[
+                      {
+                        key: 'tajweedCertificates',
+                        label: isRTL ? 'شهادات التجويد (إضافة / لصق)' : 'Tajweed Certificates (Add / Paste)',
+                        count: teacher.documents?.tajweedCertificatesCount || 0,
+                      },
+                      {
+                        key: 'ijazat',
+                        label: isRTL ? 'صور الإجازات (إضافة / لصق)' : 'Ijazah Certificates (Add / Paste)',
+                        count: teacher.documents?.ijazatCount || 0,
+                      },
+                    ].map(({ key, label, count }) => {
+                      const isUploadingThis = uploadingAssetKey === key;
+                      return (
+                        <div
+                          key={`upload-${key}`}
+                          tabIndex={0}
+                          onPaste={(e) => void handleCardPasteAsset(e, key, 'teacher-private', { autoApproveChecklist: true })}
+                          className="rounded-xl border border-dashed border-[var(--wn-border-mint)] bg-[var(--wn-surface-soft)] p-3 flex flex-col justify-between gap-2 focus:border-[var(--wn-emerald)] outline-none"
+                        >
+                          <div className="min-h-[48px] text-start flex items-center gap-2.5">
+                            <FileText size={18} className="text-[var(--wn-emerald)]" aria-hidden="true" />
+                            <span>
+                              <strong className="block text-sm text-[var(--wn-heading)]">{label}</strong>
+                              <small className="text-xs text-[var(--wn-text-secondary)]">
+                                {isRTL ? `المرفوع حالياً: ${count} ملف` : `Uploaded: ${count} file(s)`}
+                              </small>
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={Boolean(uploadingAssetKey)}
+                              onClick={() => void handlePasteAssetButton(key, 'teacher-private', { autoApproveChecklist: true })}
+                              className="min-h-[44px] flex-1 px-2.5 py-1.5 rounded-lg bg-[var(--wn-emerald)] text-[var(--wn-text-inverse)] text-xs font-extrabold inline-flex items-center justify-center gap-1.5 hover:bg-[var(--wn-emerald-hover)] disabled:opacity-55"
+                            >
+                              {isUploadingThis ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : <ClipboardPaste size={14} aria-hidden="true" />}
+                              <span>{isRTL ? 'لصق صورة' : 'Paste'}</span>
+                            </button>
+                            <label className="min-h-[44px] flex-1 px-3 py-1.5 rounded-lg border border-[var(--wn-border-strong)] bg-[var(--wn-surface)] text-xs font-bold text-[var(--wn-heading)] inline-flex items-center justify-center gap-1.5 cursor-pointer hover:border-[var(--wn-emerald)]">
+                              {isUploadingThis ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : <Upload size={14} aria-hidden="true" />}
+                              <span>{isUploadingThis ? (isRTL ? 'جارٍ الرفع...' : 'Uploading...') : (isRTL ? 'رفع ملف' : 'Upload')}</span>
+                              <input
+                                type="file"
+                                multiple
+                                accept="image/jpeg,image/png,application/pdf"
+                                disabled={Boolean(uploadingAssetKey)}
+                                onChange={(e) => {
+                                  const picked = Array.from(e.target.files || []);
+                                  e.target.value = '';
+                                  if (picked.length > 0) void handleAdminUploadAsset(key, 'teacher-private', picked, { autoApproveChecklist: true });
                                 }}
                                 className="sr-only"
                               />

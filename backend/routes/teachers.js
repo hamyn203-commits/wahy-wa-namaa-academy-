@@ -2002,10 +2002,27 @@ router.put('/admin/:id/assets', protect, authorize('admin'), async (req, res) =>
     const uploadedFiles = req.body?.uploadedFiles && typeof req.body.uploadedFiles === 'object'
       ? req.body.uploadedFiles
       : {};
+    const autoApproveChecklist = Boolean(req.body?.autoApproveChecklist);
 
     const publicKeys = ['profilePhoto', 'introductionVideo', 'recitationVideo', 'teachingMethodVideo'];
     const privateKeys = ['idCardFront', 'idCardBack', 'graduationCertificate'];
+    const privateArrayKeys = ['tajweedCertificates', 'ijazat'];
+    const fieldToChecklistKey = {
+      profilePhoto: 'profile-photo',
+      introductionVideo: 'introduction-video',
+      recitationVideo: 'recitation-video',
+      teachingMethodVideo: 'teaching-method-video',
+      idCardFront: 'id-card-front',
+      idCardBack: 'id-card-back',
+      graduationCertificate: 'graduation-certificate',
+      tajweedCertificates: 'tajweed-certificates',
+      ijazat: 'ijazat',
+    };
     const updatedFields = [];
+    const touchedChecklistKeys = new Set();
+
+    const extractRef = (val) => String(val?.url || val?.pathname || val || '').trim();
+    const extractRefList = (val) => (Array.isArray(val) ? val : [val]).map(extractRef).filter(Boolean).slice(0, 10);
 
     if (isMockMode && !isDBConnected()) {
       const mockTeacher = findMockTeacherById(req.params.id);
@@ -2013,16 +2030,24 @@ router.put('/admin/:id/assets', protect, authorize('admin'), async (req, res) =>
       mockTeacher.media = mockTeacher.media || {};
       mockTeacher.documents = mockTeacher.documents || {};
       for (const key of publicKeys) {
-        const ref = String(uploadedFiles[key]?.url || uploadedFiles[key]?.pathname || uploadedFiles[key] || '').trim();
+        const ref = extractRef(uploadedFiles[key]);
         if (ref) {
           mockTeacher.media[key] = ref;
           updatedFields.push(`media.${key}`);
         }
       }
       for (const key of privateKeys) {
-        const ref = String(uploadedFiles[key]?.url || uploadedFiles[key]?.pathname || uploadedFiles[key] || '').trim();
+        const ref = extractRef(uploadedFiles[key]);
         if (ref) {
           mockTeacher.documents[key] = ref;
+          updatedFields.push(`documents.${key}`);
+        }
+      }
+      for (const key of privateArrayKeys) {
+        const refs = extractRefList(uploadedFiles[key]);
+        if (refs.length > 0) {
+          const prev = Array.isArray(mockTeacher.documents[key]) ? mockTeacher.documents[key] : [];
+          mockTeacher.documents[key] = [...prev, ...refs].slice(0, 10);
           updatedFields.push(`documents.${key}`);
         }
       }
@@ -2032,19 +2057,29 @@ router.put('/admin/:id/assets', protect, authorize('admin'), async (req, res) =>
     const teacher = await Teacher.findById(req.params.id).select('+storageOwner');
     if (!teacher) return res.status(404).json({ error: 'Teacher not found' });
 
+    const isFemale = String(teacher.personalInfo?.gender || '').toLowerCase() === 'female';
+
     for (const key of publicKeys) {
-      const ref = String(uploadedFiles[key]?.url || uploadedFiles[key]?.pathname || uploadedFiles[key] || '').trim();
+      const ref = extractRef(uploadedFiles[key]);
       if (!ref) continue;
+      if (key === 'profilePhoto' && isFemale && ref === '/assets/logo.png') {
+        teacher.media = teacher.media || {};
+        teacher.media.profilePhoto = '/assets/logo.png';
+        updatedFields.push('media.profilePhoto');
+        touchedChecklistKeys.add('profile-photo');
+        continue;
+      }
       if (!objectStorage.isOwnedObjectReference(ref, 'teacher-public', req.user.id)) {
         return res.status(400).json({ error: `Invalid uploaded media reference for ${key}`, code: 'INVALID_ASSET_OWNER' });
       }
       teacher.media = teacher.media || {};
-      teacher.media[key] = ref;
+      teacher.media[key] = key === 'profilePhoto' && isFemale ? '/assets/logo.png' : ref;
       updatedFields.push(`media.${key}`);
+      if (fieldToChecklistKey[key]) touchedChecklistKeys.add(fieldToChecklistKey[key]);
     }
 
     for (const key of privateKeys) {
-      const ref = String(uploadedFiles[key]?.url || uploadedFiles[key]?.pathname || uploadedFiles[key] || '').trim();
+      const ref = extractRef(uploadedFiles[key]);
       if (!ref) continue;
       if (!objectStorage.isOwnedObjectReference(ref, 'teacher-private', req.user.id)) {
         return res.status(400).json({ error: `Invalid uploaded document reference for ${key}`, code: 'INVALID_ASSET_OWNER' });
@@ -2054,18 +2089,71 @@ router.put('/admin/:id/assets', protect, authorize('admin'), async (req, res) =>
       if (key === 'idCardFront') teacher.documents.idCard = ref;
       if (key === 'graduationCertificate') teacher.documents.graduationCertificateAvailable = true;
       updatedFields.push(`documents.${key}`);
+      if (fieldToChecklistKey[key]) touchedChecklistKeys.add(fieldToChecklistKey[key]);
+    }
+
+    for (const key of privateArrayKeys) {
+      const refs = extractRefList(uploadedFiles[key]);
+      if (refs.length === 0) continue;
+      for (const ref of refs) {
+        if (!objectStorage.isOwnedObjectReference(ref, 'teacher-private', req.user.id)) {
+          return res.status(400).json({ error: `Invalid uploaded document reference for ${key}`, code: 'INVALID_ASSET_OWNER' });
+        }
+      }
+      teacher.documents = teacher.documents || {};
+      const existingList = Array.isArray(teacher.documents[key]) ? teacher.documents[key].filter(Boolean) : [];
+      teacher.documents[key] = [...existingList, ...refs].slice(0, 10);
+      if (key === 'tajweedCertificates') teacher.documents.tajweedCertificatesAvailable = true;
+      if (key === 'ijazat') {
+        teacher.documents.ijazatAvailable = true;
+        if (teacher.quranInfo && Number(teacher.quranInfo.numberOfIjazat || 0) < teacher.documents[key].length) {
+          teacher.quranInfo.numberOfIjazat = teacher.documents[key].length;
+        }
+      }
+      updatedFields.push(`documents.${key}`);
+      if (fieldToChecklistKey[key]) touchedChecklistKeys.add(fieldToChecklistKey[key]);
     }
 
     if (!updatedFields.length) {
       return res.status(400).json({ error: 'لم يتم إرفاق أي ملفات جديدة' });
     }
 
-    // Ensure core videos remain distinct when multiple videos are present
-    if (!coreMediaAreDistinct(teacher.media || {})) {
+    // Only reject if 2+ core videos actually share the exact same URL (never block when 0 or 1 video exists)
+    const presentCoreRefs = [
+      teacher.media?.introductionVideo,
+      teacher.media?.recitationVideo,
+      teacher.media?.teachingMethodVideo,
+    ]
+      .map((v) => String(v || '').trim())
+      .filter((v) => v && v !== 'not-provided' && v !== '/default-teacher.png' && !v.toLowerCase().includes('placeholder'));
+    if (presentCoreRefs.length > 1 && new Set(presentCoreRefs).size !== presentCoreRefs.length) {
       return res.status(409).json({
         error: 'يجب أن تكون فيديوهات التعريف والتلاوة وطريقة التدريس ملفات مختلفة غير مكررة',
         code: 'TEACHER_CORE_MEDIA_MUST_BE_DISTINCT',
       });
+    }
+
+    if (autoApproveChecklist && touchedChecklistKeys.size > 0) {
+      if (!Array.isArray(teacher.reviewChecklist)) teacher.reviewChecklist = [];
+      const approvedAt = new Date();
+      for (const ck of touchedChecklistKeys) {
+        const existing = teacher.reviewChecklist.find((entry) => entry.key === ck);
+        if (existing) {
+          existing.status = 'approved';
+          existing.note = '';
+          existing.reviewedBy = req.user.id;
+          existing.reviewedAt = approvedAt;
+        } else {
+          teacher.reviewChecklist.push({
+            key: ck,
+            status: 'approved',
+            note: '',
+            reviewedBy: req.user.id,
+            reviewedAt: approvedAt,
+          });
+        }
+      }
+      if (!teacher.reviewStartedAt) teacher.reviewStartedAt = approvedAt;
     }
 
     const existingOwners = String(teacher.storageOwner || '')
@@ -2086,7 +2174,7 @@ router.put('/admin/:id/assets', protect, authorize('admin'), async (req, res) =>
       entityType: 'teacher',
       entityId: teacher._id,
       reason: String(req.body?.reason || 'رفع ملفات المعلم مباشرة من لوحة الإدارة').slice(0, 240),
-      metadata: { updatedFields, readiness: gate.readiness },
+      metadata: { updatedFields, autoApproveChecklist, readiness: gate.readiness },
     }).catch(() => {});
 
     return res.json({ success: true, updatedFields, gate });
