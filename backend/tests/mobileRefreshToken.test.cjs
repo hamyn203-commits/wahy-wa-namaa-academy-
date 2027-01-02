@@ -191,7 +191,7 @@ test('Native mobile login issues rolling refresh token, rotates on /refresh, rej
       port,
       '/api/auth/login',
       { email, password },
-      { 'X-Client-Platform': 'android', 'X-App-Audience': 'teacher' }
+      { 'X-Client-Platform': 'android', 'X-App-Audience': 'learner' }
     );
     assert.equal(concurrentMobileLogin.status, 200);
 
@@ -226,7 +226,7 @@ test('Native mobile login issues rolling refresh token, rotates on /refresh, rej
       port,
       '/api/auth/refresh',
       { refreshToken: concurrentMobileLogin.json.refreshToken },
-      { 'X-Client-Platform': 'android', 'X-App-Audience': 'teacher' }
+      { 'X-Client-Platform': 'android', 'X-App-Audience': 'learner' }
     );
     assert.equal(
       mobileStillAlive.status,

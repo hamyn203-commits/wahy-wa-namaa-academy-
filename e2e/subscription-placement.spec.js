@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import { E2E_PASSWORD } from './helpers.js';
 
 test('admin places learner, starts a 15-student circle and schedules without consuming credits', async ({ page }) => {
-  await page.goto('/ar/login');
+  await page.goto('/ar/admin/login');
   await page.locator('#login-email').fill('e2e.admin@example.test');
   await page.locator('#login-password').fill(E2E_PASSWORD);
   await page.locator('form button[type="submit"]').click();

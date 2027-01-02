@@ -556,7 +556,12 @@ async function optionalTeacherRegistrationAuth(req, res, next) {
   if (!header.startsWith('Bearer ')) return next();
   try {
     const { decoded: identity } = await verifyAccessTokenString(header.slice(7));
-    if (identity.role !== 'teacher') return res.status(403).json({ error: 'Only teacher accounts can submit a teacher application' });
+    if (identity.role !== 'teacher') {
+      return res.status(403).json({
+        error: 'لا يمكن تحويل حساب طالب أو ولي أمر أو إدارة إلى حساب معلّم. يرجى تسجيل الخروج واستخدام بيانات مستقلة ورابط دعوة معلّم.',
+        code: 'CROSS_ROLE_REGISTRATION_FORBIDDEN',
+      });
+    }
     if (isDBConnected()) {
       const account = await User.findById(identity.id).select('role isActive');
       if (!account || account.role !== 'teacher' || account.isActive !== true) return res.status(403).json({ error: 'Teacher account not active' });
@@ -708,9 +713,19 @@ router.post(
         }
       }
 
+      // Strict role isolation: ONLY an existing teacher session (resubmitting a pending/rejected
+      // teacher application) may bind req.user to /api/teachers/register. Students, guardians,
+      // and admins can NEVER convert their account into a teacher or bypass invite validation.
+      if (req.user?.id && req.user.role && req.user.role !== 'teacher' && !rawInviteToken) {
+        return res.status(403).json({
+          error: 'لا يمكن تحويل حساب طالب أو ولي أمر أو إدارة إلى حساب معلّم. يرجى تسجيل الخروج واستخدام بيانات مستقلة ورابط دعوة معلّم.',
+          code: 'CROSS_ROLE_REGISTRATION_FORBIDDEN',
+        });
+      }
+
       // When an explicit inviteToken is provided for a new teacher registration, do not
       // hijack the submission with an unrelated logged-in session header/cookie.
-      const useAuthenticatedSession = Boolean(req.user?.id && !rawInviteToken);
+      const useAuthenticatedSession = Boolean(req.user?.id && req.user.role === 'teacher' && !rawInviteToken);
       let userId = useAuthenticatedSession ? req.user.id : null;
       let uploadOwner = useAuthenticatedSession ? req.user.id : null;
       let verifiedEmailViaOtp = false;
@@ -885,12 +900,21 @@ router.post(
 
           userId = user._id || user.id;
         } else {
+          const { allSyntheticPhoneEmails } = require('../utils/phone');
           const dupQuery = [{ email: normalizedEmail }];
           if (normalizedPhone) {
-            dupQuery.push({ role: 'teacher', phoneNormalized: normalizedPhone });
+            dupQuery.push({ phoneNormalized: normalizedPhone, isActive: { $ne: false } });
+            const synEmails = allSyntheticPhoneEmails(normalizedPhone);
+            if (synEmails.length) dupQuery.push({ email: { $in: synEmails } });
           }
-          const existingUser = await User.findOne({ $or: dupQuery });
+          const existingUser = await User.findOne({ $or: dupQuery }).select('_id role');
           if (existingUser) {
+            if (existingUser.role && existingUser.role !== 'teacher') {
+              return res.status(409).json({
+                error: 'هذا البريد أو رقم الهاتف مسجّل بالفعل لحساب طالب أو ولي أمر أو إدارة — يجب أن يستخدم المعلّم بيانات مستقلة خاصة بحساب المعلّم فقط.',
+                code: 'CROSS_ROLE_ACCOUNT_EXISTS',
+              });
+            }
             return res.status(409).json({ error: 'البريد الإلكتروني أو رقم الهاتف مسجل مسبقاً' });
           }
 
@@ -1142,14 +1166,16 @@ router.post(
     } else {
       teacher = await Teacher.create(teacherPayload);
     }
-    await User.findByIdAndUpdate(userId, {
-      $set: {
-        role: 'teacher',
-        avatar: parsedPersonal.gender === 'female' ? '/assets/logo.png' : (media.profilePhoto || '/assets/logo.png'),
-        ...(cleanBio ? { bio: cleanBio } : {}),
-        'onboarding.teacherApplicationReady': true,
-      },
-    });
+    await User.findOneAndUpdate(
+      { _id: userId, role: 'teacher' },
+      {
+        $set: {
+          avatar: parsedPersonal.gender === 'female' ? '/assets/logo.png' : (media.profilePhoto || '/assets/logo.png'),
+          ...(cleanBio ? { bio: cleanBio } : {}),
+          'onboarding.teacherApplicationReady': true,
+        },
+      }
+    );
 
     if (inviteReservation) {
       await finalizeTeacherInviteUsage({

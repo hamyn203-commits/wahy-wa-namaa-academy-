@@ -138,7 +138,7 @@ function buildTeacherCredentialsPayload({
 } = {}) {
   const siteUrl = resolveSiteUrl();
   const safeLocale = locale === 'en' ? 'en' : 'ar';
-  const loginUrl = `${siteUrl}/${safeLocale}/login`;
+  const loginUrl = `${siteUrl}/${safeLocale}/teacher/login`;
   const teacherAppUrl = `${siteUrl}/${safeLocale}/apps`;
 
   const cleanName = String(teacherName || 'المعلم الفاضل').trim();
@@ -340,7 +340,7 @@ async function dispatchTeacherApprovalNotice({ teacher, user } = {}) {
   const username = user?.username || '';
   const loginIdentifier = username || phone || (!isSyntheticAccountEmail(user?.email) ? user?.email : '');
   const siteUrl = resolveSiteUrl();
-  const loginUrl = `${siteUrl}/ar/login`;
+  const loginUrl = `${siteUrl}/ar/teacher/login`;
   const teacherAppUrl = `${siteUrl}/ar/apps`;
 
   const lines = [

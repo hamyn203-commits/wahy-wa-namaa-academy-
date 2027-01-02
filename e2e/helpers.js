@@ -10,18 +10,23 @@ export const accounts = {
 };
 
 export async function login(page, email) {
-  await page.goto('/ar/login');
+  const loginPath = email === accounts.teacher
+    ? '/ar/teacher/login'
+    : email === 'e2e.admin@example.test'
+      ? '/ar/admin/login'
+      : '/ar/login';
+  await page.goto(loginPath);
   await page.locator('#login-email').fill(email);
   await page.locator('#login-password').fill(E2E_PASSWORD);
   await page.locator('form button[type="submit"]').click();
-  await expect(page).toHaveURL(/\/ar\/(student|teacher)\/dashboard/);
+  await expect(page).toHaveURL(/\/ar\/(student|teacher|admin)(\/dashboard)?/);
 }
 
 export async function logout(page) {
   const button = page.getByRole('button', { name: 'خروج' });
   if (await button.isVisible().catch(() => false)) {
     await button.click();
-    await expect(page).toHaveURL(/\/ar\/login/);
+    await expect(page).toHaveURL(/\/ar\/(?:(?:teacher|admin)\/)?login/);
   }
 }
 

@@ -5,7 +5,15 @@ import { ToastProvider } from './context/ToastProvider';
 import { I18nProvider, useI18n } from './i18n';
 import { MarketProvider } from './context/MarketProvider';
 import LocaleLayout from './components/LocaleLayout';
-import { StudentLegacyRedirect, TeacherLegacyRedirect, GuardianLegacyRedirect, AdminLegacyRedirect, AuthenticatedLanding } from './components/DashboardRedirect';
+import {
+  StudentLegacyRedirect,
+  TeacherLegacyRedirect,
+  GuardianLegacyRedirect,
+  AdminLegacyRedirect,
+  GuestOnlyAuthGuard,
+  TeacherRegistrationGuard,
+  AuthenticatedLanding,
+} from './components/DashboardRedirect';
 import BrandLogo from './components/BrandLogo';
 import { withChunkRetry } from './lib/chunkRecovery';
 import ErrorBoundary from './components/shared/ErrorBoundary';
@@ -100,16 +108,18 @@ function pageRoutes() {
   return (
     <>
       <Route index element={<AuthenticatedLanding><LandingPage /></AuthenticatedLanding>} />
-      <Route path="login" element={<AuthenticatedLanding><Login /></AuthenticatedLanding>} />
+      <Route path="login" element={<AuthenticatedLanding><Login portal="learner" /></AuthenticatedLanding>} />
+      <Route path="teacher/login" element={<AuthenticatedLanding><Login portal="teacher" /></AuthenticatedLanding>} />
+      <Route path="admin/login" element={<AuthenticatedLanding><Login portal="admin" /></AuthenticatedLanding>} />
       {/* Signed-in students never see public marketing pages: they are sent to their dashboard. */}
       <Route path="start" element={<StudentPublicRedirect><StartPage /></StudentPublicRedirect>} />
       <Route path="journey" element={<StudentShell><StudentJourney /></StudentShell>} />
       <Route path="forgot-password" element={<ForgotPassword />} />
       <Route path="reset-password" element={<ResetPassword />} />
-      <Route path="register" element={<StudentPublicRedirect><Register /></StudentPublicRedirect>} />
-      <Route path="register/student" element={<StudentPublicRedirect><Register /></StudentPublicRedirect>} />
-      <Route path="register/guardian" element={<StudentPublicRedirect><Register /></StudentPublicRedirect>} />
-      <Route path="register/teacher" element={<StudentPublicRedirect><TeacherRegistration /></StudentPublicRedirect>} />
+      <Route path="register" element={<GuestOnlyAuthGuard><Register /></GuestOnlyAuthGuard>} />
+      <Route path="register/student" element={<GuestOnlyAuthGuard><Register /></GuestOnlyAuthGuard>} />
+      <Route path="register/guardian" element={<GuestOnlyAuthGuard><Register /></GuestOnlyAuthGuard>} />
+      <Route path="register/teacher" element={<TeacherRegistrationGuard><TeacherRegistration /></TeacherRegistrationGuard>} />
       <Route path="about" element={<StudentPublicRedirect><About /></StudentPublicRedirect>} />
       <Route path="faq" element={<StudentPublicRedirect tab="support"><FAQPage /></StudentPublicRedirect>} />
       <Route path="privacy" element={<StudentShell><Privacy /></StudentShell>} />
@@ -129,7 +139,7 @@ function pageRoutes() {
       <Route path="guardian-dashboard" element={<GuardianLegacyRedirect />} />
       <Route path="guardian/dashboard" element={<ProtectedRoute roles={['guardian']}><GuardianDashboard /></ProtectedRoute>} />
       <Route path="teacher" element={<TeacherLegacyRedirect />} />
-      <Route path="teacher/register" element={<StudentPublicRedirect><TeacherRegistration /></StudentPublicRedirect>} />
+      <Route path="teacher/register" element={<TeacherRegistrationGuard><TeacherRegistration /></TeacherRegistrationGuard>} />
       <Route path="teacher/dashboard" element={<ProtectedRoute roles={['teacher']}><TeacherDashboard /></ProtectedRoute>} />
       {/* Students who already chose a tutor cannot browse or book other tutors. */}
       <Route path="teachers" element={<StudentShell lockPolicy="block"><Teachers /></StudentShell>} />

@@ -3,7 +3,7 @@ import { useAuth } from '../../hooks/useAuth.jsx';
 import { useI18n } from '../../i18n';
 import {
   dashboardPathForRole,
-  loginPathForLocale,
+  loginPathForPortal,
 } from '../../lib/navigation';
 import BrandLogo from '../BrandLogo';
 import SEOHead from '../SEOHead';
@@ -69,15 +69,22 @@ export default function ProtectedRoute({ children, roles = [] }) {
 
   if (isLoading) return <>{noindexHead}<GuardLoader label={loadingLabel} /></>;
 
+  const targetPortal = roles.length > 0 && roles.every((r) => r === 'admin' || r === 'supervisor')
+    ? 'admin'
+    : roles.length > 0 && roles.every((r) => r === 'teacher')
+      ? 'teacher'
+      : 'learner';
+  const targetLoginPath = loginPathForPortal(targetPortal, activeLocale);
+
   if (!isAuthenticated || !user) {
     if (isTrainingInviteEntry) {
       return <>{noindexHead}{children}</>;
     }
     if (manualLogoutTarget !== null) {
-      return <Navigate to={manualLogoutTarget || loginPathForLocale(activeLocale)} replace />;
+      return <Navigate to={manualLogoutTarget || targetLoginPath} replace />;
     }
     const redirect = encodeURIComponent(`${location.pathname}${location.search}${location.hash}`);
-    return <Navigate to={`${loginPathForLocale(activeLocale)}?redirect=${redirect}`} replace />;
+    return <Navigate to={`${targetLoginPath}?redirect=${redirect}`} replace />;
   }
 
   if (roles.length && !roles.includes(user.role)) {

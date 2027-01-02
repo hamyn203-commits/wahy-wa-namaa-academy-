@@ -271,13 +271,19 @@ export function AuthProvider({ children }) {
     clearLegacyAuthStorage();
   }, [clearManualLogoutTarget]);
 
-  const login = useCallback(async (email, password) => {
+  const login = useCallback(async (email, password, options = {}) => {
     try {
+      const portal = typeof options?.portal === 'string' && options.portal.trim()
+        ? options.portal.trim().toLowerCase()
+        : 'learner';
       const response = await fetch(`${API_BASE_URL}/api/auth/login`, {
         method: 'POST',
         credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password }),
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Auth-Portal': portal,
+        },
+        body: JSON.stringify({ email, password, portal }),
       });
 
       const data = await response.json().catch(() => ({}));
@@ -286,6 +292,7 @@ export function AuthProvider({ children }) {
           success: false,
           error: data.error || 'Login failed',
           code: data.code || null,
+          allowedPortal: data.allowedPortal || null,
           applicationStatus: data.applicationStatus || null,
         };
       }
@@ -300,6 +307,7 @@ export function AuthProvider({ children }) {
           ? 'تعذر الاتصال بالخادم حالياً. تأكد من تشغيل الخادم أو تحديث الصفحة ثم حاول مرة أخرى.'
           : error.message,
         code: isNetworkError ? 'NETWORK_ERROR' : null,
+        allowedPortal: null,
         applicationStatus: null,
       };
     }
@@ -336,13 +344,23 @@ export function AuthProvider({ children }) {
     }
   }, [saveAuthenticatedSession]);
 
-  const googleLogin = useCallback(async (credential, role = 'student', context = 'signin', enrollmentSection) => {
+  const googleLogin = useCallback(async (credential, role = 'student', context = 'signin', enrollmentSection, portal = 'learner') => {
     try {
+      const activePortal = String(portal || 'learner').trim().toLowerCase();
       const response = await fetch(`${API_BASE_URL}/api/auth/google`, {
         method: 'POST',
         credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ credential, role, context, ...(context === 'signup' && role === 'student' && enrollmentSection ? { enrollmentSection } : {}) }),
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Auth-Portal': activePortal,
+        },
+        body: JSON.stringify({
+          credential,
+          role,
+          context,
+          portal: activePortal,
+          ...(context === 'signup' && role === 'student' && enrollmentSection ? { enrollmentSection } : {}),
+        }),
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || 'Google sign-in failed');
@@ -356,12 +374,17 @@ export function AuthProvider({ children }) {
   const register = useCallback(async (userData) => {
     let response;
     try {
+      const currentToken = getAccessToken();
       response = await fetch(`${API_BASE_URL}/api/auth/register`, {
         method: 'POST',
         credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Auth-Portal': 'learner',
+          ...(currentToken ? { Authorization: `Bearer ${currentToken}` } : {}),
+        },
         // Visitor identity lets analytics link the new account to its ad campaign.
-        body: JSON.stringify({ ...userData, ...getVisitorIdentity() }),
+        body: JSON.stringify({ ...userData, portal: 'learner', ...getVisitorIdentity() }),
       });
     } catch (error) {
       // fetch only rejects on network failure (offline, DNS, server unreachable).

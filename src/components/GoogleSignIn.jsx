@@ -73,7 +73,7 @@ const GOOGLE_COPY = {
   },
 };
 
-export default function GoogleSignIn({ context = 'signin', role = 'student', enrollmentSection }) {
+export default function GoogleSignIn({ context = 'signin', role = 'student', enrollmentSection, portal = 'learner' }) {
   const containerRef = useRef(null);
   const buttonRef = useRef(null);
   const [error, setError] = useState('');
@@ -107,7 +107,7 @@ export default function GoogleSignIn({ context = 'signin', role = 'student', enr
           setError('');
           let result;
           try {
-            result = await googleLogin(response.credential, role, context, enrollmentSection);
+            result = await googleLogin(response.credential, role, context, enrollmentSection, portal);
           } catch (err) {
             if (active) {
               setError(err?.message || copy.signinErr);
@@ -165,7 +165,7 @@ export default function GoogleSignIn({ context = 'signin', role = 'student', enr
       script?.removeEventListener('load', start);
       script?.removeEventListener('error', onScriptError);
     };
-  }, [context, googleLogin, locale, navigate, searchParams, role, enrollmentSection, copy.scriptErr, copy.signinErr]);
+  }, [context, googleLogin, locale, navigate, searchParams, role, enrollmentSection, portal, copy.scriptErr, copy.signinErr]);
 
   if (!GOOGLE_CLIENT_ID) return null;
 

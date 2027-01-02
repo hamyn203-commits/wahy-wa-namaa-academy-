@@ -82,7 +82,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         error instanceof ApiError
         && (
           error.status === 401
-          || (error.status === 403 && (error.code === 'WRONG_APP_AUDIENCE' || error.code === 'ACCOUNT_DEACTIVATED'))
+          || (
+            error.status === 403
+            && (
+              error.code === 'WRONG_APP_AUDIENCE'
+              || error.code === 'WRONG_PORTAL_ROLE'
+              || error.code === 'ACCOUNT_DEACTIVATED'
+            )
+          )
         )
       ) {
         const remainingRefresh = await secureStorage.getRefreshToken();
@@ -110,9 +117,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         ]);
         if (storedAccess) api.setAccessToken(storedAccess);
         if (storedRefresh) api.setRefreshToken(storedRefresh);
-        if (mounted && cachedUser && (storedAccess || storedRefresh)) {
+        if (mounted && cachedUser && ALLOWED_LEARNER_ROLES.has(cachedUser.role) && (storedAccess || storedRefresh)) {
           setUser(cachedUser);
           setLoading(false);
+        } else if (cachedUser && !ALLOWED_LEARNER_ROLES.has(cachedUser.role)) {
+          await clearSession();
         }
         await refreshUser();
         void trackMobileAppVisit('/app/launch', { event: 'app_open' });
@@ -147,6 +156,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }>('/api/auth/login', {
         ...(isPhone ? { phone: trimmed } : { email: trimmed.toLowerCase() }),
         password,
+        portal: 'learner',
       });
 
       const loggedUser = response.user;
@@ -243,6 +253,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         ...(cleanPhone ? { phone: cleanPhone } : {}),
         password: input.password,
         role: input.role,
+        portal: 'learner',
       });
 
       const createdUser = response.user;
