@@ -22,7 +22,11 @@ const { protect, authorize } = require('../middleware/auth');
 const { notifyAdmins, notifyUser, notifyGuardiansForStudent } = require('../utils/notify');
 const { deleteStoredReference } = require('../utils/storageLifecycle');
 const objectStorage = require('../services/objectStorage');
-const { sanitizeTeacherProfileChange, listChangedFields } = require('../services/teacherProfileChange');
+const {
+  sanitizeTeacherProfileChange,
+  listChangedFields,
+  mergePendingProfileChange,
+} = require('../services/teacherProfileChange');
 const { doesTeacherOwnStudent } = require('../utils/teacherStudentScope');
 const { aggregateTeacherReviewStats } = require('../services/teacherReviewStats');
 
@@ -154,6 +158,15 @@ router.use((req, res, next) => {
   return next();
 });
 
+function normalizeDashboardPublicMedia(value) {
+  const raw = String(value || '').trim();
+  if (!raw || raw === 'not-provided') return raw;
+  if (/^https:\/\/[a-z0-9]+\.private\.blob\.vercel-storage\.com\/uploads\/(?:teacher-public|student-avatar)\//i.test(raw)) {
+    return objectStorage.publicProxyUrl(raw);
+  }
+  return raw;
+}
+
 router.get('/profile', protect, authorize('teacher'), async (req, res) => {
   try {
     const teacher = await Teacher.findOne({ user: req.user.id })
@@ -161,6 +174,28 @@ router.get('/profile', protect, authorize('teacher'), async (req, res) => {
     if (!teacher) return res.status(404).json({ error: 'Teacher profile not found' });
 
     const teacherValue = teacher.toObject();
+    const isFemaleTeacher = String(teacherValue.personalInfo?.gender || '').toLowerCase() === 'female';
+    if (teacherValue.media && typeof teacherValue.media === 'object') {
+      for (const key of ['profilePhoto', 'introductionVideo', 'recitationVideo', 'teachingMethodVideo']) {
+        if (teacherValue.media[key]) {
+          teacherValue.media[key] = normalizeDashboardPublicMedia(teacherValue.media[key]);
+        }
+      }
+      if (isFemaleTeacher) {
+        teacherValue.media.profilePhoto = '/assets/logo.png';
+      }
+    }
+    if (teacherValue.user && typeof teacherValue.user === 'object' && teacherValue.user.avatar) {
+      teacherValue.user.avatar = isFemaleTeacher
+        ? '/assets/logo.png'
+        : normalizeDashboardPublicMedia(teacherValue.user.avatar);
+    }
+    if (Array.isArray(teacherValue.careerProfile?.ijazahVault)) {
+      teacherValue.careerProfile.ijazahVault = teacherValue.careerProfile.ijazahVault.map((entry) => ({
+        ...entry,
+        certificateUrl: entry?.certificateUrl ? normalizeDashboardPublicMedia(entry.certificateUrl) : '',
+      }));
+    }
     const reviewCount = Number(teacherValue.rating?.count || 0);
     teacherValue.rating = {
       ...(teacherValue.rating || {}),
@@ -254,24 +289,33 @@ router.post('/profile-change', protect, authorize('teacher'), async (req, res) =
       });
     }
 
-    const teacher = await Teacher.findOne({ user: req.user.id }).select('_id status isVerified media careerProfile');
+    const teacher = await Teacher.findOne({ user: req.user.id }).select('_id status isVerified personalInfo.gender media careerProfile');
     if (!teacher) return res.status(404).json({ error: 'Teacher profile not found' });
     if (teacher.status !== 'approved' || teacher.isVerified !== true) {
       return res.status(403).json({ error: 'Only approved tutors can submit public profile changes', code: 'TEACHER_NOT_APPROVED' });
     }
 
-    const existing = await TeacherProfileChangeRequest.findOne({ teacher: teacher._id, status: 'pending' }).lean();
-    if (existing) {
+    const mergePending = Boolean(req.body?.mergePending);
+    const existing = await TeacherProfileChangeRequest.findOne({ teacher: teacher._id, status: 'pending' });
+    if (existing && !mergePending) {
       return res.status(409).json({
         error: 'لديك طلب تعديل قيد مراجعة الإدارة بالفعل',
         code: 'TEACHER_PROFILE_CHANGE_PENDING',
-        request: existing,
+        request: typeof existing.toObject === 'function' ? existing.toObject() : existing,
       });
     }
 
+    const isFemaleTeacher = String(teacher.personalInfo?.gender || '').toLowerCase() === 'female';
     const proposed = sanitizeTeacherProfileChange(req.body?.changes || {});
     const incomingMedia = req.body?.media || {};
     const mediaKinds = ['profilePhoto', 'introductionVideo', 'recitationVideo', 'teachingMethodVideo'];
+
+    if (isFemaleTeacher && incomingMedia.profilePhoto) {
+      return res.status(400).json({
+        error: 'حفاظًا على خصوصية قسم السيدات، لا يُسمح برفع صورة شخصية للمعلمة — يظهر شعار الأكاديمية الرسمي تلقائيًا.',
+        code: 'FEMALE_PROFILE_PHOTO_FORBIDDEN',
+      });
+    }
 
     for (const kind of mediaKinds) {
       const value = incomingMedia[kind];
@@ -292,11 +336,14 @@ router.post('/profile-change', protect, authorize('teacher'), async (req, res) =
 
     // Validate scanned Ijazah certificate references inside careerProfile.ijazahVault
     if (Array.isArray(proposed.careerProfile?.ijazahVault)) {
-      const existingApprovedCerts = new Set(
-        (teacher.careerProfile?.ijazahVault || [])
-          .map((item) => objectStorage.unwrapPublicProxyReference(item?.certificateUrl || ''))
-          .filter(Boolean)
-      );
+      const existingApprovedCerts = new Set([
+        ...(teacher.careerProfile?.ijazahVault || []).map((item) =>
+          objectStorage.unwrapPublicProxyReference(item?.certificateUrl || '')
+        ),
+        ...(existing?.proposed?.careerProfile?.ijazahVault || []).map((item) =>
+          objectStorage.unwrapPublicProxyReference(item?.certificateUrl || '')
+        ),
+      ].filter(Boolean));
       for (const entry of proposed.careerProfile.ijazahVault) {
         if (!entry.certificateUrl) continue;
         const unwrapped = objectStorage.unwrapPublicProxyReference(entry.certificateUrl);
@@ -317,6 +364,36 @@ router.post('/profile-change', protect, authorize('teacher'), async (req, res) =
     const changedFields = listChangedFields(proposed);
     if (!changedFields.length) {
       return res.status(400).json({ error: 'No profile changes were supplied', code: 'NO_PROFILE_CHANGES' });
+    }
+
+    if (existing && mergePending) {
+      const prevPendingMedia = { ...(existing.proposed?.media?.toObject?.() || existing.proposed?.media || {}) };
+      const existingPlain = typeof existing.proposed?.toObject === 'function'
+        ? existing.proposed.toObject()
+        : (existing.proposed || {});
+      const mergedProposed = mergePendingProfileChange(existingPlain, proposed);
+      const mergedFields = listChangedFields(mergedProposed);
+
+      existing.proposed = mergedProposed;
+      existing.changedFields = mergedFields;
+      await existing.save();
+
+      for (const kind of mediaKinds) {
+        const oldPendingRef = prevPendingMedia[kind];
+        const nextPendingRef = mergedProposed.media?.[kind];
+        if (oldPendingRef && nextPendingRef && oldPendingRef !== nextPendingRef) {
+          const unwrappedOld = objectStorage.unwrapPublicProxyReference(oldPendingRef);
+          if (unwrappedOld && unwrappedOld !== objectStorage.unwrapPublicProxyReference(teacher.media?.[kind] || '')) {
+            await deleteStoredReference({
+              reference: unwrappedOld,
+              purpose: 'teacher-public',
+              owner: String(req.user.id),
+            }).catch(() => {});
+          }
+        }
+      }
+
+      return res.status(200).json({ success: true, merged: true, request: existing });
     }
 
     const request = await TeacherProfileChangeRequest.create({

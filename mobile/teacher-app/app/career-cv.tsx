@@ -27,6 +27,7 @@ import {
   CheckCircle2,
   Clock,
   Copy,
+  Edit3,
   ExternalLink,
   FileImage,
   GraduationCap,
@@ -44,6 +45,7 @@ import { useTheme } from '../src/context/ThemeContext';
 import { api } from '../src/lib/api';
 import { API_BASE_URL, SITE_URL } from '../src/lib/config';
 import { uploadTeacherPortfolioImageDirect } from '../src/lib/directUpload';
+import { IJAZAH_OPTIONS } from '../src/lib/teacherOptions';
 import {
   TeacherCareerExperience,
   TeacherEducationAward,
@@ -95,7 +97,8 @@ export default function TeacherCareerCvStudioScreen() {
   const [ijazahVault, setIjazahVault] = useState<TeacherIjazahEntry[]>([]);
   const [educationAwards, setEducationAwards] = useState<TeacherEducationAward[]>([]);
 
-  // Quick Add Forms
+  // Quick Add / Edit Forms
+  const [editingExpIdx, setEditingExpIdx] = useState<number | null>(null);
   const [newExpRole, setNewExpRole] = useState('');
   const [newExpInst, setNewExpInst] = useState('');
   const [newExpStart, setNewExpStart] = useState('');
@@ -103,6 +106,7 @@ export default function TeacherCareerCvStudioScreen() {
   const [newExpCurrent, setNewExpCurrent] = useState(true);
   const [newExpHighlights, setNewExpHighlights] = useState('');
 
+  const [editingIjIdx, setEditingIjIdx] = useState<number | null>(null);
   const [newIjRiwayah, setNewIjRiwayah] = useState('');
   const [newIjSheikh, setNewIjSheikh] = useState('');
   const [newIjYear, setNewIjYear] = useState('');
@@ -110,6 +114,7 @@ export default function TeacherCareerCvStudioScreen() {
   const [newIjCertUrl, setNewIjCertUrl] = useState('');
   const [newIjCertPreview, setNewIjCertPreview] = useState('');
 
+  const [editingEdIdx, setEditingEdIdx] = useState<number | null>(null);
   const [newEdKind, setNewEdKind] = useState<TeacherEducationAward['kind']>('degree');
   const [newEdTitle, setNewEdTitle] = useState('');
   const [newEdIssuer, setNewEdIssuer] = useState('');
@@ -125,15 +130,35 @@ export default function TeacherCareerCvStudioScreen() {
         api.get<{ request?: TeacherProfileChangeRequest | null }>('/api/teachers/dashboard/profile-change', { auth: true }),
       ]);
       const td = profRes.teacher || null;
+      const latestReq = reqRes.request || null;
+      const pendingCp = latestReq?.status === 'pending' ? latestReq.proposed?.careerProfile : null;
       setTeacher(td);
-      setChangeReq(reqRes.request || null);
+      setChangeReq(latestReq);
 
       const cp = td?.careerProfile || {};
-      setHeadline(cp.headline || '');
-      setPhilosophy(cp.teachingPhilosophy || '');
-      setExperiences(Array.isArray(cp.experiences) ? cp.experiences : []);
-      setIjazahVault(Array.isArray(cp.ijazahVault) ? cp.ijazahVault : []);
-      setEducationAwards(Array.isArray(cp.educationAwards) ? cp.educationAwards : []);
+      setHeadline(pendingCp?.headline !== undefined ? pendingCp.headline : (cp.headline || ''));
+      setPhilosophy(pendingCp?.teachingPhilosophy !== undefined ? pendingCp.teachingPhilosophy : (cp.teachingPhilosophy || ''));
+      setExperiences(
+        Array.isArray(pendingCp?.experiences)
+          ? pendingCp.experiences
+          : Array.isArray(cp.experiences)
+            ? cp.experiences
+            : []
+      );
+      setIjazahVault(
+        Array.isArray(pendingCp?.ijazahVault)
+          ? pendingCp.ijazahVault
+          : Array.isArray(cp.ijazahVault)
+            ? cp.ijazahVault
+            : []
+      );
+      setEducationAwards(
+        Array.isArray(pendingCp?.educationAwards)
+          ? pendingCp.educationAwards
+          : Array.isArray(cp.educationAwards)
+            ? cp.educationAwards
+            : []
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : t.common.errorGeneric);
     } finally {
@@ -193,22 +218,38 @@ export default function TeacherCareerCvStudioScreen() {
     }
     const startYear = newExpStart.trim() ? Number(newExpStart.trim()) : undefined;
     const endYear = !newExpCurrent && newExpEnd.trim() ? Number(newExpEnd.trim()) : null;
-    setExperiences((prev) => [
-      {
-        role,
-        institution,
-        startYear: Number.isFinite(startYear) ? startYear : undefined,
-        endYear: endYear && Number.isFinite(endYear) ? endYear : null,
-        current: newExpCurrent,
-        highlights: newExpHighlights.trim(),
-      },
-      ...prev.slice(0, 14),
-    ]);
+    const nextItem: TeacherCareerExperience = {
+      role,
+      institution,
+      startYear: Number.isFinite(startYear) ? startYear : undefined,
+      endYear: endYear && Number.isFinite(endYear) ? endYear : null,
+      current: newExpCurrent,
+      highlights: newExpHighlights.trim(),
+    };
+    setExperiences((prev) => {
+      if (editingExpIdx !== null && editingExpIdx >= 0 && editingExpIdx < prev.length) {
+        return prev.map((it, idx) => (idx === editingExpIdx ? nextItem : it));
+      }
+      return [nextItem, ...prev.slice(0, 14)];
+    });
+    setEditingExpIdx(null);
     setNewExpRole('');
     setNewExpInst('');
     setNewExpStart('');
     setNewExpEnd('');
     setNewExpHighlights('');
+  };
+
+  const startEditExperience = (idx: number) => {
+    const exp = experiences[idx];
+    if (!exp) return;
+    setEditingExpIdx(idx);
+    setNewExpRole(exp.role || '');
+    setNewExpInst(exp.institution || '');
+    setNewExpStart(exp.startYear ? String(exp.startYear) : '');
+    setNewExpEnd(exp.endYear ? String(exp.endYear) : '');
+    setNewExpCurrent(Boolean(exp.current));
+    setNewExpHighlights(exp.highlights || '');
   };
 
   const handlePickIjazahCert = async (existingIndex?: number) => {
@@ -266,23 +307,39 @@ export default function TeacherCareerCvStudioScreen() {
       return;
     }
     const year = newIjYear.trim() ? Number(newIjYear.trim()) : null;
-    setIjazahVault((prev) => [
-      {
-        riwayah,
-        sheikhName,
-        year: year && Number.isFinite(year) ? year : null,
-        sanadSummary: newIjSanad.trim(),
-        certificateUrl: newIjCertUrl,
-        verifiedByAdmin: false,
-      },
-      ...prev.slice(0, 11),
-    ]);
+    const nextItem: TeacherIjazahEntry = {
+      riwayah,
+      sheikhName,
+      year: year && Number.isFinite(year) ? year : null,
+      sanadSummary: newIjSanad.trim(),
+      certificateUrl: newIjCertUrl,
+      verifiedByAdmin: false,
+    };
+    setIjazahVault((prev) => {
+      if (editingIjIdx !== null && editingIjIdx >= 0 && editingIjIdx < prev.length) {
+        return prev.map((it, idx) => (idx === editingIjIdx ? nextItem : it));
+      }
+      return [nextItem, ...prev.slice(0, 11)];
+    });
+    setEditingIjIdx(null);
     setNewIjRiwayah('');
     setNewIjSheikh('');
     setNewIjYear('');
     setNewIjSanad('');
     setNewIjCertUrl('');
     setNewIjCertPreview('');
+  };
+
+  const startEditIjazah = (idx: number) => {
+    const ij = ijazahVault[idx];
+    if (!ij) return;
+    setEditingIjIdx(idx);
+    setNewIjRiwayah(ij.riwayah || '');
+    setNewIjSheikh(ij.sheikhName || '');
+    setNewIjYear(ij.year ? String(ij.year) : '');
+    setNewIjSanad(ij.sanadSummary || '');
+    setNewIjCertUrl(ij.certificateUrl || '');
+    setNewIjCertPreview(resolveDisplayImageUrl(ij.certificateUrl));
   };
 
   const handleAddEducation = () => {
@@ -295,22 +352,36 @@ export default function TeacherCareerCvStudioScreen() {
       return;
     }
     const year = newEdYear.trim() ? Number(newEdYear.trim()) : null;
-    setEducationAwards((prev) => [
-      {
-        kind: newEdKind,
-        title,
-        issuer: newEdIssuer.trim(),
-        year: year && Number.isFinite(year) ? year : null,
-      },
-      ...prev.slice(0, 14),
-    ]);
+    const nextItem: TeacherEducationAward = {
+      kind: newEdKind,
+      title,
+      issuer: newEdIssuer.trim(),
+      year: year && Number.isFinite(year) ? year : null,
+    };
+    setEducationAwards((prev) => {
+      if (editingEdIdx !== null && editingEdIdx >= 0 && editingEdIdx < prev.length) {
+        return prev.map((it, idx) => (idx === editingEdIdx ? nextItem : it));
+      }
+      return [nextItem, ...prev.slice(0, 14)];
+    });
+    setEditingEdIdx(null);
     setNewEdTitle('');
     setNewEdIssuer('');
     setNewEdYear('');
   };
 
+  const startEditEducation = (idx: number) => {
+    const ed = educationAwards[idx];
+    if (!ed) return;
+    setEditingEdIdx(idx);
+    setNewEdKind(ed.kind || 'degree');
+    setNewEdTitle(ed.title || '');
+    setNewEdIssuer(ed.issuer || '');
+    setNewEdYear(ed.year ? String(ed.year) : '');
+  };
+
   const handleSubmitForReview = async () => {
-    if (submitting || hasPending) return;
+    if (submitting) return;
     setSubmitting(true);
     try {
       await api.post(
@@ -325,12 +396,13 @@ export default function TeacherCareerCvStudioScreen() {
               educationAwards,
             },
           },
+          mergePending: hasPending,
         },
         { auth: true }
       );
       await loadData(true);
       Alert.alert(
-        ar ? 'تم الإرسال للمراجعة' : 'Submitted for Review',
+        ar ? (hasPending ? 'تم تحديث الطلب المعلّق' : 'تم الإرسال للمراجعة') : (hasPending ? 'Pending Request Updated' : 'Submitted for Review'),
         ar
           ? 'تم إرسال السجل المهني وخزانة الإجازات للإدارة، وسيظهر بختم التوثيق في ملفك العام فور الاعتماد.'
           : 'Your career timeline and Ijazah vault were sent for admin review and will display with a verified seal once approved.'
@@ -491,7 +563,7 @@ export default function TeacherCareerCvStudioScreen() {
                       <TextInput
                         value={headline}
                         onChangeText={setHeadline}
-                        editable={!hasPending}
+                        editable={!submitting}
                         maxLength={160}
                         placeholder={ar ? 'مثال: مُجاز بحفص وشعبة ومعلّم تأسيس وتجويد للأطفال' : 'e.g. Certified Hafs & Kids Tajweed Tutor'}
                         placeholderTextColor={palette.textTertiary}
@@ -504,7 +576,7 @@ export default function TeacherCareerCvStudioScreen() {
                       <TextInput
                         value={philosophy}
                         onChangeText={setPhilosophy}
-                        editable={!hasPending}
+                        editable={!submitting}
                         maxLength={600}
                         multiline
                         numberOfLines={3}
@@ -533,14 +605,20 @@ export default function TeacherCareerCvStudioScreen() {
                                 {exp.startYear ? ` • ${exp.startYear} – ${exp.current ? (ar ? 'الآن' : 'Present') : (exp.endYear || '…')}` : ''}
                               </Text>
                             </View>
-                            {!hasPending ? (
+                            <View style={{ flexDirection: rowDir, gap: 4 }}>
+                              <Pressable onPress={() => startEditExperience(idx)} style={styles.iconAction}>
+                                <Edit3 size={15} color={palette.emerald} />
+                              </Pressable>
                               <Pressable
-                                onPress={() => setExperiences((prev) => prev.filter((_, i) => i !== idx))}
+                                onPress={() => {
+                                  setExperiences((prev) => prev.filter((_, i) => i !== idx));
+                                  if (editingExpIdx === idx) setEditingExpIdx(null);
+                                }}
                                 style={styles.iconAction}
                               >
                                 <Trash2 size={16} color={colors.danger} />
                               </Pressable>
-                            ) : null}
+                            </View>
                           </View>
                           {exp.highlights ? (
                             <Text style={[styles.entryDesc, { textAlign: align, color: palette.textSecondary }]}>
@@ -550,68 +628,70 @@ export default function TeacherCareerCvStudioScreen() {
                         </View>
                       ))}
 
-                      {!hasPending ? (
-                        <View style={styles.addBlock}>
-                          <Text style={[styles.subHeader, { textAlign: align, color: palette.emerald }]}>
-                            {ar ? '+ إضافة خبرة تدريسية جديدة' : '+ Add Experience'}
-                          </Text>
+                      <View style={styles.addBlock}>
+                        <Text style={[styles.subHeader, { textAlign: align, color: palette.emerald }]}>
+                          {editingExpIdx !== null
+                            ? (ar ? 'تعديل الخبرة المحددة' : 'Edit Selected Experience')
+                            : (ar ? '+ إضافة خبرة تدريسية جديدة' : '+ Add Experience')}
+                        </Text>
+                        <TextInput
+                          value={newExpRole}
+                          onChangeText={setNewExpRole}
+                          placeholder={ar ? 'المسمى (مثال: معلّم قرآن وتجويد)' : 'Role (e.g. Quran & Tajweed Tutor)'}
+                          placeholderTextColor={palette.textTertiary}
+                          style={inputStyle}
+                        />
+                        <TextInput
+                          value={newExpInst}
+                          onChangeText={setNewExpInst}
+                          placeholder={ar ? 'المؤسسة / الجمعية / المسجد' : 'Institution / Academy / Mosque'}
+                          placeholderTextColor={palette.textTertiary}
+                          style={inputStyle}
+                        />
+                        <View style={[styles.twoCols, { flexDirection: rowDir }]}>
                           <TextInput
-                            value={newExpRole}
-                            onChangeText={setNewExpRole}
-                            placeholder={ar ? 'المسمى (مثال: معلّم قرآن وتجويد)' : 'Role (e.g. Quran & Tajweed Tutor)'}
+                            value={newExpStart}
+                            onChangeText={setNewExpStart}
+                            keyboardType="number-pad"
+                            maxLength={4}
+                            placeholder={ar ? 'سنة البداية (2020)' : 'Start year'}
                             placeholderTextColor={palette.textTertiary}
-                            style={inputStyle}
+                            style={[inputStyle, styles.flex]}
                           />
-                          <TextInput
-                            value={newExpInst}
-                            onChangeText={setNewExpInst}
-                            placeholder={ar ? 'المؤسسة / الجمعية / المسجد' : 'Institution / Academy / Mosque'}
-                            placeholderTextColor={palette.textTertiary}
-                            style={inputStyle}
-                          />
-                          <View style={[styles.twoCols, { flexDirection: rowDir }]}>
+                          {!newExpCurrent ? (
                             <TextInput
-                              value={newExpStart}
-                              onChangeText={setNewExpStart}
+                              value={newExpEnd}
+                              onChangeText={setNewExpEnd}
                               keyboardType="number-pad"
                               maxLength={4}
-                              placeholder={ar ? 'سنة البداية (2020)' : 'Start year'}
+                              placeholder={ar ? 'سنة النهاية' : 'End year'}
                               placeholderTextColor={palette.textTertiary}
                               style={[inputStyle, styles.flex]}
                             />
-                            {!newExpCurrent ? (
-                              <TextInput
-                                value={newExpEnd}
-                                onChangeText={setNewExpEnd}
-                                keyboardType="number-pad"
-                                maxLength={4}
-                                placeholder={ar ? 'سنة النهاية' : 'End year'}
-                                placeholderTextColor={palette.textTertiary}
-                                style={[inputStyle, styles.flex]}
-                              />
-                            ) : null}
-                          </View>
-                          <View style={[styles.switchRow, { flexDirection: rowDir }]}>
-                            <Text style={[styles.labelInline, { color: palette.text }]}>
-                              {ar ? 'ما زلت أعمل في هذا المكان حالياً' : 'I currently work here'}
-                            </Text>
-                            <Switch value={newExpCurrent} onValueChange={setNewExpCurrent} trackColor={{ true: palette.emerald }} />
-                          </View>
-                          <TextInput
-                            value={newExpHighlights}
-                            onChangeText={setNewExpHighlights}
-                            placeholder={ar ? 'أبرز الإنجازات (اختياري)' : 'Key highlights (optional)'}
-                            placeholderTextColor={palette.textTertiary}
-                            style={inputStyle}
-                          />
-                          <Pressable onPress={handleAddExperience} style={[styles.addBtn, { backgroundColor: palette.emeraldSoft }]}>
-                            <Plus size={16} color={palette.emerald} />
-                            <Text style={[styles.addBtnText, { color: palette.emerald }]}>
-                              {ar ? 'إضافة للقائمة' : 'Add to timeline'}
-                            </Text>
-                          </Pressable>
+                          ) : null}
                         </View>
-                      ) : null}
+                        <View style={[styles.switchRow, { flexDirection: rowDir }]}>
+                          <Text style={[styles.labelInline, { color: palette.text }]}>
+                            {ar ? 'ما زلت أعمل في هذا المكان حالياً' : 'I currently work here'}
+                          </Text>
+                          <Switch value={newExpCurrent} onValueChange={setNewExpCurrent} trackColor={{ true: palette.emerald }} />
+                        </View>
+                        <TextInput
+                          value={newExpHighlights}
+                          onChangeText={setNewExpHighlights}
+                          placeholder={ar ? 'أبرز الإنجازات (اختياري)' : 'Key highlights (optional)'}
+                          placeholderTextColor={palette.textTertiary}
+                          style={inputStyle}
+                        />
+                        <Pressable onPress={handleAddExperience} style={[styles.addBtn, { backgroundColor: palette.emeraldSoft }]}>
+                          <Plus size={16} color={palette.emerald} />
+                          <Text style={[styles.addBtnText, { color: palette.emerald }]}>
+                            {editingExpIdx !== null
+                              ? (ar ? 'حفظ تعديل الخبرة' : 'Save Experience Edit')
+                              : (ar ? 'إضافة للقائمة' : 'Add to timeline')}
+                          </Text>
+                        </Pressable>
+                      </View>
                     </View>
 
                     {/* Education & Awards */}
@@ -632,93 +712,105 @@ export default function TeacherCareerCvStudioScreen() {
                                 {[ed.issuer, ed.year].filter(Boolean).join(' • ')}
                               </Text>
                             </View>
-                            {!hasPending ? (
+                            <View style={{ flexDirection: rowDir, gap: 4 }}>
+                              <Pressable onPress={() => startEditEducation(idx)} style={styles.iconAction}>
+                                <Edit3 size={15} color={palette.emerald} />
+                              </Pressable>
                               <Pressable
-                                onPress={() => setEducationAwards((prev) => prev.filter((_, i) => i !== idx))}
+                                onPress={() => {
+                                  setEducationAwards((prev) => prev.filter((_, i) => i !== idx));
+                                  if (editingEdIdx === idx) setEditingEdIdx(null);
+                                }}
                                 style={styles.iconAction}
                               >
                                 <Trash2 size={16} color={colors.danger} />
                               </Pressable>
-                            ) : null}
+                            </View>
                           </View>
                         </View>
                       ))}
 
-                      {!hasPending ? (
-                        <View style={styles.addBlock}>
-                          <Text style={[styles.subHeader, { textAlign: align, color: palette.emerald }]}>
-                            {ar ? '+ إضافة شهادة أكاديمية أو جائزة' : '+ Add Degree, Course or Award'}
-                          </Text>
-                          <View style={[styles.kindRow, { flexDirection: rowDir }]}>
-                            {[
-                              { id: 'degree' as const, ar: 'مؤهل', en: 'Degree' },
-                              { id: 'course' as const, ar: 'دورة', en: 'Course' },
-                              { id: 'award' as const, ar: 'جائزة', en: 'Award' },
-                              { id: 'competition' as const, ar: 'مسابقة', en: 'Competition' },
-                            ].map((k) => {
-                              const active = newEdKind === k.id;
-                              return (
-                                <Pressable
-                                  key={k.id}
-                                  onPress={() => setNewEdKind(k.id)}
-                                  style={[
-                                    styles.kindChip,
-                                    {
-                                      backgroundColor: active ? palette.emerald : palette.surfaceAlt,
-                                      borderColor: active ? palette.emerald : palette.border,
-                                    },
-                                  ]}
-                                >
-                                  <Text style={[styles.kindChipText, { color: active ? '#FFF' : palette.textSecondary }]}>
-                                    {ar ? k.ar : k.en}
-                                  </Text>
-                                </Pressable>
-                              );
-                            })}
-                          </View>
-                          <TextInput
-                            value={newEdTitle}
-                            onChangeText={setNewEdTitle}
-                            placeholder={ar ? 'اسم الشهادة أو الجائزة (مثال: ليسانس أصول الدين)' : 'Title'}
-                            placeholderTextColor={palette.textTertiary}
-                            style={inputStyle}
-                          />
-                          <View style={[styles.twoCols, { flexDirection: rowDir }]}>
-                            <TextInput
-                              value={newEdIssuer}
-                              onChangeText={setNewEdIssuer}
-                              placeholder={ar ? 'الجهة المانحة' : 'Issuer'}
-                              placeholderTextColor={palette.textTertiary}
-                              style={[inputStyle, styles.flex]}
-                            />
-                            <TextInput
-                              value={newEdYear}
-                              onChangeText={setNewEdYear}
-                              keyboardType="number-pad"
-                              maxLength={4}
-                              placeholder={ar ? 'السنة' : 'Year'}
-                              placeholderTextColor={palette.textTertiary}
-                              style={[inputStyle, { width: 92 }]}
-                            />
-                          </View>
-                          <Pressable onPress={handleAddEducation} style={[styles.addBtn, { backgroundColor: palette.emeraldSoft }]}>
-                            <Plus size={16} color={palette.emerald} />
-                            <Text style={[styles.addBtnText, { color: palette.emerald }]}>
-                              {ar ? 'إضافة الشهادة' : 'Add entry'}
-                            </Text>
-                          </Pressable>
+                      <View style={styles.addBlock}>
+                        <Text style={[styles.subHeader, { textAlign: align, color: palette.emerald }]}>
+                          {editingEdIdx !== null
+                            ? (ar ? 'تعديل الشهادة المحددة' : 'Edit Selected Entry')
+                            : (ar ? '+ إضافة شهادة أكاديمية أو جائزة' : '+ Add Degree, Course or Award')}
+                        </Text>
+                        <View style={[styles.kindRow, { flexDirection: rowDir }]}>
+                          {[
+                            { id: 'degree' as const, ar: 'مؤهل', en: 'Degree' },
+                            { id: 'course' as const, ar: 'دورة', en: 'Course' },
+                            { id: 'award' as const, ar: 'جائزة', en: 'Award' },
+                            { id: 'competition' as const, ar: 'مسابقة', en: 'Competition' },
+                          ].map((k) => {
+                            const active = newEdKind === k.id;
+                            return (
+                              <Pressable
+                                key={k.id}
+                                onPress={() => setNewEdKind(k.id)}
+                                style={[
+                                  styles.kindChip,
+                                  {
+                                    backgroundColor: active ? palette.emerald : palette.surfaceAlt,
+                                    borderColor: active ? palette.emerald : palette.border,
+                                  },
+                                ]}
+                              >
+                                <Text style={[styles.kindChipText, { color: active ? '#FFF' : palette.textSecondary }]}>
+                                  {ar ? k.ar : k.en}
+                                </Text>
+                              </Pressable>
+                            );
+                          })}
                         </View>
-                      ) : null}
+                        <TextInput
+                          value={newEdTitle}
+                          onChangeText={setNewEdTitle}
+                          placeholder={ar ? 'اسم الشهادة أو الجائزة (مثال: ليسانس أصول الدين)' : 'Title'}
+                          placeholderTextColor={palette.textTertiary}
+                          style={inputStyle}
+                        />
+                        <View style={[styles.twoCols, { flexDirection: rowDir }]}>
+                          <TextInput
+                            value={newEdIssuer}
+                            onChangeText={setNewEdIssuer}
+                            placeholder={ar ? 'الجهة المانحة' : 'Issuer'}
+                            placeholderTextColor={palette.textTertiary}
+                            style={[inputStyle, styles.flex]}
+                          />
+                          <TextInput
+                            value={newEdYear}
+                            onChangeText={setNewEdYear}
+                            keyboardType="number-pad"
+                            maxLength={4}
+                            placeholder={ar ? 'السنة' : 'Year'}
+                            placeholderTextColor={palette.textTertiary}
+                            style={[inputStyle, { width: 92 }]}
+                          />
+                        </View>
+                        <Pressable onPress={handleAddEducation} style={[styles.addBtn, { backgroundColor: palette.emeraldSoft }]}>
+                          <Plus size={16} color={palette.emerald} />
+                          <Text style={[styles.addBtnText, { color: palette.emerald }]}>
+                            {editingEdIdx !== null
+                              ? (ar ? 'حفظ تعديل الشهادة' : 'Save Entry Edit')
+                              : (ar ? 'إضافة الشهادة' : 'Add entry')}
+                          </Text>
+                        </Pressable>
+                      </View>
                     </View>
 
-                    {!hasPending ? (
-                      <PrimaryButton
-                        label={submitting ? (ar ? 'جاري الإرسال...' : 'Submitting...') : (ar ? 'إرسال التعديلات لمراجعة الإدارة' : 'Submit Changes for Admin Review')}
-                        onPress={() => void handleSubmitForReview()}
-                        loading={submitting}
-                        icon={<Send size={17} color="#FFF" />}
-                      />
-                    ) : null}
+                    <PrimaryButton
+                      label={
+                        submitting
+                          ? (ar ? 'جاري الإرسال...' : 'Submitting...')
+                          : hasPending
+                            ? (ar ? 'تحديث الطلب المعلّق وإرساله للإدارة' : 'Update Pending Review Request')
+                            : (ar ? 'إرسال التعديلات لمراجعة الإدارة' : 'Submit Changes for Admin Review')
+                      }
+                      onPress={() => void handleSubmitForReview()}
+                      loading={submitting}
+                      icon={<Send size={17} color="#FFF" />}
+                    />
                   </View>
                 ) : tab === 'ijazah' ? (
                   <View style={styles.stack}>
@@ -756,14 +848,20 @@ export default function TeacherCareerCvStudioScreen() {
                                 {ij.year ? ` • ${ij.year}` : ''}
                               </Text>
                             </View>
-                            {!hasPending ? (
+                            <View style={{ flexDirection: rowDir, gap: 4 }}>
+                              <Pressable onPress={() => startEditIjazah(idx)} style={styles.iconAction}>
+                                <Edit3 size={15} color={palette.emerald} />
+                              </Pressable>
                               <Pressable
-                                onPress={() => setIjazahVault((prev) => prev.filter((_, i) => i !== idx))}
+                                onPress={() => {
+                                  setIjazahVault((prev) => prev.filter((_, i) => i !== idx));
+                                  if (editingIjIdx === idx) setEditingIjIdx(null);
+                                }}
                                 style={styles.iconAction}
                               >
                                 <Trash2 size={16} color={colors.danger} />
                               </Pressable>
-                            ) : null}
+                            </View>
                           </View>
                           {ij.sanadSummary ? (
                             <Text style={[styles.entryDesc, { textAlign: align, color: palette.textSecondary }]}>
@@ -777,104 +875,130 @@ export default function TeacherCareerCvStudioScreen() {
                               resizeMode="cover"
                             />
                           ) : null}
-                          {!hasPending ? (
-                            <Pressable
-                              onPress={() => void handlePickIjazahCert(idx)}
-                              style={[styles.certUploadBtn, { borderColor: palette.border }]}
-                            >
-                              {uploadingCertIdx === idx ? (
-                                <ActivityIndicator size="small" color={palette.emerald} />
-                              ) : (
-                                <>
-                                  <FileImage size={14} color={palette.emerald} />
-                                  <Text style={[styles.certUploadText, { color: palette.emerald }]}>
-                                    {ij.certificateUrl
-                                      ? (ar ? 'تغيير صورة الشهادة' : 'Replace certificate scan')
-                                      : (ar ? 'إرفاق صورة الإجازة (اختياري)' : 'Attach certificate scan (optional)')}
-                                  </Text>
-                                </>
-                              )}
-                            </Pressable>
-                          ) : null}
-                        </View>
-                      ))}
-
-                      {!hasPending ? (
-                        <View style={styles.addBlock}>
-                          <Text style={[styles.subHeader, { textAlign: align, color: palette.emerald }]}>
-                            {ar ? '+ إضافة إجازة قرآنية جديدة' : '+ Add New Ijazah'}
-                          </Text>
-                          <TextInput
-                            value={newIjRiwayah}
-                            onChangeText={setNewIjRiwayah}
-                            placeholder={ar ? 'الرواية أو القراءة (مثال: رواية حفص عن عاصم)' : 'Riwayah (e.g. Hafs an Asim)'}
-                            placeholderTextColor={palette.textTertiary}
-                            style={inputStyle}
-                          />
-                          <View style={[styles.twoCols, { flexDirection: rowDir }]}>
-                            <TextInput
-                              value={newIjSheikh}
-                              onChangeText={setNewIjSheikh}
-                              placeholder={ar ? 'اسم الشيخ المُجيز' : 'Certifying Sheikh'}
-                              placeholderTextColor={palette.textTertiary}
-                              style={[inputStyle, styles.flex]}
-                            />
-                            <TextInput
-                              value={newIjYear}
-                              onChangeText={setNewIjYear}
-                              keyboardType="number-pad"
-                              maxLength={4}
-                              placeholder={ar ? 'السنة' : 'Year'}
-                              placeholderTextColor={palette.textTertiary}
-                              style={[inputStyle, { width: 92 }]}
-                            />
-                          </View>
-                          <TextInput
-                            value={newIjSanad}
-                            onChangeText={setNewIjSanad}
-                            multiline
-                            placeholder={ar ? 'نبذة مختصرة عن السند أو طريق القراءة (اختياري)' : 'Short Sanad summary (optional)'}
-                            placeholderTextColor={palette.textTertiary}
-                            style={[inputStyle, styles.textarea]}
-                          />
                           <Pressable
-                            onPress={() => void handlePickIjazahCert()}
+                            onPress={() => void handlePickIjazahCert(idx)}
                             style={[styles.certUploadBtn, { borderColor: palette.border }]}
                           >
-                            {uploadingCertIdx === -1 ? (
+                            {uploadingCertIdx === idx ? (
                               <ActivityIndicator size="small" color={palette.emerald} />
                             ) : (
                               <>
-                                <FileImage size={15} color={palette.emerald} />
+                                <FileImage size={14} color={palette.emerald} />
                                 <Text style={[styles.certUploadText, { color: palette.emerald }]}>
-                                  {newIjCertUrl
-                                    ? (ar ? 'تم رفع صورة الشهادة ✓ (اضغط للتغيير)' : 'Certificate uploaded ✓ (Tap to replace)')
-                                    : (ar ? 'رفع صورة وثيقة الإجازة (اختياري)' : 'Upload Ijazah scan (optional)')}
+                                  {ij.certificateUrl
+                                    ? (ar ? 'تغيير صورة الشهادة' : 'Replace certificate scan')
+                                    : (ar ? 'إرفاق صورة الإجازة (اختياري)' : 'Attach certificate scan (optional)')}
                                 </Text>
                               </>
                             )}
                           </Pressable>
-                          {newIjCertPreview ? (
-                            <Image source={{ uri: newIjCertPreview }} style={styles.certThumb} resizeMode="cover" />
-                          ) : null}
-                          <Pressable onPress={handleAddIjazah} style={[styles.addBtn, { backgroundColor: palette.goldSoft }]}>
-                            <Plus size={16} color={colors.goldDark} />
-                            <Text style={[styles.addBtnText, { color: colors.goldDark }]}>
-                              {ar ? 'إضافة للخزانة' : 'Add to Vault'}
-                            </Text>
-                          </Pressable>
                         </View>
-                      ) : null}
+                      ))}
+
+                      <View style={styles.addBlock}>
+                        <Text style={[styles.subHeader, { textAlign: align, color: palette.emerald }]}>
+                          {editingIjIdx !== null
+                            ? (ar ? 'تعديل الإجازة المحددة' : 'Edit Selected Ijazah')
+                            : (ar ? '+ إضافة إجازة قرآنية جديدة' : '+ Add New Ijazah')}
+                        </Text>
+                        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6, paddingVertical: 2 }}>
+                          {IJAZAH_OPTIONS.slice(0, 8).map((opt) => {
+                            const active = newIjRiwayah === opt.ar;
+                            return (
+                              <Pressable
+                                key={`cv-ij-${opt.id}`}
+                                onPress={() => setNewIjRiwayah(opt.ar)}
+                                style={[
+                                  styles.kindChip,
+                                  {
+                                    backgroundColor: active ? palette.emerald : palette.surfaceAlt,
+                                    borderColor: active ? palette.emerald : palette.border,
+                                  },
+                                ]}
+                              >
+                                <Text style={[styles.kindChipText, { color: active ? '#FFF' : palette.textSecondary }]}>
+                                  {ar ? opt.ar : opt.en}
+                                </Text>
+                              </Pressable>
+                            );
+                          })}
+                        </ScrollView>
+                        <TextInput
+                          value={newIjRiwayah}
+                          onChangeText={setNewIjRiwayah}
+                          placeholder={ar ? 'الرواية أو القراءة (مثال: رواية حفص عن عاصم)' : 'Riwayah (e.g. Hafs an Asim)'}
+                          placeholderTextColor={palette.textTertiary}
+                          style={inputStyle}
+                        />
+                        <View style={[styles.twoCols, { flexDirection: rowDir }]}>
+                          <TextInput
+                            value={newIjSheikh}
+                            onChangeText={setNewIjSheikh}
+                            placeholder={ar ? 'اسم الشيخ المُجيز' : 'Certifying Sheikh'}
+                            placeholderTextColor={palette.textTertiary}
+                            style={[inputStyle, styles.flex]}
+                          />
+                          <TextInput
+                            value={newIjYear}
+                            onChangeText={setNewIjYear}
+                            keyboardType="number-pad"
+                            maxLength={4}
+                            placeholder={ar ? 'السنة' : 'Year'}
+                            placeholderTextColor={palette.textTertiary}
+                            style={[inputStyle, { width: 92 }]}
+                          />
+                        </View>
+                        <TextInput
+                          value={newIjSanad}
+                          onChangeText={setNewIjSanad}
+                          multiline
+                          placeholder={ar ? 'نبذة مختصرة عن السند أو طريق القراءة (اختياري)' : 'Short Sanad summary (optional)'}
+                          placeholderTextColor={palette.textTertiary}
+                          style={[inputStyle, styles.textarea]}
+                        />
+                        <Pressable
+                          onPress={() => void handlePickIjazahCert()}
+                          style={[styles.certUploadBtn, { borderColor: palette.border }]}
+                        >
+                          {uploadingCertIdx === -1 ? (
+                            <ActivityIndicator size="small" color={palette.emerald} />
+                          ) : (
+                            <>
+                              <FileImage size={15} color={palette.emerald} />
+                              <Text style={[styles.certUploadText, { color: palette.emerald }]}>
+                                {newIjCertUrl
+                                  ? (ar ? 'تم رفع صورة الشهادة ✓ (اضغط للتغيير)' : 'Certificate uploaded ✓ (Tap to replace)')
+                                  : (ar ? 'رفع صورة وثيقة الإجازة (اختياري)' : 'Upload Ijazah scan (optional)')}
+                              </Text>
+                            </>
+                          )}
+                        </Pressable>
+                        {newIjCertPreview ? (
+                          <Image source={{ uri: newIjCertPreview }} style={styles.certThumb} resizeMode="cover" />
+                        ) : null}
+                        <Pressable onPress={handleAddIjazah} style={[styles.addBtn, { backgroundColor: palette.goldSoft }]}>
+                          <Plus size={16} color={colors.goldDark} />
+                          <Text style={[styles.addBtnText, { color: colors.goldDark }]}>
+                            {editingIjIdx !== null
+                              ? (ar ? 'حفظ تعديل الإجازة' : 'Save Ijazah Edit')
+                              : (ar ? 'إضافة للخزانة' : 'Add to Vault')}
+                          </Text>
+                        </Pressable>
+                      </View>
                     </View>
 
-                    {!hasPending ? (
-                      <PrimaryButton
-                        label={submitting ? (ar ? 'جاري الإرسال...' : 'Submitting...') : (ar ? 'إرسال خزانة الإجازات للتوثيق' : 'Submit Ijazah Vault for Verification')}
-                        onPress={() => void handleSubmitForReview()}
-                        loading={submitting}
-                        icon={<Send size={17} color="#FFF" />}
-                      />
-                    ) : null}
+                    <PrimaryButton
+                      label={
+                        submitting
+                          ? (ar ? 'جاري الإرسال...' : 'Submitting...')
+                          : hasPending
+                            ? (ar ? 'تحديث الطلب المعلّق وإرسال الإجازات' : 'Update Pending Request & Ijazahs')
+                            : (ar ? 'إرسال خزانة الإجازات للتوثيق' : 'Submit Ijazah Vault for Verification')
+                      }
+                      onPress={() => void handleSubmitForReview()}
+                      loading={submitting}
+                      icon={<Send size={17} color="#FFF" />}
+                    />
                   </View>
                 ) : (
                   /* Digital Sovereign QR & CV Card */

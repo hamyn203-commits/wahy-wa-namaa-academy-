@@ -16,6 +16,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   Upload,
+  UserCheck,
   Video,
   XCircle,
 } from 'lucide-react';
@@ -47,6 +48,7 @@ export default function AdminPortfolioModerationPanel({ onCountChange = null }) 
   const [loading, setLoading] = useState(true);
   const [notes, setNotes] = useState({});
   const [busyId, setBusyId] = useState('');
+  const [promotingId, setPromotingId] = useState('');
   const [uploadingMotionId, setUploadingMotionId] = useState('');
   const [uploadPercent, setUploadPercent] = useState(0);
 
@@ -156,6 +158,38 @@ export default function AdminPortfolioModerationPanel({ onCountChange = null }) 
     } finally {
       setUploadingMotionId('');
       setUploadPercent(0);
+    }
+  };
+
+  const handlePromoteToProfilePhoto = async (item, galleryIndex = 0) => {
+    if (!item?._id || promotingId || busyId) return;
+    const confirmed = window.confirm(
+      isAr
+        ? `هل تريد تعيين هذه الصورة كصورة شخصية رسمية لملف «${item.teacherInfo?.fullName || 'المعلم'}» ونقلها من معرض الأعمال؟`
+        : `Set this image as the official profile photo for "${item.teacherInfo?.fullName || 'Teacher'}" and remove it from the portfolio gallery?`
+    );
+    if (!confirmed) return;
+
+    setPromotingId(`${item._id}:${galleryIndex}`);
+    try {
+      const note = String(notes[item._id] || '').trim();
+      await api.post(
+        `/api/teacher-portfolio/admin/${item._id}/set-as-profile-photo`,
+        { galleryIndex, removeFromPortfolio: true, note },
+        { auth: true }
+      );
+      toast?.success?.(
+        isAr
+          ? 'تم اعتماد الصورة كصورة شخصية رسمية للمعلم وإزالتها من معرض الأعمال!'
+          : 'Photo set as official teacher profile photo and removed from portfolio!'
+      );
+      await loadQueue(status);
+    } catch (err) {
+      toast?.error?.(
+        err?.message || (isAr ? 'تعذر تعيين الصورة كصورة شخصية' : 'Failed to set profile photo')
+      );
+    } finally {
+      setPromotingId('');
     }
   };
 
@@ -385,16 +419,60 @@ export default function AdminPortfolioModerationPanel({ onCountChange = null }) 
                 {Array.isArray(item.galleryImages) && item.galleryImages.length > 0 ? (
                   <div className={`grid gap-2 ${item.galleryImages.length > 1 ? 'grid-cols-2' : 'grid-cols-1'}`}>
                     {item.galleryImages.map((img, gIdx) => (
-                      <img
-                        key={`${item._id}-g-${gIdx}`}
-                        src={img.url}
-                        alt={img.caption || `${item.title} (${gIdx + 1})`}
-                        className="max-h-52 w-full rounded-xl object-cover bg-[var(--wn-surface)]"
-                      />
+                      <div key={`${item._id}-g-${gIdx}`} className="space-y-1.5">
+                        <img
+                          src={img.url}
+                          alt={img.caption || `${item.title} (${gIdx + 1})`}
+                          className="max-h-52 w-full rounded-xl object-cover bg-[var(--wn-surface)]"
+                        />
+                        {!isFemale && item.galleryImages.length > 1 && (
+                          <button
+                            type="button"
+                            disabled={Boolean(promotingId) || Boolean(busyId)}
+                            onClick={() => void handlePromoteToProfilePhoto(item, gIdx)}
+                            className="w-full min-h-[34px] inline-flex items-center justify-center gap-1.5 rounded-lg border border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)] px-2.5 py-1 text-[11px] font-extrabold text-[var(--wn-badge-emerald-text)] hover:opacity-90 disabled:opacity-50"
+                          >
+                            {promotingId === `${item._id}:${gIdx}` ? (
+                              <Loader2 size={12} className="animate-spin" aria-hidden="true" />
+                            ) : (
+                              <UserCheck size={12} aria-hidden="true" />
+                            )}
+                            <span>{isAr ? `تعيين الصورة ${gIdx + 1} كصورة شخصية` : `Set #${gIdx + 1} as Profile Photo`}</span>
+                          </button>
+                        )}
+                      </div>
                     ))}
                   </div>
                 ) : item.mediaUrl && item.mediaKind === 'image' ? (
                   <img src={item.mediaUrl} alt={item.title} className="max-h-56 w-full rounded-xl object-contain bg-[var(--wn-surface)]" />
+                ) : null}
+
+                {!isFemale && (item.mediaKind === 'image' || (Array.isArray(item.galleryImages) && item.galleryImages.length > 0)) ? (
+                  <div className="rounded-xl border border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)]/50 p-3 flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs text-[var(--wn-heading)]">
+                      <strong className="block font-extrabold">
+                        {isAr ? 'هل رفع المعلم صورته الشخصية هنا بالخطأ؟' : 'Did the teacher upload their portrait here?'}
+                      </strong>
+                      <span className="text-[11px] text-[var(--wn-text-secondary)]">
+                        {isAr
+                          ? 'اضغط لتعيينها مباشرة كصورة شخصية لملفه العام بدل نشرها في معرض الأعمال.'
+                          : 'Set it directly as their official profile photo instead of publishing in Portfolio.'}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={Boolean(promotingId) || Boolean(busyId)}
+                      onClick={() => void handlePromoteToProfilePhoto(item, 0)}
+                      className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl bg-[var(--wn-emerald)] px-3 py-1.5 text-xs font-extrabold text-[var(--wn-text-inverse)] hover:opacity-95 disabled:opacity-50"
+                    >
+                      {promotingId === `${item._id}:0` ? (
+                        <Loader2 size={14} className="animate-spin" aria-hidden="true" />
+                      ) : (
+                        <UserCheck size={14} aria-hidden="true" />
+                      )}
+                      <span>{isAr ? 'اعتماد كصورة شخصية للمعلم' : 'Set as Teacher Profile Photo'}</span>
+                    </button>
+                  </div>
                 ) : null}
 
                 {item.moderationNote && item.status !== 'pending' && (

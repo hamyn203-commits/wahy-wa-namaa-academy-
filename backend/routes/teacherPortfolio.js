@@ -9,6 +9,7 @@ const router = express.Router();
 
 const Teacher = require('../models/Teacher');
 const TeacherPortfolioItem = require('../models/TeacherPortfolioItem');
+const User = require('../models/User');
 const { isMockMode } = require('../config/runtime');
 const {
   findMockTeacherById,
@@ -1806,6 +1807,153 @@ router.patch('/admin/:itemId/review', authorize('admin'), async (req, res) => {
     return res.json({
       ok: true,
       item: serializePortfolioItem(item, { viewer: req.user, includeModeration: true }),
+    });
+  } catch (error) {
+    return res.status(500).json({ error: safeErrorMessage(error, 500) });
+  }
+});
+
+// Promote a portfolio image item directly into Teacher.media.profilePhoto + User.avatar
+// (for cases where a male teacher uploaded their personal portrait inside Portfolio instead of Profile).
+router.post('/admin/:itemId/set-as-profile-photo', authorize('admin'), async (req, res) => {
+  try {
+    const itemId = String(req.params.itemId || '').trim();
+    if (!mongoose.Types.ObjectId.isValid(itemId)) {
+      return res.status(400).json({ error: 'Invalid item ID' });
+    }
+
+    const item = await TeacherPortfolioItem.findById(itemId);
+    if (!item) return res.status(404).json({ error: 'Portfolio item not found' });
+
+    const teacher = await Teacher.findById(item.teacher);
+    if (!teacher) return res.status(404).json({ error: 'Teacher not found' });
+
+    const isFemale = String(teacher.personalInfo?.gender || '').toLowerCase() === 'female';
+    if (isFemale) {
+      return res.status(403).json({
+        error: 'حفاظًا على خصوصية قسم السيدات، لا يُسمح بتعيين صورة شخصية للمعلمة — يظهر شعار الأكاديمية الرسمي تلقائيًا.',
+        code: 'FEMALE_PROFILE_PHOTO_FORBIDDEN',
+      });
+    }
+
+    const gallery = Array.isArray(item.galleryImages) ? item.galleryImages : [];
+    const requestedIndex = Number.parseInt(String(req.body?.galleryIndex ?? 0), 10);
+    const safeIndex = Number.isInteger(requestedIndex) && requestedIndex >= 0 && requestedIndex < gallery.length
+      ? requestedIndex
+      : 0;
+
+    let chosenRef = '';
+    if (gallery[safeIndex]?.url) {
+      chosenRef = String(gallery[safeIndex].url).trim();
+    } else if (item.mediaKind === 'image' && item.mediaUrl) {
+      chosenRef = String(item.mediaUrl).trim();
+    }
+
+    if (!chosenRef) {
+      return res.status(400).json({
+        error: 'هذا العمل لا يحتوي على صورة صالحة لتعيينها كصورة شخصية.',
+        code: 'PORTFOLIO_ITEM_HAS_NO_IMAGE',
+      });
+    }
+
+    let publicPhotoUrl = '';
+    if (chosenRef.startsWith('private/teacher-portfolio/')) {
+      const sourcePath = path.resolve(process.cwd(), chosenRef);
+      const ext = path.extname(sourcePath) || '.jpg';
+      const targetDir = path.resolve(process.cwd(), 'uploads', 'teachers');
+      fs.mkdirSync(targetDir, { recursive: true });
+      const targetFile = `profile-${String(teacher._id)}-${Date.now()}${ext}`;
+      const targetPath = path.join(targetDir, targetFile);
+      if (fs.existsSync(sourcePath)) {
+        fs.copyFileSync(sourcePath, targetPath);
+      }
+      publicPhotoUrl = `/uploads/teachers/${targetFile}`;
+    } else {
+      const unwrapped = objectStorage.unwrapPublicProxyReference(chosenRef);
+      publicPhotoUrl = objectStorage.publicProxyUrl(unwrapped) || chosenRef;
+    }
+
+    const previousPhoto = String(teacher.media?.profilePhoto || '').trim();
+    const removeFromPortfolio = req.body?.removeFromPortfolio !== false && String(req.body?.removeFromPortfolio) !== 'false';
+
+    teacher.media = teacher.media || {};
+    teacher.media.profilePhoto = publicPhotoUrl;
+    await teacher.save();
+    await User.updateOne({ _id: teacher.user }, { $set: { avatar: publicPhotoUrl } });
+
+    const ownerForCleanup = String(teacher.user?._id || teacher.user || item.teacherUser || '');
+    if (
+      previousPhoto
+      && previousPhoto !== publicPhotoUrl
+      && previousPhoto !== '/assets/logo.png'
+      && previousPhoto !== '/default-teacher.png'
+      && ownerForCleanup
+    ) {
+      await deleteStoredReference({
+        reference: objectStorage.unwrapPublicProxyReference(previousPhoto),
+        purpose: 'teacher-public',
+        owner: ownerForCleanup,
+      }).catch(() => {});
+    }
+
+    if (removeFromPortfolio) {
+      // Remove the portfolio entry so the personal portrait does not stay in the Portfolio gallery.
+      // Preserve the promoted blob/object since it is now referenced by teacher.media.profilePhoto.
+      const promotedRaw = objectStorage.unwrapPublicProxyReference(chosenRef);
+      for (const img of gallery) {
+        const imgRaw = objectStorage.unwrapPublicProxyReference(img?.url || '');
+        if (imgRaw && imgRaw !== promotedRaw && !String(img?.url || '').startsWith('private/teacher-portfolio/')) {
+          await deleteStoredReference({
+            reference: imgRaw,
+            purpose: 'teacher-public',
+            owner: ownerForCleanup,
+          }).catch(() => {});
+        }
+      }
+      if (chosenRef.startsWith('private/teacher-portfolio/')) {
+        const localSource = path.resolve(process.cwd(), chosenRef);
+        if (fs.existsSync(localSource)) {
+          try { fs.unlinkSync(localSource); } catch { /* ignore */ }
+        }
+      }
+      await TeacherPortfolioItem.deleteOne({ _id: item._id });
+    }
+
+    logAdminAction({
+      actorId: req.user.id,
+      action: 'teacher_portfolio_promoted_to_profile_photo',
+      targetType: 'Teacher',
+      targetId: String(teacher._id),
+      reason: String(req.body?.note || 'Promoted portfolio image to official teacher profile photo').slice(0, 500),
+      metadata: {
+        portfolioItemId: String(item._id),
+        title: item.title,
+        galleryIndex: safeIndex,
+        removedFromPortfolio: removeFromPortfolio,
+      },
+    }).catch(() => {});
+
+    notifyUser(item.teacherUser || teacher.user, {
+      type: 'teacher-update',
+      title: {
+        ar: 'تم اعتماد وتحديث صورتك الشخصية',
+        en: 'Your official profile photo has been updated',
+      },
+      message: {
+        ar: 'قامت الإدارة باعتماد صورتك وتعيينها كصورة شخصية رسمية لملفك العام بدلاً من نشرها داخل معرض الأعمال.',
+        en: 'Administration approved your photo and set it as your official public profile photo instead of publishing it in the portfolio gallery.',
+      },
+      data: {
+        actionUrl: '/teacher/dashboard?tab=account',
+        metadata: { teacherId: String(teacher._id), promotedFromPortfolio: true },
+      },
+    }).catch(() => {});
+
+    return res.json({
+      ok: true,
+      teacherId: String(teacher._id),
+      profilePhoto: publicPhotoUrl,
+      removedFromPortfolio: removeFromPortfolio,
     });
   } catch (error) {
     return res.status(500).json({ error: safeErrorMessage(error, 500) });

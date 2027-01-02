@@ -628,6 +628,33 @@ export interface TeacherProfileChangeRequest {
   _id: string;
   status: 'pending' | 'approved' | 'rejected';
   changedFields?: string[];
+  proposed?: {
+    personalInfo?: {
+      fullName?: string;
+      country?: string;
+      city?: string;
+    };
+    academicInfo?: {
+      university?: string;
+      faculty?: string;
+      qualification?: string;
+    };
+    quranInfo?: {
+      teachingExperience?: number;
+      numberOfIjazat?: number;
+      ijazaType?: string;
+    };
+    user?: {
+      bio?: string;
+    };
+    media?: {
+      profilePhoto?: string;
+      introductionVideo?: string;
+      recitationVideo?: string;
+      teachingMethodVideo?: string;
+    };
+    careerProfile?: TeacherCareerProfile;
+  };
   adminNote?: string;
   reviewNote?: string;
   createdAt: string;

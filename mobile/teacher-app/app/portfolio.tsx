@@ -1409,6 +1409,62 @@ export default function TeacherPortfolioScreen() {
                 </View>
               ) : (
                 <View style={[styles.card, { backgroundColor: palette.surface, borderColor: palette.border }]}>
+                  {!isFemale && workType === 'photo_post' ? (
+                    <View
+                      style={[
+                        styles.govBanner,
+                        { flexDirection: rowDir, backgroundColor: palette.emeraldSoft, borderWidth: 1, borderColor: palette.emerald },
+                      ]}
+                    >
+                      <ImageIcon size={17} color={palette.emerald} />
+                      <View style={styles.flex}>
+                        <Text style={[styles.hint, { textAlign: align, color: palette.text, fontFamily: fonts.bold }]}>
+                          {ar
+                            ? 'تنبيه مهم: هذه الصور تُنشر في معرض الأعمال (Portfolio) فقط ولا تغيّر صورتك الشخصية.'
+                            : 'Note: Photos added here publish to your Portfolio gallery and do NOT change your profile photo.'}
+                        </Text>
+                        <Pressable
+                          onPress={() => {
+                            setComposerOpen(false);
+                            router.push('/profile');
+                          }}
+                          style={{ marginTop: 6, alignSelf: isRTL ? 'flex-end' : 'flex-start' }}
+                        >
+                          <Text style={{ fontSize: 12, fontFamily: fonts.extraBold, color: palette.emerald }}>
+                            {ar ? 'لتغيير صورتك الشخصية الرسمية اضغط هنا ←' : 'Tap here to change your official profile photo →'}
+                          </Text>
+                        </Pressable>
+                      </View>
+                    </View>
+                  ) : workType === 'credential_post' ? (
+                    <View
+                      style={[
+                        styles.govBanner,
+                        { flexDirection: rowDir, backgroundColor: palette.goldSoft, borderWidth: 1, borderColor: palette.gold },
+                      ]}
+                    >
+                      <Award size={17} color={colors.goldDark} />
+                      <View style={styles.flex}>
+                        <Text style={[styles.hint, { textAlign: align, color: palette.text }]}>
+                          {ar
+                            ? 'لتوثيق إجازتك بختم الأكاديمية الرسمي داخل خزانة الإجازات بملفك العام، يمكنك رفعها مباشرة من شاشة «ملفي وإجازاتي».'
+                            : 'To add a verified Ijazah seal to your official Ijazah Vault, upload it directly in Profile & Ijazahs.'}
+                        </Text>
+                        <Pressable
+                          onPress={() => {
+                            setComposerOpen(false);
+                            router.push('/profile');
+                          }}
+                          style={{ marginTop: 6, alignSelf: isRTL ? 'flex-end' : 'flex-start' }}
+                        >
+                          <Text style={{ fontSize: 12, fontFamily: fonts.extraBold, color: colors.goldDark }}>
+                            {ar ? 'فتح شاشة ملفي وإجازاتي ←' : 'Open Profile & Ijazahs →'}
+                          </Text>
+                        </Pressable>
+                      </View>
+                    </View>
+                  ) : null}
+
                   <PrimaryButton
                     label={
                       pickedGallery.length >= 4

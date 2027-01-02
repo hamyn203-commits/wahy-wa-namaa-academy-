@@ -32,6 +32,7 @@ import {
   Sparkles,
   Star,
   Sun,
+  UserRound,
   Users,
   Video,
   Wallet,
@@ -371,6 +372,7 @@ export default function TeacherHomeScreen() {
   };
 
   const quickShortcuts = [
+    { key: 'profile', label: isRTL ? 'ملفي وإجازاتي' : 'Profile & Ijazahs', route: '/profile' as const, icon: UserRound, bg: palette.emeraldSoft, color: palette.emerald },
     { key: 'portfolio', label: isRTL ? 'معرض أعمالي ومشاركته' : 'My Portfolio & Share', route: '/portfolio' as const, icon: Film, bg: palette.goldSoft, color: palette.gold },
     { key: 'mushaf', label: isRTL ? 'مصحف التصحيح' : 'Mushaf Board', route: '/mushaf-board' as const, icon: BookOpenCheck, bg: palette.emeraldSoft, color: palette.emerald },
     { key: 'queue', label: isRTL ? 'طابور التسميع' : 'Circle Queue', route: '/circle-queue' as const, icon: Users, bg: isDark ? '#123236' : colors.tealSoft, color: isDark ? '#5EEAD4' : colors.teal },

@@ -162,7 +162,40 @@ function mergeTeacherMedia(current = {}, proposed = {}) {
   };
 }
 
+function mergePendingProfileChange(existing = {}, incoming = {}) {
+  const base = existing && typeof existing === 'object' ? existing : {};
+  const next = incoming && typeof incoming === 'object' ? incoming : {};
+  const merged = {
+    personalInfo: { ...(base.personalInfo || {}), ...(next.personalInfo || {}) },
+    academicInfo: { ...(base.academicInfo || {}), ...(next.academicInfo || {}) },
+    quranInfo: { ...(base.quranInfo || {}), ...(next.quranInfo || {}) },
+    user: { ...(base.user || {}), ...(next.user || {}) },
+    media: mergeTeacherMedia(base.media || {}, next.media || {}),
+  };
+
+  if (base.careerProfile || next.careerProfile) {
+    const baseCp = base.careerProfile && typeof base.careerProfile === 'object' ? base.careerProfile : {};
+    const nextCp = next.careerProfile && typeof next.careerProfile === 'object' ? next.careerProfile : {};
+    const mergedCp = {};
+    for (const key of ['headline', 'teachingPhilosophy', 'experiences', 'ijazahVault', 'educationAwards']) {
+      if (nextCp[key] !== undefined) {
+        mergedCp[key] = nextCp[key];
+      } else if (baseCp[key] !== undefined) {
+        mergedCp[key] = baseCp[key];
+      }
+    }
+    if (Object.keys(mergedCp).length > 0) {
+      merged.careerProfile = mergedCp;
+    }
+  }
+
+  return merged;
+}
+
 function applyTeacherProfileChange(teacher, userDoc, proposed = {}) {
+  const isFemaleTeacher =
+    String(teacher.get?.('personalInfo.gender') ?? teacher.personalInfo?.gender ?? '').toLowerCase() === 'female';
+
   for (const [key, value] of Object.entries(proposed.personalInfo || {})) {
     teacher.set(`personalInfo.${key}`, value);
   }
@@ -173,7 +206,12 @@ function applyTeacherProfileChange(teacher, userDoc, proposed = {}) {
     teacher.set(`quranInfo.${key}`, value);
   }
   for (const [key, value] of Object.entries(proposed.media || {})) {
-    if (value) teacher.set(`media.${key}`, value);
+    if (!value) continue;
+    if (key === 'profilePhoto' && isFemaleTeacher) {
+      teacher.set('media.profilePhoto', '/assets/logo.png');
+    } else {
+      teacher.set(`media.${key}`, value);
+    }
   }
 
   if (proposed.careerProfile && typeof proposed.careerProfile === 'object') {
@@ -206,6 +244,9 @@ function applyTeacherProfileChange(teacher, userDoc, proposed = {}) {
   if (userDoc) {
     if (proposed.personalInfo?.fullName) userDoc.name = proposed.personalInfo.fullName;
     if (proposed.user?.bio !== undefined) userDoc.bio = proposed.user.bio;
+    if (proposed.media?.profilePhoto) {
+      userDoc.avatar = isFemaleTeacher ? '/assets/logo.png' : proposed.media.profilePhoto;
+    }
   }
 
   return { teacher, userDoc };
@@ -216,5 +257,6 @@ module.exports = {
   sanitizeTeacherProfileChange,
   listChangedFields,
   mergeTeacherMedia,
+  mergePendingProfileChange,
   applyTeacherProfileChange,
 };
