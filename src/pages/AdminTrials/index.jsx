@@ -6,6 +6,7 @@ import {
 import { useNavigate } from 'react-router-dom';
 import AdminDashboardShell from '../AdminDashboard/AdminDashboardShell';
 import AdminQuickDossierHost from '../AdminDashboard/AdminQuickDossierHost';
+import ClosingRoiPanel from './ClosingRoiPanel';
 import EmptyState from '../../components/shared/EmptyState';
 import Modal from '../../components/shared/Modal';
 import SEOHead from '../../components/SEOHead';
@@ -128,7 +129,66 @@ function formatRelativeElapsed(isoValue, isRTL) {
   return isRTL ? `منذ ${days} يوم` : `${days}d ago`;
 }
 
-function buildTrialWhatsAppUrl(trial, session, isRTL, intlLocale, teacherFallback) {
+const CLOSING_STAGE_OPTIONS = [
+  { id: '', ar: 'حالة الإغلاق…', en: 'Stage…' },
+  { id: 'contacted', ar: 'تم التواصل الأول', en: 'Contacted' },
+  { id: 'hesitant', ar: 'متردد / لديه اعتراض', en: 'Hesitant / Objection' },
+  { id: 'negotiating', ar: 'في مرحلة التفاوض', en: 'Negotiating' },
+  { id: 'promised_to_pay', ar: 'وعد بالاشتراك قريبًا', en: 'Promised to pay' },
+  { id: 'lost', ar: 'صرف النظر حاليًا', en: 'Lost / Not now' },
+];
+
+const HESITATION_REASON_OPTIONS = [
+  { id: '', ar: 'سبب التردد (اختياري)…', en: 'Hesitation reason…' },
+  { id: 'price', ar: 'السعر / الميزانية', en: 'Price / Budget' },
+  { id: 'schedule', ar: 'المواعيد / التوقيت', en: 'Schedule / Timezone' },
+  { id: 'parent_approval', ar: 'انتظار موافقة ولي الأمر', en: 'Parent approval' },
+  { id: 'change_teacher', ar: 'يرغب في تغيير المعلم', en: 'Wants different tutor' },
+  { id: 'busy_now', ar: 'مشغول / مؤجّل حاليًا', en: 'Busy right now' },
+  { id: 'no_response', ar: 'لا يرد على الرسائل', en: 'No response' },
+  { id: 'other', ar: 'سبب آخر', en: 'Other' },
+];
+
+function buildObjectionPlaybookMessage(reason, { contactName, student, assignedName, trackingUrl, isRTL }) {
+  const linkLineAr = trackingUrl ? `\nرابط التقرير والباقات المباشر: ${trackingUrl}` : '';
+  const linkLineEn = trackingUrl ? `\nDirect report & plans link: ${trackingUrl}` : '';
+  const greetAr = contactName ? `أهلاً بك يا ${contactName}` : 'أهلاً بكم';
+  const greetEn = contactName ? `Hello ${contactName}` : 'Hello';
+
+  if (reason === 'price') {
+    return isRTL
+      ? `السلام عليكم ورحمة الله، ${greetAr} 🌿\nنقدّر تماماً حرصكم على أفضل قيمة مقابل الاشتراك ${student ? `لـ ${student}` : ''}. يتوفر لدينا في أكاديمية وَحْيٌ وَنَمَاء باقات اقتصادية مرنة تبدأ من 4 حصص شهرياً أو حلقة الإخوة والجماعية المركّزة بأقل تكلفة للحصة مع نفس جودة المعلمين المجازين.${linkLineAr}\nهل تفضّل نرشّح لك الباقة الأنسب لميزانيتك الآن؟`
+      : `Assalamu Alaikum ${greetEn} 🌿\nWe completely understand wanting the best value${student ? ` for ${student}` : ''}. We offer flexible monthly packs starting from 4 sessions or small focused circles at a much lower per-session rate with certified tutors.${linkLineEn}\nShall we tailor the best-value plan for your budget?`;
+  }
+  if (reason === 'schedule') {
+    return isRTL
+      ? `السلام عليكم ورحمة الله، ${greetAr} 🌿\nبخصوص مواعيد الحصص ${student ? `لـ ${student}` : ''} — جدولنا مرن جداً ونقدر ننسّق لكم مواعيد صباحية أو مسائية بتوقيت بلدكم مباشرة${assignedName ? ` مع ${assignedName}` : ''} أو مع معلم مجاز بديل متاح في الوقت الذي يناسبكم تماماً.${linkLineAr}\nما الأيام والأوقات الأنسب لكم هذا الأسبوع؟`
+      : `Assalamu Alaikum ${greetEn} 🌿\nRegarding class timing${student ? ` for ${student}` : ''} — our schedule is super flexible across timezones${assignedName ? ` with ${assignedName}` : ''} or another certified tutor matching your exact preferred hours.${linkLineEn}\nWhich days and times work best for you?`;
+  }
+  if (reason === 'parent_approval') {
+    return isRTL
+      ? `السلام عليكم ورحمة الله، ${greetAr} 🌿\nأرسلنا لكم ملخص تقييم المستوى وخطة الحفظ والتجويد ${student ? `لـ ${student}` : ''}${assignedName ? ` بإشراف ${assignedName}` : ''} لتسهيل مراجعتها مع الأسرة الكريمة، مع تقارير متابعة أسبوعية لولي الأمر وحساب مجاني لمتابعة التقدم.${linkLineAr}\nيسعدنا الإجابة عن أي استفسار لديكم.`
+      : `Assalamu Alaikum ${greetEn} 🌿\nHere is the evaluation summary and structured Quran plan${student ? ` for ${student}` : ''} to review with the family, including weekly parent progress reports.${linkLineEn}\nHappy to answer any question!`;
+  }
+  if (reason === 'change_teacher') {
+    return isRTL
+      ? `السلام عليكم ورحمة الله، ${greetAr} 🌿\nراحتكم وتوافقكم مع المعلّم هو أولويتنا الأولى في أكاديمية وَحْيٌ وَنَمَاء. يسعدنا ترتيب حصة تقييم مجانية إضافية مع معلّم/معلّمة أخرى مجازة تناسب أسلوبكم تماماً بدون أي التزام.${linkLineAr}\nهل تفضّلون أسلوباً معيناً أو توقيتاً محدداً لنرشّح لكم الأفضل؟`
+      : `Assalamu Alaikum ${greetEn} 🌿\nFinding the right tutor match is our top priority. We'd be happy to arrange a complimentary evaluation with another certified scholar who better fits your style.${linkLineEn}\nLet us know your preferred style or schedule!`;
+  }
+  if (reason === 'busy_now') {
+    return isRTL
+      ? `السلام عليكم ورحمة الله، ${greetAr} 🌿\nنقدّر انشغالكم حالياً، ويمكننا حجز مقعدكم مع نفس المعلّم لباقة مرنة (حصة أو حصتين أسبوعياً لمدة 30 دقيقة فقط) حتى لا ينقطع الورد القرآني.${linkLineAr}\nمتى يناسبكم نبدأ أول حصة؟`
+      : `Assalamu Alaikum ${greetEn} 🌿\nWe understand things are busy! You can start lightly with just 1–2 short 30-min sessions per week to keep Quran momentum going.${linkLineEn}\nWhen would you like to start?`;
+  }
+  if (reason === 'no_response') {
+    return isRTL
+      ? `السلام عليكم ورحمة الله، ${greetAr} 🌿\nنطمئن عليكم من أكاديمية وَحْيٌ وَنَمَاء — تقرير الحصة التجريبية ${student ? `لـ ${student}` : ''} جاهز وما زال مقعدكم محجوزاً مع المعلّم. لو تحبون نكمل أو نعدّل أي تفصيلة ردّوا علينا برسالة قصيرة فقط.${linkLineAr}`
+      : `Assalamu Alaikum ${greetEn} 🌿\nChecking in from Wahy Wa Namaa Academy — ${student ? `${student}'s` : 'your'} trial report is ready and your tutor slot is still open. Reply briefly if you'd like us to adjust anything!${linkLineEn}`;
+  }
+  return '';
+}
+
+function buildTrialWhatsAppUrl(trial, session, isRTL, intlLocale, teacherFallback, overrideReason = '') {
   const digits = normalizeWhatsAppDigits(trial.whatsappPhone || trial.phone);
   if (!digits) return '';
   const student = trial.studentName || '';
@@ -150,8 +210,21 @@ function buildTrialWhatsAppUrl(trial, session, isRTL, intlLocale, teacherFallbac
   const goalLabel = (isRTL ? GOAL_LABELS.ar : GOAL_LABELS.en)[trial.learningGoal]
     || (isRTL ? 'القرآن الكريم' : 'Quran learning');
 
+  const activeReason = String(overrideReason || trial.hesitationReason || '').trim();
+  const playbookText = activeReason && (trial.status === 'completed' || isIncomplete)
+    ? buildObjectionPlaybookMessage(activeReason, {
+        contactName,
+        student,
+        assignedName,
+        trackingUrl: trial.trackingUrl || '',
+        isRTL,
+      })
+    : '';
+
   let text;
-  if (isIncomplete) {
+  if (playbookText) {
+    text = playbookText;
+  } else if (isIncomplete) {
     text = isRTL
       ? `السلام عليكم ورحمة الله ${contactName ? `أهلاً بك يا ${contactName}` : 'أهلاً بكم'}، لاحظنا أنك بدأت طلب حصة تجريبية مجانية في مسار (${goalLabel}) ${targetAr} في أكاديمية وَحْيٌ وَنَمَاء وتوقفت قبل اختيار الموعد. يسعدنا تنسيق الموعد الأنسب لك اليوم أو غداً — ما الوقت المناسب لك؟`
       : `Assalamu Alaikum ${contactName || ''}! We noticed you started requesting a free trial for (${goalLabel}) at Wahy Wa Namaa Academy and paused before picking a time. Would you like us to arrange a convenient slot today or tomorrow?`;
@@ -421,6 +494,10 @@ export default function AdminTrials() {
   const [activeId, setActiveId] = useState('');
   const [working, setWorking] = useState('');
   const [adminNegDrafts, setAdminNegDrafts] = useState({});
+  const [crmDrafts, setCrmDrafts] = useState({});
+  const [savingCrmId, setSavingCrmId] = useState('');
+  const [showRoiPanel, setShowRoiPanel] = useState(true);
+  const [roiRefreshNonce, setRoiRefreshNonce] = useState(0);
   const [cancelModal, setCancelModal] = useState(null);
   const [noShowModal, setNoShowModal] = useState(null);
 
@@ -635,29 +712,73 @@ export default function AdminTrials() {
     }
   };
 
-  const logClosingFollowUp = async (trial, silent = false) => {
+  const getCrmDraft = (trial) => {
+    const existing = crmDrafts[trial._id];
+    if (existing) return existing;
+    return {
+      closingStage: trial.closingStage || '',
+      hesitationReason: trial.hesitationReason || '',
+      note: trial.closingFollowUpNote || '',
+      nextFollowUpAt: trial.nextFollowUpAt || '',
+    };
+  };
+
+  const patchCrmDraft = (trial, patch) => {
+    setCrmDrafts((prev) => ({
+      ...prev,
+      [trial._id]: {
+        ...getCrmDraft(trial),
+        ...patch,
+      },
+    }));
+  };
+
+  const saveClosingCrm = async (trial, overrides = {}, { silent = false, logContact = true } = {}) => {
     if (!trial?._id) return;
+    const draft = { ...getCrmDraft(trial), ...overrides };
+    setSavingCrmId(trial._id);
     try {
-      const res = await api.post(`/api/trials/admin/${trial._id}/closing-followup`, {}, { auth: true });
+      const res = await api.post(
+        `/api/trials/admin/${trial._id}/closing-followup`,
+        {
+          closingStage: draft.closingStage,
+          hesitationReason: draft.hesitationReason,
+          note: draft.note,
+          nextFollowUpAt: draft.nextFollowUpAt || null,
+          logContact,
+        },
+        { auth: true }
+      );
       setTrials((prev) =>
         prev.map((row) =>
           row._id === trial._id
             ? {
                 ...row,
-                closingFollowUpCount: res?.closingFollowUpCount ?? (Number(row.closingFollowUpCount || 0) + 1),
-                lastClosingFollowUpAt: res?.lastClosingFollowUpAt || new Date().toISOString(),
+                closingFollowUpCount: res?.closingFollowUpCount ?? row.closingFollowUpCount,
+                lastClosingFollowUpAt: res?.lastClosingFollowUpAt || row.lastClosingFollowUpAt,
+                closingFollowUpNote: res?.closingFollowUpNote ?? draft.note,
+                closingStage: res?.closingStage ?? draft.closingStage,
+                hesitationReason: res?.hesitationReason ?? draft.hesitationReason,
+                nextFollowUpAt: res?.nextFollowUpAt ?? (draft.nextFollowUpAt || null),
               }
             : row
         )
       );
+      setRoiRefreshNonce((n) => n + 1);
       if (!silent) {
-        toast.success(isRTL ? 'تم تسجيل متابعة إغلاق الاشتراك' : 'Closing follow-up logged');
+        toast.success(isRTL ? 'تم حفظ متابعة الإغلاق وتصنيف العميل ✓' : 'Closing CRM updated ✓');
       }
     } catch (error) {
       if (!silent) {
-        toast.error(error?.message || (isRTL ? 'تعذّر تسجيل المتابعة' : 'Could not log follow-up'));
+        toast.error(error?.message || (isRTL ? 'تعذّر حفظ بيانات المتابعة' : 'Could not save CRM update'));
       }
+    } finally {
+      setSavingCrmId('');
     }
+  };
+
+  const logClosingFollowUp = async (trial, silent = false) => {
+    await saveClosingCrm(trial, {}, { silent, logContact: true });
   };
 
   const toggleMarkPaid = async (trial, nextPaid) => {
@@ -670,6 +791,7 @@ export default function AdminTrials() {
           ? (isRTL ? 'تم تأكيد تحويل الطالب لاشتراك مدفوع ✓' : 'Marked as paid subscriber ✓')
           : (isRTL ? 'تم إلغاء علامة الاشتراك المدفوع' : 'Unmarked paid status')
       );
+      setRoiRefreshNonce((n) => n + 1);
       await load();
     } catch (error) {
       toast.error(error?.message || (isRTL ? 'تعذّر تحديث حالة الاشتراك' : 'Could not update paid status'));
@@ -787,6 +909,14 @@ export default function AdminTrials() {
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
+            onClick={() => setShowRoiPanel((v) => !v)}
+            className={`wn-btn min-h-[44px] inline-flex items-center gap-1.5 ${showRoiPanel ? 'wn-btn--primary' : 'wn-btn--secondary'}`}
+          >
+            <Sparkles size={15} aria-hidden="true" />
+            <span>{isRTL ? (showRoiPanel ? 'إخفاء ذكاء الإغلاق ROI' : 'عرض ذكاء الإغلاق ROI') : (showRoiPanel ? 'Hide Closing ROI' : 'Show Closing ROI')}</span>
+          </button>
+          <button
+            type="button"
             onClick={exportTrialsCsv}
             disabled={loading || trials.length === 0}
             className="wn-btn wn-btn--secondary min-h-[44px] inline-flex items-center gap-1.5 disabled:opacity-50"
@@ -805,6 +935,12 @@ export default function AdminTrials() {
           </button>
         </div>
       </div>
+
+      {showRoiPanel ? (
+        <div className="mb-5">
+          <ClosingRoiPanel isRTL={isRTL} refreshNonce={roiRefreshNonce} />
+        </div>
+      ) : null}
 
       {/* 6 KPI Pulse Cards */}
       <section className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 mb-5">
@@ -1388,6 +1524,140 @@ export default function AdminTrials() {
                         </div>
                       </div>
                     ) : null}
+
+                    {/* Structured Closing CRM & Objection-Specific WhatsApp Playbook */}
+                    {(isClosingRescue || isIncompleteLead) && !trial.paidConvertedAt ? (() => {
+                      const crm = getCrmDraft(trial);
+                      const isOverdue = Boolean(crm.nextFollowUpAt && new Date(crm.nextFollowUpAt).getTime() <= Date.now());
+                      const playbookWaHref = buildTrialWhatsAppUrl(
+                        trial,
+                        session,
+                        isRTL,
+                        intlLocale,
+                        pt.card.teacherFallback,
+                        crm.hesitationReason
+                      );
+                      const setQuickNextHours = (hrs) => {
+                        const targetIso = new Date(Date.now() + hrs * 3600000).toISOString();
+                        patchCrmDraft(trial, { nextFollowUpAt: targetIso });
+                      };
+                      return (
+                        <div className="mt-3 rounded-xl border border-[var(--wn-border-gold)] bg-[var(--wn-gold-soft)]/30 p-3 space-y-2.5 text-xs">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-extrabold text-[var(--wn-heading)] inline-flex items-center gap-1.5">
+                              <Sparkles size={13} className="text-[var(--wn-emerald)]" aria-hidden="true" />
+                              <span>{isRTL ? 'متابعة إغلاق الاشتراك (Closing CRM)' : 'Closing CRM & Objection Playbook'}</span>
+                            </span>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {crm.nextFollowUpAt ? (
+                                <span className={`rounded-full px-2 py-0.5 font-bold ${
+                                  isOverdue
+                                    ? 'bg-[var(--wn-status-danger-bg)] text-[var(--wn-status-danger-text)]'
+                                    : 'bg-[var(--wn-surface)] text-[var(--wn-text-secondary)] border border-[var(--wn-border)]'
+                                }`}>
+                                  {isOverdue ? (isRTL ? 'متابعة مستحقة الآن! ' : 'Overdue! ') : (isRTL ? 'المتابعة القادمة: ' : 'Next: ')}
+                                  {formatDate(crm.nextFollowUpAt, intlLocale, dash, true)}
+                                </span>
+                              ) : null}
+                            </div>
+                          </div>
+
+                          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                            <select
+                              aria-label={isRTL ? 'حالة الإغلاق' : 'Closing stage'}
+                              value={crm.closingStage}
+                              onChange={(e) => patchCrmDraft(trial, { closingStage: e.target.value })}
+                              className="min-h-[36px] rounded-lg border border-[var(--wn-border)] bg-[var(--wn-surface)] px-2.5 text-xs font-semibold text-[var(--wn-heading)]"
+                            >
+                              {CLOSING_STAGE_OPTIONS.map((opt) => (
+                                <option key={opt.id} value={opt.id}>{isRTL ? opt.ar : opt.en}</option>
+                              ))}
+                            </select>
+
+                            <select
+                              aria-label={isRTL ? 'سبب التردد' : 'Hesitation reason'}
+                              value={crm.hesitationReason}
+                              onChange={(e) => patchCrmDraft(trial, { hesitationReason: e.target.value })}
+                              className="min-h-[36px] rounded-lg border border-[var(--wn-border)] bg-[var(--wn-surface)] px-2.5 text-xs font-semibold text-[var(--wn-heading)]"
+                            >
+                              {HESITATION_REASON_OPTIONS.map((opt) => (
+                                <option key={opt.id} value={opt.id}>{isRTL ? opt.ar : opt.en}</option>
+                              ))}
+                            </select>
+
+                            <input
+                              type="text"
+                              value={crm.note}
+                              onChange={(e) => patchCrmDraft(trial, { note: e.target.value })}
+                              placeholder={isRTL ? 'ملاحظة سريعة للمتابعة…' : 'Quick CRM note…'}
+                              className="min-h-[36px] rounded-lg border border-[var(--wn-border)] bg-[var(--wn-surface)] px-2.5 text-xs text-[var(--wn-heading)]"
+                            />
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="text-[11px] font-bold text-[var(--wn-text-secondary)]">
+                                {isRTL ? 'تذكير متابعة:' : 'Remind:'}
+                              </span>
+                              {[
+                                { hrs: 6, ar: '+6 ساعات', en: '+6h' },
+                                { hrs: 24, ar: 'غدًا', en: 'Tomorrow' },
+                                { hrs: 72, ar: '+3 أيام', en: '+3d' },
+                              ].map((q) => (
+                                <button
+                                  key={q.hrs}
+                                  type="button"
+                                  onClick={() => setQuickNextHours(q.hrs)}
+                                  className="min-h-[28px] rounded-full border border-[var(--wn-border)] bg-[var(--wn-surface)] px-2.5 text-[11px] font-bold text-[var(--wn-heading)] hover:border-[var(--wn-emerald)]"
+                                >
+                                  {isRTL ? q.ar : q.en}
+                                </button>
+                              ))}
+                              {crm.nextFollowUpAt ? (
+                                <button
+                                  type="button"
+                                  onClick={() => patchCrmDraft(trial, { nextFollowUpAt: '' })}
+                                  className="text-[11px] font-bold text-[var(--wn-status-danger-text)] underline px-1"
+                                >
+                                  {isRTL ? 'مسح' : 'Clear'}
+                                </button>
+                              ) : null}
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2">
+                              {playbookWaHref ? (
+                                <a
+                                  href={playbookWaHref}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  onClick={() => void saveClosingCrm(trial, {}, { silent: true, logContact: true })}
+                                  className="min-h-[34px] inline-flex items-center gap-1.5 rounded-lg bg-[var(--wn-emerald)] px-3 font-extrabold text-white no-underline hover:opacity-90"
+                                >
+                                  <MessageCircle size={13} aria-hidden="true" />
+                                  <span>
+                                    {crm.hesitationReason
+                                      ? (isRTL
+                                        ? `واتساب مخصّص (${HESITATION_REASON_OPTIONS.find((o) => o.id === crm.hesitationReason)?.ar || ''})`
+                                        : `Tailored WhatsApp (${crm.hesitationReason})`)
+                                      : (isRTL ? 'متابعة واتساب وتسجيلها' : 'Send & Log WhatsApp')}
+                                  </span>
+                                </a>
+                              ) : null}
+
+                              <button
+                                type="button"
+                                disabled={savingCrmId === trial._id}
+                                onClick={() => void saveClosingCrm(trial, {}, { silent: false, logContact: false })}
+                                className="min-h-[34px] inline-flex items-center gap-1.5 rounded-lg border border-[var(--wn-border-strong)] bg-[var(--wn-surface)] px-3 font-extrabold text-[var(--wn-heading)] hover:border-[var(--wn-emerald)] disabled:opacity-50"
+                              >
+                                {savingCrmId === trial._id ? <Loader2 size={13} className="animate-spin" aria-hidden="true" /> : <CheckCircle size={13} aria-hidden="true" />}
+                                <span>{isRTL ? 'حفظ التصنيف' : 'Save CRM'}</span>
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })() : null}
                   </div>
 
                   <div className="flex flex-col items-end gap-2">

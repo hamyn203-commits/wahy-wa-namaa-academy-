@@ -40,6 +40,12 @@ const CampaignOfferSchema = new mongoose.Schema(
     },
     discountLabelAr: { type: String, trim: true, maxlength: 90, default: '' },
     discountLabelEn: { type: String, trim: true, maxlength: 90, default: '' },
+    discountPercent: { type: Number, default: 0, min: 0, max: 80 },
+    bonusSessions: { type: Number, default: 0, min: 0, max: 8 },
+    targetCountries: {
+      type: [{ type: String, trim: true, uppercase: true, maxlength: 2 }],
+      default: [],
+    },
     ctaLabelAr: { type: String, trim: true, maxlength: 80, default: 'احجز حصتك التجريبية المجانية الآن' },
     ctaLabelEn: { type: String, trim: true, maxlength: 80, default: 'Book Your Free Trial Now' },
     promoCode: { type: String, trim: true, uppercase: true, maxlength: 32, default: '' },
@@ -76,6 +82,7 @@ const CampaignOfferSchema = new mongoose.Schema(
 );
 
 CampaignOfferSchema.index({ status: 1, priority: -1, createdAt: -1 });
+CampaignOfferSchema.index({ status: 1, targetCountries: 1, priority: -1 });
 CampaignOfferSchema.index({ showAnnouncementBar: 1, status: 1 });
 
 module.exports = mongoose.model('CampaignOffer', CampaignOfferSchema);

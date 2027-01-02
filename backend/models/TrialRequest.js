@@ -314,6 +314,30 @@ const TrialRequestSchema = new mongoose.Schema({
     maxlength: 300,
     default: ''
   },
+  closingStage: {
+    type: String,
+    enum: ['', 'new_completed', 'contacted', 'hesitant', 'negotiating', 'promised_to_pay', 'won', 'lost'],
+    default: ''
+  },
+  hesitationReason: {
+    type: String,
+    enum: ['', 'price', 'schedule', 'parent_approval', 'change_teacher', 'busy_now', 'no_response', 'other'],
+    default: ''
+  },
+  nextFollowUpAt: {
+    type: Date,
+    default: null
+  },
+  closingHistory: {
+    type: [{
+      at: { type: Date, default: Date.now },
+      by: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+      stage: { type: String, trim: true, maxlength: 32, default: '' },
+      hesitationReason: { type: String, trim: true, maxlength: 32, default: '' },
+      note: { type: String, trim: true, maxlength: 300, default: '' },
+    }],
+    default: []
+  },
   reminders: {
     dayBeforeSent: { type: Boolean, default: false },
     dayBeforeSentAt: { type: Date },
@@ -374,6 +398,7 @@ const TrialRequestSchema = new mongoose.Schema({
 TrialRequestSchema.index({ status: 1 });
 TrialRequestSchema.index({ status: 1, paidConvertedAt: 1, 'assessment.evaluatedAt': 1 });
 TrialRequestSchema.index({ status: 1, paidConvertedAt: 1, updatedAt: -1 });
+TrialRequestSchema.index({ paidConvertedAt: 1, nextFollowUpAt: 1 });
 TrialRequestSchema.index({ bookingStage: 1, createdAt: -1 });
 TrialRequestSchema.index({ familyGroupId: 1 });
 TrialRequestSchema.index({ whatsappPhone: 1 });

@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   CheckCircle2,
   Copy,
   ExternalLink,
   Gift,
+  Globe,
   Loader2,
   PauseCircle,
   Pencil,
@@ -18,6 +20,24 @@ import EmptyState from '../../components/shared/EmptyState';
 import { useI18n } from '../../i18n';
 import { useToast } from '../../context/ToastProvider';
 import api from '../../lib/api';
+
+const TARGET_COUNTRY_CHOICES = [
+  { code: 'EG', ar: 'مصر', en: 'Egypt' },
+  { code: 'SA', ar: 'السعودية', en: 'Saudi Arabia' },
+  { code: 'AE', ar: 'الإمارات', en: 'UAE' },
+  { code: 'KW', ar: 'الكويت', en: 'Kuwait' },
+  { code: 'QA', ar: 'قطر', en: 'Qatar' },
+  { code: 'BH', ar: 'البحرين', en: 'Bahrain' },
+  { code: 'OM', ar: 'عُمان', en: 'Oman' },
+  { code: 'JO', ar: 'الأردن', en: 'Jordan' },
+  { code: 'US', ar: 'أمريكا', en: 'USA' },
+  { code: 'GB', ar: 'بريطانيا', en: 'UK' },
+  { code: 'CA', ar: 'كندا', en: 'Canada' },
+  { code: 'DE', ar: 'ألمانيا', en: 'Germany' },
+  { code: 'FR', ar: 'فرنسا', en: 'France' },
+  { code: 'AU', ar: 'أستراليا', en: 'Australia' },
+  { code: 'TR', ar: 'تركيا', en: 'Turkey' },
+];
 
 const EMPTY_FORM = {
   slug: '',
@@ -35,6 +55,9 @@ const EMPTY_FORM = {
   highlightsEnText: '',
   discountLabelAr: '',
   discountLabelEn: '',
+  discountPercent: 0,
+  bonusSessions: 0,
+  targetCountries: [],
   ctaLabelAr: 'احجز حصتك التجريبية المجانية الآن',
   ctaLabelEn: 'Book Your Free Trial Now',
   promoCode: '',
@@ -158,6 +181,36 @@ const QUICK_PRESETS = [
       priority: 15,
     },
   },
+  {
+    key: 'gulf_welcome',
+    labelAr: 'عرض إنقاذ الخليج والإمارات',
+    labelEn: 'Gulf / UAE Welcome Offer',
+    values: {
+      slug: 'gulf-welcome-offer',
+      badgeAr: 'عرض ترحيبي خاص لدول الخليج',
+      badgeEn: 'Exclusive Gulf Welcome Offer',
+      titleAr: 'ابدأ رحلتك القرآنية بخصم ترحيبي 20% لأول شهر + حصة هدية',
+      titleEn: 'Start with 20% Off Your First Month + 1 Bonus Session',
+      subtitleAr: 'عرض مخصّص للأسر والطلاب في الإمارات والسعودية والكويت وقطر بمرونة كاملة في المواعيد.',
+      subtitleEn: 'Tailored welcome savings for families & learners in UAE, Saudi Arabia, Kuwait, and Qatar.',
+      discountLabelAr: 'خصم 20% لأول شهر + حصة هدية مجانية',
+      discountLabelEn: '20% Off First Month + 1 Free Bonus Session',
+      discountPercent: 20,
+      bonusSessions: 1,
+      targetCountries: ['AE', 'SA', 'KW', 'QA', 'BH', 'OM'],
+      highlightsArText: 'خصم ترحيبي 20% على أول شهر اشتراك\nحصة إضافية هدية عند تفعيل الباقة خلال 48 ساعة من التقييم\nاختيار حر بين المعلمين والمعلمات المجازين بالسند المتصل',
+      highlightsEnText: '20% welcome savings on your first month\n1 bonus session when enrolling within 48h of your trial\nCertified male & female Quran scholars matching your timezone',
+      promoCode: 'GULF20',
+      targetAudience: 'all',
+      lockedProgram: 'memorization',
+      recommendedPlanKey: 'private',
+      showAnnouncementBar: true,
+      announcementTextAr: 'عرض خاص لأهلنا في الخليج: خصم 20% لأول شهر + حصة هدية بعد التقييم المجاني',
+      announcementTextEn: 'Gulf Special: 20% off your first month + 1 bonus session after free evaluation',
+      showInMobileApp: true,
+      priority: 35,
+    },
+  },
 ];
 
 function toDatetimeLocal(value) {
@@ -171,6 +224,7 @@ function toDatetimeLocal(value) {
 export default function AdminOffersTab() {
   const { locale, isRTL } = useI18n();
   const toast = useToast();
+  const [searchParams, setSearchParams] = useSearchParams();
 
   const [offers, setOffers] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -179,6 +233,43 @@ export default function AdminOffersTab() {
   const [editingId, setEditingId] = useState('');
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState(EMPTY_FORM);
+
+  // Deep-link launcher from Geo-Pricing Matrix: /admin?tab=offers&createGeoOffer=AE
+  useEffect(() => {
+    const geoCode = String(searchParams.get('createGeoOffer') || '').trim().toUpperCase();
+    if (!/^[A-Z]{2}$/.test(geoCode)) return;
+    const matchCountry = TARGET_COUNTRY_CHOICES.find((c) => c.code === geoCode);
+    const arName = matchCountry?.ar || geoCode;
+    const enName = matchCountry?.en || geoCode;
+    setEditingId('');
+    setForm({
+      ...EMPTY_FORM,
+      slug: `welcome-${geoCode.toLowerCase()}-offer`,
+      status: 'active',
+      badgeAr: `عرض ترحيبي خاص · ${arName}`,
+      badgeEn: `Exclusive Welcome Offer · ${enName}`,
+      titleAr: `عرض خاص لأهلنا في ${arName}: خصم ترحيبي 20% + حصة هدية`,
+      titleEn: `Special Offer for ${enName}: 20% Off First Month + 1 Bonus Session`,
+      subtitleAr: `صمّمنا لك هذا العرض الترحيبي المخصّص لطلاب وأسر ${arName} لبدء رحلة القرآن الكريم بتكلفة ميسّرة ومعلم أزهري مجاز.`,
+      subtitleEn: `Tailored welcome offer for learners and families in ${enName} with certified Al-Azhar scholars.`,
+      discountLabelAr: 'خصم 20% لأول شهر + حصة هدية مجانية',
+      discountLabelEn: '20% Off First Month + 1 Bonus Session',
+      discountPercent: 20,
+      bonusSessions: 1,
+      targetCountries: [geoCode],
+      promoCode: `${geoCode}20`,
+      recommendedPlanKey: 'private',
+      showAnnouncementBar: true,
+      announcementTextAr: `عرض خاص لزوار ${arName}: خصم 20% لأول شهر + حصة هدية مجانية`,
+      announcementTextEn: `Special ${enName} offer: 20% off first month + 1 bonus session`,
+      showInMobileApp: true,
+      priority: 40,
+    });
+    setShowForm(true);
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.delete('createGeoOffer');
+    setSearchParams(nextParams, { replace: true });
+  }, [searchParams, setSearchParams]);
 
   const loadOffers = useCallback(async () => {
     setLoading(true);
@@ -220,6 +311,9 @@ export default function AdminOffersTab() {
       highlightsEnText: Array.isArray(offer.highlightsEn) ? offer.highlightsEn.join('\n') : '',
       discountLabelAr: offer.discountLabelAr || '',
       discountLabelEn: offer.discountLabelEn || '',
+      discountPercent: Number(offer.discountPercent || 0),
+      bonusSessions: Number(offer.bonusSessions || 0),
+      targetCountries: Array.isArray(offer.targetCountries) ? offer.targetCountries : [],
       ctaLabelAr: offer.ctaLabelAr || EMPTY_FORM.ctaLabelAr,
       ctaLabelEn: offer.ctaLabelEn || EMPTY_FORM.ctaLabelEn,
       promoCode: offer.promoCode || '',
@@ -257,6 +351,9 @@ export default function AdminOffersTab() {
         highlightsEn: form.highlightsEnText.split(/\r?\n/).map((s) => s.trim()).filter(Boolean),
         discountLabelAr: form.discountLabelAr,
         discountLabelEn: form.discountLabelEn,
+        discountPercent: Number(form.discountPercent || 0),
+        bonusSessions: Number(form.bonusSessions || 0),
+        targetCountries: Array.isArray(form.targetCountries) ? form.targetCountries : [],
         ctaLabelAr: form.ctaLabelAr,
         ctaLabelEn: form.ctaLabelEn,
         promoCode: form.promoCode,
@@ -597,6 +694,88 @@ export default function AdminOffersTab() {
             </label>
           </div>
 
+          {/* Geo-Targeted Market & Structured Discount Controls */}
+          <div className="rounded-xl border border-[var(--wn-border-gold)] bg-[var(--wn-gold-soft)]/35 p-3.5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-extrabold text-[var(--wn-heading)] inline-flex items-center gap-1.5">
+                <Globe size={14} className="text-[var(--wn-emerald)]" aria-hidden="true" />
+                <span>
+                  {isRTL
+                    ? 'الاستهداف الجغرافي للعرض (يظهر تلقائيًا في صفحة الأسعار والشريط العلوي لزوار هذه الدول فقط)'
+                    : 'Geo-Targeting (shows automatically on Plans & Top Bar only to visitors from selected countries)'}
+                </span>
+              </span>
+              <span className="text-[11px] font-bold text-[var(--wn-text-secondary)]">
+                {form.targetCountries.length === 0
+                  ? (isRTL ? 'عالمي — يظهر لكل الدول' : 'Global — All Countries')
+                  : (isRTL ? `مخصّص لـ ${form.targetCountries.length} دولة` : `${form.targetCountries.length} countries`)}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                onClick={() => setForm((p) => ({ ...p, targetCountries: [] }))}
+                className={`min-h-[32px] rounded-full border px-3 text-xs font-bold transition ${
+                  form.targetCountries.length === 0
+                    ? 'border-[var(--wn-emerald)] bg-[var(--wn-emerald)] text-white'
+                    : 'border-[var(--wn-border)] bg-[var(--wn-surface)] text-[var(--wn-heading)]'
+                }`}
+              >
+                {isRTL ? 'كل الدول (عالمي)' : 'All Countries (Global)'}
+              </button>
+              {TARGET_COUNTRY_CHOICES.map((c) => {
+                const active = form.targetCountries.includes(c.code);
+                return (
+                  <button
+                    key={c.code}
+                    type="button"
+                    onClick={() =>
+                      setForm((p) => ({
+                        ...p,
+                        targetCountries: active
+                          ? p.targetCountries.filter((x) => x !== c.code)
+                          : [...p.targetCountries, c.code],
+                      }))
+                    }
+                    className={`min-h-[32px] rounded-full border px-3 text-xs font-bold transition ${
+                      active
+                        ? 'border-[var(--wn-emerald)] bg-[var(--wn-emerald)] text-white'
+                        : 'border-[var(--wn-border)] bg-[var(--wn-surface)] text-[var(--wn-heading)] hover:border-[var(--wn-emerald)]'
+                    }`}
+                  >
+                    {isRTL ? c.ar : c.en} ({c.code})
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="grid gap-3 md:grid-cols-2">
+              <label className="block space-y-1 text-xs font-bold text-[var(--wn-heading)]">
+                <span>{isRTL ? 'نسبة الخصم الترحيبي % (اختياري، 0–80)' : 'Welcome Discount % (0–80)'}</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={80}
+                  value={form.discountPercent}
+                  onChange={(e) => setForm((p) => ({ ...p, discountPercent: Math.max(0, Math.min(80, Number(e.target.value || 0))) }))}
+                  className={inputCls}
+                />
+              </label>
+              <label className="block space-y-1 text-xs font-bold text-[var(--wn-heading)]">
+                <span>{isRTL ? 'عدد الحصص الهدية المجانية (0–8)' : 'Bonus Free Sessions (0–8)'}</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={8}
+                  value={form.bonusSessions}
+                  onChange={(e) => setForm((p) => ({ ...p, bonusSessions: Math.max(0, Math.min(8, Number(e.target.value || 0))) }))}
+                  className={inputCls}
+                />
+              </label>
+            </div>
+          </div>
+
           {/* Distribution Channels */}
           <div className="rounded-xl border border-[var(--wn-border-mint)] bg-[var(--wn-surface-mint)] p-3.5 space-y-3">
             <div className="flex flex-wrap items-center gap-5 text-xs font-bold text-[var(--wn-heading)]">
@@ -712,6 +891,27 @@ export default function AdminOffersTab() {
                         <span className="inline-flex items-center gap-1 rounded-full border border-[var(--wn-border-mint)] bg-[var(--wn-surface-mint)] px-2 py-0.5 text-xs font-bold text-[var(--wn-badge-emerald-text)]">
                           <Smartphone size={11} aria-hidden="true" />
                           <span>{isRTL ? 'تطبيق الطالب' : 'Student App'}</span>
+                        </span>
+                      ) : null}
+                      {Array.isArray(offer.targetCountries) && offer.targetCountries.length > 0 ? (
+                        <span className="inline-flex items-center gap-1 rounded-full border border-[var(--wn-status-info-border)] bg-[var(--wn-status-info-bg)] px-2 py-0.5 text-xs font-bold text-[var(--wn-status-info-text)]">
+                          <Globe size={11} aria-hidden="true" />
+                          <span>{offer.targetCountries.join(' · ')}</span>
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 rounded-full border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] px-2 py-0.5 text-xs font-semibold text-[var(--wn-text-secondary)]">
+                          <Globe size={11} aria-hidden="true" />
+                          <span>{isRTL ? 'عالمي' : 'Global'}</span>
+                        </span>
+                      )}
+                      {Number(offer.discountPercent || 0) > 0 ? (
+                        <span className="rounded-full bg-[var(--wn-emerald)] px-2 py-0.5 text-xs font-extrabold text-white">
+                          -{offer.discountPercent}%
+                        </span>
+                      ) : null}
+                      {Number(offer.bonusSessions || 0) > 0 ? (
+                        <span className="rounded-full bg-[var(--wn-gold)] px-2 py-0.5 text-xs font-extrabold text-[var(--wn-mark-obsidian)]">
+                          +{offer.bonusSessions} {isRTL ? 'حصة هدية' : 'bonus'}
                         </span>
                       ) : null}
                     </div>

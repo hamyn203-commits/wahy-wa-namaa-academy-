@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
-  ArrowLeft, ArrowRight, BadgeCheck, BookOpenCheck, Check, Clock3,
-  Crown, Globe, Heart, MessageCircle, ShieldCheck, Sparkles, Users, UserRound, Video, X
+  ArrowLeft, ArrowRight, BadgeCheck, BookOpenCheck, Check, Clock3, Copy,
+  Crown, Gift, Globe, Heart, MessageCircle, ShieldCheck, Sparkles, Users, UserRound, Video, X
 } from 'lucide-react';
 import GlobalHeader from '../../components/GlobalHeader';
 import GlobalFooter from '../../components/GlobalFooter';
@@ -687,6 +687,9 @@ export default function PlansPage() {
   const localCurrencyHint = catalog?.localCurrencyHint || null;
   const shownCurrency = String(localCurrencyHint?.code || billingCurrency || 'EGP').toUpperCase();
   const pricingTrackedRef = useRef('');
+  const [geoOffer, setGeoOffer] = useState(null);
+  const [copiedPromo, setCopiedPromo] = useState(false);
+
   useEffect(() => {
     if (!catalog) return;
     const key = `${catalog.countryCode || ''}:${shownCurrency}`;
@@ -694,6 +697,26 @@ export default function PlansPage() {
     pricingTrackedRef.current = key;
     trackIntent('plans_view', { targetId: `pricing_${catalog.countryCode || 'default'}`, currency: shownCurrency });
   }, [catalog, shownCurrency]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const cc = String(catalog?.countryCode || '').trim().toUpperCase();
+    const qs = cc ? `?country=${encodeURIComponent(cc)}` : '';
+    api.get(`/api/offers/active${qs}`)
+      .then((res) => {
+        if (cancelled) return;
+        const matched = res?.geoOffer || null;
+        if (matched && (matched.targetCountries?.length > 0 || matched.discountPercent > 0 || matched.bonusSessions > 0 || matched.promoCode)) {
+          setGeoOffer(matched);
+        } else {
+          setGeoOffer(null);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setGeoOffer(null);
+      });
+    return () => { cancelled = true; };
+  }, [catalog?.countryCode]);
   const regionLabelText = isRTL
     ? (catalog?.regionLabel?.ar || 'مصر')
     : (catalog?.regionLabel?.en || 'Egypt');
@@ -1027,6 +1050,72 @@ export default function PlansPage() {
 
         <section className="wn-plans-control-shell" id="plans-control-anchor">
           <div className="wn-plans-container">
+            {geoOffer && !renewalSource && (
+              <aside
+                className="mb-4 rounded-2xl border-2 border-[var(--wn-border-gold)] bg-gradient-to-l from-[var(--wn-emerald-deep)] via-[var(--wn-emerald-dark)] to-[var(--wn-emerald)] p-4 text-[var(--wn-mark-ivory)] shadow-md flex flex-wrap items-center justify-between gap-3"
+                role="region"
+                aria-label={isArabic ? 'عرض ترحيبي خاص لبلدك' : 'Regional welcome offer'}
+              >
+                <div className="flex items-start gap-3 flex-1 min-w-0">
+                  <div className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-[var(--wn-mark-gold)]/20 text-[var(--wn-mark-gold-light)] border border-[var(--wn-mark-gold)]/40">
+                    <Gift size={20} aria-hidden="true" />
+                  </div>
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <span className="inline-flex items-center gap-1 rounded-full bg-[var(--wn-mark-gold)] px-2.5 py-0.5 font-extrabold text-[var(--wn-mark-obsidian)]">
+                        <Sparkles size={11} aria-hidden="true" />
+                        <span>{isArabic ? (geoOffer.badgeAr || `عرض خاص · ${regionLabelText}`) : (geoOffer.badgeEn || geoOffer.badgeAr || `Special · ${regionLabelText}`)}</span>
+                      </span>
+                      {Number(geoOffer.discountPercent || 0) > 0 ? (
+                        <span className="rounded-full bg-white/15 px-2.5 py-0.5 font-extrabold text-white">
+                          {isArabic ? `خصم ${geoOffer.discountPercent}%` : `${geoOffer.discountPercent}% OFF`}
+                        </span>
+                      ) : null}
+                      {Number(geoOffer.bonusSessions || 0) > 0 ? (
+                        <span className="rounded-full bg-white/15 px-2.5 py-0.5 font-extrabold text-[var(--wn-mark-gold-light)]">
+                          {isArabic ? `+ ${geoOffer.bonusSessions} حصة هدية` : `+ ${geoOffer.bonusSessions} Bonus`}
+                        </span>
+                      ) : null}
+                    </div>
+                    <strong className="block text-sm sm:text-base font-extrabold text-white">
+                      {isArabic ? geoOffer.titleAr : (geoOffer.titleEn || geoOffer.titleAr)}
+                    </strong>
+                    {(geoOffer.discountLabelAr || geoOffer.subtitleAr) ? (
+                      <p className="text-xs text-white/85 m-0">
+                        {isArabic
+                          ? (geoOffer.discountLabelAr || geoOffer.subtitleAr)
+                          : (geoOffer.discountLabelEn || geoOffer.subtitleEn || geoOffer.discountLabelAr)}
+                      </p>
+                    ) : null}
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {geoOffer.promoCode ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(geoOffer.promoCode).catch(() => {});
+                        setCopiedPromo(true);
+                        toast?.success?.(isArabic ? `تم نسخ كود العرض: ${geoOffer.promoCode}` : `Promo code copied: ${geoOffer.promoCode}`);
+                        window.setTimeout(() => setCopiedPromo(false), 2500);
+                      }}
+                      className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl border border-dashed border-[var(--wn-mark-gold-light)] bg-black/25 px-3 py-1.5 text-xs font-extrabold text-[var(--wn-mark-gold-light)] hover:bg-black/35"
+                    >
+                      <Copy size={13} aria-hidden="true" />
+                      <span dir="ltr">{copiedPromo ? (isArabic ? 'تم النسخ ✓' : 'Copied ✓') : geoOffer.promoCode}</span>
+                    </button>
+                  ) : null}
+                  <LocalizedLink
+                    to={`/offers/${geoOffer.slug}`}
+                    className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl bg-[var(--wn-mark-gold)] px-4 py-2 text-xs font-black text-[var(--wn-mark-obsidian)] hover:opacity-95"
+                  >
+                    <span>{isArabic ? 'تفاصيل العرض' : 'View Offer'}</span>
+                    <ArrowIcon size={14} aria-hidden="true" />
+                  </LocalizedLink>
+                </div>
+              </aside>
+            )}
+
             {activeProgram && !renewalSource && (
               <aside className="wn-plans-program-banner" role="status">
                 <div className="wn-plans-program-banner__icon" aria-hidden="true">

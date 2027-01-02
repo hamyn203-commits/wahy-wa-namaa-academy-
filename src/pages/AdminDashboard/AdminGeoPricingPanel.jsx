@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
-  AlertTriangle, CheckCircle2, Globe, Info, Loader2, RefreshCw,
+  AlertTriangle, CheckCircle2, Gift, Globe, Info, Loader2, RefreshCw,
   ShieldAlert, Sparkles, TrendingDown, Users,
 } from 'lucide-react';
 import { StatCard } from '../../components/dashboard/DashboardLayout';
 import EmptyState from '../../components/shared/EmptyState';
+import { useI18n } from '../../i18n';
+import { localizedPath } from '../../lib/locale';
 import api from '../../lib/api';
 
 const COUNTRY_NAMES = {
@@ -74,12 +77,20 @@ function severityStyle(severity) {
 }
 
 export default function AdminGeoPricingPanel({ isRTL }) {
+  const navigate = useNavigate();
+  const { locale } = useI18n();
   const [days, setDays] = useState(30);
   const [audience, setAudience] = useState('prospect');
   const [campaign, setCampaign] = useState('all');
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+
+  const launchCountryOffer = (countryCode) => {
+    const clean = String(countryCode || '').trim().toUpperCase();
+    if (!/^[A-Z]{2}$/.test(clean)) return;
+    navigate(localizedPath(`/admin?tab=offers&createGeoOffer=${encodeURIComponent(clean)}`, locale));
+  };
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -224,6 +235,16 @@ export default function AdminGeoPricingPanel({ isRTL }) {
                       <span className="font-mono font-bold px-2 py-0.5 rounded-full bg-white/60 text-[11px]">{item.metric}</span>
                     </div>
                     <p className="m-0 leading-5 font-medium">{isRTL ? item.ar : item.en}</p>
+                    {item.country && item.country !== 'UNKNOWN' && (item.severity === 'danger' || item.severity === 'warn') ? (
+                      <button
+                        type="button"
+                        onClick={() => launchCountryOffer(item.country)}
+                        className="mt-1.5 inline-flex items-center gap-1 rounded-lg bg-[var(--wn-emerald)] px-2.5 py-1 text-[11px] font-extrabold text-white hover:opacity-90"
+                      >
+                        <Gift size={12} aria-hidden="true" />
+                        <span>{isRTL ? `إطلاق عرض ترحيبي مخصّص لـ ${item.country}` : `Launch ${item.country} Welcome Offer`}</span>
+                      </button>
+                    ) : null}
                   </div>
                 </div>
               );
@@ -278,6 +299,7 @@ export default function AdminGeoPricingPanel({ isRTL }) {
                 <th className="p-2 text-start">{isRTL ? 'مدفوع' : 'Paid'}</th>
                 <th className="p-2 text-start">{isRTL ? 'التسرب عند السعر' : 'Pricing Drop-off'}</th>
                 <th className="p-2 text-start">{isRTL ? 'عمق القراءة' : 'Scroll'}</th>
+                <th className="p-2 text-start">{isRTL ? 'إجراء سريع' : 'Action'}</th>
               </tr>
             </thead>
             <tbody>
@@ -322,6 +344,18 @@ export default function AdminGeoPricingPanel({ isRTL }) {
                     </td>
                     <td className="p-2 tabular-nums text-xs text-[var(--wn-text-secondary)]">
                       {row.avgScrollDepth > 0 ? `${row.avgScrollDepth}%` : '—'}
+                    </td>
+                    <td className="p-2 whitespace-nowrap">
+                      {row.country && row.country !== 'UNKNOWN' ? (
+                        <button
+                          type="button"
+                          onClick={() => launchCountryOffer(row.country)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)] px-2.5 py-1 text-xs font-bold text-[var(--wn-badge-emerald-text)] hover:opacity-90"
+                        >
+                          <Gift size={12} aria-hidden="true" />
+                          <span>{isRTL ? 'إطلاق عرض' : 'Geo Offer'}</span>
+                        </button>
+                      ) : '—'}
                     </td>
                   </tr>
                 );
