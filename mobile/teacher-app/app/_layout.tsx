@@ -20,7 +20,22 @@ import { parseLiveRoomInviteInput, resolveTeacherNotificationRoute } from '../sr
 import { AppErrorBoundary } from '../src/components/AppErrorBoundary';
 import { TeacherApprovalGate } from '../src/components/TeacherApprovalGate';
 import { UpdateGate } from '../src/components/UpdateGate';
+import { trackMobileAppVisit } from '../src/lib/api';
 import { colors } from '../src/theme/tokens';
+
+function AppScreenTracker() {
+  const pathname = usePathname();
+  const lastTrackedRef = useRef<string>('');
+
+  useEffect(() => {
+    const clean = typeof pathname === 'string' && pathname.trim() ? pathname.trim() : '/';
+    if (clean === lastTrackedRef.current) return;
+    lastTrackedRef.current = clean;
+    void trackMobileAppVisit(clean, { event: 'app_screen' });
+  }, [pathname]);
+
+  return null;
+}
 
 /**
  * Centralized guard protecting ALL routes (tabs + secondary Stack screens)
@@ -207,6 +222,7 @@ export default function RootLayout() {
           <I18nProvider>
             <AuthProvider>
               <StatusBar style="light" backgroundColor={colors.emeraldDeep} />
+              <AppScreenTracker />
               <PushDeepLinkBridge />
               <UpdateGate>
                 <ThemedRootStack />

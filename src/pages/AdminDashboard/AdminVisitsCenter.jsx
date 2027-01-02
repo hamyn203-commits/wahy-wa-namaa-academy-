@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Activity, AlertTriangle, Bot, ChevronLeft, ChevronRight, Copy, Download, Filter,
+  Activity, AlertTriangle, Bot, ChevronLeft, ChevronRight, Copy, Download, EyeOff, Filter,
   Globe, Loader2, MessageCircle, RefreshCw, Search, ShieldCheck, Sparkles,
   UserRound, Users, X,
 } from 'lucide-react';
@@ -9,7 +9,20 @@ import EmptyState from '../../components/shared/EmptyState';
 import { useI18n } from '../../i18n';
 import { useToast } from '../../context/ToastProvider';
 import api from '../../lib/api';
+import { isSelfTrackingExcluded, setSelfTrackingExcluded } from '../../lib/analytics';
 import { resolveIntlLocale } from '../../lib/locale';
+import AdminGeoPricingPanel from './AdminGeoPricingPanel';
+import AdminBehaviorLabPanel from './AdminBehaviorLabPanel';
+import AdminAppsAnalyticsPanel from './AdminAppsAnalyticsPanel';
+
+const AUDIENCE_BADGES = {
+  prospect: { ar: 'عميل محتمل', en: 'Prospect' },
+  teacher_applicant: { ar: 'متقدم للتدريس', en: 'Teacher Applicant' },
+  student_guardian: { ar: 'طالب/ولي مسجل', en: 'Student/Guardian' },
+  teacher: { ar: 'معلم', en: 'Teacher' },
+  admin: { ar: 'إدارة', en: 'Admin' },
+  bot: { ar: 'بوت', en: 'Bot' },
+};
 
 const STAGE_META = {
   bystander: { ar: 'زائر عابر', en: 'Bystander', cls: 'bg-[var(--wn-surface-soft)] text-[var(--wn-text-secondary)] border-[var(--wn-border)]' },
@@ -254,9 +267,23 @@ function JourneyDrawer({ visitorId, onClose, isRTL, intlLocale }) {
           <>
             <div className="rounded-xl border border-[var(--wn-border)] bg-[var(--wn-surface-soft)] p-3 text-xs space-y-1">
               <p><strong>{isRTL ? 'الاسم: ' : 'Name: '}</strong>{data.profile?.identity?.displayName || (isRTL ? 'مجهول' : 'Anonymous')}</p>
+              <p>
+                <strong>{isRTL ? 'الشريحة / الدولة: ' : 'Audience / Country: '}</strong>
+                {AUDIENCE_BADGES[data.profile?.audienceType]?.[isRTL ? 'ar' : 'en'] || data.profile?.audienceType || 'prospect'}
+                {' · '}
+                {data.profile?.country || '—'}
+                {data.profile?.pricingCurrency ? ` · ${data.profile.pricingCurrency}` : ''}
+              </p>
               <p><strong>{isRTL ? 'الهاتف: ' : 'Phone: '}</strong>{data.profile?.identity?.whatsapp || data.profile?.identity?.phone || '—'}</p>
               <p><strong>{isRTL ? 'الحملة: ' : 'Campaign: '}</strong><span className="font-mono">{data.profile?.campaignKey}</span></p>
-              <p><strong>{isRTL ? 'الجلسات/الصفحات: ' : 'Sessions/pages: '}</strong>{data.profile?.sessions} / {data.profile?.pageviews} · {formatDuration(data.profile?.totalDwellMs, isRTL)}</p>
+              <p>
+                <strong>{isRTL ? 'الجلسات/الصفحات: ' : 'Sessions/pages: '}</strong>
+                {data.profile?.sessions} / {data.profile?.pageviews} · {formatDuration(data.profile?.totalDwellMs, isRTL)}
+                {data.profile?.maxScrollDepth ? ` · Scroll ${data.profile.maxScrollDepth}%` : ''}
+              </p>
+              {data.profile?.lastExitPath ? (
+                <p><strong>{isRTL ? 'صفحة الخروج الأخيرة: ' : 'Last exit page: '}</strong><span className="font-mono">{data.profile.lastExitPath}</span></p>
+              ) : null}
               {data.timeline?.some((ev) => ev.ipMasked) ? (
                 <p><strong>{isRTL ? 'نطاق الشبكة: ' : 'Subnet: '}</strong><span className="font-mono">{[...new Set(data.timeline.map((ev) => ev.ipMasked).filter(Boolean))].join(', ')}</span></p>
               ) : null}
@@ -289,6 +316,7 @@ function VisitorsPanel({ isRTL, intlLocale }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [days, setDays] = useState(30);
+  const [audience, setAudience] = useState('external');
   const [klass, setKlass] = useState('human');
   const [returning, setReturning] = useState(false);
   const [queryInput, setQueryInput] = useState('');
@@ -303,7 +331,7 @@ function VisitorsPanel({ isRTL, intlLocale }) {
     setLoading(true);
     setError('');
     try {
-      const params = new URLSearchParams({ days: String(days), page: String(page), limit: '25', class: klass });
+      const params = new URLSearchParams({ days: String(days), page: String(page), limit: '25', class: klass, audience });
       if (returning) params.set('returning', 'true');
       if (query) params.set('q', query);
       const result = await api.get(`/api/analytics/admin/visitors?${params.toString()}`, { auth: true });
@@ -317,7 +345,7 @@ function VisitorsPanel({ isRTL, intlLocale }) {
     } finally {
       setLoading(false);
     }
-  }, [days, page, klass, returning, query, isRTL]);
+  }, [days, audience, page, klass, returning, query, isRTL]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -373,6 +401,16 @@ function VisitorsPanel({ isRTL, intlLocale }) {
           {isRTL ? 'المدة' : 'Window'}
           <select value={days} onChange={(e) => { setPage(1); setDays(Number(e.target.value)); }} className="ms-1 min-h-[38px] rounded-lg border border-[var(--wn-border)] bg-[var(--wn-surface)] px-2 text-xs">
             {[1, 7, 30, 90].map((value) => <option key={value} value={value}>{value}</option>)}
+          </select>
+        </label>
+        <label className="text-xs font-semibold text-[var(--wn-text-secondary)]">
+          {isRTL ? 'الشريحة' : 'Audience'}
+          <select value={audience} onChange={(e) => { setPage(1); setAudience(e.target.value); }} className="ms-1 min-h-[38px] rounded-lg border border-[var(--wn-border)] bg-[var(--wn-surface)] px-2 text-xs">
+            <option value="external">{isRTL ? 'خارجيون فقط' : 'External only'}</option>
+            <option value="prospect">{isRTL ? 'طلاب/أولياء محتملون' : 'Prospects'}</option>
+            <option value="teacher_applicant">{isRTL ? 'متقدمو التدريس' : 'Teacher applicants'}</option>
+            <option value="internal">{isRTL ? 'داخليون (معلم/طالب/إدارة)' : 'Internal users'}</option>
+            <option value="all">{isRTL ? 'الكل' : 'All'}</option>
           </select>
         </label>
         <label className="text-xs font-semibold text-[var(--wn-text-secondary)]">
@@ -921,30 +959,65 @@ function CampaignsPanel({ isRTL }) {
 
 const TABS = [
   { id: 'live', ar: 'مباشر الآن', en: 'Live now' },
+  { id: 'geo-pricing', ar: 'الدول والأسعار', en: 'Geo × Pricing' },
+  { id: 'behavior', ar: 'النقرات ونقاط الهروب', en: 'Clicks & Drop-off' },
+  { id: 'apps', ar: 'مركز التطبيقات (Big List)', en: 'Apps Big List' },
+  { id: 'campaigns', ar: 'الحملات والميزانية', en: 'Campaigns & ROAS' },
   { id: 'visitors', ar: 'الزوار و IP', en: 'Visitors & IP' },
-  { id: 'campaigns', ar: 'الحملات', en: 'Campaigns' },
 ];
 
 export default function AdminVisitsCenter() {
   const { isRTL, locale } = useI18n();
+  const toast = useToast();
   const intlLocale = resolveIntlLocale(locale);
   const [tab, setTab] = useState('live');
+  const [selfExcluded, setSelfExcluded] = useState(() => isSelfTrackingExcluded());
   const mounted = useRef(true);
 
   useEffect(() => () => { mounted.current = false; }, []);
 
+  const toggleSelfExclude = () => {
+    const next = setSelfTrackingExcluded(!selfExcluded);
+    setSelfExcluded(next);
+    toast.success(
+      next
+        ? (isRTL ? 'تم استبعاد متصفحك (جهاز الإدارة) من احتساب الزيارات الخارجية.' : 'Your admin browser is now excluded from external visit tracking.')
+        : (isRTL ? 'تم إيقاف استبعاد المتصفح المحلي.' : 'Browser self-exclusion disabled.')
+    );
+  };
+
   return (
     <div className="space-y-5">
       <div className="wn-dashboard-surface">
-        <h2 className="font-bold text-[var(--wn-heading)] text-lg flex items-center gap-2">
-          <Activity size={18} aria-hidden="true" />
-          {isRTL ? 'مركز ذكاء الزيارات والحملات' : 'Visitor & Campaign Intelligence'}
-        </h2>
-        <p className="text-xs text-[var(--wn-text-secondary)] mt-1">
-          {isRTL
-            ? 'من هنا الآن، من أين جاء، وأين توقّف — مع كشف النقر المكرر والبوتات بلا حذف أي بيانات.'
-            : 'Who is here now, where they came from, and where they stopped — including repeat-click and bot detection without deleting data.'}
-        </p>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="font-bold text-[var(--wn-heading)] text-lg flex items-center gap-2">
+              <Activity size={18} aria-hidden="true" />
+              {isRTL ? 'مركز ذكاء الزيارات والإعلانات والتطبيقات' : 'Visitor, Ad-Spend & App Intelligence Center'}
+            </h2>
+            <p className="text-xs text-[var(--wn-text-secondary)] mt-1">
+              {isRTL
+                ? 'أرقام نظيفة للزوار الخارجيين (بدون نبضات أو معلمين أو إدارة)، مع مصفوفة الدول والأسعار ومختبر النقرات وقائمة التطبيقات الشاملة.'
+                : 'Clean external traffic separated from staff & heartbeats, plus Country × Pricing diagnostics, Click/Drop-off Lab, and App Big List.'}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={toggleSelfExclude}
+            className={`min-h-[38px] px-3 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 shrink-0 ${
+              selfExcluded
+                ? 'border-[var(--wn-status-success-border)] bg-[var(--wn-status-success-bg)] text-[var(--wn-status-success-text)]'
+                : 'border-[var(--wn-border)] bg-[var(--wn-surface-soft)] text-[var(--wn-text-secondary)]'
+            }`}
+          >
+            <EyeOff size={14} aria-hidden="true" />
+            <span>
+              {selfExcluded
+                ? (isRTL ? 'جهازي كإدارة مستبعد ✓' : 'Admin Browser Excluded ✓')
+                : (isRTL ? 'استبعاد جهازي كإدارة' : 'Exclude My Browser')}
+            </span>
+          </button>
+        </div>
         <div className="mt-3 flex flex-wrap gap-1.5" role="tablist">
           {TABS.map((item) => (
             <button
@@ -966,8 +1039,11 @@ export default function AdminVisitsCenter() {
       </div>
 
       {tab === 'live' ? <LivePanel isRTL={isRTL} intlLocale={intlLocale} /> : null}
-      {tab === 'visitors' ? <VisitorsPanel isRTL={isRTL} intlLocale={intlLocale} /> : null}
+      {tab === 'geo-pricing' ? <AdminGeoPricingPanel isRTL={isRTL} /> : null}
+      {tab === 'behavior' ? <AdminBehaviorLabPanel isRTL={isRTL} /> : null}
+      {tab === 'apps' ? <AdminAppsAnalyticsPanel isRTL={isRTL} intlLocale={intlLocale} /> : null}
       {tab === 'campaigns' ? <CampaignsPanel isRTL={isRTL} /> : null}
+      {tab === 'visitors' ? <VisitorsPanel isRTL={isRTL} intlLocale={intlLocale} /> : null}
     </div>
   );
 }

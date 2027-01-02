@@ -104,7 +104,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           setLoading(false);
         }
         await refreshUser();
-        void trackMobileAppVisit('/mobile/teacher-app');
+        void trackMobileAppVisit('/app/launch', { event: 'app_open' });
       } finally {
         if (mounted) setLoading(false);
       }
@@ -114,6 +114,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (nextState === 'active' && Date.now() - lastForegroundWarmupRef.current > 180 * 1000) {
         lastForegroundWarmupRef.current = Date.now();
         void refreshUser().catch(() => {});
+        void trackMobileAppVisit('/app/resume', { event: 'app_open' });
       }
     });
 

@@ -7,6 +7,7 @@ const USER_CACHE_KEY = 'wn_teacher_user_cache';
 const LOCALE_KEY = 'wn_teacher_locale';
 const PAYOUT_PROFILE_KEY = 'wn_teacher_payout_profile';
 const MONTHLY_GOAL_KEY_PREFIX = 'wn_teacher_monthly_goal_';
+const INSTALL_ID_KEY = 'wn_teacher_install_id';
 
 const memoryFallback = new Map<string, string>();
 
@@ -124,6 +125,13 @@ export const secureStorage = {
   },
   getLocale: () => safeGet(LOCALE_KEY),
   setLocale: (locale: string) => safeSet(LOCALE_KEY, locale),
+  getOrCreateInstallId: async (): Promise<string> => {
+    const existing = await safeGet(INSTALL_ID_KEY);
+    if (existing) return existing;
+    const generated = `inst_t_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`;
+    await safeSet(INSTALL_ID_KEY, generated);
+    return generated;
+  },
   getSavedPayoutProfile: async <T = Record<string, string>>(): Promise<T | null> => {
     const raw = await safeGet(PAYOUT_PROFILE_KEY);
     if (!raw) return null;

@@ -47,7 +47,12 @@ const userRateLimiter = rateLimit({
   skip: (req) => req.path === '/health'
     || req.path === '/readiness'
     || req.path === '/launch-readiness'
-    || (req.method === 'POST' && (req.path === '/analytics/visit' || req.path === '/analytics/event')),
+    || (req.method === 'POST' && (
+      req.path === '/analytics/visit'
+      || req.path === '/analytics/event'
+      || req.path === '/analytics/app-event'
+      || req.path === '/analytics/app-download'
+    )),
   message: {
     error: 'Too many requests from this account. Please slow down and try again shortly.',
     code: 'USER_RATE_LIMIT_EXCEEDED',

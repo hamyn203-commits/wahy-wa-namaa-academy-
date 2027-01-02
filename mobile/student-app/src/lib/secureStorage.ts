@@ -5,6 +5,7 @@ const ACCESS_TOKEN_KEY = 'wn_learner_access_token';
 const REFRESH_TOKEN_KEY = 'wn_learner_refresh_token';
 const USER_CACHE_KEY = 'wn_learner_user_cache';
 const LOCALE_KEY = 'wn_learner_locale';
+const INSTALL_ID_KEY = 'wn_learner_install_id';
 
 const memoryFallback = new Map<string, string>();
 
@@ -111,4 +112,11 @@ export const secureStorage = {
   },
   getLocale: () => safeGet(LOCALE_KEY),
   setLocale: (locale: string) => safeSet(LOCALE_KEY, locale),
+  getOrCreateInstallId: async (): Promise<string> => {
+    const existing = await safeGet(INSTALL_ID_KEY);
+    if (existing) return existing;
+    const generated = `inst_l_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`;
+    await safeSet(INSTALL_ID_KEY, generated);
+    return generated;
+  },
 };

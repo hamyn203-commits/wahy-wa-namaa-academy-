@@ -16,9 +16,26 @@ const crypto = require('crypto');
 const VisitorProfile = require('../models/VisitorProfile');
 const IdentityLink = require('../models/IdentityLink');
 const GuardianDraft = require('../models/GuardianDraft');
+const AppInstallProfile = require('../models/AppInstallProfile');
 const { normalizePhone } = require('../utils/phone');
 
 const STAGES = ['bystander', 'explorer', 'pricing', 'lead_started', 'lead_captured', 'trial_booked', 'subscribed'];
+const AUDIENCE_TYPES = ['prospect', 'teacher_applicant', 'student_guardian', 'teacher', 'admin', 'bot', 'unknown'];
+const AUDIENCE_PRIORITY = {
+  unknown: 0,
+  prospect: 1,
+  teacher_applicant: 2,
+  student_guardian: 3,
+  teacher: 4,
+  admin: 5,
+  bot: 6,
+};
+const INTERNAL_AUDIENCES = ['admin', 'teacher', 'student_guardian'];
+const PRICING_PATH_RE = /^\/(?:(?:ar|en|fr|de|tr|ur|id|ms|ku)\/)?(plans|pricing)(\/|$)/i;
+const TEACHER_APPLICANT_PATH_RE = /^\/(?:(?:ar|en|fr|de|tr|ur|id|ms|ku)\/)?(register\/teacher|careers)(\/|$)/i;
+const INTERNAL_TEACHER_PATH_RE = /^\/(?:(?:ar|en|fr|de|tr|ur|id|ms|ku)\/)?(teacher\/dashboard|teacher-dashboard|mobile\/teacher-app)(\/|$)/i;
+const INTERNAL_LEARNER_PATH_RE = /^\/(?:(?:ar|en|fr|de|tr|ur|id|ms|ku)\/)?(student\/dashboard|student-dashboard|guardian\/dashboard|guardian-dashboard|dashboard|profile-setup|mobile\/student-app)(\/|$)/i;
+const LEGACY_INTERNAL_PATH_RE = /^\/(?:(?:ar|en|fr|de|tr|ur|id|ms|ku)\/)?(admin|live|meeting|teacher\/dashboard|teacher-dashboard|student\/dashboard|student-dashboard|guardian\/dashboard|guardian-dashboard|dashboard|profile-setup|mobile\/teacher-app|mobile\/student-app)(\/|$)/i;
 
 const WA_REF_RE = /^WA-[A-Z0-9]{6,8}$/;
 
@@ -63,11 +80,21 @@ const INTENTS = new Set([
   // The two-step free-trial funnel reports finishing its first screen.
   'trial_step1_completed',
   'plans_view',
+  'plan_select',
+  'currency_change',
   'teacher_view',
   'course_view',
   'call_click',
   'form_start',
   'form_abandon',
+  'division_portal_cta',
+  'offer_cta_click',
+  'parents_gift_card_download',
+  'app_download_click',
+  'video_play',
+  'audio_play',
+  'faq_toggle',
+  'cta_click',
 ]);
 
 function isIntelEnabled() {
@@ -137,6 +164,98 @@ function sanitizeIntent(raw) {
   return INTENTS.has(value) ? value : '';
 }
 
+function sanitizeCurrency(raw) {
+  const value = cleanString(raw, 6).toUpperCase().replace(/[^A-Z]/g, '');
+  return value.length === 3 ? value : '';
+}
+
+/**
+ * Deterministic audience classifier — prevents internal academy staff, teachers,
+ * logged-in students/guardians, native mobile apps, and bots from polluting
+ * external ad-spend & marketing conversion numbers.
+ */
+function classifyAudience({
+  reqUser = null,
+  path = '/',
+  appName = '',
+  platform = 'web',
+  userAgentFamily = '',
+  excludedStaff = false,
+  isBot = false,
+} = {}) {
+  const family = String(userAgentFamily || '').toLowerCase();
+  if (isBot || family === 'bot' || family === 'headless') return 'bot';
+
+  const role = String(reqUser?.role || '').toLowerCase();
+  if (excludedStaff || role === 'admin' || role === 'supervisor') return 'admin';
+  if (role === 'teacher' || appName === 'teacher' || INTERNAL_TEACHER_PATH_RE.test(String(path || ''))) {
+    return 'teacher';
+  }
+  if (
+    role === 'student'
+    || role === 'guardian'
+    || appName === 'learner'
+    || INTERNAL_LEARNER_PATH_RE.test(String(path || ''))
+  ) {
+    return 'student_guardian';
+  }
+  if (TEACHER_APPLICANT_PATH_RE.test(String(path || ''))) {
+    return 'teacher_applicant';
+  }
+  // Native mobile app hits without a role still belong to app usage, not external web ads.
+  if (platform === 'android' || platform === 'ios') {
+    if (String(path || '').includes('teacher')) return 'teacher';
+    if (String(path || '').includes('mobile/')) return 'student_guardian';
+  }
+  return 'prospect';
+}
+
+function pickHigherAudience(current, incoming) {
+  const cur = AUDIENCE_TYPES.includes(current) ? current : 'prospect';
+  const next = AUDIENCE_TYPES.includes(incoming) ? incoming : 'prospect';
+  return (AUDIENCE_PRIORITY[next] || 0) >= (AUDIENCE_PRIORITY[cur] || 0) ? next : cur;
+}
+
+/**
+ * Reusable Mongo filter for audience hygiene across overview, live, visitors,
+ * campaigns, geo-pricing, and behavior analytics. Backwards-compatible with
+ * pre-upgrade documents that did not store `audienceType` yet.
+ */
+function buildAudienceMatch(audienceRaw = 'external', { pathField = 'path' } = {}) {
+  const mode = String(audienceRaw || 'external').trim().toLowerCase();
+  if (mode === 'all') return {};
+  if (mode === 'prospect') {
+    return {
+      audienceType: { $nin: ['admin', 'teacher', 'student_guardian', 'teacher_applicant', 'bot'] },
+      ...(pathField ? { [pathField]: { $not: LEGACY_INTERNAL_PATH_RE } } : {}),
+    };
+  }
+  if (mode === 'teacher_applicant') {
+    return {
+      $or: [
+        { audienceType: 'teacher_applicant' },
+        ...(pathField ? [{ [pathField]: TEACHER_APPLICANT_PATH_RE }] : []),
+      ],
+    };
+  }
+  if (mode === 'internal') {
+    return {
+      $or: [
+        { audienceType: { $in: INTERNAL_AUDIENCES } },
+        ...(pathField ? [{ [pathField]: LEGACY_INTERNAL_PATH_RE }] : []),
+      ],
+    };
+  }
+  if (AUDIENCE_TYPES.includes(mode)) {
+    return { audienceType: mode };
+  }
+  // Default: 'external' (true external human traffic: prospects + teacher applicants)
+  return {
+    audienceType: { $nin: ['admin', 'teacher', 'student_guardian', 'bot'] },
+    ...(pathField ? { [pathField]: { $not: LEGACY_INTERNAL_PATH_RE } } : {}),
+  };
+}
+
 /** Stage candidate implied by a single event, then rank-merged in the DB. */
 function stageRankForEvent({ path = '', intent = '', eventType = 'pageview' } = {}) {
   const cleanPath = String(path || '')
@@ -177,9 +296,15 @@ async function applyVisitToProfile(event = {}) {
   if (!visitorId) return null;
 
   const sessionId = cleanString(event.sessionId, 80) || visitorId;
-  const eventType = ['pageview', 'intent', 'heartbeat'].includes(event.eventType) ? event.eventType : 'pageview';
+  const eventType = ['pageview', 'intent', 'heartbeat', 'scroll', 'exit'].includes(event.eventType)
+    ? event.eventType
+    : 'pageview';
   const intent = sanitizeIntent(event.intent);
   const dwellMs = Math.max(0, Math.min(3600000, Number(event.dwellMs) || 0));
+  const scrollDepth = Math.max(0, Math.min(100, Number(event.scrollDepth) || 0));
+  const currency = sanitizeCurrency(event.currency);
+  const isPricingPath = PRICING_PATH_RE.test(String(event.path || ''));
+  const incomingAudience = AUDIENCE_TYPES.includes(event.audienceType) ? event.audienceType : 'prospect';
   const rank = stageRankForEvent({ path: event.path, intent, eventType });
 
   const touch = {
@@ -202,7 +327,10 @@ async function applyVisitToProfile(event = {}) {
   const inc = {};
   if (eventType === 'pageview') inc.pageviews = 1;
   if (intent) inc.intentCount = 1;
-  if (dwellMs > 0) inc.totalDwellMs = dwellMs;
+  if (dwellMs > 0) {
+    inc.totalDwellMs = dwellMs;
+    if (isPricingPath) inc.pricingDwellMs = dwellMs;
+  }
 
   const setOnInsert = {
     visitorId,
@@ -213,6 +341,7 @@ async function applyVisitToProfile(event = {}) {
     deviceType: cleanString(event.deviceType, 20),
     platform: cleanString(event.platform, 20),
     userAgentFamily: cleanString(event.userAgentFamily, 40),
+    audienceType: incomingAudience,
     mergedInto: '',
     // Persisted once so the WhatsApp message can be joined back to this visitor.
     waRef: normalizeWaRef(event.waRef) || waRefFor(visitorId),
@@ -221,21 +350,28 @@ async function applyVisitToProfile(event = {}) {
   // Reach flags accumulate as 0/1 so a single $max per flag is enough.
   const max = {
     stageRank: rank,
-    'reach.pricing': intent === 'plans_view' || /^\/(?:(?:ar|en|fr|de|tr|ur|id|ms|ku)\/)?(plans|pricing)(\/|$)/i.test(String(event.path || '')) ? 1 : 0,
+    'reach.pricing': intent === 'plans_view' || intent === 'plan_select' || isPricingPath ? 1 : 0,
     'reach.trialCta': intent === 'trial_cta' ? 1 : 0,
     'reach.whatsapp': ['whatsapp_click', 'whatsapp_cta_click'].includes(intent) ? 1 : 0,
     'reach.formStart': intent === 'form_start' ? 1 : 0,
+    ...(scrollDepth > 0 ? { maxScrollDepth: scrollDepth } : {}),
   };
+
+  const setFields = {
+    lastSeenAt: now,
+    lastPath: cleanString(event.path, 180) || '/',
+    lastTouch: touch,
+  };
+  if (currency) setFields.pricingCurrency = currency;
+  if (eventType === 'exit' || event.isExit) {
+    setFields.lastExitPath = cleanString(event.path, 180) || '/';
+  }
 
   const updated = await VisitorProfile.findOneAndUpdate(
     { visitorId },
     {
       ...(Object.keys(inc).length > 0 ? { $inc: inc } : {}),
-      $set: {
-        lastSeenAt: now,
-        lastPath: cleanString(event.path, 180) || '/',
-        lastTouch: touch,
-      },
+      $set: setFields,
       $setOnInsert: setOnInsert,
       $max: max,
       // S7 needs a short country trail; capped so the document stays small.
@@ -250,6 +386,19 @@ async function applyVisitToProfile(event = {}) {
     },
     { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
   );
+
+  // Upgrade audience priority monotonically so internal staff/teachers/students
+  // who also browse public marketing pages remain separated from external prospects.
+  if (updated && incomingAudience) {
+    const resolvedAudience = pickHigherAudience(updated.audienceType, incomingAudience);
+    if (resolvedAudience !== updated.audienceType) {
+      updated.audienceType = resolvedAudience;
+      await VisitorProfile.updateOne(
+        { visitorId },
+        { $set: { audienceType: resolvedAudience } }
+      ).catch(() => {});
+    }
+  }
 
   // Session accounting: the `$ne` guard makes the increment happen exactly once
   // per session, even under concurrent events (Mongo applies it atomically).
@@ -598,8 +747,113 @@ async function markVisitorSubscribed({
   }
 }
 
+/**
+ * Atomic upsert for a mobile app installation profile (`AppInstallProfile`).
+ * Tracks verified installs, open counts, screen views, activeDays (DAU/WAU/MAU),
+ * and authenticated user identity without touching marketing VisitorProfiles.
+ */
+async function upsertAppInstallEvent({
+  installId = '',
+  app = 'learner',
+  platform = 'android',
+  appVersion = '',
+  osVersion = '',
+  deviceType = 'mobile',
+  country = '',
+  locale = 'ar',
+  event = 'app_open',
+  screen = '/',
+  dwellMs = 0,
+  dateKey = '',
+  userId = null,
+  userRole = '',
+  displayName = '',
+} = {}) {
+  if (!hasLiveDatabase() && !modelIsStubbed(AppInstallProfile, 'findOneAndUpdate')) return null;
+
+  const cleanInstallId = cleanString(installId, 80);
+  if (!cleanInstallId) return null;
+
+  const cleanApp = app === 'teacher' ? 'teacher' : 'learner';
+  const cleanPlatform = ['android', 'ios', 'pwa'].includes(platform) ? platform : 'android';
+  const cleanScreen = cleanString(screen || '/', 120) || '/';
+  const cleanDateKey = cleanString(dateKey, 16) || new Date().toISOString().slice(0, 10);
+  const safeDwell = Math.max(0, Math.min(3600000, Number(dwellMs) || 0));
+  const now = new Date();
+
+  const inc = {};
+  if (event === 'app_open') inc.openCount = 1;
+  else inc.screenViewCount = 1;
+  if (safeDwell > 0) inc.totalDwellMs = safeDwell;
+
+  const setFields = {
+    app: cleanApp,
+    platform: cleanPlatform,
+    lastOpenedAt: now,
+    lastScreen: cleanScreen,
+    locale: cleanString(locale || 'ar', 12) || 'ar',
+  };
+  if (appVersion) setFields.appVersion = cleanString(appVersion, 32);
+  if (osVersion) setFields.osVersion = cleanString(osVersion, 40);
+  if (deviceType && ['mobile', 'tablet', 'desktop', 'unknown'].includes(deviceType)) {
+    setFields.deviceType = deviceType;
+  }
+  if (country) setFields.country = cleanString(country, 2).toUpperCase();
+  if (userId && mongoose.Types.ObjectId.isValid(String(userId))) {
+    setFields.userId = userId;
+  }
+  if (userRole && ['student', 'guardian', 'teacher', 'admin', 'supervisor'].includes(userRole)) {
+    setFields.userRole = userRole;
+  }
+  if (displayName) setFields.displayName = cleanString(displayName, 120);
+
+  const profile = await AppInstallProfile.findOneAndUpdate(
+    { installId: cleanInstallId },
+    {
+      ...(Object.keys(inc).length > 0 ? { $inc: inc } : {}),
+      $set: setFields,
+      $setOnInsert: {
+        installId: cleanInstallId,
+        firstOpenedAt: now,
+      },
+      $addToSet: { activeDays: cleanDateKey },
+    },
+    { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
+  );
+
+  // Update capped topScreens & trim activeDays to 90 entries when needed.
+  if (profile && typeof profile.save === 'function') {
+    let dirty = false;
+    if (Array.isArray(profile.activeDays) && profile.activeDays.length > 90) {
+      profile.activeDays = profile.activeDays.sort().slice(-90);
+      dirty = true;
+    }
+    if (cleanScreen && cleanScreen !== '/') {
+      const list = Array.isArray(profile.topScreens) ? [...profile.topScreens] : [];
+      const existing = list.find((s) => s.screen === cleanScreen);
+      if (existing) {
+        existing.views = Number(existing.views || 0) + 1;
+      } else {
+        list.push({ screen: cleanScreen, views: 1 });
+      }
+      list.sort((a, b) => Number(b.views || 0) - Number(a.views || 0));
+      profile.topScreens = list.slice(0, 15);
+      dirty = true;
+    }
+    if (dirty) {
+      await profile.save().catch(() => {});
+    }
+  }
+
+  return profile;
+}
+
 module.exports = {
   STAGES,
+  AUDIENCE_TYPES,
+  INTERNAL_AUDIENCES,
+  PRICING_PATH_RE,
+  LEGACY_INTERNAL_PATH_RE,
   CLICK_ID_TYPES,
   INTENTS,
   isIntelEnabled,
@@ -610,9 +864,14 @@ module.exports = {
   resolveClickId,
   campaignKeyFrom,
   sanitizeIntent,
+  sanitizeCurrency,
+  classifyAudience,
+  pickHigherAudience,
+  buildAudienceMatch,
   stageRankForEvent,
   stageName,
   applyVisitToProfile,
+  upsertAppInstallEvent,
   linkVisitToLead,
   markVisitorSubscribed,
   uaFamily,

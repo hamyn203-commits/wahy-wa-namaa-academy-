@@ -1,4 +1,5 @@
 import { apiUrl } from '../config';
+import { getAccessToken } from './authSession';
 
 const VISITOR_KEY = 'wn_analytics_visitor_id';
 const SESSION_KEY = 'wn_analytics_session_id';
@@ -6,6 +7,7 @@ const ATTR_KEY = 'wn_analytics_attribution';
 const ATTR_FIRST_KEY = 'wn_analytics_attribution_first';
 const TEACHER_FUNNEL_KEY = 'wn_teacher_funnel_session_id';
 const WA_REF_KEY = 'wn_analytics_wa_ref';
+const SELF_EXCLUDE_KEY = 'wn_analytics_exclude_self';
 
 const ATTR_TTL_MS = 30 * 24 * 60 * 60 * 1000; // last-touch attribution lives 30 days
 const CLICK_ID_PARAMS = ['gclid', 'fbclid', 'ttclid', 'msclkid'];
@@ -14,8 +16,46 @@ let lastTrackedPath = '';
 let lastTrackedAt = 0;
 let pageEnteredAt = 0;
 let lastDwellReportedAt = 0;
+let maxScrollForPath = 0;
+let reportedScrollMilestones = new Set();
 
 const INTERNAL_EXCLUDED_PATH_RE = /^\/(?:(?:ar|en|fr|de|tr|ur|id|ms|ku)\/)?(admin|live|meeting)(\/|$)/i;
+
+/**
+ * Admin/Staff self-exclusion toggle: when enabled in this browser, no
+ * marketing/visitor beacons are sent even when reviewing public landing pages.
+ */
+export function isSelfTrackingExcluded() {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.localStorage?.getItem(SELF_EXCLUDE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function setSelfTrackingExcluded(excluded) {
+  if (typeof window === 'undefined') return false;
+  try {
+    if (excluded) window.localStorage?.setItem(SELF_EXCLUDE_KEY, '1');
+    else window.localStorage?.removeItem(SELF_EXCLUDE_KEY);
+    return Boolean(excluded);
+  } catch {
+    return false;
+  }
+}
+
+function buildAnalyticsHeaders() {
+  const headers = { 'Content-Type': 'application/json' };
+  try {
+    const token = getAccessToken();
+    if (token) headers.Authorization = `Bearer ${token}`;
+  } catch { /* ignore */ }
+  if (isSelfTrackingExcluded()) {
+    headers['X-Analytics-Exclude-Staff'] = '1';
+  }
+  return headers;
+}
 
 function consumeDwellDelta(now = Date.now()) {
   if (!lastDwellReportedAt) return 0;
@@ -277,7 +317,7 @@ export function waitForWaRef(timeoutMs = 1500) {
  * navigates away from the SPA immediately after this call.
  */
 export function trackWhatsAppCta({ surface = '', target = '', waRef = '', pathname } = {}) {
-  if (typeof window === 'undefined') return;
+  if (typeof window === 'undefined' || isSelfTrackingExcluded()) return;
   const rawPath = String(pathname || window.location.pathname || '/');
   if (INTERNAL_EXCLUDED_PATH_RE.test(rawPath)) return;
 
@@ -294,7 +334,7 @@ export function trackWhatsAppCta({ surface = '', target = '', waRef = '', pathna
   try {
     fetch(apiUrl('/api/analytics/event'), {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: buildAnalyticsHeaders(),
       body: JSON.stringify({ ...basePayload(), events: [payload] }),
       keepalive: true,
     }).catch(() => { /* never interrupt the hand-off to WhatsApp */ });
@@ -340,7 +380,7 @@ function flushQueue({ keepalive = false } = {}) {
   try {
     fetch(apiUrl('/api/analytics/event'), {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: buildAnalyticsHeaders(),
       body: JSON.stringify({ ...basePayload(), events: batch, dropped: droppedCount }),
       keepalive,
     })
@@ -394,8 +434,8 @@ export function flushAnalytics() {
 
 /* -------------------------------------------------------------------- public */
 
-export function trackPageVisit({ pathname, search = '', locale = 'ar' } = {}) {
-  if (typeof window === 'undefined') return;
+export function trackPageVisit({ pathname, search = '', locale = 'ar', currency = '' } = {}) {
+  if (typeof window === 'undefined' || isSelfTrackingExcluded()) return;
   const rawPath = String(pathname || window.location.pathname || '/');
   // Internal tracking is intentionally allowed on lead forms; only operational
   // surfaces (admin console, live classroom, meeting room) are excluded across all locales.
@@ -409,15 +449,18 @@ export function trackPageVisit({ pathname, search = '', locale = 'ar' } = {}) {
   lastTrackedAt = now;
   pageEnteredAt = now;
   lastDwellReportedAt = now;
+  maxScrollForPath = 0;
+  reportedScrollMilestones = new Set();
 
   const attr = resolveAttribution(search);
   const visitRequest = fetch(apiUrl('/api/analytics/visit'), {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: buildAnalyticsHeaders(),
     body: JSON.stringify({
       ...basePayload(),
       path: rawPath,
       locale,
+      currency: String(currency || '').toUpperCase().slice(0, 6),
       source: attr.source || 'direct',
       medium: attr.medium,
       campaign: attr.campaign,
@@ -442,7 +485,7 @@ export function trackPageVisit({ pathname, search = '', locale = 'ar' } = {}) {
 
 /** Heartbeat for "live now" accuracy. Cheap, batched, never blocks the UI. */
 export function trackHeartbeat({ pathname, force = false } = {}) {
-  if (typeof window === 'undefined') return;
+  if (typeof window === 'undefined' || isSelfTrackingExcluded()) return;
   if (!force && typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
   const rawPath = String(pathname || window.location.pathname || '/');
   if (INTERNAL_EXCLUDED_PATH_RE.test(rawPath)) return;
@@ -450,17 +493,65 @@ export function trackHeartbeat({ pathname, force = false } = {}) {
   enqueue({ type: 'heartbeat', path: rawPath, dwellMs });
 }
 
+/** Milestone scroll depth tracking (25 / 50 / 75 / 100%) — fires at most once per milestone per page. */
+export function trackScrollDepth({ pathname, depth = 0 } = {}) {
+  if (typeof window === 'undefined' || isSelfTrackingExcluded()) return;
+  const rawPath = String(pathname || window.location.pathname || '/');
+  if (INTERNAL_EXCLUDED_PATH_RE.test(rawPath)) return;
+  const pct = Math.max(0, Math.min(100, Math.round(Number(depth) || 0)));
+  if (pct > maxScrollForPath) maxScrollForPath = pct;
+  const milestone = pct >= 95 ? 100 : pct >= 75 ? 75 : pct >= 50 ? 50 : pct >= 25 ? 25 : 0;
+  if (!milestone || reportedScrollMilestones.has(milestone)) return;
+  reportedScrollMilestones.add(milestone);
+  enqueue({ type: 'scroll', path: rawPath, scrollDepth: milestone });
+}
+
+/** Page exit beacon — captures exact drop-off page and final scroll depth on leave. */
+export function trackPageExit({ pathname } = {}) {
+  if (typeof window === 'undefined' || isSelfTrackingExcluded()) return;
+  const rawPath = String(pathname || window.location.pathname || '/');
+  if (INTERNAL_EXCLUDED_PATH_RE.test(rawPath)) return;
+  const dwellMs = consumeDwellDelta(Date.now());
+  enqueue({
+    type: 'exit',
+    path: rawPath,
+    dwellMs,
+    scrollDepth: maxScrollForPath,
+    isExit: true,
+  });
+}
+
 /** Purchase-intent signal (WhatsApp click, trial CTA, plan view, teacher view…). */
-export function trackIntent(intent, { targetId = '', pathname } = {}) {
-  if (typeof window === 'undefined') return;
+export function trackIntent(intent, { targetId = '', pathname, currency = '' } = {}) {
+  if (typeof window === 'undefined' || isSelfTrackingExcluded()) return;
   const rawPath = String(pathname || window.location.pathname || '/');
   if (INTERNAL_EXCLUDED_PATH_RE.test(rawPath)) return;
   enqueue({
     type: 'intent',
     intent,
     targetId: String(targetId || '').slice(0, 64),
+    currency: String(currency || '').toUpperCase().slice(0, 6),
     path: rawPath,
   });
+}
+
+/** Build a tracked APK/app download link carrying visitor attribution to the server redirect logger. */
+export function buildTrackedDownloadUrl(endpointPath, { source = 'apps_page' } = {}) {
+  const base = apiUrl(endpointPath);
+  if (typeof window === 'undefined') return base;
+  try {
+    const url = new URL(base, window.location.origin);
+    const attr = getStoredAttribution() || resolveAttribution('');
+    if (!url.searchParams.get('src')) url.searchParams.set('src', source);
+    if (attr?.campaign && !url.searchParams.get('utm_campaign')) {
+      url.searchParams.set('utm_campaign', attr.campaign);
+    }
+    const vid = getOrCreateVisitorId();
+    if (vid) url.searchParams.set('vid', vid);
+    return url.toString();
+  } catch {
+    return base;
+  }
 }
 
 let draftTimer = null;
