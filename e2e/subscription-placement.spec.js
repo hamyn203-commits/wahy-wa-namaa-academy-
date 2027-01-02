@@ -6,7 +6,7 @@ test('admin places learner, starts a 15-student circle and schedules without con
   await page.locator('#login-email').fill('e2e.admin@example.test');
   await page.locator('#login-password').fill(E2E_PASSWORD);
   await page.locator('form button[type="submit"]').click();
-  await expect(page).toHaveURL(/\/ar\/admin/);
+  await expect(page).toHaveURL(/\/ar\/admin(?:$|\?)/);
   await page.goto('/ar/admin/payments');
   await page.getByRole('button', { name: 'الاشتراكات وتسكين الطلاب' }).click();
   await expect(page).toHaveURL(/\/ar\/admin\/subscriptions/);

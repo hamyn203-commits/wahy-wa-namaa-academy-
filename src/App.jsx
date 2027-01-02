@@ -108,7 +108,7 @@ function pageRoutes() {
   return (
     <>
       <Route index element={<AuthenticatedLanding><LandingPage /></AuthenticatedLanding>} />
-      <Route path="login" element={<AuthenticatedLanding><Login portal="learner" /></AuthenticatedLanding>} />
+      <Route path="login" element={<AuthenticatedLanding><Login /></AuthenticatedLanding>} />
       <Route path="teacher/login" element={<AuthenticatedLanding><Login portal="teacher" /></AuthenticatedLanding>} />
       <Route path="admin/login" element={<AuthenticatedLanding><Login portal="admin" /></AuthenticatedLanding>} />
       {/* Signed-in students never see public marketing pages: they are sent to their dashboard. */}

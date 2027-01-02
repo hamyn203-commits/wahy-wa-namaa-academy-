@@ -26,7 +26,7 @@ test('student and administration exchange persisted messages and synchronize rea
     await adminPage.locator('#login-email').fill('e2e.admin@example.test');
     await adminPage.locator('#login-password').fill(E2E_PASSWORD);
     await adminPage.locator('form button[type="submit"]').click();
-    await expect(adminPage).toHaveURL(/\/ar\/admin/);
+    await expect(adminPage).toHaveURL(/\/ar\/admin(?:$|\?)/);
     await adminPage.getByRole('button', { name: 'الدعم والرسائل', exact: true }).click();
     const inbox = adminPage.getByRole('region', { name: 'محادثات الطلاب' });
     await inbox.locator('aside button').filter({ hasText: question }).click();
@@ -85,7 +85,7 @@ test('administration starts a conversation from the student dossier and student 
   await page.locator('#login-email').fill('e2e.admin@example.test');
   await page.locator('#login-password').fill(E2E_PASSWORD);
   await page.locator('form button[type="submit"]').click();
-  await expect(page).toHaveURL(/\/ar\/admin/);
+  await expect(page).toHaveURL(/\/ar\/admin(?:$|\?)/);
   await page.goto('/ar/admin?tab=people');
   // Open the actual dossier through the directory, as an administrator would.
   const directory = page.getByRole('region', { name: 'دليل الطلاب والأسر' });

@@ -23,7 +23,7 @@ test('admin portal closed-loop gate: all 15 surfaces, course/lesson/blog edit fl
   await page.locator('#login-email').fill('e2e.admin@example.test');
   await page.locator('#login-password').fill(E2E_PASSWORD);
   await page.locator('form button[type="submit"]').click();
-  await expect(page).toHaveURL(/\/ar\/admin/);
+  await expect(page).toHaveURL(/\/ar\/admin(?:$|\?)/);
   await expect(page.locator('#admin-executive-content')).toBeVisible();
   await expect(page.getByRole('region', { name: 'نبض التشغيل الحي اليوم' })).toBeVisible();
 
