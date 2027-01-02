@@ -47,6 +47,50 @@ function cleanHighlights(val) {
     .slice(0, 6);
 }
 
+function cleanTargetCountries(val) {
+  const list = Array.isArray(val)
+    ? val
+    : (typeof val === 'string' ? val.split(/[,\s]+/) : []);
+  const out = [];
+  const seen = new Set();
+  for (const raw of list) {
+    const code = String(raw || '').trim().toUpperCase();
+    if (!/^[A-Z]{2}$/.test(code) || seen.has(code)) continue;
+    seen.add(code);
+    out.push(code);
+    if (out.length >= 25) break;
+  }
+  return out;
+}
+
+function resolveRequestCountryCode(req) {
+  const candidates = [
+    req.query?.country,
+    req.headers?.['x-vercel-ip-country'],
+    req.headers?.['cf-ipcountry'],
+    req.headers?.['x-country-code'],
+  ];
+  for (const raw of candidates) {
+    const code = String(raw || '').trim().toUpperCase();
+    if (/^[A-Z]{2}$/.test(code) && code !== 'XX' && code !== 'T1') {
+      return code;
+    }
+  }
+  return '';
+}
+
+function offerMatchesCountry(offer, countryCode) {
+  const targets = Array.isArray(offer?.targetCountries) ? offer.targetCountries.filter(Boolean) : [];
+  if (targets.length === 0) return true;
+  if (!countryCode) return false;
+  return targets.includes(countryCode);
+}
+
+function isCountryTargetedMatch(offer, countryCode) {
+  const targets = Array.isArray(offer?.targetCountries) ? offer.targetCountries.filter(Boolean) : [];
+  return Boolean(countryCode && targets.length > 0 && targets.includes(countryCode));
+}
+
 function parseOptionalDate(raw) {
   if (raw === null || raw === undefined || raw === '') return null;
   const d = new Date(raw);
@@ -107,6 +151,17 @@ function sanitizeOfferInput(body = {}, { isUpdate = false } = {}) {
   if (body.highlightsEn !== undefined) out.highlightsEn = cleanHighlights(body.highlightsEn);
   if (body.discountLabelAr !== undefined) out.discountLabelAr = cleanStr(body.discountLabelAr, 90);
   if (body.discountLabelEn !== undefined) out.discountLabelEn = cleanStr(body.discountLabelEn, 90);
+  if (body.discountPercent !== undefined) {
+    const pct = Number(body.discountPercent);
+    out.discountPercent = Number.isFinite(pct) ? Math.min(80, Math.max(0, Math.round(pct))) : 0;
+  }
+  if (body.bonusSessions !== undefined) {
+    const bonus = Number(body.bonusSessions);
+    out.bonusSessions = Number.isFinite(bonus) ? Math.min(8, Math.max(0, Math.round(bonus))) : 0;
+  }
+  if (body.targetCountries !== undefined) {
+    out.targetCountries = cleanTargetCountries(body.targetCountries);
+  }
   if (body.ctaLabelAr !== undefined) out.ctaLabelAr = cleanStr(body.ctaLabelAr, 80) || 'احجز حصتك التجريبية المجانية الآن';
   if (body.ctaLabelEn !== undefined) out.ctaLabelEn = cleanStr(body.ctaLabelEn, 80) || 'Book Your Free Trial Now';
   if (body.promoCode !== undefined) out.promoCode = cleanStr(body.promoCode, 32).toUpperCase().replace(/[^A-Z0-9_-]/g, '');
@@ -160,6 +215,9 @@ function presentPublicOffer(doc) {
     highlightsEn: Array.isArray(raw.highlightsEn) ? raw.highlightsEn : [],
     discountLabelAr: raw.discountLabelAr || '',
     discountLabelEn: raw.discountLabelEn || '',
+    discountPercent: Number(raw.discountPercent || 0),
+    bonusSessions: Number(raw.bonusSessions || 0),
+    targetCountries: Array.isArray(raw.targetCountries) ? raw.targetCountries : [],
     ctaLabelAr: raw.ctaLabelAr || 'احجز حصتك التجريبية المجانية الآن',
     ctaLabelEn: raw.ctaLabelEn || 'Book Your Free Trial Now',
     promoCode: raw.promoCode || '',
@@ -178,10 +236,11 @@ function presentPublicOffer(doc) {
 
 // ─── Public Routes ────────────────────────────────────────────────────────────
 
-router.get('/active', async (_req, res) => {
+router.get('/active', async (req, res) => {
   try {
     const now = new Date();
     const nowMs = now.getTime();
+    const detectedCountry = resolveRequestCountryCode(req);
     let liveOffers = [];
 
     if (isMockMode && !isDBConnected() && CampaignOffer.find === mongoose.Model.find) {
@@ -197,20 +256,36 @@ router.get('/active', async (_req, res) => {
         ],
       })
         .sort({ priority: -1, createdAt: -1 })
-        .limit(20)
+        .limit(40)
         .lean();
       liveOffers = (docs || []).filter((o) => isOfferLiveNow(o, nowMs));
     }
 
-    const presented = liveOffers.map(presentPublicOffer).filter(Boolean);
+    const matchingOffers = liveOffers
+      .filter((o) => offerMatchesCountry(o, detectedCountry))
+      .sort((a, b) => {
+        const aGeo = isCountryTargetedMatch(a, detectedCountry) ? 1 : 0;
+        const bGeo = isCountryTargetedMatch(b, detectedCountry) ? 1 : 0;
+        if (bGeo !== aGeo) return bGeo - aGeo;
+        return Number(b.priority || 0) - Number(a.priority || 0);
+      });
+
+    const presented = matchingOffers.map(presentPublicOffer).filter(Boolean);
     const announcementBar = presented.find((o) => o.showAnnouncementBar) || null;
     const mobileSpotlight = presented.find((o) => o.showInMobileApp) || null;
+    const geoOffer =
+      presented.find((o) => isCountryTargetedMatch(o, detectedCountry))
+      || presented.find((o) => o.discountPercent > 0 || o.bonusSessions > 0 || Boolean(o.promoCode))
+      || null;
 
+    res.setHeader('Vary', 'X-Vercel-IP-Country, CF-IPCountry');
     res.setHeader('Cache-Control', 'public, max-age=30, stale-while-revalidate=120');
     return res.json({
       offers: presented,
       announcementBar,
       mobileSpotlight,
+      geoOffer,
+      detectedCountry: detectedCountry || null,
     });
   } catch (error) {
     return res.status(500).json({ error: safeErrorMessage(error, 500) });

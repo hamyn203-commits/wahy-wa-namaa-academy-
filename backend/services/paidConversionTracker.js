@@ -127,6 +127,7 @@ async function recordPaidConversion({
         paidConvertedAt: paidAt,
         paidAmountMinor: safeMinor,
         paidCurrency: safeCurrency,
+        closingStage: 'won',
       };
       if (mongoose.Types.ObjectId.isValid(cleanPaymentId)) {
         updatePayload.paidPaymentId = new mongoose.Types.ObjectId(cleanPaymentId);

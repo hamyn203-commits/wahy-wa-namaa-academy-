@@ -3635,22 +3635,395 @@ router.post('/admin/:id/convert-to-student', protect, authorize('admin'), async 
   }
 });
 
+const VALID_CLOSING_STAGES = new Set([
+  '',
+  'new_completed',
+  'contacted',
+  'hesitant',
+  'negotiating',
+  'promised_to_pay',
+  'won',
+  'lost',
+]);
+
+const VALID_HESITATION_REASONS = new Set([
+  '',
+  'price',
+  'schedule',
+  'parent_approval',
+  'change_teacher',
+  'busy_now',
+  'no_response',
+  'other',
+]);
+
+function normalizeClosingCountryKey(trial) {
+  const iso = String(trial?.interestedCountryCode || '').trim().toUpperCase();
+  if (/^[A-Z]{2}$/.test(iso)) return iso;
+  const raw = String(trial?.country || '').trim();
+  const map = {
+    'مصر': 'EG',
+    Egypt: 'EG',
+    'السعودية': 'SA',
+    'المملكة العربية السعودية': 'SA',
+    'Saudi Arabia': 'SA',
+    'الإمارات': 'AE',
+    'الامارات': 'AE',
+    UAE: 'AE',
+    'الكويت': 'KW',
+    Kuwait: 'KW',
+    'قطر': 'QA',
+    Qatar: 'QA',
+    'البحرين': 'BH',
+    Bahrain: 'BH',
+    'عُمان': 'OM',
+    'عمان': 'OM',
+    Oman: 'OM',
+    'الأردن': 'JO',
+    Jordan: 'JO',
+    'أمريكا': 'US',
+    USA: 'US',
+    'بريطانيا': 'GB',
+    UK: 'GB',
+    'ألمانيا': 'DE',
+    Germany: 'DE',
+    'فرنسا': 'FR',
+    France: 'FR',
+    'كندا': 'CA',
+    Canada: 'CA',
+    'أستراليا': 'AU',
+    Australia: 'AU',
+    'تركيا': 'TR',
+    Turkey: 'TR',
+  };
+  return map[raw] || raw || 'UNKNOWN';
+}
+
+router.get('/admin/closing-roi', protect, authorize('admin'), async (req, res) => {
+  try {
+    const rawDays = String(req.query?.days || '30').trim().toLowerCase();
+    const isAll = rawDays === 'all';
+    const parsedDays = Number.parseInt(rawDays, 10);
+    const windowDays = isAll ? 0 : Math.min(365, Math.max(1, Number.isFinite(parsedDays) ? parsedDays : 30));
+    const now = new Date();
+    const nowMs = now.getTime();
+    const since = windowDays > 0 ? new Date(nowMs - windowDays * 24 * 60 * 60 * 1000) : null;
+
+    let rows = [];
+    if (isMockMode && mongoose.connection.readyState !== 1 && TrialRequest.find === mongoose.Model.find) {
+      rows = MOCK_TRIALS.filter((t) => !since || new Date(t.createdAt || 0) >= since);
+    } else {
+      const filter = since ? { createdAt: { $gte: since } } : {};
+      rows = await TrialRequest.find(filter)
+        .select(
+          '_id status bookingStage country interestedCountryCode assignedTeacher paidConvertedAt paidAmountMinor paidCurrency closingStage hesitationReason nextFollowUpAt closingFollowUpCount utmSource utmCampaign assessment.evaluatedAt createdAt updatedAt'
+        )
+        .populate({
+          path: 'assignedTeacher',
+          select: 'personalInfo.fullName user',
+          populate: { path: 'user', select: 'name' },
+        })
+        .sort({ createdAt: -1 })
+        .limit(2500)
+        .lean();
+    }
+
+    let totalTrials = 0;
+    let bookedTrials = 0;
+    let incompleteLeads = 0;
+    let scheduled = 0;
+    let completed = 0;
+    let paidConverted = 0;
+    let unpaidCompleted = 0;
+    let urgentRescueCount = 0;
+    let overdueFollowUpsCount = 0;
+    let convertHoursSum = 0;
+    let convertHoursCount = 0;
+
+    const revenueMap = new Map();
+    const hesitationMap = new Map();
+    const teacherMap = new Map();
+    const countryMap = new Map();
+    const campaignMap = new Map();
+
+    const bumpRev = (map, currencyRaw, minorRaw) => {
+      const minor = Number(minorRaw || 0);
+      if (!Number.isFinite(minor) || minor <= 0) return;
+      const cur = String(currencyRaw || 'EGP').trim().toUpperCase() || 'EGP';
+      const entry = map.get(cur) || { currency: cur, totalMinor: 0, count: 0 };
+      entry.totalMinor += minor;
+      entry.count += 1;
+      map.set(cur, entry);
+    };
+
+    for (const row of rows || []) {
+      totalTrials += 1;
+      const isIncomplete = row.bookingStage === 'contact_captured' && row.status === 'pending';
+      const isCompleted = row.status === 'completed';
+      const isScheduled = row.status === 'scheduled';
+      const isPaid = Boolean(row.paidConvertedAt);
+
+      if (isIncomplete) incompleteLeads += 1;
+      else bookedTrials += 1;
+      if (isScheduled) scheduled += 1;
+      if (isCompleted) completed += 1;
+      if (isPaid) {
+        paidConverted += 1;
+        bumpRev(revenueMap, row.paidCurrency, row.paidAmountMinor);
+        const startAnchor = row.assessment?.evaluatedAt || row.createdAt;
+        if (startAnchor) {
+          const hrs = (new Date(row.paidConvertedAt).getTime() - new Date(startAnchor).getTime()) / 3600000;
+          if (Number.isFinite(hrs) && hrs >= 0 && hrs <= 24 * 60) {
+            convertHoursSum += hrs;
+            convertHoursCount += 1;
+          }
+        }
+      } else {
+        if (isCompleted) {
+          unpaidCompleted += 1;
+          const meta = computeClosingRescueMeta(row);
+          if (meta.urgent) urgentRescueCount += 1;
+        }
+        if (row.nextFollowUpAt && new Date(row.nextFollowUpAt).getTime() <= nowMs) {
+          overdueFollowUpsCount += 1;
+        }
+        if (isCompleted || isIncomplete || row.hesitationReason) {
+          const reasonKey = String(row.hesitationReason || '').trim() || (isCompleted ? 'unspecified' : '');
+          if (reasonKey) {
+            hesitationMap.set(reasonKey, (hesitationMap.get(reasonKey) || 0) + 1);
+          }
+        }
+      }
+
+      // Country breakdown
+      const countryKey = normalizeClosingCountryKey(row);
+      const cRec = countryMap.get(countryKey) || {
+        country: countryKey,
+        trials: 0,
+        incomplete: 0,
+        completed: 0,
+        paid: 0,
+        revenueMap: new Map(),
+      };
+      cRec.trials += 1;
+      if (isIncomplete) cRec.incomplete += 1;
+      if (isCompleted) cRec.completed += 1;
+      if (isPaid) {
+        cRec.paid += 1;
+        bumpRev(cRec.revenueMap, row.paidCurrency, row.paidAmountMinor);
+      }
+      countryMap.set(countryKey, cRec);
+
+      // Campaign breakdown
+      const campaignKey = String(row.utmCampaign || '').trim() || String(row.utmSource || '').trim() || 'direct';
+      const sourceKey = String(row.utmSource || '').trim() || 'direct';
+      const campId = `${sourceKey}::${campaignKey}`;
+      const campRec = campaignMap.get(campId) || {
+        campaign: campaignKey,
+        source: sourceKey,
+        trials: 0,
+        completed: 0,
+        paid: 0,
+      };
+      campRec.trials += 1;
+      if (isCompleted) campRec.completed += 1;
+      if (isPaid) campRec.paid += 1;
+      campaignMap.set(campId, campRec);
+
+      // Teacher closing leaderboard (only trials with an assigned teacher)
+      if (row.assignedTeacher && (isCompleted || isPaid)) {
+        const tId = String(row.assignedTeacher?._id || row.assignedTeacher);
+        const tName = row.assignedTeacher?.personalInfo?.fullName
+          || row.assignedTeacher?.user?.name
+          || 'معلم';
+        const tRec = teacherMap.get(tId) || {
+          teacherId: tId,
+          teacherName: tName,
+          completed: 0,
+          paid: 0,
+          unpaidRescue: 0,
+          convertHoursSum: 0,
+          convertHoursCount: 0,
+        };
+        if (isCompleted) tRec.completed += 1;
+        if (isPaid) {
+          tRec.paid += 1;
+          const anchor = row.assessment?.evaluatedAt || row.createdAt;
+          if (anchor) {
+            const hrs = (new Date(row.paidConvertedAt).getTime() - new Date(anchor).getTime()) / 3600000;
+            if (Number.isFinite(hrs) && hrs >= 0 && hrs <= 24 * 60) {
+              tRec.convertHoursSum += hrs;
+              tRec.convertHoursCount += 1;
+            }
+          }
+        } else if (isCompleted) {
+          tRec.unpaidRescue += 1;
+        }
+        teacherMap.set(tId, tRec);
+      }
+    }
+
+    const formatRevList = (map) =>
+      Array.from(map.values())
+        .map((r) => ({
+          currency: r.currency,
+          totalMajor: Math.round((r.totalMinor / 100) * 100) / 100,
+          count: r.count,
+        }))
+        .sort((a, b) => b.count - a.count);
+
+    const totalHesitations = Array.from(hesitationMap.values()).reduce((sum, n) => sum + n, 0);
+    const hesitationBreakdown = Array.from(hesitationMap.entries())
+      .map(([reason, count]) => ({
+        reason,
+        count,
+        sharePct: totalHesitations > 0 ? Math.round((count / totalHesitations) * 1000) / 10 : 0,
+      }))
+      .sort((a, b) => b.count - a.count);
+
+    const byTeacher = Array.from(teacherMap.values())
+      .map((t) => {
+        const denom = Math.max(t.completed, t.paid);
+        return {
+          teacherId: t.teacherId,
+          teacherName: t.teacherName,
+          completed: t.completed,
+          paid: t.paid,
+          unpaidRescue: t.unpaidRescue,
+          conversionRate: denom > 0 ? Math.round((t.paid / denom) * 1000) / 10 : 0,
+          avgHoursToConvert: t.convertHoursCount > 0 ? Math.round((t.convertHoursSum / t.convertHoursCount) * 10) / 10 : null,
+        };
+      })
+      .sort((a, b) => b.paid - a.paid || b.conversionRate - a.conversionRate || b.completed - a.completed)
+      .slice(0, 25);
+
+    const byCountry = Array.from(countryMap.values())
+      .map((c) => {
+        const denom = Math.max(c.completed, c.paid);
+        return {
+          country: c.country,
+          trials: c.trials,
+          incomplete: c.incomplete,
+          completed: c.completed,
+          paid: c.paid,
+          conversionRate: denom > 0 ? Math.round((c.paid / denom) * 1000) / 10 : 0,
+          revenueByCurrency: formatRevList(c.revenueMap),
+        };
+      })
+      .sort((a, b) => b.trials - a.trials)
+      .slice(0, 25);
+
+    const byCampaign = Array.from(campaignMap.values())
+      .map((c) => {
+        const denom = Math.max(c.completed, c.paid);
+        return {
+          campaign: c.campaign,
+          source: c.source,
+          trials: c.trials,
+          completed: c.completed,
+          paid: c.paid,
+          conversionRate: denom > 0 ? Math.round((c.paid / denom) * 1000) / 10 : 0,
+        };
+      })
+      .sort((a, b) => b.paid - a.paid || b.trials - a.trials)
+      .slice(0, 25);
+
+    const completedDenom = Math.max(completed, paidConverted);
+    return res.json({
+      windowDays,
+      summary: {
+        totalTrials,
+        bookedTrials,
+        incompleteLeads,
+        scheduled,
+        completed,
+        paidConverted,
+        unpaidCompleted,
+        urgentRescueCount,
+        overdueFollowUpsCount,
+        trialToPaidRate: bookedTrials > 0 ? Math.round((paidConverted / bookedTrials) * 1000) / 10 : 0,
+        completedToPaidRate: completedDenom > 0 ? Math.round((paidConverted / completedDenom) * 1000) / 10 : 0,
+        avgHoursToConvert: convertHoursCount > 0 ? Math.round((convertHoursSum / convertHoursCount) * 10) / 10 : null,
+        revenueByCurrency: formatRevList(revenueMap),
+      },
+      hesitationBreakdown,
+      byTeacher,
+      byCountry,
+      byCampaign,
+    });
+  } catch (error) {
+    return res.status(500).json({ error: safeErrorMessage(error, 500) });
+  }
+});
+
 router.post('/admin/:id/closing-followup', protect, authorize('admin'), async (req, res) => {
   try {
     if (!isObjectIdLike(req.params.id)) {
       return res.status(400).json({ error: 'معرف الطلب غير صالح' });
     }
-    const note = String(req.body?.note || '').trim().slice(0, 300);
+    const note = typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 300) : undefined;
+    const rawStage = req.body?.closingStage !== undefined ? String(req.body.closingStage || '').trim() : undefined;
+    const rawReason = req.body?.hesitationReason !== undefined ? String(req.body.hesitationReason || '').trim() : undefined;
+    const logContact = req.body?.logContact !== false;
+
+    if (rawStage !== undefined && !VALID_CLOSING_STAGES.has(rawStage)) {
+      return res.status(400).json({ error: 'حالة متابعة الإغلاق غير صالحة' });
+    }
+    if (rawReason !== undefined && !VALID_HESITATION_REASONS.has(rawReason)) {
+      return res.status(400).json({ error: 'سبب التردد غير صالح' });
+    }
+
+    let nextFollowUpAtValue;
+    if (req.body?.nextFollowUpAt !== undefined) {
+      if (req.body.nextFollowUpAt === null || req.body.nextFollowUpAt === '') {
+        nextFollowUpAtValue = null;
+      } else {
+        const parsedNext = new Date(req.body.nextFollowUpAt);
+        if (Number.isNaN(parsedNext.getTime())) {
+          return res.status(400).json({ error: 'تاريخ المتابعة القادم غير صالح' });
+        }
+        nextFollowUpAtValue = parsedNext;
+      }
+    }
+
     const now = new Date();
+    const setFields = {};
+    if (logContact) {
+      setFields.lastClosingFollowUpAt = now;
+    }
+    if (note !== undefined && (note || req.body?.clearNote)) {
+      setFields.closingFollowUpNote = note;
+    }
+    if (rawStage !== undefined) {
+      setFields.closingStage = rawStage;
+    } else if (logContact) {
+      setFields.closingStage = rawReason ? 'hesitant' : 'contacted';
+    }
+    if (rawReason !== undefined) {
+      setFields.hesitationReason = rawReason;
+    }
+    if (nextFollowUpAtValue !== undefined) {
+      setFields.nextFollowUpAt = nextFollowUpAtValue;
+    }
+
     const update = {
-      $inc: { closingFollowUpCount: 1 },
-      $set: {
-        lastClosingFollowUpAt: now,
-        ...(note ? { closingFollowUpNote: note } : {}),
+      ...(logContact ? { $inc: { closingFollowUpCount: 1 } } : {}),
+      ...(Object.keys(setFields).length > 0 ? { $set: setFields } : {}),
+      $push: {
+        closingHistory: {
+          $each: [{
+            at: now,
+            by: req.user.id,
+            stage: setFields.closingStage || '',
+            hesitationReason: rawReason || '',
+            note: note || '',
+          }],
+          $slice: -20,
+        },
       },
     };
     const updated = await TrialRequest.findByIdAndUpdate(req.params.id, update, { new: true })
-      .select('_id status closingFollowUpCount lastClosingFollowUpAt closingFollowUpNote paidConvertedAt')
+      .select('_id status closingFollowUpCount lastClosingFollowUpAt closingFollowUpNote closingStage hesitationReason nextFollowUpAt closingHistory paidConvertedAt')
       .lean();
     if (!updated) {
       return res.status(404).json({ error: 'الطلب التجريبي غير موجود' });
@@ -3662,15 +4035,24 @@ router.post('/admin/:id/closing-followup', protect, authorize('admin'), async (r
       entityType: 'trial',
       entityId: String(updated._id),
       reason: note || 'تسجيل متابعة إغلاق الاشتراك بعد التقييم',
-      metadata: { closingFollowUpCount: updated.closingFollowUpCount },
+      metadata: {
+        closingFollowUpCount: updated.closingFollowUpCount,
+        closingStage: updated.closingStage || '',
+        hesitationReason: updated.hesitationReason || '',
+        nextFollowUpAt: updated.nextFollowUpAt || null,
+      },
     }).catch(() => {});
 
     return res.json({
       success: true,
       trialId: String(updated._id),
       closingFollowUpCount: Number(updated.closingFollowUpCount || 0),
-      lastClosingFollowUpAt: updated.lastClosingFollowUpAt,
+      lastClosingFollowUpAt: updated.lastClosingFollowUpAt || null,
       closingFollowUpNote: updated.closingFollowUpNote || '',
+      closingStage: updated.closingStage || '',
+      hesitationReason: updated.hesitationReason || '',
+      nextFollowUpAt: updated.nextFollowUpAt || null,
+      closingHistory: Array.isArray(updated.closingHistory) ? updated.closingHistory : [],
     });
   } catch (error) {
     return res.status(500).json({ error: safeErrorMessage(error, 500) });
@@ -3685,11 +4067,14 @@ router.post('/admin/:id/mark-paid', protect, authorize('admin'), async (req, res
     const markPaid = req.body?.paid !== false;
     const now = new Date();
     const update = markPaid
-      ? { $set: { paidConvertedAt: now } }
-      : { $unset: { paidConvertedAt: 1, paidPaymentId: 1, paidAmountMinor: 1, paidCurrency: 1 } };
+      ? { $set: { paidConvertedAt: now, closingStage: 'won', nextFollowUpAt: null } }
+      : {
+          $set: { closingStage: 'contacted' },
+          $unset: { paidConvertedAt: 1, paidPaymentId: 1, paidAmountMinor: 1, paidCurrency: 1 },
+        };
 
     const updated = await TrialRequest.findByIdAndUpdate(req.params.id, update, { new: true })
-      .select('_id paidConvertedAt')
+      .select('_id paidConvertedAt closingStage')
       .lean();
     if (!updated) {
       return res.status(404).json({ error: 'الطلب التجريبي غير موجود' });
@@ -3707,6 +4092,7 @@ router.post('/admin/:id/mark-paid', protect, authorize('admin'), async (req, res
       success: true,
       trialId: String(updated._id),
       paidConvertedAt: updated.paidConvertedAt || null,
+      closingStage: updated.closingStage || '',
     });
   } catch (error) {
     return res.status(500).json({ error: safeErrorMessage(error, 500) });

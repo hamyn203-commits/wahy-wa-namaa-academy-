@@ -4,36 +4,46 @@ import { ArrowLeft, ArrowRight, Sparkles, X } from 'lucide-react';
 import api from '../lib/api';
 import { localizedPath } from '../lib/locale';
 import { useI18n } from '../i18n';
+import { useMarket } from '../context/MarketProvider';
 
-let cachedAnnouncement = null;
-let cachedAt = 0;
-let pendingPromise = null;
+const announcementCache = new Map();
+const pendingPromises = new Map();
 const CACHE_TTL_MS = 60_000;
 
-function fetchAnnouncementBar() {
-  if (Date.now() - cachedAt < CACHE_TTL_MS) {
-    return Promise.resolve(cachedAnnouncement);
+function fetchAnnouncementBar(countryCode = '') {
+  const key = countryCode || 'AUTO';
+  const cached = announcementCache.get(key);
+  if (cached && Date.now() - cached.at < CACHE_TTL_MS) {
+    return Promise.resolve(cached.bar);
   }
-  if (!pendingPromise) {
-    pendingPromise = api
-      .get('/api/offers/active')
+  if (!pendingPromises.has(key)) {
+    const query = countryCode ? `?country=${encodeURIComponent(countryCode)}` : '';
+    const p = api
+      .get(`/api/offers/active${query}`)
       .then((res) => {
-        cachedAnnouncement = res?.announcementBar || null;
-        cachedAt = Date.now();
-        return cachedAnnouncement;
+        const bar = res?.announcementBar || null;
+        announcementCache.set(key, { bar, at: Date.now() });
+        return bar;
       })
       .catch(() => null)
       .finally(() => {
-        pendingPromise = null;
+        pendingPromises.delete(key);
       });
+    pendingPromises.set(key, p);
   }
-  return pendingPromise;
+  return pendingPromises.get(key);
 }
 
 export default function CampaignAnnouncementBar() {
   const { locale, isRTL } = useI18n();
+  const { regionalPricing } = useMarket();
   const { pathname } = useLocation();
-  const [bar, setBar] = useState(() => (Date.now() - cachedAt < CACHE_TTL_MS ? cachedAnnouncement : null));
+  const countryCode = String(regionalPricing?.countryCode || '').trim().toUpperCase();
+  const cacheKey = countryCode || 'AUTO';
+  const [bar, setBar] = useState(() => {
+    const cached = announcementCache.get(cacheKey);
+    return cached && Date.now() - cached.at < CACHE_TTL_MS ? cached.bar : null;
+  });
   const [dismissedSlug, setDismissedSlug] = useState('');
 
   const suppressedRoute = /(?:^|\/)(?:admin|live|meeting|login|register)(?:\/|$)/i.test(pathname);
@@ -41,8 +51,12 @@ export default function CampaignAnnouncementBar() {
   useEffect(() => {
     if (suppressedRoute) return undefined;
     let ignore = false;
-    fetchAnnouncementBar().then((item) => {
-      if (ignore || !item) return;
+    fetchAnnouncementBar(countryCode).then((item) => {
+      if (ignore) return;
+      if (!item) {
+        setBar(null);
+        return;
+      }
       try {
         if (window.sessionStorage.getItem(`wn_dismiss_offer_${item.slug}`) === '1') {
           setDismissedSlug(item.slug);
@@ -54,7 +68,7 @@ export default function CampaignAnnouncementBar() {
     return () => {
       ignore = true;
     };
-  }, [suppressedRoute]);
+  }, [suppressedRoute, countryCode]);
 
   if (suppressedRoute || !bar || dismissedSlug === bar.slug) return null;
   if (pathname.includes(`/offers/${bar.slug}`)) return null;
