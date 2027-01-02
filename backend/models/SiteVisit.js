@@ -2,7 +2,9 @@ const mongoose = require('mongoose');
 
 const VALID_PLATFORMS = ['web', 'pwa', 'android', 'ios'];
 const VALID_DEVICES = ['mobile', 'tablet', 'desktop', 'unknown'];
-const VALID_EVENT_TYPES = ['pageview', 'intent', 'heartbeat'];
+const VALID_EVENT_TYPES = ['pageview', 'intent', 'heartbeat', 'scroll', 'exit', 'app_open', 'app_screen'];
+const VALID_AUDIENCE_TYPES = ['prospect', 'teacher_applicant', 'student_guardian', 'teacher', 'admin', 'bot', 'unknown'];
+const VALID_APP_NAMES = ['', 'web', 'learner', 'teacher'];
 
 const siteVisitSchema = new mongoose.Schema({
   visitorId: { type: String, required: true, trim: true, maxlength: 80, index: true },
@@ -52,6 +54,23 @@ const siteVisitSchema = new mongoose.Schema({
   intent: { type: String, trim: true, maxlength: 40, default: '' },
   targetId: { type: String, trim: true, maxlength: 64, default: '' },
   dwellMs: { type: Number, min: 0, max: 3600000, default: 0 },
+  scrollDepth: { type: Number, min: 0, max: 100, default: 0 },
+  isExit: { type: Boolean, default: false },
+  currency: { type: String, trim: true, uppercase: true, maxlength: 6, default: '' },
+
+  // Audience & app separation (prevents internal staff/teachers/apps polluting marketing traffic).
+  audienceType: {
+    type: String,
+    enum: VALID_AUDIENCE_TYPES,
+    default: 'prospect',
+    index: true,
+  },
+  appName: {
+    type: String,
+    enum: VALID_APP_NAMES,
+    default: '',
+  },
+  installId: { type: String, trim: true, maxlength: 80, default: '' },
 
   // Context.
   country: { type: String, trim: true, uppercase: true, maxlength: 2, default: '' },
@@ -72,13 +91,15 @@ siteVisitSchema.index({ hourLocal: 1, createdAt: -1 });
 siteVisitSchema.index({ visitorId: 1, createdAt: -1 });
 siteVisitSchema.index({ sessionId: 1, createdAt: 1 });
 siteVisitSchema.index({ createdAt: -1, eventType: 1 });
+siteVisitSchema.index({ createdAt: -1, eventType: 1, audienceType: 1, isBot: 1 });
 siteVisitSchema.index({ ipHash: 1, createdAt: -1 });
 siteVisitSchema.index({ source: 1, campaign: 1, createdAt: -1 });
 siteVisitSchema.index({ waRef: 1, createdAt: -1 }, { name: 'sitevisit_wa_ref_created' });
-siteVisitSchema.index({ country: 1, createdAt: -1 });
+siteVisitSchema.index({ country: 1, audienceType: 1, createdAt: -1 });
 
 siteVisitSchema.statics.VALID_PLATFORMS = VALID_PLATFORMS;
 siteVisitSchema.statics.VALID_DEVICES = VALID_DEVICES;
 siteVisitSchema.statics.VALID_EVENT_TYPES = VALID_EVENT_TYPES;
+siteVisitSchema.statics.VALID_AUDIENCE_TYPES = VALID_AUDIENCE_TYPES;
 
 module.exports = mongoose.model('SiteVisit', siteVisitSchema);

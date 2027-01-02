@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Activity, CheckCircle2, Clock, Copy, Download, ExternalLink, Filter, Globe,
-  GraduationCap, Loader2, MessageCircle, Monitor, RefreshCw, Search,
+  Activity, CheckCircle2, Clock, Copy, Download, ExternalLink, EyeOff, Filter, Globe,
+  GraduationCap, Loader2, MessageCircle, Monitor, RefreshCw, Search, ShieldCheck,
   Smartphone, Sparkles, Tablet, TrendingUp, UserCheck, UserMinus, Users, UserX,
 } from 'lucide-react';
 import {
@@ -13,6 +13,7 @@ import EmptyState from '../../components/shared/EmptyState';
 import { useI18n } from '../../i18n';
 import { useToast } from '../../context/ToastProvider';
 import api from '../../lib/api';
+import { isSelfTrackingExcluded, setSelfTrackingExcluded } from '../../lib/analytics';
 import { resolveIntlLocale } from '../../lib/locale';
 
 const TOOLTIP_STYLE = {
@@ -49,6 +50,14 @@ const PLATFORM_LABELS = {
   pwa: { ar: 'تطبيق ويب (PWA)', en: 'PWA' },
   android: { ar: 'أندرويد (Android)', en: 'Android' },
   ios: { ar: 'آيفون (iOS)', en: 'iOS' },
+};
+
+const AUDIENCE_LABELS = {
+  external: { ar: 'الزوار الخارجيون فقط (الافتراضي)', en: 'External Visitors Only (Default)' },
+  prospect: { ar: 'الطلاب والأولياء المحتملون', en: 'Student / Parent Prospects' },
+  teacher_applicant: { ar: 'متقدمو التدريس (/register/teacher)', en: 'Teacher Applicants' },
+  internal: { ar: 'الاستخدام الداخلي (معلمون وطلاب)', en: 'Internal Users (Teachers & Students)' },
+  all: { ar: 'الكل (بدون استبعاد الداخلي)', en: 'All (Incl. Internal)' },
 };
 
 function formatHourLabel(hour, isRTL) {
@@ -88,6 +97,8 @@ export default function AdminAnalyticsTab() {
 
   const [days, setDays] = useState(30);
   const [platform, setPlatform] = useState('all');
+  const [audience, setAudience] = useState('external');
+  const [selfExcluded, setSelfExcluded] = useState(() => isSelfTrackingExcluded());
   const [funnelStatus, setFunnelStatus] = useState('all');
   const [maxStepFilter, setMaxStepFilter] = useState(0);
   const [searchInput, setSearchInput] = useState('');
@@ -104,7 +115,7 @@ export default function AdminAnalyticsTab() {
     setLoading(true);
     setError('');
     try {
-      const overviewParams = new URLSearchParams({ days: String(days), platform });
+      const overviewParams = new URLSearchParams({ days: String(days), platform, audience });
       const funnelParams = new URLSearchParams({
         days: String(days),
         platform,
@@ -126,7 +137,17 @@ export default function AdminAnalyticsTab() {
     } finally {
       setLoading(false);
     }
-  }, [days, platform, funnelStatus, maxStepFilter, page, searchQuery, isRTL]);
+  }, [days, platform, audience, funnelStatus, maxStepFilter, page, searchQuery, isRTL]);
+
+  const toggleSelfExclude = () => {
+    const next = setSelfTrackingExcluded(!selfExcluded);
+    setSelfExcluded(next);
+    toast.success(
+      next
+        ? (isRTL ? 'تم تفعيل استبعاد هذا المتصفح (جهاز الإدارة) من احتساب الزيارات نهائيًا.' : 'This admin browser is now excluded from visit tracking.')
+        : (isRTL ? 'تم إلغاء استبعاد المتصفح المحلي (حساب الإدارة يظل معزولًا تلقائيًا أثناء تسجيل الدخول).' : 'Browser self-exclusion disabled (logged-in admin sessions stay isolated automatically).')
+    );
+  };
 
   useEffect(() => {
     loadData();
@@ -321,6 +342,17 @@ export default function AdminAnalyticsTab() {
           </div>
 
           <select
+            value={audience}
+            onChange={(e) => { setPage(1); setAudience(e.target.value); }}
+            aria-label={isRTL ? 'تصفية حسب الشريحة' : 'Filter by audience'}
+            className="min-h-[42px] rounded-xl border border-[var(--wn-emerald)]/40 bg-[var(--wn-surface)] text-[var(--wn-text-primary)] px-3 text-xs font-bold"
+          >
+            {Object.entries(AUDIENCE_LABELS).map(([key, labels]) => (
+              <option key={key} value={key}>{isRTL ? labels.ar : labels.en}</option>
+            ))}
+          </select>
+
+          <select
             value={platform}
             onChange={(e) => { setPage(1); setPlatform(e.target.value); }}
             aria-label={isRTL ? 'تصفية حسب المنصة' : 'Filter by platform'}
@@ -330,6 +362,23 @@ export default function AdminAnalyticsTab() {
               <option key={key} value={key}>{isRTL ? labels.ar : labels.en}</option>
             ))}
           </select>
+
+          <button
+            type="button"
+            onClick={toggleSelfExclude}
+            className={`min-h-[42px] px-3 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 ${
+              selfExcluded
+                ? 'border-[var(--wn-status-success-border)] bg-[var(--wn-status-success-bg)] text-[var(--wn-status-success-text)]'
+                : 'border-[var(--wn-border)] bg-[var(--wn-surface)] text-[var(--wn-text-secondary)]'
+            }`}
+          >
+            <EyeOff size={14} aria-hidden="true" />
+            <span>
+              {selfExcluded
+                ? (isRTL ? 'جهازي مستبعد ✓' : 'My Browser Excluded ✓')
+                : (isRTL ? 'استبعاد جهازي كإدارة' : 'Exclude My Browser')}
+            </span>
+          </button>
 
           <button
             type="button"
@@ -358,29 +407,45 @@ export default function AdminAnalyticsTab() {
         </div>
       ) : null}
 
+      {/* Data Hygiene Transparency Strip */}
+      <div className="rounded-xl border border-[var(--wn-border-mint)] bg-[var(--wn-surface-mint)] px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--wn-emerald-dark)]">
+        <span className="inline-flex items-center gap-2 font-semibold">
+          <ShieldCheck size={15} className="shrink-0" aria-hidden="true" />
+          <span>
+            {isRTL
+              ? 'أرقام نظيفة وموثوقة: تم استبعاد نبضات الـ 30 ثانية والبوتات وحسابات الإدارة والمعلمين والطلاب وتطبيقات الموبايل تلقائيًا من عداد الزيارات التسويقية.'
+              : 'Clean Traffic Hygiene Active: 30s heartbeats, bots, admin staff, teachers, logged-in learners, and mobile app sessions are excluded from marketing visit totals.'}
+          </span>
+        </span>
+      </div>
+
       {/* SECTION 1: Academy Visits & Peak Hours */}
       <section className="space-y-4">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           <StatCard
             icon={TrendingUp}
             color="emerald"
-            label={isRTL ? `إجمالي الزيارات (${days} يوم)` : `Total Visits (${days}d)`}
+            label={isRTL ? `مشاهدات الصفحات النظيفة (${days} يوم)` : `Clean Pageviews (${days}d)`}
             value={summary.totalVisits || 0}
-            sub={isRTL ? `المتوسط: ${summary.avgDailyVisits || 0} زيارة/يوم` : `Avg: ${summary.avgDailyVisits || 0}/day`}
+            sub={isRTL
+              ? `${summary.totalSessions || 0} جلسة • متوسط ${summary.avgDailyVisits || 0}/يوم`
+              : `${summary.totalSessions || 0} sessions • Avg ${summary.avgDailyVisits || 0}/day`}
           />
           <StatCard
             icon={Users}
             color="blue"
-            label={isRTL ? 'الزوار الفريدون' : 'Unique Visitors'}
+            label={isRTL ? 'الزوار الفريدون (بشر)' : 'Unique Human Visitors'}
             value={summary.uniqueVisitors || 0}
-            sub={isRTL ? `آخر 24 ساعة: ${summary.visitsLast24h || 0} زيارة` : `Last 24h: ${summary.visitsLast24h || 0} visits`}
+            sub={isRTL ? `آخر 24 ساعة: ${summary.visitsLast24h || 0} مشاهدة` : `Last 24h: ${summary.visitsLast24h || 0} views`}
           />
           <StatCard
             icon={Globe}
             color="teal"
-            label={isRTL ? 'زيارات اليوم' : 'Today’s Visits'}
+            label={isRTL ? 'زيارات اليوم الحقيقية' : 'Today’s Clean Views'}
             value={summary.todayVisits || 0}
-            sub={isRTL ? `${summary.todayUniqueVisitors || 0} زائر فريد اليوم` : `${summary.todayUniqueVisitors || 0} unique today`}
+            sub={isRTL
+              ? `${summary.todayUniqueVisitors || 0} زائر فريد • ${summary.todaySessions || 0} جلسة اليوم`
+              : `${summary.todayUniqueVisitors || 0} unique • ${summary.todaySessions || 0} sessions today`}
           />
           <StatCard
             icon={Clock}

@@ -4,6 +4,8 @@ import { useI18n } from '../i18n';
 import {
   trackPageVisit,
   trackHeartbeat,
+  trackScrollDepth,
+  trackPageExit,
   flushAnalytics,
   pauseDwellClock,
   resumeDwellClock,
@@ -26,6 +28,25 @@ export default function PageVisitTracker() {
       trackHeartbeat({ pathname: location.pathname });
     }, 30000);
 
+    // Passive throttled scroll milestone tracker (25 / 50 / 75 / 100%).
+    let scrollRaf = 0;
+    const onScroll = () => {
+      if (scrollRaf) return;
+      scrollRaf = window.requestAnimationFrame(() => {
+        scrollRaf = 0;
+        const doc = document.documentElement;
+        const scrollTop = window.scrollY || doc.scrollTop || 0;
+        const viewportH = window.innerHeight || doc.clientHeight || 0;
+        const fullH = Math.max(doc.scrollHeight || 0, document.body?.scrollHeight || 0);
+        if (fullH <= viewportH + 40) {
+          trackScrollDepth({ pathname: location.pathname, depth: 100 });
+          return;
+        }
+        const depth = ((scrollTop + viewportH) / fullH) * 100;
+        trackScrollDepth({ pathname: location.pathname, depth });
+      });
+    };
+
     const onVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
         trackHeartbeat({ pathname: location.pathname, force: true });
@@ -36,16 +57,19 @@ export default function PageVisitTracker() {
       }
     };
     const onPageHide = () => {
-      trackHeartbeat({ pathname: location.pathname, force: true });
+      trackPageExit({ pathname: location.pathname });
       pauseDwellClock();
       flushAnalytics();
     };
 
+    window.addEventListener('scroll', onScroll, { passive: true });
     document.addEventListener('visibilitychange', onVisibilityChange);
     window.addEventListener('pagehide', onPageHide);
 
     return () => {
       window.clearInterval(interval);
+      if (scrollRaf) window.cancelAnimationFrame(scrollRaf);
+      window.removeEventListener('scroll', onScroll);
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('pagehide', onPageHide);
     };

@@ -1,15 +1,15 @@
 import { ArrowLeft, ArrowRight, Download, GraduationCap, Smartphone, Users } from 'lucide-react';
 import { useI18n } from '../../../i18n';
 import LocalizedLink from '../../../components/LocalizedLink';
-import { apiUrl } from '../../../config';
+import { buildTrackedDownloadUrl, trackIntent } from '../../../lib/analytics';
 import WahyNamaaEmblem from '../../../components/WahyNamaaEmblem';
 
 export default function MobileAppsSection() {
   const { locale, isRTL } = useI18n();
   const isAr = locale === 'ar';
   const Arrow = isRTL ? ArrowLeft : ArrowRight;
-  const studentApkHref = apiUrl('/api/mobile/download/android?app=learner');
-  const teacherApkHref = apiUrl('/api/mobile/download/teacher');
+  const studentApkHref = buildTrackedDownloadUrl('/api/mobile/download/android?app=learner', { source: 'landing_section' });
+  const teacherApkHref = buildTrackedDownloadUrl('/api/mobile/download/teacher', { source: 'landing_section' });
 
   return (
     <section
@@ -71,6 +71,7 @@ export default function MobileAppsSection() {
             </div>
             <a
               href={studentApkHref}
+              onClick={() => trackIntent('app_download_click', { targetId: 'landing_student_apk' })}
               className="wn-btn wn-btn--primary min-h-[44px] text-xs inline-flex items-center justify-center gap-1.5 w-full sm:w-auto shrink-0"
             >
               <Download size={15} aria-hidden="true" />
@@ -98,6 +99,7 @@ export default function MobileAppsSection() {
             </div>
             <a
               href={teacherApkHref}
+              onClick={() => trackIntent('app_download_click', { targetId: 'landing_teacher_apk' })}
               className="wn-btn wn-btn--secondary min-h-[44px] text-xs inline-flex items-center justify-center gap-1.5 w-full sm:w-auto shrink-0"
             >
               <Download size={15} aria-hidden="true" />

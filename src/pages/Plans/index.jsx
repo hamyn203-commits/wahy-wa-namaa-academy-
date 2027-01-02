@@ -685,6 +685,15 @@ export default function PlansPage() {
   const billingCurrency = catalog?.currency === 'USD' ? 'USD' : 'EGP';
   const currencyLabels = currencyLabelsFor(billingCurrency, isRTL);
   const localCurrencyHint = catalog?.localCurrencyHint || null;
+  const shownCurrency = String(localCurrencyHint?.code || billingCurrency || 'EGP').toUpperCase();
+  const pricingTrackedRef = useRef('');
+  useEffect(() => {
+    if (!catalog) return;
+    const key = `${catalog.countryCode || ''}:${shownCurrency}`;
+    if (pricingTrackedRef.current === key) return;
+    pricingTrackedRef.current = key;
+    trackIntent('plans_view', { targetId: `pricing_${catalog.countryCode || 'default'}`, currency: shownCurrency });
+  }, [catalog, shownCurrency]);
   const regionLabelText = isRTL
     ? (catalog?.regionLabel?.ar || 'مصر')
     : (catalog?.regionLabel?.en || 'Egypt');
@@ -810,6 +819,12 @@ export default function PlansPage() {
 
   const handlePlanSelect = async (plan) => {
     if (isLoading || selectingPlan) return;
+
+    const chosenSessionCountPreview = plan.effectiveSessionCount || sessionCount;
+    trackIntent('plan_select', {
+      targetId: `${plan.id}:${chosenSessionCountPreview}`,
+      currency: shownCurrency,
+    });
 
     if (!isAuthenticated) {
       const params = new URLSearchParams({

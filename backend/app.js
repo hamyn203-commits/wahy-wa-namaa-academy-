@@ -57,7 +57,12 @@ app.use(helmet({
  */
 const isAnalyticsIngestPath = (req) => (
   req.method === 'POST'
-  && (req.path === '/analytics/visit' || req.path === '/analytics/event')
+  && (
+    req.path === '/analytics/visit'
+    || req.path === '/analytics/event'
+    || req.path === '/analytics/app-event'
+    || req.path === '/analytics/app-download'
+  )
 );
 
 const generalLimiter = rateLimit({

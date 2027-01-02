@@ -1,3 +1,4 @@
+import { Platform } from 'react-native';
 import * as FileSystem from 'expo-file-system';
 import { ensureMediaCacheDir } from './cache';
 import { API_BASE_URL, APP_AUDIENCE, APP_VERSION, CLIENT_PLATFORM, SITE_URL } from './config';
@@ -487,15 +488,30 @@ class TeacherApiClient {
 
 export const api = new TeacherApiClient();
 
-export async function trackMobileAppVisit(screenPath: string): Promise<void> {
+export async function trackMobileAppVisit(
+  screenPath: string,
+  options?: { event?: 'app_open' | 'app_screen'; dwellMs?: number }
+): Promise<void> {
   try {
-    await api.post('/api/analytics/visit', {
-      path: screenPath,
-      platform: CLIENT_PLATFORM,
-      deviceType: 'mobile',
-      appVersion: APP_VERSION,
-      source: 'mobile_app',
-    });
+    const installId = await secureStorage.getOrCreateInstallId();
+    const cachedUser = await secureStorage.getCachedUser<{ name?: string }>().catch(() => null);
+    const hasAuth = Boolean(api.getAccessToken());
+    await api.post(
+      '/api/analytics/app-event',
+      {
+        installId,
+        app: 'teacher',
+        event: options?.event || 'app_open',
+        screen: screenPath || '/',
+        platform: CLIENT_PLATFORM === 'web' ? 'android' : CLIENT_PLATFORM,
+        deviceType: 'mobile',
+        appVersion: APP_VERSION,
+        osVersion: `${Platform.OS} ${String(Platform.Version ?? '')}`.trim(),
+        dwellMs: options?.dwellMs || 0,
+        displayName: cachedUser?.name || '',
+      },
+      { auth: hasAuth }
+    );
   } catch {
     // Never interrupt UX for non-critical telemetry.
   }

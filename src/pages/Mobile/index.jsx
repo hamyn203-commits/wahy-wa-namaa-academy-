@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { localizedPath } from '../../lib/locale';
-import { apiUrl } from '../../config';
+import { buildTrackedDownloadUrl, trackIntent } from '../../lib/analytics';
 import GlobalHeader from '../../components/GlobalHeader';
 import GlobalFooter from '../../components/GlobalFooter';
 import SEOHead from '../../components/SEOHead';
@@ -149,8 +149,8 @@ export default function MobileAppPage() {
   const { locale, dir, isRTL } = useI18n();
   const lp = (path) => localizedPath(path, locale);
   const copy = APPS_COPY[locale] || (isRTL ? APPS_COPY.ar : APPS_COPY.en);
-  const studentApkHref = apiUrl('/api/mobile/download/android?app=learner');
-  const teacherApkHref = apiUrl('/api/mobile/download/teacher');
+  const studentApkHref = buildTrackedDownloadUrl('/api/mobile/download/android?app=learner', { source: 'apps_page' });
+  const teacherApkHref = buildTrackedDownloadUrl('/api/mobile/download/teacher', { source: 'apps_page' });
 
   const installSteps = [
     { icon: Download, title: copy.androidStep1Title, desc: copy.androidStep1Desc },
@@ -181,6 +181,7 @@ export default function MobileAppPage() {
               <div className="flex flex-wrap gap-2.5 mt-5">
                 <a
                   href={studentApkHref}
+                  onClick={() => trackIntent('app_download_click', { targetId: 'apps_hero_student_apk' })}
                   className="wn-btn wn-btn--accent min-h-[46px] inline-flex items-center gap-2"
                 >
                   <Download size={18} aria-hidden="true" />
@@ -188,6 +189,7 @@ export default function MobileAppPage() {
                 </a>
                 <a
                   href={teacherApkHref}
+                  onClick={() => trackIntent('app_download_click', { targetId: 'apps_hero_teacher_apk' })}
                   className="wn-btn wn-btn--primary min-h-[46px] inline-flex items-center gap-2"
                 >
                   <Download size={18} aria-hidden="true" />
@@ -249,6 +251,7 @@ export default function MobileAppPage() {
               <div className="space-y-2 pt-2 border-t border-[var(--wn-border)]">
                 <a
                   href={studentApkHref}
+                  onClick={() => trackIntent('app_download_click', { targetId: 'apps_card_student_apk' })}
                   className="wn-btn wn-btn--primary w-full min-h-[48px] inline-flex items-center justify-center gap-2"
                 >
                   <Download size={18} aria-hidden="true" />
@@ -290,6 +293,7 @@ export default function MobileAppPage() {
               <div className="space-y-2 pt-2 border-t border-[var(--wn-border)]">
                 <a
                   href={teacherApkHref}
+                  onClick={() => trackIntent('app_download_click', { targetId: 'apps_card_teacher_apk' })}
                   className="wn-btn wn-btn--secondary w-full min-h-[48px] inline-flex items-center justify-center gap-2"
                 >
                   <Download size={18} aria-hidden="true" />

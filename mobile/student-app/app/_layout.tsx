@@ -1,9 +1,10 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { ActivityIndicator, StyleSheet, View } from 'react-native';
-import { Stack, useRouter } from 'expo-router';
+import { Stack, usePathname, useRouter } from 'expo-router';
 import * as Notifications from 'expo-notifications';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { trackMobileAppVisit } from '../src/lib/api';
 import {
   useFonts,
   Cairo_400Regular,
@@ -18,6 +19,20 @@ import { AuthProvider } from '../src/context/AuthContext';
 import { AppErrorBoundary } from '../src/components/AppErrorBoundary';
 import { UpdateGate } from '../src/components/UpdateGate';
 import { colors } from '../src/theme/tokens';
+
+function AppScreenTracker() {
+  const pathname = usePathname();
+  const lastTrackedRef = useRef<string>('');
+
+  useEffect(() => {
+    const clean = typeof pathname === 'string' && pathname.trim() ? pathname.trim() : '/';
+    if (clean === lastTrackedRef.current) return;
+    lastTrackedRef.current = clean;
+    void trackMobileAppVisit(clean, { event: 'app_screen' });
+  }, [pathname]);
+
+  return null;
+}
 
 function PushDeepLinkBridge() {
   const router = useRouter();
@@ -63,6 +78,7 @@ export default function RootLayout() {
         <I18nProvider>
           <AuthProvider>
             <StatusBar style="light" backgroundColor={colors.emeraldDeep} />
+            <AppScreenTracker />
             <PushDeepLinkBridge />
             <UpdateGate>
               <Stack

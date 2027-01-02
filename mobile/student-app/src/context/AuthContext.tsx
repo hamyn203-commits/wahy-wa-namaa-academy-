@@ -115,7 +115,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           setLoading(false);
         }
         await refreshUser();
-        void trackMobileAppVisit('/mobile/student-app');
+        void trackMobileAppVisit('/app/launch', { event: 'app_open' });
       } finally {
         if (mounted) setLoading(false);
       }
@@ -125,6 +125,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (nextState === 'active' && Date.now() - lastForegroundWarmupRef.current > 90 * 1000) {
         lastForegroundWarmupRef.current = Date.now();
         void api.hydrateToken().catch(() => {});
+        void trackMobileAppVisit('/app/resume', { event: 'app_open' });
       }
     });
 

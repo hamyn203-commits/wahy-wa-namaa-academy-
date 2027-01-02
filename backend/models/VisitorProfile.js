@@ -37,6 +37,16 @@ const VisitorProfileSchema = new mongoose.Schema({
   sessions: { type: Number, default: 0, min: 0 },
   intentCount: { type: Number, default: 0, min: 0 },
   totalDwellMs: { type: Number, default: 0, min: 0 },
+  pricingDwellMs: { type: Number, default: 0, min: 0 },
+  pricingCurrency: { type: String, trim: true, uppercase: true, maxlength: 6, default: '' },
+  maxScrollDepth: { type: Number, default: 0, min: 0, max: 100 },
+  lastExitPath: { type: String, default: '', maxlength: 180 },
+  audienceType: {
+    type: String,
+    enum: ['prospect', 'teacher_applicant', 'student_guardian', 'teacher', 'admin', 'bot', 'unknown'],
+    default: 'prospect',
+    index: true,
+  },
 
   country: { type: String, default: '', maxlength: 2 },
   deviceType: { type: String, default: 'unknown', maxlength: 20 },
@@ -101,6 +111,8 @@ const VisitorProfileSchema = new mongoose.Schema({
 VisitorProfileSchema.index({ lastSeenAt: -1 });
 VisitorProfileSchema.index({ campaignKey: 1, lastSeenAt: -1 });
 VisitorProfileSchema.index({ stageRank: 1, lastSeenAt: -1 });
+VisitorProfileSchema.index({ audienceType: 1, lastSeenAt: -1 });
+VisitorProfileSchema.index({ country: 1, audienceType: 1, firstSeenAt: -1 });
 VisitorProfileSchema.index({ 'identity.phone': 1 });
 VisitorProfileSchema.index({ 'identity.userId': 1 });
 VisitorProfileSchema.index({ 'flags.botScore': -1 });
