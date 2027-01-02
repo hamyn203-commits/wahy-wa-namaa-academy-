@@ -149,7 +149,7 @@ describe('Admin Teacher Onboarding & Automated Credentials Dispatch', () => {
     assert.equal(payload.credentialsCard.loginIdentifier, 'ahmd.mhmwd.678');
     assert.ok(payload.credentialsCard.whatsappMessage.includes('ahmd.mhmwd.678'));
     assert.ok(payload.credentialsCard.whatsappMessage.includes(pwd));
-    assert.ok(payload.credentialsCard.whatsappMessage.includes('https://wahywanamaa.com/ar/login'));
+    assert.ok(payload.credentialsCard.whatsappMessage.includes('https://wahywanamaa.com/ar/teacher/login'));
     assert.ok(payload.credentialsCard.whatsappMessage.includes('https://wahywanamaa.com/ar/apps'));
     assert.ok(payload.credentialsCard.whatsappLink.startsWith('https://wa.me/201012345678?text='));
   });

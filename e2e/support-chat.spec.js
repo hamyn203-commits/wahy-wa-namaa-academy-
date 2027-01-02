@@ -22,11 +22,11 @@ test('student and administration exchange persisted messages and synchronize rea
   const adminContext = await browser.newContext({ baseURL: new URL(page.url()).origin });
   try {
     const adminPage = await adminContext.newPage();
-    await adminPage.goto('/ar/login');
+    await adminPage.goto('/ar/admin/login');
     await adminPage.locator('#login-email').fill('e2e.admin@example.test');
     await adminPage.locator('#login-password').fill(E2E_PASSWORD);
     await adminPage.locator('form button[type="submit"]').click();
-    await expect(adminPage).toHaveURL(/\/ar\/admin/);
+    await expect(adminPage).toHaveURL(/\/ar\/admin(?:$|\?)/);
     await adminPage.getByRole('button', { name: 'الدعم والرسائل', exact: true }).click();
     const inbox = adminPage.getByRole('region', { name: 'محادثات الطلاب' });
     await inbox.locator('aside button').filter({ hasText: question }).click();
@@ -81,11 +81,11 @@ test('support authorization, concurrent send retry, notification deduplication a
 
 test('administration starts a conversation from the student dossier and student badge opens it', async ({ page, request }) => {
   const student = await apiLogin(request, accounts.trialLimitStudent);
-  await page.goto('/ar/login');
+  await page.goto('/ar/admin/login');
   await page.locator('#login-email').fill('e2e.admin@example.test');
   await page.locator('#login-password').fill(E2E_PASSWORD);
   await page.locator('form button[type="submit"]').click();
-  await expect(page).toHaveURL(/\/ar\/admin/);
+  await expect(page).toHaveURL(/\/ar\/admin(?:$|\?)/);
   await page.goto('/ar/admin?tab=people');
   // Open the actual dossier through the directory, as an administrator would.
   const directory = page.getByRole('region', { name: 'دليل الطلاب والأسر' });

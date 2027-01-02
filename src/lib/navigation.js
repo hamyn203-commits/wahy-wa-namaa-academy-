@@ -32,7 +32,7 @@ export function dashboardPathForRole(role, locale = DEFAULT_LOCALE) {
  * Enrollment / auth funnel pages. Global "Start your journey" CTAs are hidden
  * here because they would only link back to the step the visitor is already on.
  */
-const ONBOARDING_PATH = /^\/(?:[a-z]{2}\/)?(?:start|register|login|forgot-password|reset-password)(?:\/|$)/;
+const ONBOARDING_PATH = /^\/(?:[a-z]{2}\/)?(?:start|register|login|teacher\/login|admin\/login|forgot-password|reset-password)(?:\/|$)/;
 
 export function isOnboardingPath(pathname = '') {
   return ONBOARDING_PATH.test(String(pathname));
@@ -40,6 +40,13 @@ export function isOnboardingPath(pathname = '') {
 
 export function loginPathForLocale(locale = DEFAULT_LOCALE) {
   return localizedPath('/login', normalizeNavigationLocale(locale));
+}
+
+export function loginPathForPortal(portal = 'learner', locale = DEFAULT_LOCALE) {
+  const activeLocale = normalizeNavigationLocale(locale);
+  if (portal === 'admin' || portal === 'supervisor') return localizedPath('/admin/login', activeLocale);
+  if (portal === 'teacher') return localizedPath('/teacher/login', activeLocale);
+  return localizedPath('/login', activeLocale);
 }
 
 export function homePathForLocale(locale = DEFAULT_LOCALE) {

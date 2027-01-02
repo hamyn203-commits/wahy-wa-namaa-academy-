@@ -428,7 +428,13 @@ function registrationErrorMessage(result, copy) {
   const { status, code, error } = result || {};
   if (code === 'NETWORK_ERROR' || status === 0) return copy.errNetwork;
   if (status === 429) return copy.errRate;
-  if (code === 'GUARDIAN_PHONE_ALREADY_REGISTERED') return error;
+  if (
+    code === 'GUARDIAN_PHONE_ALREADY_REGISTERED'
+    || code === 'CROSS_ROLE_PHONE_FORBIDDEN'
+    || code === 'CROSS_ROLE_ACCOUNT_EXISTS'
+    || code === 'CROSS_ROLE_REGISTRATION_FORBIDDEN'
+    || code === 'WRONG_PORTAL_ROLE'
+  ) return error;
   if (status === 409) return copy.errConflict;
   if (status >= 500) return copy.errServer;
   return error || copy.errGeneric;

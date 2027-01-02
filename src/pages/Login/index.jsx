@@ -12,7 +12,10 @@ import {
   ArrowRight,
   AudioLines,
   BookOpenCheck,
+  GraduationCap,
   Route,
+  ShieldCheck,
+  Smartphone,
   Sparkles,
   KeyRound,
   X,
@@ -47,8 +50,8 @@ const LOGIN_COPY = {
     roleGroupLabel: 'نوع الحساب',
     roleStudent: 'طالب',
     roleGuardian: 'ولي أمر',
-    roleHint: 'إذا كان لديك حساب بالفعل (طالب، معلم، ولي أمر، أو إدارة)، أدخل البريد الإلكتروني أو رقم الهاتف وكلمة المرور بالأسفل وسيتم تحويلك مباشرة إلى لوحتك.',
-    accountTab: 'دخول الأعضاء (طالب / معلم / إدارة)',
+    roleHint: 'بوابة مخصّصة لحسابات الطلاب وأولياء الأمور والأبناء فقط.',
+    accountTab: 'دخول الطالب أو ولي الأمر',
     childTab: 'دخول الأبناء (كود + رقم سري)',
     childTitle: 'مساحة الطفل',
     childSubtitle: 'للأبناء من 4 إلى 12 سنة: اكتب كود الطفل ورمزه السري فقط. لا يحتاج الطفل إلى بريد أو هاتف.',
@@ -95,7 +98,7 @@ const LOGIN_COPY = {
     roleGroupLabel: 'Account type',
     roleStudent: 'Student',
     roleGuardian: 'Guardian',
-    roleHint: 'Already have an account (student, teacher, guardian, or admin)? Sign in below with your email or phone number and password to go straight to your dashboard.',
+    roleHint: 'Dedicated portal for Student, Parent, and Child accounts only.',
     accountTab: 'Guardian or student sign-in',
     childTab: 'Children sign-in (code + PIN)',
     childTitle: 'Child learning space',
@@ -299,7 +302,11 @@ const LOGIN_COPY = {
   },
 };
 
-export default function Login() {
+export default function Login({ portal = 'learner' }) {
+  const activePortal = portal === 'teacher' || portal === 'admin' ? portal : 'learner';
+  const isLearnerPortal = activePortal === 'learner';
+  const isTeacherPortal = activePortal === 'teacher';
+  const isAdminPortal = activePortal === 'admin';
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const { login: signIn, childLogin, isAuthenticated, user, clearManualLogoutTarget } = useAuth();
@@ -308,6 +315,27 @@ export default function Login() {
   const copy = { ...baseCopy, ...(LOGIN_COPY[locale] || {}) };
   const ArrowIcon = isRTL ? ArrowLeft : ArrowRight;
   const lp = (path) => localizedPath(path, locale);
+
+  const portalHeading = isAdminPortal
+    ? (isRTL ? 'بوابة إدارة الأكاديمية' : 'Academy Administration Portal')
+    : isTeacherPortal
+      ? (isRTL ? 'بوابة دخول المعلّمين' : 'Teachers Portal Sign In')
+      : copy.formTitle;
+  const portalEyebrow = isAdminPortal
+    ? (isRTL ? 'دخول إداري محصّن' : 'RESTRICTED ADMIN PORTAL')
+    : isTeacherPortal
+      ? (isRTL ? 'حساب المعلّم في الأكاديمية' : 'CERTIFIED TEACHER PORTAL')
+      : copy.formEyebrow;
+  const portalSubtitle = isAdminPortal
+    ? (isRTL
+      ? 'هذه البوابة مقصورة على حسابات إدارة الأكاديمية فقط. لا يُسمح بدخول الطلاب أو المعلمين من هنا.'
+      : 'Restricted to academy administrators only. Student and teacher accounts cannot sign in here.')
+    : isTeacherPortal
+      ? (isRTL
+        ? 'بوابة مستقلة ومخصّصة للمعلّمين والمعلّمات المعتمدين فقط — لا تُفتح لحسابات الطلاب أو الإدارة.'
+        : 'Dedicated portal for approved teachers only — student and admin accounts are not accepted here.')
+      : copy.formSubtitle;
+  const portalSeoUrl = isAdminPortal ? '/admin/login' : isTeacherPortal ? '/teacher/login' : '/login';
 
   const redirectParam = searchParams.get('redirect') || searchParams.get('next') || '';
   const redirectQuery = redirectParam ? '?redirect=' + encodeURIComponent(redirectParam) : '';
@@ -319,11 +347,11 @@ export default function Login() {
   const [error, setError] = useState('');
   const [loginNotice, setLoginNotice] = useState(null);
   const [formData, setFormData] = useState({ email: '', password: '' });
-  const initialChildCode = searchParams.get('child') || '';
-  const initialQrToken = searchParams.get('qr') || '';
-  const initialModeParam = String(searchParams.get('mode') || '').trim().toLowerCase();
+  const initialChildCode = isLearnerPortal ? (searchParams.get('child') || '') : '';
+  const initialQrToken = isLearnerPortal ? (searchParams.get('qr') || '') : '';
+  const initialModeParam = isLearnerPortal ? String(searchParams.get('mode') || '').trim().toLowerCase() : '';
   const [mode, setMode] = useState(
-    initialChildCode || initialQrToken || initialModeParam === 'child' ? 'child' : 'account'
+    isLearnerPortal && (initialChildCode || initialQrToken || initialModeParam === 'child') ? 'child' : 'account'
   );
   const [childForm, setChildForm] = useState({ code: initialChildCode, pin: '' });
   const [savedChildren, setSavedChildren] = useState(() => readSavedTabletChildren());
@@ -441,8 +469,21 @@ export default function Login() {
     setError('');
 
     try {
-      const result = await signIn(formData.email, formData.password);
+      const result = await signIn(formData.email, formData.password, { portal: activePortal });
       if (!result.success) {
+        if (result.code === 'WRONG_PORTAL_ROLE' || result.code === 'WRONG_APP_AUDIENCE') {
+          setLoginNotice({
+            title: isRTL ? 'هذه البوابة غير مخصّصة لنوع حسابك' : 'Wrong sign-in portal for this account',
+            text: result.error || copy.errGeneric,
+            targetLink: result.allowedPortal === 'teacher'
+              ? { to: lp('/teacher/login'), label: isRTL ? 'الانتقال إلى بوابة المعلّمين' : 'Go to Teachers Portal' }
+              : result.allowedPortal === 'learner'
+                ? { to: lp('/login'), label: isRTL ? 'الانتقال إلى بوابة الطلاب وأولياء الأمور' : 'Go to Student & Parent Portal' }
+                : null,
+          });
+          return;
+        }
+
         const teacherNotices = {
           TEACHER_APPROVAL_PENDING: {
             title: isRTL ? 'طلبك في انتظار موافقة الإدارة' : 'Your application is awaiting approval',
@@ -501,7 +542,7 @@ export default function Login() {
 
   return (
     <main id="main-content" tabIndex={-1} className="wn-public-shell" dir={dir}>
-      <SEOHead page={{ title: copy.seoTitle, url: '/login', noindex: true }} />
+      <SEOHead page={{ title: portalHeading, url: portalSeoUrl, noindex: true }} />
       <div className="wn-auth-layout">
         <section className="wn-auth-visual">
           <div className="wn-auth-visual__content">
@@ -549,53 +590,67 @@ export default function Login() {
               <div className="lg:hidden flex justify-center">
                 <BrandLogo size={54} to={lp('/')} />
               </div>
-              <span className="wn-public-eyebrow">{copy.formEyebrow}</span>
-              <h1>{copy.formTitle}</h1>
-              <p>{copy.formSubtitle}</p>
+              <span className="wn-public-eyebrow inline-flex items-center gap-1.5">
+                {isAdminPortal ? <ShieldCheck size={14} aria-hidden="true" /> : isTeacherPortal ? <GraduationCap size={14} aria-hidden="true" /> : null}
+                <span>{portalEyebrow}</span>
+              </span>
+              <h1>{portalHeading}</h1>
+              <p>{portalSubtitle}</p>
             </div>
 
             {loginNotice && (
-              <div className="rounded-xl border border-[var(--wn-border-strong)] bg-[var(--wn-gold-soft)] p-4 text-[var(--wn-text-primary)]" role="status">
-                <strong className="block mb-1 text-[var(--wn-heading)]">{loginNotice.title}</strong>
-                <p className="text-sm leading-6 text-[var(--wn-text-secondary)]">{loginNotice.text}</p>
+              <div className="rounded-xl border border-[var(--wn-border-strong)] bg-[var(--wn-gold-soft)] p-4 text-[var(--wn-text-primary)] space-y-2" role="status">
+                <strong className="block text-[var(--wn-heading)]">{loginNotice.title}</strong>
+                <p className="text-sm leading-6 text-[var(--wn-text-secondary)] m-0">{loginNotice.text}</p>
+                {loginNotice.targetLink ? (
+                  <Link
+                    to={loginNotice.targetLink.to}
+                    className="inline-flex items-center gap-1.5 text-xs font-extrabold text-[var(--wn-emerald-dark)] hover:underline pt-1"
+                  >
+                    <span>{loginNotice.targetLink.label}</span>
+                    <ArrowIcon size={13} aria-hidden="true" />
+                  </Link>
+                ) : null}
               </div>
             )}
             {error && <div id="login-error" className="wn-public-error" role="alert">{error}</div>}
 
-            <div className="grid grid-cols-2 gap-2 mb-4" role="tablist" aria-label={copy.formTitle}>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={mode === 'account'}
-                onClick={() => { setMode('account'); setError(''); }}
-                className={`min-h-[44px] rounded-xl border px-2 py-2 text-xs font-bold transition ${
-                  mode === 'account'
-                    ? 'border-[var(--wn-emerald)] bg-[var(--wn-emerald-soft)] text-[var(--wn-heading)]'
-                    : 'border-[var(--wn-border-strong)] bg-[var(--wn-surface)] text-[var(--wn-text-secondary)]'
-                }`}
-              >
-                <User size={14} className="inline-block me-1" aria-hidden="true" />
-                {copy.accountTab}
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={mode === 'child'}
-                onClick={() => { setMode('child'); setError(''); }}
-                className={`min-h-[44px] rounded-xl border px-2 py-2 text-xs font-bold transition ${
-                  mode === 'child'
-                    ? 'border-[var(--wn-emerald)] bg-[var(--wn-emerald-soft)] text-[var(--wn-heading)]'
-                    : 'border-[var(--wn-border-strong)] bg-[var(--wn-surface)] text-[var(--wn-text-secondary)]'
-                }`}
-              >
-                <KeyRound size={14} className="inline-block me-1" aria-hidden="true" />
-                {copy.childTab}
-              </button>
-            </div>
+            {isLearnerPortal && (
+              <div className="grid grid-cols-2 gap-2 mb-4" role="tablist" aria-label={portalHeading}>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={mode === 'account'}
+                  onClick={() => { setMode('account'); setError(''); }}
+                  className={`min-h-[44px] rounded-xl border px-2 py-2 text-xs font-bold transition ${
+                    mode === 'account'
+                      ? 'border-[var(--wn-emerald)] bg-[var(--wn-emerald-soft)] text-[var(--wn-heading)]'
+                      : 'border-[var(--wn-border-strong)] bg-[var(--wn-surface)] text-[var(--wn-text-secondary)]'
+                  }`}
+                >
+                  <User size={14} className="inline-block me-1" aria-hidden="true" />
+                  {copy.accountTab}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={mode === 'child'}
+                  onClick={() => { setMode('child'); setError(''); }}
+                  className={`min-h-[44px] rounded-xl border px-2 py-2 text-xs font-bold transition ${
+                    mode === 'child'
+                      ? 'border-[var(--wn-emerald)] bg-[var(--wn-emerald-soft)] text-[var(--wn-heading)]'
+                      : 'border-[var(--wn-border-strong)] bg-[var(--wn-surface)] text-[var(--wn-text-secondary)]'
+                  }`}
+                >
+                  <KeyRound size={14} className="inline-block me-1" aria-hidden="true" />
+                  {copy.childTab}
+                </button>
+              </div>
+            )}
 
-            {mode === 'account' && (
+            {(mode === 'account' || !isLearnerPortal) && (
               <>
-            {import.meta.env.VITE_GOOGLE_CLIENT_ID ? (
+            {isLearnerPortal && import.meta.env.VITE_GOOGLE_CLIENT_ID ? (
               <div className="mb-3">
                 <p className="text-sm font-semibold mb-2 text-[var(--wn-text-primary)]">{copy.rolePrompt}</p>
                 <div className="grid grid-cols-2 gap-2" role="group" aria-label={copy.roleGroupLabel}>
@@ -620,11 +675,11 @@ export default function Login() {
                 </div>
                 <p className="mt-2 text-xs text-[var(--wn-text-secondary)]">{copy.roleHint}</p>
               </div>
-            ) : (
+            ) : isLearnerPortal ? (
               <p className="mb-3 text-xs text-[var(--wn-text-secondary)] leading-relaxed">{copy.roleHint}</p>
-            )}
+            ) : null}
 
-            <GoogleSignIn context="signin" role={googleRole} />
+            {isLearnerPortal ? <GoogleSignIn context="signin" role={googleRole} portal="learner" /> : null}
 
             <form onSubmit={handleSubmit} className="grid gap-4">
               <div className="wn-field">
@@ -708,7 +763,7 @@ export default function Login() {
                 )}
               </button>
 
-              {import.meta.env.DEV && (
+              {import.meta.env.DEV && isAdminPortal && (
                 <button
                   type="button"
                   disabled={loading}
@@ -718,7 +773,7 @@ export default function Login() {
                     setLoading(true);
                     setError('');
                     try {
-                      const result = await signIn('admin@wahy.com', 'Admin123456!');
+                      const result = await signIn('admin@wahy.com', 'Admin123456!', { portal: 'admin' });
                       if (!result.success) throw new Error(result.error);
                       navigate(postAuthDestination({ redirect: searchParams.get('redirect') || searchParams.get('next'), role: result.user?.role, locale }), { replace: true });
                     } catch (err) {
@@ -736,7 +791,7 @@ export default function Login() {
               </>
             )}
 
-            {mode === 'child' && (
+            {isLearnerPortal && mode === 'child' && (
               <form onSubmit={handleChildSubmit} className="grid gap-4" aria-describedby="child-login-help">
                 <div className="rounded-xl border border-[var(--wn-border-mint)] bg-[var(--wn-emerald-soft)] p-3">
                   <strong className="block text-sm text-[var(--wn-heading)]">{copy.childTitle}</strong>
@@ -869,18 +924,57 @@ export default function Login() {
               </form>
             )}
 
-            <div className="wn-auth-divider">{copy.newAccountDivider}</div>
+            {isLearnerPortal && (
+              <>
+                <div className="wn-auth-divider">{copy.newAccountDivider}</div>
 
-            <div className="wn-auth-role-grid">
-              <button type="button" onClick={() => navigate(lp('/register/student') + redirectQuery)} className="wn-auth-role min-h-[44px]">
-                <User size={16} aria-hidden="true" />
-                {copy.createStudent}
-              </button>
-              <button type="button" onClick={() => navigate(lp('/register/guardian') + redirectQuery)} className="wn-auth-role min-h-[44px]">
-                <Users size={16} aria-hidden="true" />
-                {copy.createGuardian}
-              </button>
-            </div>
+                <div className="wn-auth-role-grid">
+                  <button type="button" onClick={() => navigate(lp('/register/student') + redirectQuery)} className="wn-auth-role min-h-[44px]">
+                    <User size={16} aria-hidden="true" />
+                    {copy.createStudent}
+                  </button>
+                  <button type="button" onClick={() => navigate(lp('/register/guardian') + redirectQuery)} className="wn-auth-role min-h-[44px]">
+                    <Users size={16} aria-hidden="true" />
+                    {copy.createGuardian}
+                  </button>
+                </div>
+
+                <div className="mt-3 pt-3 border-t border-[var(--wn-border)] text-center">
+                  <Link
+                    to={lp('/teacher/login')}
+                    className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 text-xs font-bold text-[var(--wn-text-secondary)] hover:text-[var(--wn-emerald-dark)]"
+                  >
+                    <GraduationCap size={14} aria-hidden="true" />
+                    <span>{isRTL ? 'هل أنت معلّم؟ ادخل من بوابة المعلّمين المستقلة' : 'Are you a teacher? Sign in via the Teachers Portal'}</span>
+                  </Link>
+                </div>
+              </>
+            )}
+
+            {isTeacherPortal && (
+              <>
+                <div className="wn-auth-divider">{isRTL ? 'بوابة المعلّمين' : 'Teachers Portal'}</div>
+                <div className="wn-auth-role-grid">
+                  <button type="button" onClick={() => navigate(lp('/register/teacher'))} className="wn-auth-role min-h-[44px]">
+                    <GraduationCap size={16} aria-hidden="true" />
+                    {isRTL ? 'التقديم كمعلم جديد' : 'Apply as a Teacher'}
+                  </button>
+                  <button type="button" onClick={() => navigate(lp('/apps'))} className="wn-auth-role min-h-[44px]">
+                    <Smartphone size={16} aria-hidden="true" />
+                    {isRTL ? 'تحميل تطبيق المعلّم' : 'Download Teacher App'}
+                  </button>
+                </div>
+                <div className="mt-3 pt-3 border-t border-[var(--wn-border)] text-center">
+                  <Link
+                    to={lp('/login')}
+                    className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 text-xs font-bold text-[var(--wn-text-secondary)] hover:text-[var(--wn-emerald-dark)]"
+                  >
+                    <User size={14} aria-hidden="true" />
+                    <span>{isRTL ? 'هل أنت طالب أو ولي أمر؟ ادخل من بوابة الطلاب' : 'Student or parent? Go to the Student Portal'}</span>
+                  </Link>
+                </div>
+              </>
+            )}
 
             <div className="wn-auth-back">
               <Link to={lp('/')} className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3">

@@ -19,11 +19,11 @@ test('admin portal closed-loop gate: all 15 surfaces, course/lesson/blog edit fl
   });
 
   // 1. Sign in as Admin -> Executive Command Center (Surface 1)
-  await page.goto('/ar/login');
+  await page.goto('/ar/admin/login');
   await page.locator('#login-email').fill('e2e.admin@example.test');
   await page.locator('#login-password').fill(E2E_PASSWORD);
   await page.locator('form button[type="submit"]').click();
-  await expect(page).toHaveURL(/\/ar\/admin/);
+  await expect(page).toHaveURL(/\/ar\/admin(?:$|\?)/);
   await expect(page.locator('#admin-executive-content')).toBeVisible();
   await expect(page.getByRole('region', { name: 'نبض التشغيل الحي اليوم' })).toBeVisible();
 

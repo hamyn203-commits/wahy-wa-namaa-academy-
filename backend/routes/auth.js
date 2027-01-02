@@ -46,6 +46,52 @@ const hasRealMongoDriver = () => isDBConnected() && Boolean(mongoose.connection?
 const MAX_PASSWORD_LENGTH = 128;
 const MAX_CHILD_PIN_ATTEMPTS = 5;
 
+const PORTAL_ALLOWED_ROLES = Object.freeze({
+  learner: new Set(['student', 'guardian']),
+  teacher: new Set(['teacher']),
+  admin: new Set(['admin', 'supervisor']),
+});
+
+function resolveRequestedPortal(req) {
+  const raw = String(
+    req?.body?.portal
+    || req?.headers?.['x-auth-portal']
+    || req?.headers?.['x-app-audience']
+    || ''
+  ).trim().toLowerCase();
+  if (!raw) return '';
+  if (raw === 'learner' || raw === 'student' || raw === 'guardian' || raw === 'student_guardian') return 'learner';
+  if (raw === 'teacher') return 'teacher';
+  if (raw === 'admin' || raw === 'supervisor') return 'admin';
+  return '';
+}
+
+function buildPortalMismatchResponse(portal, actualRole, { isAppHeader = false } = {}) {
+  const code = isAppHeader ? 'WRONG_APP_AUDIENCE' : 'WRONG_PORTAL_ROLE';
+  if (actualRole === 'admin' || actualRole === 'supervisor') {
+    return {
+      code,
+      expectedPortal: portal,
+      allowedPortal: 'admin',
+      error: 'حساب الإدارة لا يمكن فتحه من هذه البوابة — يرجى الدخول من بوابة الإدارة المستقلة فقط (/admin/login).',
+    };
+  }
+  if (actualRole === 'teacher') {
+    return {
+      code,
+      expectedPortal: portal,
+      allowedPortal: 'teacher',
+      error: 'هذا الحساب مخصّص للمعلّمين فقط — يرجى الدخول من بوابة المعلّمين (/teacher/login) أو تطبيق المعلّم.',
+    };
+  }
+  return {
+    code,
+    expectedPortal: portal,
+    allowedPortal: 'learner',
+    error: 'هذه البوابة غير مخصّصة لحسابات الطلاب وأولياء الأمور — يرجى الدخول من بوابة الطلاب (/login) أو تطبيق الطالب.',
+  };
+}
+
 function buildPhoneMatchCandidates(...rawValues) {
   const candidates = new Set();
   for (const raw of rawValues) {
@@ -337,8 +383,22 @@ function sanitizePreferencesInput(raw) {
   return clean;
 }
 
-router.post('/register', async (req, res) => {
+router.post('/register', readAccessTokenIfValid, async (req, res) => {
   try {
+    const portal = resolveRequestedPortal(req);
+    if (portal && portal !== 'learner') {
+      return res.status(403).json({
+        error: 'إنشاء حساب الطالب أو ولي الأمر متاح من بوابة الطلاب فقط.',
+        code: 'WRONG_PORTAL_ROLE',
+      });
+    }
+    if (req.user?.role && !PORTAL_ALLOWED_ROLES.learner.has(req.user.role)) {
+      return res.status(403).json({
+        error: 'أنت مسجّل الدخول بحساب معلم أو إدارة — لا يمكن إنشاء حساب طالب أو ولي أمر من هذا الحساب.',
+        code: 'CROSS_ROLE_REGISTRATION_FORBIDDEN',
+      });
+    }
+
     const { name, email, password, phone, role, guardianPhone, guardianRelationship, whatsappPhone, age, gender, currentLevel, preferredTrack, memorizedJuz, memorizationDetails, customLevel, enrollmentSection } = req.body;
     const rawEmail = String(email || '').trim().toLowerCase();
     const allowedRoles = ['student', 'guardian'];
@@ -420,11 +480,35 @@ router.post('/register', async (req, res) => {
     }
 
     if (!isMockMode || isDBConnected()) {
-      const existingUser = await User.findOne({ email: normalizedEmail });
+      const existingUser = await User.findOne({ email: normalizedEmail }).select('_id role isActive');
       if (existingUser) {
+        if (['teacher', 'admin', 'supervisor'].includes(existingUser.role)) {
+          return res.status(409).json({
+            error: 'هذا البريد أو الرقم مسجّل بالفعل لحساب معلم أو إدارة في الأكاديمية — لا يمكن إنشاء حساب طالب بنفس البيانات.',
+            code: 'CROSS_ROLE_ACCOUNT_EXISTS',
+          });
+        }
         return res.status(409).json({ 
           error: rawEmail ? 'Email already registered' : 'رقم الهاتف مسجل بالفعل. سجّل الدخول إلى حسابك الحالي.' 
         });
+      }
+
+      if (normalizedPhone) {
+        const synPhoneEmails = allSyntheticPhoneEmails(normalizedPhone);
+        const crossRoleOwner = await User.findOne({
+          role: { $in: ['teacher', 'admin', 'supervisor'] },
+          isActive: { $ne: false },
+          $or: [
+            { phoneNormalized: normalizedPhone },
+            ...(synPhoneEmails.length ? [{ email: { $in: synPhoneEmails } }] : []),
+          ],
+        }).select('_id role');
+        if (crossRoleOwner) {
+          return res.status(409).json({
+            error: 'هذا الرقم مسجّل بالفعل لحساب معلم أو إدارة في الأكاديمية — لا يمكن استخدامه لإنشاء حساب طالب أو ولي أمر.',
+            code: 'CROSS_ROLE_PHONE_FORBIDDEN',
+          });
+        }
       }
 
       if (assignedRole === 'guardian' || (!rawEmail && normalizedPhone)) {
@@ -566,11 +650,19 @@ router.post('/register', async (req, res) => {
     }
 
     const existingUser = findMockUserByEmail(normalizedEmail)
-      || (!rawEmail && normalizedPhone ? findMockUserByPhone(normalizedPhone) : null);
+      || (normalizedPhone ? findMockUserByPhone(normalizedPhone) : null);
     if (existingUser) {
-      return res.status(409).json({
-        error: rawEmail ? 'Email already registered' : 'رقم الهاتف مسجل بالفعل. سجّل الدخول إلى حسابك الحالي.'
-      });
+      if (['teacher', 'admin', 'supervisor'].includes(existingUser.role)) {
+        return res.status(409).json({
+          error: 'هذا البريد أو الرقم مسجّل بالفعل لحساب معلم أو إدارة في الأكاديمية — لا يمكن إنشاء حساب طالب بنفس البيانات.',
+          code: 'CROSS_ROLE_ACCOUNT_EXISTS',
+        });
+      }
+      if (existingUser.email === normalizedEmail || !rawEmail) {
+        return res.status(409).json({
+          error: rawEmail ? 'Email already registered' : 'رقم الهاتف مسجل بالفعل. سجّل الدخول إلى حسابك الحالي.'
+        });
+      }
     }
 
     const user = addMockUser({
@@ -619,6 +711,14 @@ router.post('/google', async (req, res) => {
     return res.status(503).json({ error: 'Google sign-in requires the account database' });
   }
   try {
+    const portal = resolveRequestedPortal(req);
+    if (portal === 'admin') {
+      return res.status(403).json({
+        error: 'الدخول عبر جوجل غير متاح لبوابة الإدارة — استخدم بيانات الإدارة مباشرة.',
+        code: 'WRONG_PORTAL_ROLE',
+      });
+    }
+
     const { verifyGoogleCredential } = require('../services/googleIdentity');
     const identity = await verifyGoogleCredential(req.body?.credential, process.env.GOOGLE_CLIENT_ID);
     if (req.body?.role && !['student', 'guardian'].includes(req.body.role)) {
@@ -632,6 +732,10 @@ router.post('/google', async (req, res) => {
     let user = await User.findOne({ googleSubject: identity.sub })
       .select('+googleSubject +refreshTokenVersion +failedLoginAttempts +lockUntil +sessionsRevokedAt');
 
+    if (user && portal && PORTAL_ALLOWED_ROLES[portal] && !PORTAL_ALLOWED_ROLES[portal].has(user.role)) {
+      return res.status(403).json(buildPortalMismatchResponse(portal, user.role));
+    }
+
     if (user && String(user.email || '').toLowerCase() !== String(identity.email || '').toLowerCase()) {
       return res.status(409).json({
         error: 'Google identity email no longer matches this account. Please sign in with your updated email.',
@@ -643,6 +747,9 @@ router.post('/google', async (req, res) => {
       const existing = await User.findOne({ email: identity.email })
         .select('+googleSubject +refreshTokenVersion +failedLoginAttempts +lockUntil +sessionsRevokedAt');
       if (existing) {
+        if (portal && PORTAL_ALLOWED_ROLES[portal] && !PORTAL_ALLOWED_ROLES[portal].has(existing.role)) {
+          return res.status(403).json(buildPortalMismatchResponse(portal, existing.role));
+        }
         if (!['student', 'guardian', 'teacher'].includes(existing.role) || existing.isActive === false) {
           return res.status(403).json({ error: 'Use the account login method for this role' });
         }
@@ -758,6 +865,12 @@ router.post('/google', async (req, res) => {
         await existing.save();
         user = existing;
       } else {
+        if (portal === 'teacher') {
+          return res.status(403).json({
+            error: 'لا يمكن إنشاء حساب معلّم جديد عبر جوجل — يرجى التقديم عبر نموذج تسجيل المعلمين.',
+            code: 'WRONG_PORTAL_ROLE',
+          });
+        }
         user = await User.create({
           name: identity.name.length >= 2 ? identity.name : 'طالب الأكاديمية',
           email: identity.email,
@@ -775,6 +888,9 @@ router.post('/google', async (req, res) => {
         }
       }
     }
+    if (portal && PORTAL_ALLOWED_ROLES[portal] && !PORTAL_ALLOWED_ROLES[portal].has(user.role)) {
+      return res.status(403).json(buildPortalMismatchResponse(portal, user.role));
+    }
     if (!['student', 'guardian', 'teacher'].includes(user.role) || user.isActive === false) {
       return res.status(403).json({ error: 'Account is not eligible for Google sign-in' });
     }
@@ -787,6 +903,16 @@ router.post('/google', async (req, res) => {
         retryAfterSeconds,
       });
     }
+    const refreshPortal = resolveRequestedPortal(req);
+    if (refreshPortal && PORTAL_ALLOWED_ROLES[refreshPortal] && !PORTAL_ALLOWED_ROLES[refreshPortal].has(user.role)) {
+      clearRefreshCookie(res);
+      return res.status(403).json(
+        buildPortalMismatchResponse(refreshPortal, user.role, {
+          isAppHeader: Boolean(req.headers?.['x-app-audience']),
+        })
+      );
+    }
+
     if (user.role === 'teacher') {
       const teacherAccess = await getTeacherAccessDecision(user._id || user.id);
       if (!teacherAccess.allowed) {
@@ -820,6 +946,7 @@ router.post('/google', async (req, res) => {
 
 router.post('/login', async (req, res) => {
   try {
+    const portal = resolveRequestedPortal(req);
     const rawIdentifier = req.body?.identifier ?? req.body?.email ?? req.body?.phone;
     const { password } = req.body;
 
@@ -860,13 +987,22 @@ router.post('/login', async (req, res) => {
         if (candidates.length === 1) {
           user = candidates[0];
         } else if (candidates.length > 1) {
-          for (const candidate of candidates) {
+          // Prefer candidates matching the requested portal first so legacy dual-role phone
+          // entries never silently authenticate into the wrong workspace.
+          const allowedSet = portal ? PORTAL_ALLOWED_ROLES[portal] : null;
+          const ordered = allowedSet
+            ? [
+                ...candidates.filter((c) => allowedSet.has(c.role)),
+                ...candidates.filter((c) => !allowedSet.has(c.role)),
+              ]
+            : candidates;
+          for (const candidate of ordered) {
             if (candidate.isActive && await candidate.comparePassword(password).catch(() => false)) {
               user = candidate;
               break;
             }
           }
-          if (!user) user = candidates[0];
+          if (!user) user = ordered[0];
         }
       }
     }
@@ -910,8 +1046,28 @@ router.post('/login', async (req, res) => {
       });
     }
 
+    // Strict portal/role isolation: reject wrong-portal sign-ins server-side BEFORE
+    // minting any JWT, setting any refresh cookie, or recording lastLogin.
+    if (portal && PORTAL_ALLOWED_ROLES[portal] && !PORTAL_ALLOWED_ROLES[portal].has(user.role)) {
+      return res.status(403).json(
+        buildPortalMismatchResponse(portal, user.role, {
+          isAppHeader: Boolean(req.headers?.['x-app-audience']),
+        })
+      );
+    }
+
     // A valid password does not grant access to the teacher workspace until
     // the teacher application has been approved and verified by an admin.
+    const refreshPortal = resolveRequestedPortal(req);
+    if (refreshPortal && PORTAL_ALLOWED_ROLES[refreshPortal] && !PORTAL_ALLOWED_ROLES[refreshPortal].has(user.role)) {
+      clearRefreshCookie(res);
+      return res.status(403).json(
+        buildPortalMismatchResponse(refreshPortal, user.role, {
+          isAppHeader: Boolean(req.headers?.['x-app-audience']),
+        })
+      );
+    }
+
     if (user.role === 'teacher') {
       const teacherAccess = await getTeacherAccessDecision(user._id || user.id);
       if (!teacherAccess.allowed) {
@@ -1250,6 +1406,16 @@ router.post('/refresh', verifyRefreshToken, async (req, res) => {
       }
     }
 
+    const refreshPortal = resolveRequestedPortal(req);
+    if (refreshPortal && PORTAL_ALLOWED_ROLES[refreshPortal] && !PORTAL_ALLOWED_ROLES[refreshPortal].has(user.role)) {
+      clearRefreshCookie(res);
+      return res.status(403).json(
+        buildPortalMismatchResponse(refreshPortal, user.role, {
+          isAppHeader: Boolean(req.headers?.['x-app-audience']),
+        })
+      );
+    }
+
     if (user.role === 'teacher') {
       const teacherAccess = await getTeacherAccessDecision(user._id || user.id);
       if (!teacherAccess.allowed) {
@@ -1368,6 +1534,15 @@ router.get('/me', verifyAccessToken, async (req, res) => {
       return res.status(404).json({ 
         error: 'User not found' 
       });
+    }
+
+    const mePortal = resolveRequestedPortal(req);
+    if (mePortal && PORTAL_ALLOWED_ROLES[mePortal] && !PORTAL_ALLOWED_ROLES[mePortal].has(user.role)) {
+      return res.status(403).json(
+        buildPortalMismatchResponse(mePortal, user.role, {
+          isAppHeader: Boolean(req.headers?.['x-app-audience']),
+        })
+      );
     }
 
     res.json({
@@ -1505,6 +1680,15 @@ router.patch('/me', verifyAccessToken, async (req, res) => {
       return res.status(404).json({ 
         error: 'User not found' 
       });
+    }
+
+    const mePortal = resolveRequestedPortal(req);
+    if (mePortal && PORTAL_ALLOWED_ROLES[mePortal] && !PORTAL_ALLOWED_ROLES[mePortal].has(user.role)) {
+      return res.status(403).json(
+        buildPortalMismatchResponse(mePortal, user.role, {
+          isAppHeader: Boolean(req.headers?.['x-app-audience']),
+        })
+      );
     }
 
     res.json({ 

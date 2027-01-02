@@ -75,7 +75,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         error instanceof ApiError
         && (
           error.status === 401
-          || (error.status === 403 && (error.code === 'WRONG_APP_AUDIENCE' || error.code === 'ACCOUNT_DEACTIVATED'))
+          || (
+            error.status === 403
+            && (
+              error.code === 'WRONG_APP_AUDIENCE'
+              || error.code === 'WRONG_PORTAL_ROLE'
+              || error.code === 'ACCOUNT_DEACTIVATED'
+            )
+          )
         )
       ) {
         await clearSession();
@@ -146,6 +153,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             identifier,
             email: identifier,
             password,
+            portal: 'teacher',
           },
           { timeoutMs: 45000 }
         );
