@@ -1888,6 +1888,7 @@ router.patch('/my-application/assets', protect, authorize('teacher'), async (req
     const extractRefList = (val) => (Array.isArray(val) ? val : [val]).map(extractRef).filter(Boolean).slice(0, 10);
     const updatedFields = [];
     const touchedChecklistKeys = new Set();
+    const userPatch = {};
 
     for (const key of publicKeys) {
       const ref = extractRef(uploadedFiles[key]);
@@ -1895,7 +1896,7 @@ router.patch('/my-application/assets', protect, authorize('teacher'), async (req
       if (key === 'profilePhoto' && isFemale) {
         teacher.media = teacher.media || {};
         teacher.media.profilePhoto = '/assets/logo.png';
-        await User.updateOne({ _id: teacher.user }, { $set: { avatar: '/assets/logo.png' } }).catch(() => {});
+        userPatch.avatar = '/assets/logo.png';
         updatedFields.push('media.profilePhoto');
         touchedChecklistKeys.add('profile-photo');
         continue;
@@ -1910,7 +1911,7 @@ router.patch('/my-application/assets', protect, authorize('teacher'), async (req
       const storedPublicRef = objectStorage.publicProxyUrl(ref) || ref;
       teacher.media[key] = storedPublicRef;
       if (key === 'profilePhoto') {
-        await User.updateOne({ _id: teacher.user }, { $set: { avatar: storedPublicRef } }).catch(() => {});
+        userPatch.avatar = storedPublicRef;
       }
       updatedFields.push(`media.${key}`);
       if (fieldToChecklistKey[key]) touchedChecklistKeys.add(fieldToChecklistKey[key]);
@@ -1959,8 +1960,12 @@ router.patch('/my-application/assets', protect, authorize('teacher'), async (req
     }
 
     if (bioDraft !== undefined && bioDraft.length >= 10) {
-      await User.updateOne({ _id: req.user.id }, { $set: { bio: bioDraft } }).catch(() => {});
+      userPatch.bio = bioDraft;
       updatedFields.push('user.bio');
+    }
+
+    if (Object.keys(userPatch).length > 0) {
+      await User.updateOne({ _id: req.user.id }, { $set: userPatch }).catch(() => {});
     }
 
     if (!updatedFields.length) {
