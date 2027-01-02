@@ -1895,6 +1895,7 @@ router.patch('/my-application/assets', protect, authorize('teacher'), async (req
       if (key === 'profilePhoto' && isFemale) {
         teacher.media = teacher.media || {};
         teacher.media.profilePhoto = '/assets/logo.png';
+        await User.updateOne({ _id: teacher.user }, { $set: { avatar: '/assets/logo.png' } }).catch(() => {});
         updatedFields.push('media.profilePhoto');
         touchedChecklistKeys.add('profile-photo');
         continue;
@@ -1906,7 +1907,11 @@ router.patch('/my-application/assets', protect, authorize('teacher'), async (req
         });
       }
       teacher.media = teacher.media || {};
-      teacher.media[key] = ref;
+      const storedPublicRef = objectStorage.publicProxyUrl(ref) || ref;
+      teacher.media[key] = storedPublicRef;
+      if (key === 'profilePhoto') {
+        await User.updateOne({ _id: teacher.user }, { $set: { avatar: storedPublicRef } }).catch(() => {});
+      }
       updatedFields.push(`media.${key}`);
       if (fieldToChecklistKey[key]) touchedChecklistKeys.add(fieldToChecklistKey[key]);
     }
@@ -2239,15 +2244,23 @@ router.put('/admin/:id/profile-change/review', protect, authorize('admin'), asyn
       for (const mediaKey of ['profilePhoto', 'introductionVideo', 'recitationVideo', 'teachingMethodVideo']) {
         const oldRef = previousMediaSnapshot[mediaKey];
         const newRef = teacher.media?.[mediaKey];
-        if (oldRef && oldRef !== newRef && oldRef !== '/default-teacher.png' && ownerForCleanup) {
-          await deleteStoredReference(oldRef, { purpose: 'teacher-public', owner: ownerForCleanup }).catch(() => {});
+        if (oldRef && oldRef !== newRef && oldRef !== '/default-teacher.png' && oldRef !== '/assets/logo.png' && ownerForCleanup) {
+          await deleteStoredReference({
+            reference: objectStorage.unwrapPublicProxyReference(oldRef),
+            purpose: 'teacher-public',
+            owner: ownerForCleanup,
+          }).catch(() => {});
         }
       }
       if (proposedIjazahCerts && ownerForCleanup) {
         const keptSet = new Set(proposedIjazahCerts);
         for (const oldCert of previousIjazahCerts) {
           if (!keptSet.has(oldCert)) {
-            await deleteStoredReference(oldCert, { purpose: 'teacher-public', owner: ownerForCleanup }).catch(() => {});
+            await deleteStoredReference({
+              reference: objectStorage.unwrapPublicProxyReference(oldCert),
+              purpose: 'teacher-public',
+              owner: ownerForCleanup,
+            }).catch(() => {});
           }
         }
       }
@@ -2255,14 +2268,22 @@ router.put('/admin/:id/profile-change/review', protect, authorize('admin'), asyn
       request.status = 'rejected';
       for (const mediaKey of ['profilePhoto', 'introductionVideo', 'recitationVideo', 'teachingMethodVideo']) {
         const rejectedRef = proposedMedia[mediaKey];
-        if (rejectedRef && rejectedRef !== previousMediaSnapshot[mediaKey] && rejectedRef !== '/default-teacher.png' && ownerForCleanup) {
-          await deleteStoredReference(rejectedRef, { purpose: 'teacher-public', owner: ownerForCleanup }).catch(() => {});
+        if (rejectedRef && rejectedRef !== previousMediaSnapshot[mediaKey] && rejectedRef !== '/default-teacher.png' && rejectedRef !== '/assets/logo.png' && ownerForCleanup) {
+          await deleteStoredReference({
+            reference: objectStorage.unwrapPublicProxyReference(rejectedRef),
+            purpose: 'teacher-public',
+            owner: ownerForCleanup,
+          }).catch(() => {});
         }
       }
       if (proposedIjazahCerts && ownerForCleanup) {
         for (const rejectedCert of proposedIjazahCerts) {
           if (!previousIjazahCerts.has(rejectedCert)) {
-            await deleteStoredReference(rejectedCert, { purpose: 'teacher-public', owner: ownerForCleanup }).catch(() => {});
+            await deleteStoredReference({
+              reference: objectStorage.unwrapPublicProxyReference(rejectedCert),
+              purpose: 'teacher-public',
+              owner: ownerForCleanup,
+            }).catch(() => {});
           }
         }
       }
@@ -2542,6 +2563,7 @@ router.put('/admin/:id/assets', protect, authorize('admin'), async (req, res) =>
       if (key === 'profilePhoto' && isFemale && ref === '/assets/logo.png') {
         teacher.media = teacher.media || {};
         teacher.media.profilePhoto = '/assets/logo.png';
+        await User.updateOne({ _id: teacher.user }, { $set: { avatar: '/assets/logo.png' } }).catch(() => {});
         updatedFields.push('media.profilePhoto');
         touchedChecklistKeys.add('profile-photo');
         continue;
@@ -2550,7 +2572,13 @@ router.put('/admin/:id/assets', protect, authorize('admin'), async (req, res) =>
         return res.status(400).json({ error: `Invalid uploaded media reference for ${key}`, code: 'INVALID_ASSET_OWNER' });
       }
       teacher.media = teacher.media || {};
-      teacher.media[key] = key === 'profilePhoto' && isFemale ? '/assets/logo.png' : ref;
+      const storedAdminRef = key === 'profilePhoto' && isFemale
+        ? '/assets/logo.png'
+        : (objectStorage.publicProxyUrl(ref) || ref);
+      teacher.media[key] = storedAdminRef;
+      if (key === 'profilePhoto') {
+        await User.updateOne({ _id: teacher.user }, { $set: { avatar: storedAdminRef } }).catch(() => {});
+      }
       updatedFields.push(`media.${key}`);
       if (fieldToChecklistKey[key]) touchedChecklistKeys.add(fieldToChecklistKey[key]);
     }

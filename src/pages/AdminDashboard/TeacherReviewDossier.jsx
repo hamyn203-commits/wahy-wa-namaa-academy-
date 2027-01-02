@@ -347,19 +347,21 @@ export default function TeacherReviewDossier({
     const prop = profileChange.proposed || {};
     const pairs = [
       { key: 'name', label: t360.profileChange.proposedName, before: cur.personalInfo?.fullName, after: prop.personalInfo?.fullName },
+      { key: 'country', label: isRTL ? 'الدولة' : 'Country', before: cur.personalInfo?.country, after: prop.personalInfo?.country },
       { key: 'city', label: t360.profileChange.proposedCity, before: cur.personalInfo?.city, after: prop.personalInfo?.city },
       { key: 'university', label: t360.profileChange.proposedUniversity, before: cur.academicInfo?.university, after: prop.academicInfo?.university },
       { key: 'faculty', label: t360.profileChange.proposedFaculty, before: cur.academicInfo?.faculty, after: prop.academicInfo?.faculty },
       { key: 'qualification', label: t360.profileChange.proposedQualification, before: cur.academicInfo?.qualification, after: prop.academicInfo?.qualification },
       { key: 'experience', label: t360.profileChange.proposedExperience, before: cur.quranInfo?.teachingExperience, after: prop.quranInfo?.teachingExperience },
       { key: 'ijazat', label: t360.profileChange.proposedIjazat, before: cur.quranInfo?.numberOfIjazat, after: prop.quranInfo?.numberOfIjazat },
+      { key: 'ijazaType', label: isRTL ? 'الإجازات والقراءات' : 'Ijazat & Qiraat', before: cur.quranInfo?.ijazaType, after: prop.quranInfo?.ijazaType },
       { key: 'bio', label: t360.profileChange.proposedBio, before: cur.user?.bio, after: prop.user?.bio },
     ];
     return pairs.map((row) => ({
       ...row,
       changed: row.after !== undefined && row.after !== null && String(row.before ?? '') !== String(row.after ?? ''),
     }));
-  }, [profileChange, teacher, t360.profileChange]);
+  }, [profileChange, teacher, t360.profileChange, isRTL]);
 
   if (!teacher && !loading) return null;
 
